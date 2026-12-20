@@ -147,6 +147,9 @@ type
         export through: Boolean := false
         { The candidate's `made`. }
         made: Option[Made] := None
+        { How many unions the arguments go through to become a union that is a variant of the
+          parameter's (SPEC §4.7, §6.7). }
+        climb: Integer := 0
 
     MatchResult = Match | Fail
 
@@ -1841,6 +1844,29 @@ export function widens(this: ref Env, small, wide: Type): Boolean
         if not all.containsType(v) then return false
     return true
 
+{ The ways in which a value of type `have` becomes one of the union `want` through unions that are
+  variants of others, as with `Inner = A | B` and `Outer = Inner | C` an `A` becomes an `Outer`
+  (SPEC §4.7): each the unions on the way, from the one that has `have` as a variant up to one
+  that is a variant of `want`. Where `have` is a variant of a union on the way, that is the only
+  way through it. Empty if `have` is a variant of `want` itself. }
+export function climbs(this: ref Env, have, want: Type): List[List[Type]]
+    return this.climbsFrom(have, want, through: [])
+
+function climbsFrom(this: ref Env, have, want: Type, through: List[Type]): List[List[Type]]
+    var out: List[List[Type]] := []
+    let vs := this.variants(want)
+    if vs.containsType(have) or through.length() > 16 then return out
+    let on := concat(through, [want])
+    for u in vs do
+        let inner := this.variants(u)
+        if u = have or inner.length() = 0 or on.containsType(u) then continue
+        if inner.containsType(have) then
+            out.add([u])
+        else
+            for way in this.climbsFrom(have, u, through: on) do
+                out.add(concat(way, [u]))
+    return out
+
 { What a label or a pattern names of the variant `v`: what a distinct type holds (SPEC §4.4),
   and any other variant itself. }
 export function heldBy(this: ref Env, v: Type): Type
@@ -2275,7 +2301,29 @@ function fits(this: TC, actual, expected: Type): Boolean
 { Whether a value of type `actual` can stand where one of type `expected` is expected: it fits,
   or it is of a union all of whose variants `expected` has too (SPEC §4.7). }
 function assignable(this: TC, actual, expected: Type): Boolean
-    return this.fits(actual, expected) or this.env.widens(actual, expected)
+    return this.fits(actual, expected) or this.env.widens(actual, expected) or this.climbsOnce(actual, expected)
+
+{ Whether a value of type `actual` becomes one of the union `expected` in one way through unions
+  that are variants of others (SPEC §4.7). }
+function climbsOnce(this: TC, actual, expected: Type): Boolean
+    if actual.hasError() or this.env.variants(expected).length() = 0 then return false
+    return this.env.climbs(actual, expected).length() = 1
+
+{ How many unions a value of type `actual` goes through to become one of the union `expected`, of
+  which it isn't a variant (SPEC §4.7); 0 for one that needs none of them. }
+function climbOf(this: TC, actual, expected: Type): Integer
+    if actual.hasError() or this.fits(actual, expected) or this.env.widens(actual, expected) then return 0
+    let ways := this.env.climbs(actual, expected)
+    return if ways.length() = 1 then ways[0].length() else 0
+
+{ What a message adds where a value of type `actual` becomes one of the union `expected` in more
+  than one way through unions that are variants of others (SPEC §4.7); "" if it doesn't. }
+function climbAdvice(this: TC, actual, expected: Type): String
+    if actual.hasError() or this.env.variants(expected).length() = 0 then return ""
+    let ways := this.env.climbs(actual, expected)
+    if ways.length() < 2 then return ""
+    let names := for way in ways do "through {(for u in way do u.show()).join(separator: " in ")}"
+    return "; {actual.show()} is in {expected.show()} in {ways.length()} ways, {names.join(separator: " and ")}: make it one of them first, as in 'let x: {ways[0][0].show()} := ...'"
 
 procedure mismatch(
     this: ref TC,
@@ -2304,7 +2352,7 @@ function unionAdvice(this: TC, actual, expected: Type): String
         if a[0] = e[0] and this.env.widens(a[1], e[1]) then
             return "; only a value of {a[1].show()} itself becomes a {e[1].show()}: write 'Ok(try ...)' in a function that gives this Result, or take it apart with 'case'"
     let lacks := this.lacking(actual, expected)
-    return if lacks = "" then "" else "; {expected.show()} has no variant {lacks}"
+    return if lacks = "" then this.climbAdvice(actual, expected) else "; {expected.show()} has no variant {lacks}"
 
 { The variants of the union `actual` that the union `expected` doesn't have, as a message names
   them; "" if one of them is no union, or `actual` is an `Option` or a `Result`. }
@@ -7260,7 +7308,11 @@ procedure tryReturns(this: ref TC, span: Span, t: Type)
                 then "which isn't a variant of {given.show()}, the {around}'s error type"
                 else "but the {around} returns errors of type {given.show()}"
             )
-            this.fail(span, "E0508", "'try' would return an error of type {args[1].show()}, {why}")
+            this.fail(
+                span,
+                "E0508",
+                "'try' would return an error of type {args[1].show()}, {why}{this.climbAdvice(args[1], given)}",
+            )
 
 function operands(this: ref TC, b: Binary, hint: Type): List[Type]
     if (b.left.isLiteral() or b.left.isListLit()) and not (b.right.isLiteral() or b.right.isListLit()) then
@@ -8527,13 +8579,26 @@ function rank(this: Match): Integer
     if this.made is Some(x) then return x.depth * 100 + this.tier * 3 + x.general
     return (if this.through then 9 else 0) + this.tier * 3 + this.sig.generality()
 
-{ Those of `this` with the lowest rank. }
+{ How general a match is, the last part of its rank. }
+function general(this: Match): Integer
+    return if this.made is Some(x) then x.general else this.sig.generality()
+
+{ Those of `this` with the lowest rank. Where the rank is the same but for how general they are,
+  those whose arguments go through the fewest unions go first (SPEC §6.7). }
 function leastRank(this: List[Match]): List[Match]
-    var best := this[0].rank()
-    for m in this do
-        if m.rank() < best then
-            best := m.rank()
-    return for m in this do if m.rank() = best then m
+    for step := 1 to 3 do
+        var best := this[0].rankPart(step)
+        for m in this do
+            if m.rankPart(step) < best then
+                best := m.rankPart(step)
+        this := for m in this do if m.rankPart(step) = best then m
+    return this
+
+{ Part `step` of what `leastRank` compares: the rank but for how general, the unions gone through,
+  and how general. }
+function rankPart(this: Match, step: Integer): Integer
+    if step = 1 then return this.rank() - this.general()
+    return if step = 2 then this.climb else this.general()
 
 { Of `top`, which fit a call equally well, the one whose calls all the others would take too
   (SPEC §6.7), or all of them if there is none. }
@@ -8944,6 +9009,7 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
     { Types. A type parameter is taken from the first argument that tells it, and what its
       bounds then tell of others (`T`, of `I: Iterator[T]`) goes for the next arguments. }
     var tier := 0
+    var climb := 0
     var flexes: List[Integer] := []
     for i := 0 to params.length() - 1 do
         if slots[i] is None then continue
@@ -8969,12 +9035,13 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             or this.fitsWhenExpected(a.expr, have: a.ty, want: want)
         ) then
             tier := maxInt(tier, 1)
+            climb := climb + this.climbOf(a.ty, want)
             continue
         let how := this.repair(a.expr, a.ty, want, flex: noType())
         return Fail(
             code: "E0300",
             span: a.span,
-            message: "{g.what(p.name)}: expected {want.show()}, found {a.ty.show()}{varAdvice(a.ty, expected: want)}{how.first}",
+            message: "{g.what(p.name)}: expected {want.show()}, found {a.ty.show()}{varAdvice(a.ty, expected: want)}{if p.isVar then "" else this.climbAdvice(a.ty, want)}{how.first}",
             bound: true,
             fixes: how.second,
         )
@@ -9048,6 +9115,7 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         extra: extra,
         pre: pre,
         made: c.made,
+        climb: climb,
     )
 
 { Infers into `s` those of `vars` that only the bounds of `tparams` tell: `T`, of

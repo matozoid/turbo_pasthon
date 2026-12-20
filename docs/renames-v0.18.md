@@ -78,6 +78,13 @@ program's own directory. A program on an older release first goes to v0.17
 
   Two calls that were told apart only by a union and a wider one, `show(e: ReadError)` and `show(e: LoadError)`,
   stay as they were: the one that takes the argument as it is goes first.
+- **A variant converts to a union that has a union with it**, as deep as it goes (SPEC §4.7): with
+  `LoadError = FileError | GraphError`, `let e: LoadError := UnknownTask(...)`. Nothing has to change; a function that
+  only gave a variant the type of the inner union can go. A call that two routines take, one for the inner union and
+  one for the outer, goes to the inner one, as it did.
+- **New warnings**: `W0818` at a routine with the name of a field that holds a function, of a record of another unit
+  (SPEC §6.6): give the routine another name. `W0819` at an exported type with the name of a type of `System`
+  (SPEC §3.5): give the type another name.
 
 - **`System` has `compare(a, b): Order` for integers, reals, `Char`, `String` and enums, and `plus`, `minus`, `times`,
   `divide` and `negate` for the number types** (SPEC §4.4). Nothing has to change; `<` and `+` don't call them.

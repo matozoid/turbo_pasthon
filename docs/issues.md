@@ -2198,6 +2198,13 @@ declaration, not in `System` itself (SPEC §3.5, case check.type-beside-system).
 two cases had one, renamed. Checked with `pst lsp`, `pst mcp` and `pst query`: the warning comes with the others, and
 nothing else had to change.
 
+2026-12-20: the second point done: a variant converts to a union that has a union with it, as deep as it goes, in the
+places and with the limits of #391 (SPEC §4.7, case build.union-deep). In two ways up it is `E0300` (`E0508` for a `try`)
+naming both; a call that two routines take goes to the one through fewer unions (§6.7). examples/runner/Tasks.pst lost
+`loading`. `pst query accepts` and completion after the dot offer the routines of the outer union (case
+query.union-accepts); hover, signature help, definition and rename had nothing to change. tests/RandomPrograms.pst
+writes it for odd seeds that end in 9; 500 programs (seeds 1001 to 1500) gave no difference. Left: the other points.
+
 ### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
 
 compiler · bug · filed 2026-12-20, found while building #391

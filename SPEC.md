@@ -1474,8 +1474,21 @@ function widen(e: ReadError): LoadError
 ```
 
 So the errors of one layer pass on to the next, whose union has those and its own (§9.2).
-These two, to a union from a variant and from a union with fewer variants, are the only
-conversions that aren't written.
+
+**A variant of a union in a union.** Where a union is a variant of another, a variant of the
+inner one is converted to the outer one too, as deep as it goes: it is put into each union on
+the way.
+
+```pascal
+type
+    GraphError = UnknownTask | Circle
+    LoadError = FileError | GraphError
+
+let e: LoadError := UnknownTask(name: "link")    { a GraphError that holds an UnknownTask }
+```
+
+These, to a union from a variant, from a union with fewer variants and from a variant of a
+union in it, are the only conversions that aren't written.
 
 **Several values that must have one type** get the union, if they are different variants of it
 and nothing else says their type:
@@ -1534,6 +1547,18 @@ A union in a wider one:
 - A `var` argument isn't converted, nor is one that has to tell a type parameter of the wide
   union, and `=` doesn't compare a value of one with a value of the other (`E0305`).
 - Two unions that name the same variants convert to each other.
+
+A variant of a union in a union:
+
+- It is converted in the places, and with the limits, of a union in a wider one.
+- Where the value is a variant of the outer union itself, it becomes that variant, and the
+  unions in it don't count. So it is on each level: where it is a variant of a union on the way,
+  it goes into that one.
+- If it is in the outer union in more than one way, through two unions that both have it, it is
+  `E0300` (`E0508` for a `try`), which names the ways. A value of one of them is converted:
+  `let g: GraphError := UnknownTask(...)`, then `g`.
+- Where two routines take it, one through fewer unions than the other, that one goes first
+  (§6.7).
 
 Several values without an expected type:
 
@@ -2874,7 +2899,8 @@ writeln(5.describe())                 { the number 5 }
 If more than one fits, the first of these goes before the others:
 
 1. one that takes the arguments as they are;
-2. one for which a variant is converted to its union, or a union to a wider one (§4.7);
+2. one for which a variant is converted to its union, or a union to a wider one (§4.7), and of
+   those the one whose arguments go through the fewest unions that are variants of others;
 3. one for which a number in the source gets another type than `Integer` or `Real` (§4.1).
 
 Within each of them, the least general one goes first:
@@ -3652,8 +3678,8 @@ So a function with a `try` of a `Result` gives a `Result` itself, or is a proced
 fail (§6.1), and one with a `try` of an `Option` gives an `Option`.
 
 **Different errors.** The error must be one that the function can return: of the same type, a
-variant of the function's error type, or a union whose variants that type all has; it then
-converts (§4.7). So a function that calls others with different errors declares a union of them:
+variant of the function's error type, a union whose variants that type all has, or a variant of
+a union in it; it then converts (§4.7). So a function that calls others with different errors declares a union of them:
 
 ```pascal
 type
@@ -3816,8 +3842,8 @@ Branches and types:
 - A `case` expression covers every case, or has an `else`, by the rules of the statement
   (`E0602`).
 - Branches of different types are `E0802`. Nothing is converted, except to a union: a variant to
-  the one expected or the one that the branches share, and a union to a wider one that is
-  expected (§4.7).
+  the one expected, also through a union in it, or to the one that the branches share, and a
+  union to a wider one that is expected (§4.7).
 - The type expected from a branch is that of the place where the whole expression stands, also
   if that is an argument, an item or the body of a lambda. So in a function that gives a
   `Result[Option[String], String]`, this is right: `return Ok(if n < 5 then Some("a") else

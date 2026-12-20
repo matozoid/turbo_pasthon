@@ -387,7 +387,11 @@ that gets hard to read, write the statement.
 - Does a layer above add errors of its own? Then its union names them all, flat:
   `StartError = NotFound | Broken | NoConfig`, and `try load(n)` passes a `LoadError` on as the
   variant that it holds. So does `return e` and an argument, wherever the wider union is expected.
-  Not `StartError = LoadError | NoConfig`, which takes a `case` in a `case` to read. The other
+  Not `StartError = LoadError | NoConfig`, which takes a `case` in a `case` to read. Where a
+  union is a variant of another all the same, as `LoadError = FileError | GraphError` for two
+  kinds of errors that are handled apart, a variant of the inner one goes into the outer one by
+  itself: `let e: LoadError := UnknownTask(...)`, `return Err(Circle(...))`. Is it in two of the
+  inner ones? Then say which first: `let g: GraphError := UnknownTask(...)`. The other
   way, from the wide union to the small one, takes a `case`. A whole `Result` isn't converted:
   write `return Ok(try load(n))`, not `return load(n)`.
 - Values that must have one type, the items of `[...]` or the branches of an `if`, get the
