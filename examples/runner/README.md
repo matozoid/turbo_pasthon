@@ -65,13 +65,13 @@ pst test .
 ```
 
 runs the `test` blocks of the units. They make their directories under `TMPDIR`, run real small
-commands in them (`sh -c`, `touch`, `cp`, `sleep`) and take them away. The one in `Commands.pst`
+commands in them (`sh -c`, `cp`, `sleep`) and take them away. The one in `Commands.pst`
 runs every file of `golden/`: a task file, `===`, some command lines, `^^^`, what they print, and
 `vvv`. A file without `^^^` gets its expectations written, and
 `REGENERATE_EXPECTATIONS=1 pst test Commands.pst` writes them all again. The case `examples.runner`
 in `tests/cases` builds the program, runs it on a small project, and stops it with a signal.
 
-It needs `/bin/sh` and `/usr/bin/touch`, so it is for Linux.
+It needs `/bin/sh`, so it is for Linux.
 
 ## Where to look for what
 

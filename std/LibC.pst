@@ -19,12 +19,30 @@ external "libc.so.6"
     export function getuid(): CUInt
     { The user database's entry (`struct passwd *`, <pwd.h>) for `uid`, or null. }
     export function getpwuid(uid: CUInt): Pointer
+    { The user database's entry for `uid`, in `entry` with its texts in the `size` bytes at
+      `buffer`, which is thread-safe where `getpwuid` isn't. 0 with `found` set to `entry`, or to
+      null if there is none; `ERANGE` (34) if `buffer` is too small. }
+    symbol("getpwuid_r") export function getpwuidR(
+        uid: CUInt,
+        entry: Ptr[Passwd],
+        buffer: Pointer,
+        size: CSize,
+        found: Ptr[Ptr[Passwd]],
+    ): CInt
     export function getcwd(buf: Pointer, size: CSize): CString
     symbol("stat") export function cStat(path: CString, st: Ptr[Stat]): CInt
     { `stat` of a symbolic link itself, not of what it points to. }
     symbol("lstat") export function cLstat(path: CString, st: Ptr[Stat]): CInt
     export function strdup(s: CString): CString
     export function readlink(path: CString, buf: Pointer, size: CSize): CLong
+    { Makes `linkPath` a symbolic link that holds `target` (<unistd.h>). }
+    export function symlink(target: CString, linkPath: CString): CInt
+    { Sets the times of the last read and the last change of `path`, relative to the directory
+      `directory` (`AT_FDCWD`, -100: the current one), from `times` (<sys/stat.h>); with
+      `flags` `AT_SYMLINK_NOFOLLOW` ($100, <fcntl.h>) those of a link itself. }
+    export function utimensat(directory: CInt, path: CString, times: Ptr[FileTimes], flags: CInt): CInt
+    { 0 if the process may do `mode` with `path` (<unistd.h>): `X_OK` (1) is to run it. }
+    export function access(path: CString, mode: CInt): CInt
     export function realpath(path: CString, resolved: Pointer): CString
     export function mkdtemp(template: CString): CString
     export function unlink(path: CString): CInt
@@ -86,9 +104,9 @@ external "libc.so.6"
     { Two descriptors at `fds`: the reading end, then the writing end. }
     export function pipe(fds: Ptr[CInt]): CInt
     type
-        { glibc's `struct stat` on x86-64: 144 bytes; `st_mode` is the low half of
-          `w3`, `st_size` is `w6`, and `st_mtim` is `w11` (seconds) and `w12`
-          (nanoseconds). }
+        { glibc's `struct stat` on x86-64 (<bits/struct_stat.h>): 144 bytes; `st_mode` is
+          the low half of `w3` and `st_uid` its high half, `st_size` is `w6`, and `st_mtim`
+          is `w11` (seconds) and `w12` (nanoseconds). }
         export Stat = record
             export w0: UInt64
             export w1: UInt64
@@ -112,6 +130,21 @@ external "libc.so.6"
         export Timespec = record
             export sec: Int64
             export nsec: Int64
+        { The two `struct timespec` that `utimensat` takes: the last read, then the last
+          change. A `nsec` of `UTIME_OMIT` ($3FFFFFFE, <bits/stat.h>) leaves that time as it
+          is. }
+        export FileTimes = record
+            export accessed: Timespec
+            export modified: Timespec
+        { glibc's `struct passwd` (<pwd.h>) on x86-64. }
+        export Passwd = record
+            export name: CString
+            export password: CString
+            export uid: CUInt
+            export gid: CUInt
+            export gecos: CString
+            export home: CString
+            export shell: CString
 
 { Terminals and sockets, for `Terminal` and `Net`. Socket addresses (`struct sockaddr_in`,
   `sockaddr_in6`) are passed as bytes: the family (`AF_INET` 2, `AF_INET6` 10) in host
@@ -237,8 +270,9 @@ unsafe function roundTrip(): List[Integer]
 test "calloc clears, memcpy copies and realloc keeps the bytes"
     assert roundTrip() = [7, 0, 0, 0]
 
-{ The byte offsets of `Termios.ospeed`, `AddrInfo.addrlen` and `AddrInfo.addr`, and of
-  `Winsize.columns`, as glibc has them: 56, 16, 24 and 2. }
+{ The byte offsets of `Termios.ospeed`, `AddrInfo.addrlen` and `AddrInfo.addr`, of
+  `Winsize.columns`, and of `Passwd.uid` and `Passwd.home`, as glibc has them: 56, 16, 24, 2,
+  16 and 32. }
 unsafe function offsets(): List[Integer]
     var t := Termios(
         iflag: 0,
@@ -261,15 +295,27 @@ unsafe function offsets(): List[Integer]
         next: cast[Pointer](0),
     )
     var w := Winsize(rows: 0, columns: 0, xPixels: 0, yPixels: 0)
+    var p := Passwd(
+        name: cast[CString](0),
+        password: cast[CString](0),
+        uid: 0,
+        gid: 0,
+        gecos: cast[CString](0),
+        home: cast[CString](0),
+        shell: cast[CString](0),
+    )
     let tp := cast[Integer](addr(var t))
     let ap := cast[Integer](addr(var a))
     let wp := cast[Integer](addr(var w))
+    let pp := cast[Integer](addr(var p))
     return [
         cast[Integer](addr(var t.ospeed)) - tp,
         cast[Integer](addr(var a.addrlen)) - ap,
         cast[Integer](addr(var a.addr)) - ap,
         cast[Integer](addr(var w.columns)) - wp,
+        cast[Integer](addr(var p.uid)) - pp,
+        cast[Integer](addr(var p.home)) - pp,
     ]
 
 test "C records have glibc's layout"
-    assert offsets() = [56, 16, 24, 2]
+    assert offsets() = [56, 16, 24, 2, 16, 32]

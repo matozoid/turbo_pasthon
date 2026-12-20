@@ -67,7 +67,15 @@ const
     EAgain = 11
     EExist = 17
     EXDev = 18
+    EInval = 22
+    ERange = 34
     CloseOnExec = $80000
+    { From <fcntl.h>, <bits/stat.h> and <linux/limits.h>: the current directory for `utimensat`,
+      "the link itself", a time to leave as it is, and the longest path with its end. }
+    AtCurrentDirectory = -100
+    AtSymlinkNoFollow = $100
+    UtimeOmit = $3FFFFFFE
+    PathMax = 4096
 
 procedure destroy(var this: File)
     if this.fd >= 0 and not this.standard then
@@ -423,7 +431,7 @@ export unsafe function setPermissions(this: Path, mode: Integer): Result[Done, S
     return Ok(Done)
 
 { Copies the file at `this` to `newPath`, replacing a file there, with the same
-  permissions. }
+  permissions and the same time of the last change. }
 export unsafe function copyFile(this: Path, newPath: Path): Result[Done, String]
     let source := try open(this)
     let info := try this.fileInfo()
@@ -437,8 +445,77 @@ export unsafe function copyFile(this: Path, newPath: Path): Result[Done, String]
         if n = 0 then break
         if writeFd(target.fd, p: cast[Ptr[Byte]](buf), n: Integer(n)) is Err(e) then
             return Err("{newPath}: {e}")
+    if target.close() is Err(e) then return Err("{newPath}: {e}")
     try newPath.setPermissions(mode: info.permissions)
+    try newPath.setModified(info.modified)
     return Ok(Done)
+
+{ The text that the symbolic link `this` holds: the path it points to, as it was written
+  (`readlink`). An `Err` if `this` isn't a link. }
+export unsafe function linkTarget(this: Path): Result[String, String]
+    let buffer := malloc(CSize(PathMax))
+    defer free(buffer)
+    let n := readlink(this.toString().toCString(), buffer, size: CSize(PathMax))
+    if n < 0 then
+        if Integer(deref(errnoLocation())) = EInval then return Err("{this}: not a symbolic link")
+        return Err("{this}: {lastError()}")
+    return Ok(ofCBytes(buffer, Integer(n)))
+
+{ Makes `this` a symbolic link that holds `target`, a path relative to the directory of the
+  link or an absolute one (`symlink`). Nothing need be at `target`; something at `this` is
+  an `Err`. }
+export unsafe procedure makeSymlink(this: Path, target: String): Err[String]
+    if symlink(target.toCString(), linkPath: this.toString().toCString()) <> 0 then
+        return Err("{this}: {lastError()}")
+
+{ Sets the time at which the contents of `this` last changed, the `modified` of its
+  `FileInfo` (`utimensat`). Of a symbolic link it is the time of the link itself. }
+export unsafe procedure setModified(this: Path, time: Instant): Err[String]
+    var times := FileTimes(
+        accessed: Timespec(sec: 0, nsec: UtimeOmit),
+        modified: Timespec(sec: time.epochSecond(), nsec: time.nanosecond()),
+    )
+    if utimensat(
+        CInt(AtCurrentDirectory),
+        this.toString().toCString(),
+        times: addr(var times),
+        flags: CInt(AtSymlinkNoFollow),
+    ) <> 0 then
+        return Err("{this}: {lastError()}")
+
+{ The name of user number `uid` in the user database (`getpwuid_r`), or the number as text
+  if it has none, as for a file from another machine. }
+unsafe function userName(uid: CUInt): String
+    var entry := Passwd(
+        name: cast[CString](0),
+        password: cast[CString](0),
+        uid: 0,
+        gid: 0,
+        gecos: cast[CString](0),
+        home: cast[CString](0),
+        shell: cast[CString](0),
+    )
+    var found := cast[Ptr[Passwd]](0)
+    var size := 1024
+    while true do
+        let buffer := malloc(CSize(size))
+        let r := getpwuidR(uid, entry: addr(var entry), buffer: buffer, size: CSize(size), found: addr(var found))
+        let name := if r = 0 and not isNull(found) then ofCString(entry.name) else "{uid}"
+        free(buffer)
+        if Integer(r) <> ERange then return name
+        size := size * 2
+
+{ The name of the user who owns `this`; of a symbolic link, of the link itself. A user that
+  the system doesn't know, as for a file from another machine, is their number. }
+export unsafe function owner(this: Path): Result[String, String]
+    var st := emptyStat()
+    if cLstat(this.toString().toCString(), addr(var st)) <> 0 then
+        return Err("{this}: {lastError()}")
+    return Ok(userName(CUInt(st.w3 shr 32)))
+
+{ The name of the user the program runs as, as `owner` gives it. }
+export unsafe function currentUser(): String
+    return userName(getuid())
 
 { Deletes `this` and, if it is a directory, all it holds. A symbolic link is deleted, not
   what it points to. }
@@ -658,3 +735,33 @@ test "a walk of a directory that isn't there is an error, and of an empty one gi
     defer _ := root.removeTree()
     assert root.resolve(rest: "nowhere").walk().walked() is Err(_)
     assert root.resolve(rest: "empty").walk().walked() = Ok([])
+
+test "a symbolic link holds its text, and a time that was set is the time"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let link := dir.resolve(rest: "link")
+    assert link.makeSymlink("../no such file") is Ok(_)
+    assert link.linkTarget() = Ok("../no such file")
+    assert dir.linkTarget() = Err("{dir}: not a symbolic link")
+    assert link.makeSymlink("again") is Err(_)
+    assert link.fileInfo().value().kind = FileKind.SymbolicLink
+    let once := ofEpochSecond(1_000_000_000, nanoseconds: 123_456_789)
+    assert link.setModified(once) is Ok(_) and dir.setModified(once + ofSeconds(1)) is Ok(_)
+    assert link.fileInfo().value().modified = once
+    assert dir.fileInfo().value().modified = ofEpochSecond(1_000_000_001, nanoseconds: 123_456_789)
+    assert dir.resolve(rest: "nothing").setModified(once) is Err(_)
+
+test "a copy keeps the time of the last change"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let file := dir.resolve(rest: "a")
+    assert create(file).value().writeAll("a") is Ok(_)
+    let once := ofEpochSecond(1_000_000_000, nanoseconds: 5_000)
+    assert file.setModified(once) is Ok(_) and file.copyFile(dir.resolve(rest: "b")) is Ok(_)
+    assert dir.resolve(rest: "b").fileInfo().value().modified = once
+
+test "a new file is owned by who runs the program"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    assert dir.owner() = Ok(currentUser()) and currentUser() <> ""
+    assert dir.resolve(rest: "nothing").owner() is Err(_)

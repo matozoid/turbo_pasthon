@@ -1925,32 +1925,6 @@ Mcp; `Stmt(s):` and `Expr(e):` with a `case` or an `is` in Typecheck and Resolve
 seed builds (System, C, Encoding, Env, Files, IO, LibC, PathSystem, Paths, Processes, Sources, Strings, Time), where the
 search found none.
 
-### #407 `Files` can't read or make a symbolic link, set a file's time, or say who owns it
-
-library · request · filed 2026-12-20, from the sample Vault (#388)
-
-`fileInfo` says that an entry is a `SymbolicLink`, when it was changed and what its permissions are. Putting a file back
-as it was needs the other direction, and `Files` has `setPermissions` only. Vault declares the C functions itself, in
-platform files of its own (examples/vault/FileExtras.linux.pst and `.windows.pst`, `Owner.linux.pst` and `.windows.pst`),
-which is what a program can do, but each is a few lines that every program that copies, syncs, unpacks or installs
-files writes again, with the layouts of `struct stat` and of Windows' calls:
-
-- `linkTarget(this: Path): Result[String, String]`, the text that a link holds. `LibC` has `readlink`, which nothing
-  of std calls. On Windows it is a reparse buffer (`DeviceIoControl`), which Vault left out.
-- `makeSymlink(this: Path, target: String): Err[String]`. `LibArchive` can unpack a link only into its `link` field for
-  the same reason.
-- `setModified(this: Path, time: Instant): Err[String]` (`utimensat` with `AT_SYMLINK_NOFOLLOW`; `SetFileTime` through
-  a handle). Without it a restored or copied file is as new as the copy, and `copyFile` of `Files` leaves it so.
-- `owner(this: Path): Result[String, String]`, the name of the user, and `currentUser()`. Perhaps the number too
-  (`FileInfo` has room for `owner` and `group`), which is what `chown` would take; Vault only shows the name.
-
-Also met: `FileInfo` of a symbolic link made by `CreateSymbolicLinkW` under wine 9 is "File not found"; wine makes no
-link there, so this says nothing of Windows, where it wasn't run.
-
-**Decided with the user, 2026-12-20:** `Files` gets the four with these names: `linkTarget()`, `makeSymlink(target:)`,
-`setModified(time)` and `owner()`, on Linux and Windows, or with an error that says that the system can't. `copyFile` then
-keeps the time. To build with #406; Vault's platform files go.
-
 ### #408 Vault backs up 300 MB in 33 s with one job: 69% of it is `Zlib`'s deflate, 1.4 times `gzip -6`
 
 libraries · speed · filed 2026-12-20, from the sample Vault (#388); see #346, #400
@@ -2346,6 +2320,33 @@ language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #
   is well; without it each such `case` would be an `if x is None then` before it.
 
 ## Closed
+
+### #407 `Files` can't read or make a symbolic link, set a file's time, or say who owns it
+
+library · request · filed 2026-12-20, from the sample Vault (#388)
+
+`fileInfo` says that an entry is a `SymbolicLink`, when it was changed and what its permissions are. Putting a file back
+as it was needs the other direction, and `Files` has `setPermissions` only. Vault declares the C functions itself, in
+platform files of its own (examples/vault/FileExtras.linux.pst and `.windows.pst`, `Owner.linux.pst` and `.windows.pst`),
+which is what a program can do, but each is a few lines that every program that copies, syncs, unpacks or installs
+files writes again, with the layouts of `struct stat` and of Windows' calls:
+
+- `linkTarget(this: Path): Result[String, String]`, the text that a link holds. `LibC` has `readlink`, which nothing
+  of std calls. On Windows it is a reparse buffer (`DeviceIoControl`), which Vault left out.
+- `makeSymlink(this: Path, target: String): Err[String]`. `LibArchive` can unpack a link only into its `link` field for
+  the same reason.
+- `setModified(this: Path, time: Instant): Err[String]` (`utimensat` with `AT_SYMLINK_NOFOLLOW`; `SetFileTime` through
+  a handle). Without it a restored or copied file is as new as the copy, and `copyFile` of `Files` leaves it so.
+- `owner(this: Path): Result[String, String]`, the name of the user, and `currentUser()`. Perhaps the number too
+  (`FileInfo` has room for `owner` and `group`), which is what `chown` would take; Vault only shows the name.
+
+Also met: `FileInfo` of a symbolic link made by `CreateSymbolicLinkW` under wine 9 is "File not found"; wine makes no
+link there, so this says nothing of Windows, where it wasn't run.
+
+**Decided with the user, 2026-12-20:** `Files` gets the four with these names: `linkTarget()`, `makeSymlink(target:)`,
+`setModified(time)` and `owner()`, on Linux and Windows, or with an error that says that the system can't. `copyFile` then
+keeps the time. To build with #406; Vault's platform files go.
+Done 2026-12-20: `linkTarget()`, `makeSymlink(target:)`, `setModified(time)`, `owner()` and `currentUser()` in `Files`, on Linux (`readlink`, `symlink`, `utimensat`, `getpwuid_r`) and Windows (`FSCTL_GET_REPARSE_POINT`, which Vault had left out, `CreateSymbolicLinkW`, `SetFileTime`, `GetNamedSecurityInfoW`); each can do it on both, so none says that the system can't. `linkTarget` of what isn't a link says "not a symbolic link" on both. `copyFile` keeps the time on Linux too. `currentUser()` came along, as Vault compares `owner()` with it; a user the system doesn't know is their number on Linux and their security identifier on Windows. Vault's FileExtras and Owner platform files went. Hover and completion were checked and know them with no change.
 
 ### #406 `Files`: a walk through a directory tree
 

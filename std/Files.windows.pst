@@ -184,6 +184,61 @@ external "kernel32.dll"
     symbol("GetCurrentDirectoryW") function getCurrentDirectoryW(size: CUInt, buf: Ptr[UInt16]): CUInt
     symbol("SetCurrentDirectoryW") function setCurrentDirectoryW(name: Ptr[UInt16]): CInt
     symbol("GetTempPathW") function getTempPathW(size: CUInt, buf: Ptr[UInt16]): CUInt
+    { `ioapiset.h`. }
+    symbol("DeviceIoControl") function deviceIoControl(
+        handle: Pointer,
+        code: CUInt,
+        input: Pointer,
+        inputSize: CUInt,
+        output: Pointer,
+        outputSize: CUInt,
+        returned: Ptr[CUInt],
+        overlapped: Pointer,
+    ): CInt
+    { `winbase.h`: a `BOOLEAN`, 0 on failure. }
+    symbol("CreateSymbolicLinkW") function createSymbolicLinkW(
+        link: Ptr[UInt16],
+        target: Ptr[UInt16],
+        flags: CUInt,
+    ): UInt8
+    { `fileapi.h`: each time a FILETIME, 100-nanosecond steps since 1601-01-01, or null to
+      leave it. }
+    symbol("SetFileTime") function setFileTime(
+        handle: Pointer,
+        created: Pointer,
+        accessed: Pointer,
+        written: Ptr[Int64],
+    ): CInt
+    { `winbase.h`. }
+    symbol("LocalFree") function localFree(block: Pointer): Pointer
+
+external "advapi32.dll"
+    { `aclapi.h`: sets `owner` to point into `descriptor`, which is to be freed with
+      `LocalFree`. The result is 0 or an error code. }
+    symbol("GetNamedSecurityInfoW") function getNamedSecurityInfoW(
+        name: Ptr[UInt16],
+        objectType: CInt,
+        information: CUInt,
+        owner: Ptr[Pointer],
+        group: Pointer,
+        dacl: Pointer,
+        sacl: Pointer,
+        descriptor: Ptr[Pointer],
+    ): CUInt
+    { `winbase.h`: the lengths are in UTF-16 units. }
+    symbol("LookupAccountSidW") function lookupAccountSidW(
+        system: Pointer,
+        sid: Pointer,
+        name: Ptr[UInt16],
+        nameLength: Ptr[CUInt],
+        domain: Ptr[UInt16],
+        domainLength: Ptr[CUInt],
+        use: Ptr[CInt],
+    ): CInt
+    { `sddl.h`: `text` is to be freed with `LocalFree`. }
+    symbol("ConvertSidToStringSidW") function convertSidToStringSidW(sid: Pointer, text: Ptr[Ptr[UInt16]]): CInt
+    { `winbase.h`: `length` in UTF-16 units, with the end. }
+    symbol("GetUserNameW") function getUserNameW(buffer: Ptr[UInt16], length: Ptr[CUInt]): CInt
 
 const
     { Access rights (`winnt.h`). }
@@ -229,8 +284,25 @@ const
     ErrorLockViolation = 33
     ErrorBrokenPipe = 109
     ErrorAlreadyExists = 183
+    ErrorNotAReparsePoint = 4390
     { `INVALID_HANDLE_VALUE`. }
     InvalidHandle = -1
+    { `FSCTL_GET_REPARSE_POINT` (`winioctl.h`: `CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 42,
+      METHOD_BUFFERED, FILE_ANY_ACCESS)`) and `MAXIMUM_REPARSE_DATA_BUFFER_SIZE` (`winnt.h`). }
+    GetReparsePoint = CUInt($900A8)
+    ReparseBufferSize = 16384
+    { Reparse tags (`winnt.h`): a symbolic link and a junction. }
+    TagSymlink = $A000000C
+    TagMountPoint = $A0000003
+    { `SYMBOLIC_LINK_FLAG_DIRECTORY` and `SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE`
+      (`winbase.h`). }
+    LinkToDirectory = 1
+    LinkUnprivileged = 2
+    { `SE_FILE_OBJECT` (`accctrl.h`), `OWNER_SECURITY_INFORMATION` (`winnt.h`), and the
+      longest account name with its end, `UNLEN + 1` (`lmcons.h`). }
+    FileObject = CInt(1)
+    OwnerInformation = CUInt(1)
+    NameLength = 257
     { The size of `WIN32_FIND_DATAW` and the offset of its `cFileName` (`minwinbase.h`). }
     FindDataSize = 592
     FindDataName = 44
@@ -819,6 +891,131 @@ export unsafe function copyFile(this: Path, newPath: Path): Result[Done, String]
         if not this.isFile() then return Err("{this}: {message}")
         return Err("{newPath}: {message}")
     return Ok(Done)
+
+{ The 16-bit number at byte `at` of `this`. }
+unsafe function halfAt(this: Ptr[Byte], at: Integer): Integer
+    return Integer(deref(cast[Ptr[UInt16]](this + at)))
+
+{ The text that the symbolic link or junction `this` holds: the path it points to, with `\`,
+  as it was made (the "print name" of its reparse point, `FSCTL_GET_REPARSE_POINT`). An `Err`
+  if `this` is neither. }
+export unsafe function linkTarget(this: Path): Result[String, String]
+    let h := openHandle(this, FileReadAttributes, disposition: OpenExisting, flags: BackupSemantics + OpenReparsePoint)
+    if h = InvalidHandle then return Err("{this}: {lastError()}")
+    defer _ := closeHandle(cast[Pointer](h))
+    let buffer := cast[Ptr[Byte]](malloc(CSize(ReparseBufferSize)))
+    defer free(cast[Pointer](buffer))
+    var returned := CUInt(0)
+    if deviceIoControl(
+        cast[Pointer](h),
+        code: GetReparsePoint,
+        input: null(),
+        inputSize: 0,
+        output: cast[Pointer](buffer),
+        outputSize: CUInt(ReparseBufferSize),
+        returned: addr(var returned),
+        overlapped: null(),
+    ) = 0 then
+        if Integer(getLastError()) = ErrorNotAReparsePoint then return Err("{this}: not a symbolic link")
+        return Err("{this}: {lastError()}")
+    { `REPARSE_DATA_BUFFER` (`ntifs.h`): `ReparseTag` at 0, then for both kinds the offsets and
+      lengths in bytes of the substitute and the print name (16-bit, at 8, 10, 12 and 14) in
+      `PathBuffer`, which is at 20 for a link (after `Flags`) and at 16 for a junction. }
+    let tag := Integer(deref(cast[Ptr[UInt32]](buffer)))
+    if tag <> TagSymlink and tag <> TagMountPoint then
+        return Err("{this}: not a symbolic link")
+    let names := if tag = TagSymlink then 20 else 16
+    var start := buffer.halfAt(12)
+    var length := buffer.halfAt(14)
+    if length = 0 then
+        start := buffer.halfAt(8)
+        length := buffer.halfAt(10)
+    let text := ofWide(cast[Ptr[UInt16]](buffer + names + start), count: length div 2)
+    { a substitute name of an absolute path starts with `\??\` }
+    return Ok(if text.startsWith(prefix: "\\??\\") then text.slice(4, text.byteLength()) else text)
+
+{ Makes `this` a symbolic link that holds `target`, a path relative to the directory of the
+  link or an absolute one (`CreateSymbolicLinkW`). Windows has links to files and links to
+  directories: it is one to a directory if `target` is one now. Without the right to make
+  links, which Windows gives to administrators and in its developer mode, it is an `Err`. }
+export unsafe procedure makeSymlink(this: Path, target: String): Err[String]
+    let link := toWide(this.toString())
+    let held := toWide(target)
+    defer
+        freeWide(link)
+        freeWide(held)
+    let kind := if this.parent().resolve(rest: target).isDirectory() then LinkToDirectory else 0
+    if createSymbolicLinkW(link, target: held, flags: CUInt(kind + LinkUnprivileged)) = 0 then
+        return Err("{this}: {lastError()}")
+
+{ Sets the time at which the contents of `this` last changed, the `modified` of its
+  `FileInfo` (`SetFileTime`), to a tenth of a microsecond, as Windows keeps it. Of a symbolic
+  link it is the time of the link itself. }
+export unsafe procedure setModified(this: Path, time: Instant): Err[String]
+    let h := openHandle(this, FileWriteAttributes, disposition: OpenExisting, flags: BackupSemantics + OpenReparsePoint)
+    if h = InvalidHandle then return Err("{this}: {lastError()}")
+    defer _ := closeHandle(cast[Pointer](h))
+    var written: Int64 := (time.epochSecond() + SecondsTo1970) * 10_000_000 + time.nanosecond() div 100
+    if setFileTime(cast[Pointer](h), created: null(), accessed: null(), written: addr(var written)) = 0 then
+        return Err("{this}: {lastError()}")
+
+{ The account name of the security identifier `sid`, without its domain; the identifier as
+  text (`S-1-5-21-...`) if Windows has no account for it, as for a file from another
+  machine. }
+unsafe function accountName(sid: Pointer): String
+    let name := cast[Ptr[UInt16]](calloc(CSize(NameLength), 2))
+    let domain := cast[Ptr[UInt16]](calloc(CSize(NameLength), 2))
+    defer
+        free(cast[Pointer](name))
+        free(cast[Pointer](domain))
+    var nameLength := CUInt(NameLength)
+    var domainLength := CUInt(NameLength)
+    var use := CInt(0)
+    if lookupAccountSidW(
+        null(),
+        sid,
+        name,
+        nameLength: addr(var nameLength),
+        domain: domain,
+        domainLength: addr(var domainLength),
+        use: addr(var use),
+    ) <> 0 then
+        return ofWide(name)
+    var text := cast[Ptr[UInt16]](0)
+    if convertSidToStringSidW(sid, text: addr(var text)) = 0 then return "?"
+    let s := ofWide(text)
+    _ := localFree(cast[Pointer](text))
+    return s
+
+{ The name of the account that owns `this` (`GetNamedSecurityInfoW`), without its domain. An
+  account that Windows doesn't know, as for a file from another machine, is its security
+  identifier. What an administrator makes may be owned by the group `Administrators`, not by
+  `currentUser()`. }
+export unsafe function owner(this: Path): Result[String, String]
+    let wide := toWide(this.toString())
+    defer freeWide(wide)
+    var sid := null()
+    var descriptor := null()
+    let status := getNamedSecurityInfoW(
+        wide,
+        objectType: FileObject,
+        information: OwnerInformation,
+        owner: addr(var sid),
+        group: null(),
+        dacl: null(),
+        sacl: null(),
+        descriptor: addr(var descriptor),
+    )
+    if status <> 0 then return Err("{this}: {errorMessage(status)}")
+    defer _ := localFree(descriptor)
+    return Ok(accountName(sid))
+
+{ The name of the account the program runs as (`GetUserNameW`), as `owner` gives it. }
+export unsafe function currentUser(): String
+    let name := cast[Ptr[UInt16]](calloc(CSize(NameLength), 2))
+    defer free(cast[Pointer](name))
+    var length := CUInt(NameLength)
+    return if getUserNameW(name, length: addr(var length)) <> 0 then ofWide(name) else "?"
 
 { Deletes `this` and, if it is a directory, all it holds. A symbolic link is deleted, not
   what it points to. }

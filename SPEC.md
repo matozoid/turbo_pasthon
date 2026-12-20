@@ -4739,8 +4739,10 @@ for name in try path("photos").listDirectory() do
 | `p.realPath()` | the absolute path, without symbolic links, `.` and `..` |
 | `p.listDirectory()` | the names in it, in no particular order |
 | `p.walk()` | each entry below it, however deep, as a `TreeEntry`: `path`, `relative`, `depth`, `info` |
-| `p.copyFile(q)`, `p.rename(q)` | copies it with its permissions, or gives it another name |
-| `p.setPermissions(mode)` | changes the permission bits |
+| `p.copyFile(q)`, `p.rename(q)` | copies it with its permissions and its time, or gives it another name |
+| `p.setPermissions(mode)`, `p.setModified(time)` | changes the permission bits, or the time of the last change |
+| `p.makeSymlink(target)`, `p.linkTarget()` | makes a symbolic link that holds `target`, or gives the text a link holds |
+| `p.owner()`, `currentUser()` | the name of the user who owns it, and of the one the program runs as |
 | `p.removeFile()`, `p.removeDirectory()`, `p.removeTree()` | removes a file, an empty directory, or a directory with all that is in it |
 | `makeDirectory(p, mode := $1ED)`, `makeDirectories(p)` | makes it, or makes it with each parent that isn't there |
 | `tempDirectory()` | makes a new private directory under `TMPDIR` or `/tmp`, and gives its path |
@@ -4763,6 +4765,9 @@ for name in try path("photos").listDirectory() do
   only notice if they ask for one too.
 - `rename` replaces the target in one step. It can't go from one file system to another, and
   says so.
+- `linkTarget`, `setModified` and `owner` of a symbolic link are of the link itself, not of what it
+  points to. A user that the system doesn't know, as on a file from another machine, is their
+  number on Linux and their security identifier on Windows.
 - `removeTree` removes a symbolic link and doesn't follow it. `makeDirectories` is content with
   one that is there.
 - Neither `IO` nor `Files` buffers, so their output to one stream comes out in the order in
@@ -4776,8 +4781,12 @@ for name in try path("photos").listDirectory() do
     write it.
   - A file that was opened to append can't be truncated.
   - A symbolic link is a link or a junction, and has size 0.
-  - `copyFile` keeps the time of the last change too. `tempDirectory` uses the directory for
-    temporary files of Windows.
+  - `tempDirectory` uses the directory for temporary files of Windows.
+  - `makeSymlink` makes a link to a directory if `target` is one when it is made. It needs the
+    right to make links, which administrators have, and everyone in the developer mode of
+    Windows. `linkTarget` gives the text of a link or a junction.
+  - `owner` gives the name of an account; what an administrator makes may be owned by the group
+    `Administrators`.
   - On a console, what is written to `stdout()` and `stderr()` is taken for UTF-8, as the text
     of `IO` is. Elsewhere the bytes go as they are.
 

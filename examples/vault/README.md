@@ -67,8 +67,7 @@ in `tests/cases` builds the program, runs it, stops a backup with a signal and d
 | an enum with fields, and finding a member by one | `Snapshots.pst` (`EntryKind`, `kindOf`) |
 | a distinct type as the key of a `Map`, with its own `toString` | `Ids.pst` |
 | a resource record for a lock (`tryLock` of `Files`), given up by `destroy` | `Locks.pst` |
-| platform files: one unit, a file for Linux and one for Windows | `Owner.*.pst`, `FileExtras.*.pst`, `Tar.*.pst` |
-| `external` blocks of a program's own, a C record, `LibC`, `unsafe`, `defer` with a block | `FileExtras.linux.pst`, `Owner.linux.pst`, `Owner.windows.pst` |
+| platform files: one unit, a file for Linux and one for Windows | `Tar.*.pst` |
 | jobs that share nothing: a union as their answer, answers in any order, a limit on how many wait | `Backup.pst` |
 | a `Source` that stops the work: a signal for the program, anything for a test | `Backup.pst` (`backup`, `isReady`) |
 | `Signals`: Ctrl-C as something to wait on, and raised in a test | `Commands.pst` (`back`), `Backup.pst` (`interruptedBackup`) |
@@ -80,7 +79,7 @@ in `tests/cases` builds the program, runs it, stops a backup with a signal and d
 | `LibArchive`: writing a tar file, reading it back with `try for` | `Tar.linux.pst` |
 | `Display`: a progress bar, a table, sizes as text | `Commands.pst` |
 | `Args` with subcommands | `Commands.pst` |
-| `Time` and `Clock`: instants, a pattern for a date, the time of a file | `Snapshots.pst`, `Vault.pst`, `FileExtras.*.pst` |
+| `Time` and `Clock`: instants, a pattern for a date, the time of a file | `Snapshots.pst`, `Vault.pst`, `Restore.pst` |
 | a text block with placeholders | `Repositories.pst` (`toConfig`) |
 | `Snippets` for golden files, with a directory made for each | `Commands.pst` (`golden`), `golden/` |
 | tests that make a tree, compare two trees and damage a file | `TestTrees.pst`, `Restore.pst`, `Verify.pst` |
@@ -116,13 +115,10 @@ written in Pasthon; `longest`, which looks for a match, alone 36%), SHA-256 8%, 
 
 Each is a comment where it happens, with the number of its entry in `docs/issues.md`:
 
-- `Files` can't read or make a symbolic link, set the time of a file, or say who owns it (#407):
-  `FileExtras.*.pst` and `Owner.*.pst` declare the C functions themselves;
 - `LibArchive` takes a file whole, and names its library for Linux only (#409): `export` has a file
   in memory at once, and on Windows says that it can't;
 - an arm of a `case` expression can't do something and then leave (#410): an `if` before the `case`
   asks the same question (`walkTree` in `Backup.pst`, `differences` in `TestTrees.pst`).
 
 On Windows nothing was run: wine 9 has no `icu.dll`, which `Clock` loads, and makes no symbolic
-links. `Owner.windows.pst` and `setModified` of `FileExtras.windows.pst` ran there in programs
-of their own. Reading a symbolic link on Windows is left out, and says so.
+links.
