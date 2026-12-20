@@ -1485,6 +1485,9 @@ language · library · questions for the user · filed 2026-12-20, by the agent 
 - A trait of a program that asks for an operator, such as `Summed = trait` with `function plus(this, other: This): This`,
   can't be met by `Integer`, as no unit but `System` can declare a `plus` for it. What is left is another name, `added`,
   or a `distinct Integer`.
+  Decided with the user 2026-12-20: `System` declares `plus`, `minus`, `times`, `divide` and `negate` for each built-in
+  number type, as it does `compare` (#389), so a number meets such a trait. `1 + 2` stays built in. To build with #389;
+  Lumen's `Matrix` can then hold any such `T`.
 - A `toString[T: Named](this: T): String` in the unit of the trait `Named`. The task said that this unit may have one,
   but a type that has its own routine for `Named` doesn't know that unit, so it would be found where `Named` is in `uses`
   and nowhere else. std needs none, so only `System` may.
