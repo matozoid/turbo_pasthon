@@ -1747,6 +1747,21 @@ Met while writing a `Matrix[Rows, Cols]`:
 
 ## Closed
 
+### #397 `Zlib` compresses a few bytes of 144 or more to data that no one can read
+
+library · bug · filed 2026-12-20, from the sample Lumen (#388)
+
+`let one: List[Byte] := [200]`, and `one.compress().decompress()` is `Err(incorrect data check)`; Python's zlib says the
+same of the bytes. So is every input short enough for a block with the fixed code (RFC 1951 §3.2.6) that holds a byte
+from 144 on: a PNG of a few pixels, in Lumen's first test. The codes were worked out over 286 symbols, and the fixed code
+has lengths for 288: the last two are never written, but take their 8 bits codes before the 9 bits ones of the bytes
+from 144 on, which so came out 4 too low. v0.17 has it too. The case lib.zlib compared one byte, `a`, and texts that
+are long enough for a dynamic block.
+
+Done 2026-12-20: `writeSymbols` works the codes out over all the lengths it is given. A test in `Zlib.pst` for single
+bytes around 144 and a short list of high ones; the case lib.zlib has the set "few high bytes", both ways against the
+system's zlib and gzip. Nothing of the language changed, so the language server and the MCP tools have nothing to follow.
+
 ### #382 A constant type parameter can't be used as a value
 
 compiler · bug · filed 2026-12-20, found with #377

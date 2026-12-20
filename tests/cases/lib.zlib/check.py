@@ -105,6 +105,7 @@ rng = random.Random(1952)
 SETS = [
     ("empty", b""),
     ("one byte", b"a"),
+    ("few high bytes", bytes(range(130, 250, 6))),
     ("text", text(20000)),
     ("random", rng.randbytes(50000)),
     ("long repeat", b"abc" * 100000),
