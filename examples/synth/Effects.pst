@@ -1,21 +1,18 @@
 unit Effects
 
-{ Effects on the whole sound. Each is an iterator over frames that takes its frames from
-  another one, as the parts of a voice do with samples (`Generators`):
+{ Effects on the whole sound: an iterator over frames that takes its frames from another one,
+  as the parts of a voice do with samples (`Generators`), and puts each through the effects of
+  the score, in their order:
 
-      mixer.trailed(frames).echoed(score.echo, rate: rate).reverberated(score.reverb, rate: rate)
+      mixer.trailed(frames).affected(score.effects, rate: rate)
 
   `trailed` adds silence after the last note, in which the echoes and the room die away.
-  An effect that the score doesn't have gives the frames as they came.
 
-  The reverb is Schroeder's: four comb filters side by side, each an echo of some
-  hundredths of a second that feeds itself, and then two allpass filters, which smear what
-  the combs give without colouring it. The right ear has slightly longer delays than the
-  left, so that the room has a width.
-
-  An effect is a record of its own and not a variant of a union `Effect`, as what a `case`
-  takes out of a union can't be changed where it is (#416): a delay line in a union would
-  be copied for every frame. So a score has one echo and one reverb at most, in this order. }
+  Each effect remembers the last frames in delay lines, which it changes for every frame where
+  they are, in the list of effects (`process`). The reverb is Schroeder's: four comb filters side
+  by side, each an echo of some hundredths of a second that feeds itself, and then two allpass
+  filters, which smear what the combs give without colouring it. The right ear has slightly
+  longer delays than the left, so that the room has a width. }
 
 uses Math, Mixing, Scores
 
@@ -48,9 +45,8 @@ type
         source: S
         left: Integer
 
-    export Echoed[S] = record
-        source: S
-        active: Boolean
+    { An echo as it sounds: a line for each ear. }
+    Echoing = record
         left: Line
         right: Line
         feedback: Real
@@ -69,14 +65,19 @@ type
         combs: List[Comb]
         passes: List[Allpass]
 
-    { `send` is how loud the sound goes into the tanks. }
-    export Reverberated[S] = record
-        source: S
-        active: Boolean
+    { A reverb as it sounds: `send` is how loud the sound goes into the tanks. }
+    Room = record
         left: Tank
         right: Tank
         send: Real
         mix: Real
+
+    { An effect of the score as it sounds, with the frames that it remembers. }
+    Sounding = Echoing | Room
+
+    export Affected[S] = record
+        source: S
+        effects: List[Sounding]
 
 { --------------------------------------------------------------- delay line }
 
@@ -114,29 +115,17 @@ export function tail(this: Echo): Real
     let repeats := if this.feedback <= Gone then 1 else ceil(ln(Gone) / ln(this.feedback))
     return min(this.delay * Real(repeats), LongestTail)
 
-{ `this` with the echo `echo`; without one, as it is. }
-export function echoed[S: Iterator[Frame]](this: S, echo: Option[Echo], rate: Integer): Echoed[S]
-    requires rate > 0
-    if echo is Some(e) then
-        let delay := max(1, round(e.delay * Real(rate)))
-        return Echoed(
-            source: this,
-            active: true,
-            left: line(delay),
-            right: line(delay),
-            feedback: e.feedback,
-            mix: e.mix,
-        )
-    return Echoed(source: this, active: false, left: line(1), right: line(1), feedback: 0.0, mix: 0.0)
+{ The echo `echo` at `rate` frames in a second, silent until its delay has gone by. }
+function echoing(echo: Echo, rate: Integer): Echoing
+    let delay := max(1, round(echo.delay * Real(rate)))
+    return Echoing(left: line(delay), right: line(delay), feedback: echo.feedback, mix: echo.mix)
 
-export function next[S: Iterator[Frame]](var this: Echoed[S]): Option[Frame]
-    let frame := try this.source.next()
-    if not this.active then return Some(frame)
+function process(var this: Echoing, frame: Frame): Frame
     let left := this.left.oldest()
     let right := this.right.oldest()
     this.left.put(frame.left + left * this.feedback)
     this.right.put(frame.right + right * this.feedback)
-    return Some(Frame(left: frame.left + left * this.mix, right: frame.right + right * this.mix))
+    return Frame(left: frame.left + left * this.mix, right: frame.right + right * this.mix)
 
 { --------------------------------------------------------------- reverb }
 
@@ -184,36 +173,52 @@ export function tail(this: Reverb): Real
     let longest := Real(CombDelays[CombDelays.length() - 1] + Spread) / Real(TuningRate)
     return min(longest * ln(Gone) / ln(this.feedback()), LongestTail)
 
-{ `this` in the room `reverb`; without one, as it is. }
-export function reverberated[S: Iterator[Frame]](this: S, reverb: Option[Reverb], rate: Integer): Reverberated[S]
-    requires rate > 0
-    if reverb is Some(r) then
-        return Reverberated(
-            source: this,
-            active: true,
-            left: tank(r.feedback(), extra: 0, rate: rate),
-            right: tank(r.feedback(), extra: Spread, rate: rate),
-            { A comb is 1 / (1 - feedback) times as loud as what goes in, for a sound that stays. }
-            send: (1.0 - r.feedback()) / 2.0,
-            mix: r.mix,
-        )
-    return Reverberated(
-        source: this,
-        active: false,
-        left: Tank(combs: [], passes: []),
-        right: Tank(combs: [], passes: []),
-        send: 0.0,
-        mix: 0.0,
+{ The room `reverb` at `rate` frames in a second, silent until its shortest delay has gone by. }
+function room(reverb: Reverb, rate: Integer): Room
+    return Room(
+        left: tank(reverb.feedback(), extra: 0, rate: rate),
+        right: tank(reverb.feedback(), extra: Spread, rate: rate),
+        { A comb is 1 / (1 - feedback) times as loud as what goes in, for a sound that stays. }
+        send: (1.0 - reverb.feedback()) / 2.0,
+        mix: reverb.mix,
     )
 
-export function next[S: Iterator[Frame]](var this: Reverberated[S]): Option[Frame]
-    let frame := try this.source.next()
-    if not this.active then return Some(frame)
+function process(var this: Room, frame: Frame): Frame
     let sent := (frame.left + frame.right) * this.send
-    return Some(Frame(
+    return Frame(
         left: frame.left + this.left.process(sent) * this.mix,
         right: frame.right + this.right.process(sent) * this.mix,
-    ))
+    )
+
+{ --------------------------------------------------------------- the effects together }
+
+{ How many seconds it takes until the effect has died away. }
+export function tail(this: Effect): Real
+    return case this of
+        Echo(e): e.tail()
+        Reverb(r): r.tail()
+
+{ `this` through `effects`, the first first, at `rate` frames in a second; without any, as it is. }
+export function affected[S: Iterator[Frame]](this: S, effects: List[Effect], rate: Integer): Affected[S]
+    requires rate > 0
+    return Affected(source: this, effects: for e in effects do sounding(e, rate: rate))
+
+function sounding(effect: Effect, rate: Integer): Sounding
+    return case effect of
+        Echo(e): echoing(e, rate: rate)
+        Reverb(r): room(r, rate: rate)
+
+{ The effect changes its delay lines where they are, in the list. }
+function process(var this: Sounding, frame: Frame): Frame
+    return case this of
+        Echoing(var e): e.process(frame)
+        Room(var r): r.process(frame)
+
+export function next[S: Iterator[Frame]](var this: Affected[S]): Option[Frame]
+    var frame := try this.source.next()
+    for i := 0 to this.effects.length() - 1 do
+        frame := this.effects[i].process(frame)
+    return Some(frame)
 
 { --------------------------------------------------------------- tests }
 
@@ -240,10 +245,15 @@ test "silence is added after the end"
 test "an echo comes back after its delay, softer each time"
     { At one frame in a second, a delay of 2 seconds is 2 frames. }
     let echo := Echo(delay: 2.0, feedback: 0.5, mix: 1.0)
-    assert framesOf(click(silent: 6)).iter().echoed(Some(echo), rate: 1).collect() = framesOf([1.0, 0.0, 1.0, 0.0, 0.5, 0.0, 0.25])
+    assert framesOf(click(silent: 6)).iter().affected([echo], rate: 1).collect() = framesOf([1.0, 0.0, 1.0, 0.0, 0.5, 0.0, 0.25])
     let soft := Echo(delay: 1.0, feedback: 0.0, mix: 0.25)
-    assert framesOf([1.0, 2.0, 0.0]).iter().echoed(Some(soft), rate: 1).collect() = framesOf([1.0, 2.25, 0.5])
-    assert framesOf([1.0, 2.0]).iter().echoed(None, rate: 1).collect() = framesOf([1.0, 2.0])
+    assert framesOf([1.0, 2.0, 0.0]).iter().affected([soft], rate: 1).collect() = framesOf([1.0, 2.25, 0.5])
+    assert framesOf([1.0, 2.0]).iter().affected([], rate: 1).collect() = framesOf([1.0, 2.0])
+
+test "effects come one after the other, each with its own lines"
+    let once := Echo(delay: 1.0, feedback: 0.0, mix: 1.0)
+    { The second echoes the click and the first echo: two of them a frame later, then one. }
+    assert framesOf(click(silent: 3)).iter().affected([once, once], rate: 1).collect() = framesOf([1.0, 2.0, 1.0, 0.0])
 
 test "the tail of an echo is as long as it takes to get a thousand times softer"
     { 0.5 to the power of 10 is 1/1024. }
@@ -260,7 +270,8 @@ test "a comb gives a click back again and again, and an allpass smears it"
 
 test "a reverb starts after the shortest delay of its room, and is wider than the sound"
     let room := Reverb(size: 0.5, mix: 1.0)
-    let frames := (for x in click(silent: 3000) do Frame(left: x, right: x)).iter().reverberated(Some(room), rate: TuningRate).collect()
+    let clicks := for x in click(silent: 3000) do Frame(left: x, right: x)
+    let frames := clicks.iter().affected([room], rate: TuningRate).collect()
     assert frames[0] = Frame(left: 1.0, right: 1.0)
     { The first that comes back is of the shortest comb, 1116 frames: (1 - 0.84) times the
       click, through two allpass filters that each give it at once as -1/2 of it. }
@@ -268,7 +279,7 @@ test "a reverb starts after the shortest delay of its room, and is wider than th
     assert abs(frames[1116].left - 0.16 * 0.25) < 1.0e-12 and frames[1116].right = 0.0
     assert abs(frames[1116 + Spread].right - 0.16 * 0.25) < 1.0e-12
     assert frames.any(frame => frame.left <> frame.right)
-    assert framesOf([1.0, 2.0]).iter().reverberated(None, rate: 8000).collect() = framesOf([1.0, 2.0])
+    assert framesOf([1.0, 2.0]).iter().affected([], rate: 8000).collect() = framesOf([1.0, 2.0])
 
 test "a larger room sounds longer"
     assert Reverb(size: 0.0, mix: 1.0).tail() < Reverb(size: 0.5, mix: 1.0).tail()

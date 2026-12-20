@@ -67,6 +67,9 @@ a comment. Its parts, in any order:
 | `effect echo DELAY FEEDBACK MIX` | the whole again after DELAY seconds, FEEDBACK times as loud each time |
 | `effect reverb SIZE MIX` | the whole in a room, from size 0 to 1 |
 
+The effects work in the order in which they stand, each on what the one before it gives: an echo
+after a reverb echoes the room too.
+
 The settings of an instrument:
 
 | Setting | Is |
@@ -120,6 +123,7 @@ where the time went. On an i5-6500 the minute takes 2.4 s.
 | `requires` for what a caller must have right | `Generators.pst` (`oscillator`, `at`), `Effects.pst`, `Sndfile.pst` (`write`) |
 | `Math` (`sin`, `exp`, `ln`, `power`, `log10`), `Random` with a seed | `Generators.pst`, `Effects.pst`, `Scores.pst` (`frequency`), `Mixing.pst` |
 | records in a list changed in place | `Effects.pst` (`Tank`), `Mixing.pst` (`next`) |
+| a union of records with state, each changed where it is with `var` in the label | `Effects.pst` (`Sounding`, `process`) |
 | an iterator whose counts are read after it, so a `while` and no `for` | `Rendering.pst` (`Blocks[S]`, `render`) |
 | `Real32` for the samples of a file, `Real` for the sums | `Rendering.pst` (`sample`), `Sndfile.pst` |
 | `Hashes`: a rendered file compared by its SHA-256 | `Rendering.pst` (the tests), `Commands.pst` (`describe`) |

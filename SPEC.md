@@ -2356,7 +2356,8 @@ let name := "bob"            { can't change }
 - A variable can't have the name of another one that is visible in the same routine (`E0205`).
 - A variable that is never used is an error (`E0206`). Remove it, or drop the value: the fix
   turns `var x := f()` into `_ := f()`.
-  - Reading a variable uses it, and so does passing it as `var`. Assigning to it doesn't.
+  - Reading a variable uses it, and so does passing it as `var`. Assigning to it doesn't, but
+    for the name of a `var` label, which is a place in another value (§7.6).
   - The variables of `for ... in` and the names in `case` labels count too (the fix writes
     `_`), but not the counter of `for i := a to b`.
   - Under `pst run` and `pst test` and in the language server it is warning `W0206` instead,
@@ -3170,6 +3171,7 @@ case n of
 | `Circle(c):` | that variant of a union, whose value is named `c` |
 | `None:`, `Circle(_):` | that variant, without a name |
 | `Ok(Some(c)):`, `Ok(None):` | that variant, if what it holds is the variant in its parentheses |
+| `Echoing(var e):`, `Ok(Some(var t)):` | that variant, whose place in the value is named `e`: a change of `e` changes the value |
 | `else:` | everything that no label fits |
 
 Over an enum or a union the labels cover every member or variant, or there is an `else`. Over
@@ -3193,6 +3195,18 @@ case readln() of
     Ok(Some(line)): writeln(line)
     Ok(None):       writeln("the end")
     Err(e):         return Err(e)
+```
+
+The name in a label is a copy of what the variant holds, which can't change (`E0340`). With `var`
+before it, the name is the place of that in the value: what is done to the name is done to the
+variant where it is, and nothing is copied. So a list of effects, each with a long delay line, is
+changed in its list:
+
+```pascal
+procedure process(var this: Effect, sample: Real)
+    case this of
+        Echoing(var e): e.put(sample)          { e.samples[e.at] := sample, in this }
+        Room(var r): r.combs[0].put(sample)
 ```
 
 For one variant out of more, `if x is V(v) then` is shorter (§9.1). `case` can also give a
@@ -3229,6 +3243,31 @@ Patterns:
   `Some`.
 - The variants in a pattern are looked up as those of a label are, each in the union that holds
   it, and may name their unit: `Some(Xml::Node(n)):`.
+
+A name with `var`:
+
+- `var` stands before a name, in a `case` label, after `is` (also with `and` and in a `while`)
+  and inside a pattern: `Echoing(var e):`, `if o is Some(var list) then`, `Ok(Some(var t)):`.
+  Not before `_` or a pattern (`E0040`).
+- What the `case` or `is` looks at is then a place that can change where it is: a `var` variable
+  or parameter, `this` of a `var this` routine, the name of another `var` label, or a field or an
+  item of a list or map in one of those. A call's result, a `let`, a parameter without `var` and
+  what is reached through a `ref` are `E0609`: another `ref` to it could change it while the name
+  is known.
+- The name is a variable of the variant's type, whose place is in the value: it is read there,
+  a change of a field or an item goes there, `var e` passes that place, and `e := Echoing(...)`
+  puts a whole new value of the variant there. Nothing of the variant is copied. A copy of the
+  value taken before, `let before := this`, stays as it was (§5.2), and what the arm reads of the
+  value has the changes.
+- While the name is known (in the arm, in the `then` branch and the operands of `and` after the
+  `is`, in the body of the `while`), what it is the variant of keeps that variant and its place:
+  an assignment to it or to what holds it, and a call that takes one of those as `var` (also
+  before the dot), are `E0610`. `this := Room(...)` in `Echoing(var e):` would leave `e` without
+  a variant; `this.effects.add(x)` in a label on `this.effects[0]` may move the item. A field
+  beside it can change: `this.gain := 0.5`. A call that passes the name and that place both as
+  `var` is `E0523`, as for any two places (§6.3).
+- The index of an item, and the key of a map's entry, are computed once, when the label is
+  tried.
 
 Which type a label belongs to:
 
@@ -3618,6 +3657,7 @@ let rest := not low
 | `x is V(v)` | the union `x` holds its variant `V`, whose value is then named `v` |
 | `x is V(_)`, `x is None` | the same, without a name |
 | `x is V(W(v))`, `x is V(None)` | `x` holds `V`, and that holds the variant `W` or `None` |
+| `x is V(var v)` | the same as `x is V(v)`, but `v` is the place of the value in `x`, where a change of it goes |
 
 `=` compares what is in records, unions, lists, maps, sets and strings. On a `ref` it asks
 whether both refer to the same value (§4.9).
@@ -3636,7 +3676,8 @@ let missing := a is None
 ```
 
 The name is for the variant's record, or for what a distinct type holds (§4.4), as in an arm of
-a `case` (§7.6).
+a `case` (§7.6). With `var` before it, it is the place of that in `x`, and what is done to it is
+done in `x`: `if this.lines is Some(var line) then line.put(x)`.
 
 **Details**
 
@@ -3683,8 +3724,9 @@ Conversions:
   or of a `while`, or an operand of `and` in it. Under `or` or `not` and anywhere else it is
   `E0809`. An `is` that names nothing is a Boolean expression and can stand anywhere.
 - The name is seen by the operands of the `and` after it and by the `then` branch or the body
-  of the `while`, not by an `else` or `else if`. It can't be assigned, and it is a new name:
-  one that hides another is `E0205`.
+  of the `while`, not by an `else` or `else if`. It can't be assigned unless it has `var`, and
+  it is a new name: one that hides another is `E0205`. A name with `var` follows the rules of
+  §7.6.
 - The left side is evaluated once. No name changes its type in a branch.
 - A pattern can stand in the variant's parentheses, as in a label of a `case` (§7.6):
   `r is Ok(Some(line))`, `r is Err(ParseError(_))`, `r is Ok(None)`. It names at most one
@@ -7006,7 +7048,7 @@ caseStmt     = "case" expr "of" NEWLINE INDENT caseArm { caseArm } DEDENT ;
 caseArm      = labels ":" oneOrBlock ;
 labels       = label { "," label } | "else" ;
 label        = expr [".." expr] | variant ;                                          (* §7.6 *)
-variant      = [IDENT "::"] IDENT "(" (loopName | variant | sum) ")" ;         (* a pattern, §7.6 *)
+variant      = [IDENT "::"] IDENT "(" (["var"] IDENT | DISCARD | variant | sum) ")" ;  (* a pattern, §7.6 *)
 loopName     = IDENT | DISCARD ;
 ```
 
@@ -7070,8 +7112,8 @@ What the rules leave out:
   `Xml::Nothing`. The parser takes any `sum` there, and the checker says what is wrong with
   another (`E0603`).
 - In the parentheses of a `variant`, a name with a capital or one after `::` or `.` is a `sum`,
-  for a variant without a value: `Ok(None)`, `Some(Xml::Nothing)`. Any other name is a
-  `loopName`, as no variable has a capital (§2.5).
+  for a variant without a value: `Ok(None)`, `Some(Xml::Nothing)`. Any other name is the
+  name of the value, as no variable has a capital (§2.5).
 - An `ifExpr` or `forExpr` is an operand only in parentheses (`E0803`), and a `caseExpr` is
   nowhere but in a `rhs` (`E0804`).
 
@@ -7179,7 +7221,7 @@ CODE` gives the same line.
 | `E0322` | an exported declaration shows a type that the unit doesn't export (§3.5) |
 | `E0323` | `export` on a field of a record or enum that isn't exported itself (§3.5) |
 | `E0330` | making a record of another unit that has a private field without a default (§4.4) |
-| `E0340` | an assignment to something that can't change: a `let`, a loop variable, the name in a `case` label, a constant, or the field of an enum (§5.2) |
+| `E0340` | an assignment to something that can't change: a `let`, a loop variable, the name in a label without `var` (§7.6), a constant, or the field of an enum (§5.2) |
 | `E0341` | something that can't change where a call changes it, as a `var` argument or before the dot (§5.2, §6.6); fix for a `let`: make it a `var` |
 | `E0350` | `for ... in` over something that isn't an `Iterable` (§4.14) |
 | `E0351` | two or more loop variables for items that are no records, or have another number of fields (§4.14) |
@@ -7216,6 +7258,8 @@ CODE` gives the same line.
 | `E0606` | a range as a `case` label whose low end is above its high end (§7.6) |
 | `E0607` | a `case` label that names its value, in an arm with other labels (§7.6) |
 | `E0608` | `=` or `<>` with a variant without fields, `o = None` (§9.1); fix: `o is None` |
+| `E0609` | `var` before the name in a label, where what the `case` or `is` looks at can't change where it is: a call's result, a `let`, a parameter without `var`, a place behind a `ref` (§7.6) |
+| `E0610` | a new value, or a `var` argument, for what the name of a `var` label is the variant of, or what holds that, while the name is known (§7.6) |
 | `E0700` | a type argument lacks what the bound asks for (§4.10, §8), or a `frozen let` holds what isn't `Sendable` (§11.2) |
 | `E0701` | a `BitSet` of a type that has more than 256 values, or isn't `Ordinal` (§4.5) |
 | `E0710` | a generic routine does something with a `T` that its bounds don't promise (§8) |

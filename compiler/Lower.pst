@@ -263,6 +263,9 @@ type
           that are there. }
         toPin: Set[Integer] := []
         pinned: Map[Integer, Integer] := [:]
+        { The names of `var` labels (SPEC §7.6), by their ids: the places of their variants,
+          which each use reaches again. }
+        aliases: Map[Integer, Spot] := [:]
         { The expressions that have been computed already, by their ids: the places in `now` of
           the variables that have their values, which reading them again gives (the sides of an
           `assert`, `asserted`). }
@@ -930,6 +933,9 @@ procedure changes(this: Lowering, e: Expr, var ids: Set[Integer])
         Name(n):
             if this.l.refSym(n.span) is Some(sym) then
                 ids.add(sym.id)
+                { The name of a `var` label changes what it is the variant of. }
+                if this.l.env.inPlace.get(sym.id) is Some(subject) then
+                    this.changes(subject, var ids)
         FieldAccess(x):
             if not this.l.typeOfExpr(x.target).isRef() then
                 this.changes(x.target, var ids)
@@ -943,7 +949,7 @@ function staysIn(this: Lowering, e: Expr, ahead: Ahead): Boolean
     let l := this.l
     if not this.isPlace(e) or l.boxesOf(e).length() > 0 then return false
     if e.placeRoot(throughDeref: true) is Name(n) and l.refSym(n.span) is Some(sym) then
-        if sym.kind in [Kind.LetSym, Kind.LoopVar, Kind.Binding] then return true
+        if sym.kind in [Kind.LetSym, Kind.LoopVar, Kind.Binding] and not (sym.id in l.env.inPlace) then return true
         if sym.kind = Kind.ParamSym and not (sym.id in l.env.changedParams) and not (this.vars.getOr(sym.id, -1) in this.homes) then
             return true
         var ids: Set[Integer] := []
@@ -1972,7 +1978,14 @@ procedure caseOf(
         ahead.exprs.add(a.value)
     var v := 0
     let lent := l.managed(st) and this.staysIn(subject, ahead)
-    if lent then
+    var whole: Option[Spot] := None
+    for i := 0 to n - 1 do
+        let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
+        if labels.length() = 1 and labels[0].varBindingOf() is Some(_) and whole is None then
+            whole := Some(this.unionSpot(subject))
+    if whole is Some(ws) then
+        v := this.readSpot(ws, st)
+    else if lent then
         v := this.read(subject).v
     else
         v := this.value(subject)
@@ -1989,13 +2002,7 @@ procedure caseOf(
             this.land(arms[i])
             if this.at < 0 then continue
             let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
-            if labels.bound(l) is Some(sym) then
-                let bt := l.subT(l.symType(sym))
-                if lent or not l.managed(bt) then
-                    this.declare(sym.id, items[i], l.borrowedTy(bt))
-                else
-                    this.declare(sym.id, this.takenOut(items[i], bt, v: v, t: st), Ty.Owned, flags: l.dropFlags(bt))
-                    this.now[count] := None32
+            this.armNames(labels, items[i], v: v, t: st, lent: lent, whole: whole, count: count)
             this.arm(i, stmtArms, exprArms, r, t, sink)
             this.letGoOfVariables(count)
             this.jump(fin)
@@ -2014,14 +2021,9 @@ procedure caseOf(
                     this.land(other)
             this.land(body)
         if this.at >= 0 then
-            if labels.bound(l) is Some(sym) then
-                let bt := l.subT(l.symType(sym))
+            if labels.bound(l) is Some(_) then
                 let item := this.named(v, st, i: l.variantIndex(st, labels[0]))
-                if lent or not l.managed(bt) then
-                    this.declare(sym.id, item, l.borrowedTy(bt))
-                else
-                    this.declare(sym.id, this.takenOut(item, bt, v: v, t: st), Ty.Owned, flags: l.dropFlags(bt))
-                    this.now[count] := None32
+                this.armNames(labels, item, v: v, t: st, lent: lent, whole: whole, count: count)
             this.arm(i, stmtArms, exprArms, r, t, sink)
             this.letGoOfVariables(count)
             this.jump(fin)
@@ -2031,6 +2033,72 @@ procedure caseOf(
         this.letGoOfVariables(count)
         this.jump(fin)
     this.cutTo(count)
+
+{ What the `labels` of an arm of a `case` on `v`, of type `t`, name: `item`, borrowed from `v`. The
+  `var` name of one is the place of its variant in `whole`, where `v` is from; another is `item`
+  itself if `lent`, else a copy of its own, or `v` is given to it, the variable at `count`. }
+procedure armNames(
+    this: ref Lowering,
+    labels: List[Label],
+    item: Integer,
+    v: Integer,
+    t: Type,
+    lent: Boolean,
+    whole: Option[Spot],
+    count: Integer,
+)
+    let l := this.l
+    if labels.bound(l) is None then return
+    let sym := labels.bound(l).value()
+    if whole is Some(ws) and sym.id in l.env.inPlace then
+        this.aliases[sym.id] := l.inVariant(ws, l.steps(t, labels[0]))
+        return
+    let bt := l.subT(l.symType(sym))
+    if lent or not l.managed(bt) then
+        this.declare(sym.id, item, l.borrowedTy(bt))
+    else if whole is Some(_) then
+        this.declare(sym.id, this.another(item, bt), Ty.Owned, flags: l.dropFlags(bt))
+    else
+        this.declare(sym.id, this.takenOut(item, bt, v: v, t: t), Ty.Owned, flags: l.dropFlags(bt))
+        this.now[count] := None32
+
+{ The place of the union that `subject` is, for the `var` names of labels on it (SPEC §7.6):
+  what it depends on is computed once, and the entry of a map found, but nothing is made unshared
+  yet. }
+function unionSpot(this: ref Lowering, subject: Expr): Spot
+    var s := this.spotOf(subject)
+    if this.at >= 0 then
+        _ := this.alongSpot(var s, find: true)
+    return s
+
+{ The value at the place `s`, of type `t`, borrowed. }
+function readSpot(this: ref Lowering, s: Spot, t: Type): Integer
+    let w := this.alongSpot(var s, find: false)
+    if s.isVariable() then return Integer(this.now[s.root])
+    return this.put(Op.Load, this.l.borrowedTy(t), x: w.block, y: w.index, n: w.at)
+
+{ Where the place `s` is, read along its steps without changing anything; with `find`, the
+  entries of the maps on the way are looked for and kept in `s`, and the indexes of the lists
+  checked, once. }
+function alongSpot(this: ref Lowering, var s: Spot, find: Boolean): Word
+    var w := Word(block: s.box, at: memoryAt(Memory.Box, disp: Value))
+    if s.raw >= 0 then
+        w := Word(block: s.raw, at: s.at, c: s.c)
+    for k := 0 to s.steps.length() - 1 do
+        var block := -1
+        if k = 0 and s.box < 0 and s.raw < 0 then
+            block := Integer(this.now[s.root])
+        else
+            block := this.put(Op.Load, Ty.Borrowed, x: w.block, y: w.index, n: w.at)
+        let step := s.steps[k]
+        if step.key >= 0 then
+            if find and step.index < 0 then
+                s.steps[k].index := this.found(block, step.key, step.map, step.span)
+            block := this.put(Op.Load, Ty.Borrowed, x: block, n: this.l.valuesOf(step.map))
+        else if find and step.index >= 0 then
+            this.inList(block, step.index, step.span)
+        w := Word(block: block, at: step.at, index: s.steps[k].index)
+    return w
 
 { The statements or the value of arm `i` of a `case` (`caseOf`). }
 procedure arm(
@@ -2106,6 +2174,18 @@ function steps(var this: Lay, t: Type, lb: Label): List[PatStep]
         t := this.heldType(t, i)
         at := inner
     return out
+
+{ The place `s` of a union, which the label with `steps` fits, as the place of what the label
+  names: the step into the block of the union that a variant is in, if it has one, and into
+  that of a distinct type, if that has one (`named`). }
+function inVariant(var this: Lay, s: Spot, steps: List[PatStep]): Spot
+    for st in steps do
+        let variant := this.env.variants(st.t)[st.i]
+        if not this.nullable(st.t) and not this.bare(variant) then
+            s.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields)))
+        if variant.namedSym() is Some(sym) and this.env.decl(sym).isDistinct and not this.transparent(variant) then
+            s.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields)))
+    return s
 
 { What the last of `steps` is tested on, if the union `v` holds all those before it; else
   goes to `no`. }
@@ -2331,6 +2411,21 @@ procedure bind(this: ref Lowering, x: IsExpr, no: ref Join, ahead: Ahead)
         this.fallTo(no)
         this.land(d.some)
         this.names(sym.id, d.item)
+        return
+    if sym.id in l.env.inPlace then
+        let whole := this.unionSpot(x.subject)
+        let u := this.readSpot(whole, t)
+        if this.at < 0 then return
+        let hit := this.join()
+        let away := this.join()
+        let miss := if this.ownsFrom(no.count) then away else no
+        let inner := this.inward(u, steps, miss)
+        this.branch(this.holding(inner, last.t, i: last.i), hit, miss)
+        this.land(away)
+        if this.at >= 0 then
+            this.fallTo(no)
+        this.land(hit)
+        this.aliases[sym.id] := l.inVariant(whole, steps)
         return
     let place := l.managed(t) and this.isPlace(x.subject)
     let lent := place and this.staysIn(x.subject, ahead)
@@ -3116,7 +3211,9 @@ function isPlace(this: Lowering, e: Expr): Boolean
         Paren(x):
             return this.isPlace(x.inner)
         Name(n):
-            return if l.refSym(n.span) is Some(sym) then sym.id in this.vars and not (sym.id in this.parts) else false
+            if l.refSym(n.span) is Some(sym) then
+                return sym.id in this.vars and not (sym.id in this.parts) or sym.id in this.aliases
+            return false
         FieldAccess(x):
             let t := l.typeOfExpr(x.target)
             if this.partOf(e) is Some(p) then return p.fields.length() = 0
@@ -3381,6 +3478,7 @@ procedure capturedIn(this: Lowering, e: Expr, inside: Span, var out: List[ref Sy
                 sym.id in this.vars
                 or sym.id in this.parts
                 or sym.id in this.pinned
+                or sym.id in this.aliases
             ) then
                 let at := sym.span.getOr(noSpan())
                 var seen := sym.file = this.l.at.file and at.start >= inside.start and at.end <= inside.end
@@ -3688,6 +3786,8 @@ function spotOf(this: ref Lowering, e: Expr, briefly: Boolean := false): Spot
         Paren(x):
             return this.spotOf(x.inner, briefly: briefly)
         Name(n):
+            if this.aliases.length() > 0 and this.aliases.get(l.refSym(n.span).value().id) is Some(s) then
+                return s
             if this.pinned.length() > 0 and this.pinned.get(l.refSym(n.span).value().id) is Some(i) then
                 return Spot(raw: Integer(this.now[i]), at: l.placeAt(l.typeOfExpr(e)))
             return Spot(root: this.variableOf(e))
@@ -4152,6 +4252,7 @@ function symbol(this: ref Lowering, sym: ref Symbol, t: Type, span: Span): Integ
         return this.built(sym, cd, t)
     if this.pinned.length() > 0 and this.pinned.get(sym.id) is Some(i) then
         return this.put(Op.Load, l.borrowedTy(t), x: Integer(this.now[i]), n: l.placeAt(t))
+    if this.aliases.length() > 0 and this.aliases.get(sym.id) is Some(s) then return this.readSpot(s, t)
     if sym.isRoutineNode() then
         return this.data(l.routineBlock(l.labelOf(sym.span.getOr(noSpan()), sym, [], sites: [:]), t))
     if sym.kind.isRoutine() and sym.node is ExternDecl(_) then return this.suppliedValue(sym, [], span).v
@@ -5212,7 +5313,10 @@ function staysPut(this: Lowering, i: Integer, m: Match, types: List[Type], file:
 
 { The id of the variable that the place `e` is in or is reached from; -1 if it has none. }
 function rootOf(this: Lay, e: Expr): Integer
-    if e.placeRoot(throughDeref: true) is Name(n) and this.refSym(n.span) is Some(sym) then return sym.id
+    if e.placeRoot(throughDeref: true) is Name(n) and this.refSym(n.span) is Some(sym) then
+        { The name of a `var` label is in what the label looks at. }
+        if this.env.inPlace.get(sym.id) is Some(subject) then return this.rootOf(subject)
+        return sym.id
     return -1
 
 { The `var` argument `i` of the call `m`: a variable gets an address for the call, any other

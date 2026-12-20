@@ -412,6 +412,13 @@ Not a `let` for each step only to make lines short.
   labels of a `case`, tried from the top, `Ok(Some(line)):`, `Ok(None):`, `Err(e):`. Is it a
   number, a text or a record to look into? That isn't tested in the parentheses: name it and
   compare it, `if o is Some(n) and n = 3 then`, `Some(c): if c.r > 1 then ...`.
+- Is what a variant holds to be changed, as the delay line in one of a list of effects? Then write
+  `var` before the name: `Echoing(var e): e.put(sample)`, `if this.next is Some(var job) then
+  job.tries := job.tries + 1`. The change goes into the union where it is, without a copy. What the
+  `case` looks at is a `var`, or a field or item of one, and the arm doesn't give that a new value
+  (`E0610`): do that after it. Is it only read, or is the change for a value of its own? Then the
+  name is without `var`, a copy that can't change. Not a copy that is changed and put back with
+  `this := Echoing(...)`, which copies the whole variant.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.

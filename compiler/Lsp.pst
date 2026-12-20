@@ -440,7 +440,7 @@ export function headOf(this: Analysis, sym: ref Symbol): String
         else:
             if this.checked.env is Some(env) then
                 if env.symTypes.get(sym.id) is Some(t) then
-                    let word := if sym.isVarParameter() then "var " else ""
+                    let word := if sym.isVarName() then "var " else ""
                     head := "{kind} {word}{sym.name}: {t.show()}"
                 if env.owner.get(sym.id) is Some(o) then
                     head := "{kind} {o.name}.{sym.name}"
@@ -449,11 +449,12 @@ export function headOf(this: Analysis, sym: ref Symbol): String
                 head := "{head}({values.join(separator: ", ")})"
     return head
 
-{ Whether `this` is a `var` parameter, of a routine or a lambda. }
-function isVarParameter(this: Symbol): Boolean
+{ Whether `this` is a `var` parameter, of a routine or a lambda, or the name of a `var` label. }
+function isVarName(this: Symbol): Boolean
     return case this.node of
         Param(p): p.isVar
         LambdaParam(p): p.isVar
+        VariantLabel(v): v.isVar
         else: false
 
 { Whether `this` is the `value` of a distinct type (SPEC §4.4), which has no name of its own in
@@ -468,6 +469,9 @@ function hoverText(this: Analysis, sym: ref Symbol): String
     var text := "```pst\n{this.headOf(sym)}\n```"
     if this.checked.env is Some(env) and operatorOf(env, sym) <> "" then
         text := "{text}\n\nThe operator `{operatorOf(env, sym)}` (SPEC §4.4)."
+    if this.checked.env is Some(env) and env.inPlace.get(sym.id) is Some(subject) then
+        let whole := this.texts[sym.file].sub(subject.exprSpan().start, end: subject.exprSpan().end)
+        text := "{text}\n\nThe place of the variant in `{whole}`: a change of `{sym.name}` changes `{whole}` (SPEC §7.6)."
     if this.docOf(sym) is Some(d) then
         text := "{text}\n\n{d}"
     return text
@@ -1066,7 +1070,8 @@ procedure members(var this: Completions, a: Analysis, path: String, receiver: re
                 this.offer(a, sym: m, rank: "0")
                 if env.typeOfSym(m) is Some(ft) and ft is FuncT(_) then
                     this.seen.add("{m.name}()")
-    let fixed := receiver.kind in [Kind.LetSym, Kind.LoopVar, Kind.Binding, Kind.ConstSym]
+    let named := receiver.kind in [Kind.LetSym, Kind.LoopVar, Kind.Binding, Kind.ConstSym]
+    let fixed := named and not (receiver.id in env.inPlace)
     if holder is ParamT(p) then  { what its bounds promise (SPEC §8.2) }
         for b in env.bounds(p) do
             if b is TraitT(tr) then

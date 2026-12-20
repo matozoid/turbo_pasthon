@@ -417,6 +417,9 @@ type
         { The value parameters that their routine changes, by id: the code generator gives
           each its own reference (SPEC §6.2). }
         export changedParams: Set[Integer]
+        { What the `case` or `is` looks at whose label names the variant with `var` (SPEC §7.6),
+          by the id of the name: the name is the place of the variant in it. }
+        export inPlace: Map[Integer, Expr] := [:]
         satCache: Map[String, Boolean]
         { Why a check in `satCache` failed. }
         satWhy: Map[String, String]
@@ -516,6 +519,10 @@ type
         unions: Option[List[ref Symbol]] := None
         { By the id of a `var`: the last place in the source that changes it. }
         changed: Map[Integer, Integer]
+        { By the id of the name in a label without `var`: what the `case` or `is` looks at. }
+        labelSubjects: Map[Integer, Expr] := [:]
+        { The names of `var` labels on what can't change where it is (`E0609`). }
+        notPlaces: Set[Integer] := []
         { By expression id: the questions which variant a value holds that aren't asked
           with `is`. }
         tests: Map[Integer, VariantTest] := [:]
@@ -4397,6 +4404,7 @@ function stmt(this: ref TC, s: Stmt): Boolean
             for b in i.branches do
                 _ := this.check(b.cond, booleanT())
                 ends := this.stmts(b.body.stmts) and ends
+                this.condInPlace(b.cond, [], b.body.stmts)
             case i.elseBody of
                 Some(b):
                     return this.stmts(b.stmts) and ends
@@ -4405,6 +4413,7 @@ function stmt(this: ref TC, s: Stmt): Boolean
         While(w):
             _ := this.check(w.cond, booleanT())
             let info := this.loop(w.body, false)
+            this.condInPlace(w.cond, [], w.body.stmts, where: "the loop")
             return w.cond.isBool(true) and not info.broke
         Repeat(r):
             this.loops.add(LoopInfo(broke: false, isRepeat: true))
@@ -5507,7 +5516,9 @@ function caseStmt(this: ref TC, s: Case): Boolean
     for arm in s.arms do
         hasElse := hasElse or arm.labels.length() = 0
         this.caseLabels(var info, arm.labels)
+        let known := this.inPlaceLabels(s.subject, arm.labels)
         ends := this.block(arm.body) and ends
+        this.keptInPlace(known, [], arm.body.armStmts(), where: "the arm")
     let complete := this.caseEnd(info, hasElse, s.span)
     if info.kind = "union" then
         this.passArm(s)
@@ -6225,11 +6236,14 @@ function expr(this: ref TC, e: Expr, expected: Type): Type
                 t := this.branches(values, expected, x.span, hint: e.exprId() in this.hinted)
             else
                 t := this.optionOfBranches(x, values, expected)
+            for b in x.branches do
+                this.condInPlace(b.cond, [b.value], [])
         IsExpr(x):
             let st := this.value(x.subject, noType())
             var info := this.caseBegin(st)
             if info.kind = "union" then
                 this.caseLabels(var info, [x.label])
+                _ := this.inPlaceLabels(x.subject, [x.label])
             else if info.kind <> "error" then
                 this.fail(
                     x.opSpan,
@@ -6241,12 +6255,16 @@ function expr(this: ref TC, e: Expr, expected: Type): Type
             var info := this.caseBegin(this.value(x.subject, noType()))
             var hasElse := false
             var values: List[Expr] := []
+            var known: List[List[Ident]] := []
             for arm in x.arms do
                 hasElse := hasElse or arm.labels.length() = 0
                 this.caseLabels(var info, arm.labels)
+                known.add(this.inPlaceLabels(x.subject, arm.labels))
                 values.add(arm.value)
             _ := this.caseEnd(info, hasElse, x.span)
             t := this.branches(values, expected, x.span, hint: e.exprId() in this.hinted)
+            for i, arm in x.arms.indexed() do
+                this.keptInPlace(known[i], [arm.value], [], where: "the arm")
             if info.kind = "union" then
                 this.noneArm(x, t)
         Index(x):
@@ -10115,7 +10133,13 @@ function placePath(this: TC, e: Expr): Option[List[String]]
         Name(n):
             let r := this.refAt(n.span)
             if r is Some(_) and r.value().targets.length() = 1 then
-                return Some(["#{r.value().targets[0].id}"])
+                let sym := r.value().targets[0]
+                if this.env.inPlace.get(sym.id) is Some(subject) then
+                    if this.placePath(subject) is Some(p) then
+                        var path := p
+                        path.add("|")
+                        return Some(path)
+                return Some(["#{sym.id}"])
             return None
         Deref(d):
             return this.pointee(d.target)
@@ -10167,6 +10191,115 @@ procedure paramChange(this: TC, e: Expr)
         else:
             pass
 
+{ The names that `labels` give with `var`, on `subject` (SPEC §7.6): each is the place of its
+  variant in `subject`, which has to be a place that can change where it is (`E0609`). }
+function inPlaceLabels(this: ref TC, subject: Expr, labels: List[Label]): List[Ident]
+    var out: List[Ident] := []
+    for lb in labels do
+        if lb.varBindingOf() is Some(name) then
+            let why := this.notInPlace(subject)
+            if why <> "" then
+                this.fail(
+                    name.span,
+                    "E0609",
+                    "'var {name.name}' changes the variant where it is, in '{this.text(subject.exprSpan())}', {why}",
+                )
+                if this.symAt(name.span) is Some(sym) then
+                    this.notPlaces.add(sym.id)
+            else if this.symAt(name.span) is Some(sym) then
+                this.env.inPlace[sym.id] := subject
+                out.add(name)
+        else if lb.bindingOf() is Some(name) and this.symAt(name.span) is Some(sym) then
+            this.labelSubjects[sym.id] := subject
+    return out
+
+{ What to add where the name `sym` of a label without `var` is changed: that `var` would change
+  the variant where it is, if what the label looks at can. }
+function varHint(this: ref TC, sym: ref Symbol): String
+    if this.labelSubjects.get(sym.id) is Some(subject) then
+        let before := this.changed
+        let why := this.notInPlace(subject)
+        this.changed := before
+        if why = "" then return " (write 'var {sym.name}' in the label to change the variant where it is)"
+    return ""
+
+{ Why the variant in `subject` can't be changed where it is, as the end of a sentence; "" if it
+  can: `subject` is a `var` variable or parameter, or a field or item of one. }
+function notInPlace(this: ref TC, subject: Expr): String
+    let copy := "drop 'var' to name a copy"
+    let e := subject.unparen()
+    if not (e is Name(_) or e is FieldAccess(_) or e is Index(_) or e is Deref(_)) then
+        let what := if e is Call(_) then "the result of a call" else "a value that is computed"
+        return "but that is {what}, which is in no variable: put it in a 'var' first, or {copy}"
+    let path := this.placePath(e)
+    if path is None or path.value().length() = 0 or path.value()[0].startsWith("ref ") then
+        return "but that is reached through a 'ref', which other code may change while the name is known: {copy}, and put it back with ':='"
+    if e.rootName() is Name(n) and this.refAt(n.span) is Some(r) and r.targets.length() = 1 then
+        let root := r.targets[0]
+        if root.kind = Kind.ParamSym and root.node is Param(p) and not p.isVar then
+            return "but '{root.name}' is a parameter without 'var', whose changes the caller doesn't see: take 'var {root.name}', or {copy}"
+    let fixed := this.immutable(e)
+    if fixed <> "" then
+        return "but that is {fixed}, which can't change"
+    return ""
+
+{ The names that the condition `cond` gives with `var` are known in the operands of `and` after
+  them, and in `exprs` and `stmts`: nothing there may give what they point into a new value. }
+procedure condInPlace(this: TC, cond: Expr, exprs: List[Expr], stmts: List[Stmt], where: String := "the branch")
+    var conjuncts: List[Expr] := []
+    conjuncts.andOperands(cond)
+    for i, c in conjuncts.indexed() do
+        if c is IsExpr(x) and x.label.varBindingOf() is Some(name) then
+            if this.symAt(name.span) is Some(sym) and sym.id in this.env.inPlace then
+                var after := exprs
+                for k := i + 1 to conjuncts.length() - 1 do
+                    after.add(conjuncts[k])
+                this.keptInPlace([name], after, stmts, where: where)
+
+{ The variable that the place `this` is in: what stands before its dots and brackets. }
+function rootName(this: Expr): Expr
+    return case this of
+        Paren(x): x.inner.rootName()
+        FieldAccess(x): x.target.rootName()
+        Index(x): x.target.rootName()
+        else: this
+
+procedure andOperands(var this: List[Expr], e: Expr)
+    let u := e.unparen()
+    if u is Binary(b) and b.op = "and" then
+        this.andOperands(b.left)
+        this.andOperands(b.right)
+    else
+        this.add(u)
+
+{ E0610: where the `var` names `known` of labels are known, in `exprs` and `stmts`, nothing
+  gives what they point into a new value, which would take the variant away from under them,
+  nor passes it as `var`. `where`: what that is, for the message. }
+procedure keptInPlace(this: TC, known: List[Ident], exprs: List[Expr], stmts: List[Stmt], where: String)
+    if known.length() = 0 then return
+    var targets: List[Expr] := []
+    targets.addTargets(stmts)
+    var changed := targets
+    for t in targets do
+        this.nestedVarArgs(t, var changed)
+    for e in concat(exprs, Block(span: known[0].span, stmts: stmts).bodyExprs()) do
+        this.nestedVarArgs(e, var changed)
+    for name in known do
+        let sym := this.symAt(name.span)
+        if sym is None then continue
+        let subject := this.env.inPlace.get(sym.value().id)
+        if subject is None then continue
+        let inside := this.placePath(subject.value())
+        if inside is None then continue
+        for w in changed do
+            if this.placePath(w) is Some(p) and p.length() <= inside.value().length() and overlap(p, inside.value()) then
+                let s := this.text(subject.value().exprSpan())
+                this.fail(
+                    w.exprSpan(),
+                    "E0610",
+                    "'{this.text(w.exprSpan())}' can't change in {where} where 'var {name.name}' is known: '{name.name}' is the variant in '{s}', which a change of '{this.text(w.exprSpan())}' could take away; change what is in it through '{name.name}', or change '{this.text(w.exprSpan())}' after {where}",
+                )
+
 function immutable(this: ref TC, e: Expr): String
     case e of
         Paren(p):
@@ -10192,7 +10325,9 @@ function immutable(this: ref TC, e: Expr): String
             if s.kind = Kind.LetSym then
                 return "let binding '{s.name}' (declare it with 'var')"
             if s.kind = Kind.LoopVar then return "loop variable '{s.name}'"
-            if s.kind = Kind.Binding then return "case binding '{s.name}'"
+            if s.kind = Kind.Binding then
+                if s.id in this.env.inPlace or s.id in this.notPlaces then return ""
+                return "case binding '{s.name}'{this.varHint(s)}"
             return s.describe()
         FieldAccess(f):
             if this.staticOwner(f.target) is Some(_) then

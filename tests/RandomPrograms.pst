@@ -56,7 +56,9 @@ program RandomPrograms
 
   If the seed ends in 3 or 7, labels of `case` and the variants after `is` have patterns in them
   for a union in a union, `Ok(Some(b))`, as deep as three, also with a label after them that takes
-  the rest, `Ok(b)`. The reference doesn't know those.
+  the rest, `Ok(b)`. Where they look at a place that can change, some names have `var`, and the
+  arm or body changes the variant through them, while the variable of that place doesn't change
+  otherwise (SPEC §7.6). The reference doesn't know those.
 
   Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
   `List[T].grown(n)`, the latter also in generic routines. If the seed gives 5 after `mod 7`, its
@@ -1195,19 +1197,37 @@ procedure entry(var this: Maker, depth: Integer)
 procedure taking(var this: Maker, depth: Integer)
     let union := this.pick(Unions)
     let vs := this.patterns(union)
-    let place := if this.roll(2) = 0 then this.reading(union) else ""
+    var place := if this.roll(2) = 0 then this.reading(union) else ""
+    { The variable whose place the names with `var` are in, which doesn't change otherwise. }
+    var root := ""
+    if this.nests and this.roll(3) > 0 then
+        let there := for p in this.places(union, changed: true) do if p.root <> "ref" then p
+        if there.length() > 0 and this.roll(3) > 0 then
+            let p := there[this.roll(there.length())]
+            let result := this.result
+            this.result := ""  { no `try` on the way to the place }
+            place := this.written(p)
+            this.result := result
+            root := p.root
+        else
+            root := this.newName("v")
+            this.line(depth, "var {root}: {union} := {this.expr(union, 2)}")
+            this.locals.add(Local(name: root, ty: union, isVar: true))
+            place := root
     let subject := if place <> "" then place else this.expr(union, 2)
     let name := this.newName("b")
     if this.roll(2) = 0 then
         let v := vs[this.roll(vs.length())]
         let loops := this.roll(4) = 0 and this.inLoop < 2
-        let label := v.first.replace(target: "@", replacement: name)
+        let binds := v.second <> ""
+        let inPlace := root <> "" and binds
+        let label := v.first.replace(target: "@", replacement: if inPlace then "var {name}" else name)
         let n := this.newName("n")
         if loops then
             this.line(depth, "var {n} := {1 + this.roll(3)}")
-        let binds := v.second <> ""
         if binds then
-            this.locals.add(Local(name: name, ty: v.second, isVar: false))
+            this.locals.add(Local(name: name, ty: v.second, isVar: inPlace))
+        let kept := if inPlace then this.fixed(root) else -1
         var more := if this.roll(3) = 0 then " and {this.condition(1)}" else ""
         var second := ""
         if this.roll(4) = 0 then
@@ -1222,7 +1242,11 @@ procedure taking(var this: Maker, depth: Integer)
         if loops then
             this.line(depth + 1, "dec(var {n})")
             inc(var this.inLoop)
+        if inPlace and this.roll(3) > 0 then
+            this.line(depth + 1, "{name} := {this.expr(v.second, 2)}")
         this.block(depth + 1)
+        if kept >= 0 then
+            this.locals[kept].isVar := true
         if second <> "" then
             this.count(depth + 1, this.locals[this.locals.length() - 1])
         if binds then
@@ -1247,16 +1271,32 @@ procedure taking(var this: Maker, depth: Integer)
             this.block(depth + 2)
         else
             let binds := v.second <> "" and this.roll(5) > 0
-            this.line(depth + 1, "{v.first.replace(target: "@", replacement: if binds then name else "_")}:")
+            let inPlace := root <> "" and binds and this.roll(3) > 0
+            let named := if inPlace then "var {name}" else if binds then name else "_"
+            this.line(depth + 1, "{v.first.replace(target: "@", replacement: named)}:")
             if binds then
-                this.locals.add(Local(name: name, ty: v.second, isVar: false))
+                this.locals.add(Local(name: name, ty: v.second, isVar: inPlace))
+            let kept := if inPlace then this.fixed(root) else -1
+            if inPlace and this.roll(3) > 0 then
+                this.line(depth + 2, "{name} := {this.expr(v.second, 2)}")
             this.block(depth + 2)
+            if kept >= 0 then
+                this.locals[kept].isVar := true
             if binds then
                 this.count(depth + 2, this.locals[this.locals.length() - 1])
             if this.roll(6) = 0 then
                 this.line(depth + 2, this.leaving())
             if binds then
                 this.locals.removeLast()
+
+{ Makes the variable `root` one that doesn't change, while the name of a `var` label in it is
+  known; gives where it is in `locals`, to make it a `var` again after that, or -1 if it is none. }
+function fixed(var this: Maker, root: String): Integer
+    for i, l in this.locals.indexed() do
+        if l.name = root and l.isVar then
+            this.locals[i].isVar := false
+            return i
+    return -1
 
 { The iterators: how each is made, with `@` for a number, the types of what it gives, taken
   apart if there are more, and the type of what it fails with. }

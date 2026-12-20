@@ -2217,53 +2217,6 @@ without a word. A `var` argument should have the type of its parameter as it is 
 `var` has to (SPEC §4.11). #391 doesn't convert a union to a wider one for a `var` argument; the variant is left as it
 was, since refusing it may break code that the ports have. To do: refuse it, and look in the ports for what it breaks.
 
-### #416 What a `case` takes out of a union can't be changed where it is: a union of things with state copies them
-
-language · decided · filed 2026-12-20, from the sample Synth (#388)
-
-Synth has two effects on the whole sound, an echo and a reverb, each with delay lines: lists of the last 20,000 or so
-samples, of which one is replaced for every frame. The natural type for "the effects of a score, in its order" is a
-list of a union:
-
-    type
-        Echoing = record
-            samples: List[Real]
-            at: Integer
-        Room = record
-            combs: List[Echoing]
-        Effect = Echoing | Room
-
-    procedure put(var this: Echoing, sample: Real)
-        this.samples[this.at] := sample
-        this.at := (this.at + 1) mod this.samples.length()
-
-    procedure process(var this: Effect, sample: Real)
-        case this of
-            Echoing(e): e.put(sample)             { E0341 }
-            Room(r): r.combs[0].put(sample)       { E0341 }
-
-`E0341`: "'put' changes what is before the dot, which can't be case binding 'e'". The name that a `case`, an `is` or
-a `while ... is` gives is a value of its own, also when the union is a `var`. What is left is to copy it out, change
-the copy and put it back, `var changed := e`, `changed.put(sample)`, `this := changed`: while `this` still holds the
-record the change copies the whole list, 6 µs a step for a line of 20,000 samples (a few ns in place), which is
-0.27 s for each second of sound at 44100 Hz. The same holds for state in an `Option`: `lines: Option[Line]` can't be
-changed either.
-
-A record in a list or in a field can be changed where it is (`this.combs[i].process(x)`, `this.left.put(x)`), so the
-sample has no union: `Echoed[S]` and `Reverberated[S]` are records with a field `active`, put together in a fixed
-order, and a score has one echo and one reverb at most (examples/synth/Effects.pst). A `ref` in each variant would
-work too, at the price of shared state.
-
-To decide: whether a variant of a `var` union can be changed in place, and how it is written (a `var` before the name
-in the label, as `(var n) =>` in a lambda, is one way). #402 looks at what a label may take apart; this is about
-what may be done with what it names.
-
-**Decided with the user, 2026-12-20:** `var` before a name in a label, in `case`, `is` and `while ... is`, also inside a
-nested pattern: `Echoing(var e):`, `x is Some(var l)`, `Ok(Some(var t)):`. Allowed where what is looked at can itself be
-changed (a `var` variable or parameter, or a field or list item of one); not on the result of a call. Changes to the name go
-into the union in place. While the name is known, the arm may not give a new value to what it points into (an error that
-says why). Without `var`, as before.
-
 ### #419 Small things of the language and its messages, met while writing Synth
 
 language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #394, #401, #410 and #414
@@ -2512,6 +2465,54 @@ R): R`) meets it with `xs.lend(p => fill(p))` for a procedure `fill`. Asked: `E0
 now it needs a function around it).
 
 ## Closed
+
+### #416 What a `case` takes out of a union can't be changed where it is: a union of things with state copies them
+
+language · decided · filed 2026-12-20, from the sample Synth (#388)
+
+Synth has two effects on the whole sound, an echo and a reverb, each with delay lines: lists of the last 20,000 or so
+samples, of which one is replaced for every frame. The natural type for "the effects of a score, in its order" is a
+list of a union:
+
+    type
+        Echoing = record
+            samples: List[Real]
+            at: Integer
+        Room = record
+            combs: List[Echoing]
+        Effect = Echoing | Room
+
+    procedure put(var this: Echoing, sample: Real)
+        this.samples[this.at] := sample
+        this.at := (this.at + 1) mod this.samples.length()
+
+    procedure process(var this: Effect, sample: Real)
+        case this of
+            Echoing(e): e.put(sample)             { E0341 }
+            Room(r): r.combs[0].put(sample)       { E0341 }
+
+`E0341`: "'put' changes what is before the dot, which can't be case binding 'e'". The name that a `case`, an `is` or
+a `while ... is` gives is a value of its own, also when the union is a `var`. What is left is to copy it out, change
+the copy and put it back, `var changed := e`, `changed.put(sample)`, `this := changed`: while `this` still holds the
+record the change copies the whole list, 6 µs a step for a line of 20,000 samples (a few ns in place), which is
+0.27 s for each second of sound at 44100 Hz. The same holds for state in an `Option`: `lines: Option[Line]` can't be
+changed either.
+
+A record in a list or in a field can be changed where it is (`this.combs[i].process(x)`, `this.left.put(x)`), so the
+sample has no union: `Echoed[S]` and `Reverberated[S]` are records with a field `active`, put together in a fixed
+order, and a score has one echo and one reverb at most (examples/synth/Effects.pst). A `ref` in each variant would
+work too, at the price of shared state.
+
+To decide: whether a variant of a `var` union can be changed in place, and how it is written (a `var` before the name
+in the label, as `(var n) =>` in a lambda, is one way). #402 looks at what a label may take apart; this is about
+what may be done with what it names.
+
+**Decided with the user, 2026-12-20:** `var` before a name in a label, in `case`, `is` and `while ... is`, also inside a
+nested pattern: `Echoing(var e):`, `x is Some(var l)`, `Ok(Some(var t)):`. Allowed where what is looked at can itself be
+changed (a `var` variable or parameter, or a field or list item of one); not on the result of a call. Changes to the name go
+into the union in place. While the name is known, the arm may not give a new value to what it points into (an error that
+says why). Without `var`, as before.
+Done 2026-12-21: `var` before a name in a label, in the labels of `case` statements and expressions, after `is` (with `and`, in `while`) and inside a nested pattern; before `_` or a pattern it is `E0040`. What is looked at has to be a place that can change where it is: a `var` variable or parameter (`this` of a `var this` routine too), or a field or an item of a list or map of one. A call's result, a computed value, a `let`, a parameter without `var`, a loop variable and a place reached through a `ref` are the new `E0609`, which says why and what to write. While the name is known, an assignment to what it is the variant of or to what holds that, and a call that takes one of those as `var`, are the new `E0610`; the name and its place as two arguments of one call are `E0523`, as for any two overlapping places. In `Lower` the name is the place itself (`aliases`): the spot of what is looked at, with a step for each block on the way to the variant, computed once when the label is tried (an index checked, a map's entry found) and reached again at each use, so nothing of the variant is copied (case build.var-labels: an echo of 441,000 frames in 36 ms and 24 allocations). A new value of the name counts as a use (`W0206`); `E0340` and `E0341` on a name without `var` say to write it only where `var` could stand. Language server: hover says the name is the place of the variant, completion after it offers the routines that change it (case lsp.var-labels); `pst mcp`, `pst query` and `pst index` needed nothing. SPEC §5.2, §7.6, §9.1, §16 and the grammar; the guide (*Values*). The random programs write `var` labels in the seeds that end in 3 or 7, on `var` places and new `var` locals, with changes and new values in the arm; 816 ran, 500 of them with `var` labels, none differed (all `PST_IR` checks, debug and release). examples/synth: a score has any number of effects, in order, run as a `List[Sounding]` (`Sounding = Echoing | Room`) changed through `var` labels; the golden files are the same, and bench.sh's minute took 2088 to 2179 ms before and 2119 to 2233 ms after, within the noise. The compiler and the std units the seed builds don't use it yet. Open: the trial on a new AI session (rule 4).
 
 ### #417 `pst fmt` puts a chain of calls on one line, however long, and a line can't go on before a dot
 
