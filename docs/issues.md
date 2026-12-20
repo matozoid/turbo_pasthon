@@ -1627,8 +1627,11 @@ would take them all away.
 
 **Decided with the user, 2026-12-20:** `System` gets `compare(a, b): Order` for every type of its own that has `<`: the
 numbers, `String`, `Char`, `Boolean` and enums. `<` doesn't start to call it. `Time`'s private `sign` and Ledger's long lines
-then go. To build after #348 is merged (it moves `System`'s lines). The distinct type that is ordered as what it holds is
-still a question.
+then go. To build after #348 is merged (it moves `System`'s lines). A distinct type gets no order from what it holds (decided the same
+day): it has `=` and a hash as a record with one field has them (SPEC §4.10), and an order only with its own `compare`,
+which is then `return compare(a.value, b.value)`. To look at without a question: whether an own `compare` on a distinct type
+or record has to bring an own `hash` with it, where the `=` that it gives agrees with that of the fields. #404 keeps the
+wider question.
 
 ### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
 
@@ -1948,6 +1951,27 @@ for each property, or a constant name resolved when compiling, would avoid that.
 equal for the characters of 15.0 but for U+0295 and U+1171E. Scripts, blocks and grapheme breaks each cover every code
 point once. Some names in it are ANTLR's and stay in Lindeboom: `Control` for all of `C`, `EmojiPresentation=...`, `In` before a
 block. With this in std, Lindeboom drops its tables and the tool.
+
+### #404 Rethink: what a distinct type has without writing it, `=` and the hash
+
+language · question · low · filed 2026-12-20, asked by the user with #389
+
+The user's view: a distinct type is a new type, so it should take nothing from what it holds. What it has today isn't taken
+from the held type: it is the rule for records (SPEC §4.10), `=` if every field has it and a hash likewise, and a distinct
+type is a record with one field, `value`. It has no order, no arithmetic and none of the held type's routines. Kept as it
+is on 2026-12-20, with this issue to think it over again.
+
+What hangs on it:
+
+- `Some[T]`, `Ok[T]` and `Err[E]` are distinct types. `Some(3) = Some(3)`, `=` on any `Option` or `Result`, and an
+  `Option[Integer]` as the key of a `Map` come from this rule. Without it `System` writes `equals` and `hash` for the three.
+- A type for an id, `UserId = distinct Integer`, is a key of a `Map` or in a `Set` without code. Without the rule each
+  writes two routines.
+- A record with one field would have `=` where a distinct type of the same thing has none.
+
+To weigh: whether records should have `=` and a hash by themselves at all, since the same thought goes for them (#253's
+rethinking of `wrapper` and records with one member is near); a way to ask for them in one word where they aren't given;
+and how often an `=` that nobody wrote compares something that shouldn't be compared, in our own code and the ports.
 
 ## Closed
 
