@@ -1863,6 +1863,37 @@ language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #
 - `function unit(this: Axis): Vec3`, the unit vector of an axis: `E0040` "expected function name, found 'unit'". It
   could say that `unit` is a keyword.
 
+### #402 Investigate: destructuring in a `case`
+
+language · investigate · filed 2026-12-20, asked by the user with #348
+
+#348 lets the variants in a label nest and leaves the fields of a record out. To look into: whether a label, and an `is`,
+can take a record apart, giving names to its fields and asking things of them:
+
+```pascal
+case shape of
+    Circle(radius: r): area := Pi * r * r
+    Rectangle(width: w, height: h): area := w * h
+
+case event of
+    Key(code: KeyEscape): quit()            { a constant asked of a field }
+    Click(at: Point(x: x, y: y)): move(x, y)
+```
+
+To find out and report, before a proposal to the user:
+
+- What Pascal's descendants and the languages with unions do: the forms, and what their users write most (Rust, Swift, Kotlin's
+  `when`, Scala, F#, C# and Java record patterns, Nim's `case` and its pattern-matching proposals).
+- What Pasthon has already: `for a, b in pairs` takes the fields of the item in order, and a variant with one field binds it by
+  position. Whether a pattern takes fields by name, by order, or both, and how that sits with the rule for calls (names where
+  two neighbours have one type, `E0530`).
+- Which things could stand in a field's place: a name, `_`, a variant, a constant, a range (`0..9`), a text; and whether a
+  guard (`Circle(r) if r > 10:`) belongs with it.
+- What it does to the check that a `case` covers everything, and to the messages for what is missing.
+- How often our own code and the samples of #388 would use it: count the places where a label is followed at once by reads of
+  the fields of what it bound.
+- Whether it is one idea with `let Point(x, y) := p`, and whether that should then exist too.
+
 ## Closed
 
 ### #397 `Zlib` compresses a few bytes of 144 or more to data that no one can read
