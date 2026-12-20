@@ -2068,7 +2068,7 @@ nothing more. A stop or a timeout ends the whole group in both cases. To build; 
 
 ### #412 `Toml`: a value doesn't know where it was written
 
-library · request · filed 2026-12-20, from the sample Runner (#388)
+library · request · declined · filed 2026-12-20, from the sample Runner (#388)
 
 `parse` gives a tree of values, and an error of the syntax says its line and column. A program that reads settings
 finds most mistakes later: a task that needs a task that doesn't exist, a number where a text belongs, two entries that
@@ -2085,6 +2085,10 @@ them into records with `Reflect` gets an error without a place for a value of th
 
 Small, met with it: `items` takes an `Option[TomlValue]`, so `t.field("tasks").items()` reads without an `if`;
 `members` and `keys` don't, and a table is what a settings file has most.
+
+**Decided with the user, 2026-12-20: no.** `Toml`, `Json` and `Xml` exist to read data as fast and with as little memory as
+can be, and nothing else: their values carry no place. A program that wants places reads the text itself, as Runner does.
+The small point (`members` and `keys` taking an `Option`, as `items` does) is still open.
 
 ### #413 `Args`: a command has subcommands or arguments, not both
 
