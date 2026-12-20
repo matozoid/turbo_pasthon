@@ -2234,8 +2234,12 @@ threads, and waits with `poll` on a pidfd and two `wait4`. Low priority: it is h
 started, which no task that does anything notices.
 
 **Decided with the user, 2026-12-20, the first point:** `run` puts the child in a group of its own, and a stop or a timeout
-ends the whole group, the child and all that it started; a job object on Windows; always, no option. The other three points
-are still questions.
+ends the whole group, the child and all that it started; a job object on Windows; always, no option.
+
+**Decided the same day, the last point:** `run` looks for a name without a `/` (or a `\` on Windows) in the directories of
+`PATH`, on Windows also with `.exe` behind it; a name with a separator is a file, as it was, so a `tool` in the current
+directory is `path("./tool")`. Not found is an `Err` that says so, in place of the status 127. The output as a text and the
+handle for a running child are still questions.
 
 ### #412 `Toml`: a value doesn't know where it was written
 
