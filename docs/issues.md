@@ -1364,9 +1364,9 @@ parameters, also not with a default, and no other result. `E0730` asked it only 
 record (SPEC §4.4). A wrong form is an error at the declaration that shows the right one. So `toString(x, maxDecimals: 2)`,
 `compare(x, y: List[Integer]): Integer` and `destroy(ui, widget: w)` need another name.
 
-The exported routines that this takes the name of, with the names proposed to the user (not decided yet):
+The exported routines that this takes the name of, with the new names, decided with the user on 2026-12-20:
 
-| Now | Proposed |
+| Now | New |
 |---|---|
 | `x.toString(maxDecimals: 2)` of a `Real` (`Strings`) | `x.toRoundedString(maxDecimals: 2)` |
 | `n.toString(base: 16)` of a `BigInt` (`Numbers`) | `n.toBase(16)` |
@@ -1374,6 +1374,17 @@ The exported routines that this takes the name of, with the names proposed to th
 | `e.toString(indent: "  ")` and `doc.toString(indent, declaration)` (`Xml`) | `toXml` with the same parameters, and `toString()` without any |
 | `s.toString(format)` (`Snippets`) | `s.toText(format)`, and `toString()` without any |
 | `ui.destroy(widget)` (`Gtk`) | `ui.remove(widget)` |
+
+Not started. What to mind when building it:
+
+- `E0730` (form) and `E1102` (`destroy` in the wrong unit) exist: widen one or add a code, one meaning a code.
+- What existed because of the freedom goes: the enum's own path for its text (`enumText`), the built-in text and loops
+  that skip an own routine, ambiguity that can't happen any more, and what #376 added for these names. The `E0990` above too.
+- SPEC §2.8, §3.5, §4.4, §4.10, §4.14 and §8.2 get one rule, stated once.
+- To find out: whether a general routine with a type parameter first, as `System` has, only belongs in `System` or the
+  unit of the trait; and whether `p.toString()` by name still needs the unit in `uses`.
+- Private helpers in `Random`, `Unicode`, `compiler/Decimal.pst` and `compiler/Passes.pst` need other names.
+- docs/renames-v0.18.md, a check of the ports, and the five rules of docs/language-changes.md.
 
 ### #380 Smaller differences in how names are found
 
