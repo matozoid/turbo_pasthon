@@ -2422,6 +2422,9 @@ language · library · diagnostics · filed 2026-12-20, from the sample Edit (#3
   `\e[?1049h` when it starts and `\e[?1049l` at its end, so that the lines of the shell come back.
   examples/edit/Terminals.pst writes both by hand. Asked: two routines beside `clearScreen`, or an option of
   `enterRawMode`; which is the user's.
+  Decided with the user 2026-12-20: two routines beside `clearScreen`, `enterAlternateScreen()` and
+  `leaveAlternateScreen()` (the terminals' own name; "full screen" would say that it fills the display); on Windows the
+  console's alternate buffer. Then Edit's escape codes go.
 - The first character of a text: `String` has no `first`, and `text.iter().next()` is `E0341`, "'next' changes what
   is before the dot, which can't be 'this.text.iter()', which isn't a variable". `first` in examples/edit/Cells.pst is
   `for c in this.text do return c`. Asked: `first()` of a `String`, an `Option[Char]`, as a `List` has.
