@@ -2106,6 +2106,11 @@ argument; `--` before it makes it an argument (`runner -- list` runs the task `l
 2026-12-20, from Synth: `synth SCORE`, `synth check SCORE` and `synth info FILE...` are the same form, and
 examples/synth/Commands.pst looks at the first word as Runner does.
 
+**Decided with the user, 2026-12-20:** a command may have subcommands and arguments of its own at once. If the first word
+names a subcommand, that one takes the rest; otherwise the words are the command's own arguments. A word that is a
+subcommand's name is given as an argument after `--` (`runner -- list`). `--help` shows both. Then Runner and Synth lose
+their look at the first word.
+
 ### #414 Small things of the language, std and their messages, met while writing Runner
 
 language · library · diagnostics · filed 2026-12-20, from the sample Runner (#388); see #394, #395, #399, #401 and #410
