@@ -1966,7 +1966,7 @@ export function recordSig(this: ref Env, sym: ref Symbol): Sig
         positional: d.isDistinct,
     )
 
-function functype(this: Sig): Type
+export function functype(this: Sig): Type
     let ps := for p in this.params do p.ty
     return FuncT(
         isFunction: this.isFunction,
@@ -6040,6 +6040,22 @@ procedure sendableInValue(this: TC, g: Sig, span: Span)
             "'{g.name}' takes a 'sendable' function, so it can only be called: as a value, nothing would see what that function keeps",
         )
 
+{ E0841 if `g`, used as a value, only does what it should in a call that is written where it
+  is needed: what only `unsafe` code may do, what lasts as long as the block around the call,
+  and what takes any number of arguments. }
+procedure calledOnly(this: TC, g: Sig, span: Span)
+    let sym := g.sym.value()
+    if not sym.isExtern then return
+    var why := ""
+    if sym.unitName = "C" and g.name in ["addr", "cast", "ofHandle"] then
+        why := "it is only allowed inside an 'unsafe' routine, and a value could be called anywhere"
+    else if sym.unitName = "C" and g.name = "toCString" then
+        why := "what it gives is there until the end of the block with the call"
+    else if g.params.any(p => p.varargs) then
+        why := "it takes any number of arguments, and a function value as many as its type says"
+    if why <> "" then
+        this.fail(span, "E0841", "'{g.name}' can only be called, and isn't a value: {why}")
+
 { `this` with its type parameters replaced by `targs`. }
 function instantiate(this: Sig, targs: List[Type]): Sig
     let sb := this.tparams.zipSubst(targs)
@@ -6074,6 +6090,7 @@ function routineValue(
         if fit.length() = 1 then
             this.narrowTo(span, fit[0].sym)
             this.sendableInValue(fit[0], span)
+            this.calledOnly(fit[0], span)
             return expected
     if sigs.length() = 1 then
         let g := sigs[0]
@@ -6086,6 +6103,7 @@ function routineValue(
             return errorT()
         this.narrowTo(span, g.sym)
         this.sendableInValue(g, span)
+        this.calledOnly(g, span)
         return g.functype()
     if sigs.length() = 0 then
         this.fail(span, "E0314", "'{syms[0].name}' can't be used as a value here")

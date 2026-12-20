@@ -345,7 +345,7 @@ function resultOf(this: Lay, c: Call): Type
 { The generic routine that `x` names an instance of, `f[T]`, if it does. }
 function namesRoutine(this: Lay, x: Index): Option[ref Symbol]
     if x.target.unparen() is Name(n) and this.refSym(n.span) is Some(sym) then
-        return if sym.kind.isRoutine() and sym.isRoutineNode() then sym
+        return if sym.kind.isRoutine() and (sym.isRoutineNode() or sym.node is ExternDecl(_)) then sym
     return None
 
 { The type that `c` converts its argument to, `Int32(x)`, if it is such a call. }
@@ -2866,6 +2866,7 @@ function readHere(this: ref Lowering, e: Expr): Reading
         Index(x):
             let t := l.typeOfExpr(e)
             if t.isFunc() and l.namesRoutine(x) is Some(sym) then
+                if sym.node is ExternDecl(_) then return this.suppliedValue(sym, l.instanceOf(x, sym).targs, x.span)
                 return Reading(v: this.data(l.routineBlock(l.labelOfInstance(x, sym), t)))
             if l.opCall(e) is None then
                 if l.isCPlace(e) and this.isCalm(x.items[0].itemExpr()) then return this.fromC(e)
@@ -2876,13 +2877,98 @@ function readHere(this: ref Lowering, e: Expr): Reading
             pass
     return Reading(v: this.value(e), own: l.managed(l.typeOfExpr(e)))
 
-{ The label of the instance of the generic routine `sym` that `x`, `f[T]`, names. }
-function labelOfInstance(var this: Lay, x: Index, sym: ref Symbol): String
+{ The instance of the generic routine `sym` that `x`, `f[T]`, names. }
+function instanceOf(var this: Lay, x: Index, sym: ref Symbol): Callee
     var s: Subst := [:]
     if this.calls.get(this.at.file) is Some(m) and m.get(x.id) is Some(c) then
         s := c.s
-    let callee := this.instance(sym, this.env.sig(sym).tparams, s)
+    return this.instance(sym, this.env.sig(sym).tparams, s)
+
+{ The label of the instance of the generic routine `sym` that `x`, `f[T]`, names. }
+function labelOfInstance(var this: Lay, x: Index, sym: ref Symbol): String
+    let callee := this.instanceOf(x, sym)
     return this.labelOf(x.span, sym, callee.targs, sites: callee.sites)
+
+{ The routine `sym`, with the type arguments `targs`, as the value that `span` names. The compiler
+  supplies it, or C has it, so there is no routine to point to: it is the lambda
+  `(a, b) => sym(a, b)`, made here with all that the checker would know of it. }
+function suppliedValue(this: ref Lowering, sym: ref Symbol, targs: List[Type], span: Span): Reading
+    let l := this.l
+    let g := l.env.sig(sym)
+    let s := g.tparams.zipSubst(targs)
+    let file := l.at.file
+    var params: List[LambdaParam] := []
+    var args: List[Arg] := []
+    var slots: List[Option[Typecheck::CArg]] := []
+    for p in g.params do
+        let t := p.ty.subst(s)
+        let place := l.newId()
+        var at := span
+        at.start := place
+        at.end := place
+        let name := Ident(span: at, name: p.name)
+        let local := new(Symbol(
+            id: place,
+            kind: Kind.ParamSym,
+            name: p.name,
+            span: Some(at),
+            file: file,
+            unitName: sym.unitName,
+            exported: false,
+            node: NoNode,
+            members: [:],
+            isExtern: false,
+            reads: 0,
+            unusedFix: None,
+        ))
+        l.env.symTypes[place] := t
+        l.index.add(file, at, [local])
+        l.types[file][place] := t
+        params.add(LambdaParam(span: at, isVar: p.isVar, name: name))
+        let value := Name(span: at, id: place, name: p.name)
+        args.add(Arg(
+            span: at,
+            id: l.newId(),
+            name: None,
+            isVar: p.isVar,
+            value: value,
+        ))
+        slots.add(Some(Typecheck::CArg(
+            span: at,
+            name: None,
+            isVar: p.isVar,
+            expr: value,
+            ty: t,
+            flex: t,
+            receiver: false,
+            items: [],
+        )))
+    let call := Call(
+        span: span,
+        id: l.newId(),
+        callee: Name(span: span, id: l.newId(), name: sym.name),
+        args: args,
+    )
+    l.types[file][call.id] := g.result.subst(s)
+    l.calls[file][call.id] := Match(
+        sig: g,
+        params: g.params,
+        result: g.result,
+        s: s,
+        tier: 0,
+        slots: slots,
+        extra: [],
+        pre: [:],
+    )
+    return this.lambda(
+        Lambda(
+            span: span,
+            id: l.newId(),
+            params: params,
+            body: call,
+        ),
+        g.functype().subst(s),
+    )
 
 { The lambda `x` as a value of function type `t`: a new block with how far from it its code is and
   copies of the variables that it uses, or without any the one block of its routine (SPEC §4.11). }
@@ -3700,6 +3786,7 @@ function symbol(this: ref Lowering, sym: ref Symbol, t: Type, span: Span): Integ
         return this.put(Op.Load, l.borrowedTy(t), x: Integer(this.now[i]), n: l.placeAt(t))
     if sym.isRoutineNode() then
         return this.data(l.routineBlock(l.labelOf(sym.span.getOr(noSpan()), sym, [], sites: [:]), t))
+    if sym.kind.isRoutine() and sym.node is ExternDecl(_) then return this.suppliedValue(sym, [], span).v
     if this.vars.get(sym.id) is Some(i) then return Integer(this.now[i])
     this.missing(span, "{sym.describe()} as a value")
     return this.f.constant(0)

@@ -1348,16 +1348,6 @@ stop, so it waits for two things.
 #355 is built with `Sources` in place. Then did's loading is tried with workers, in a copy, and widgetlink's
 loop. If that reads well, `Sources` leaves the public part, with steps for the ports.
 
-### #362 A routine that the compiler supplies can't be a value
-
-code generation · request · low priority · found 2026-12-19, with #347
-
-`let f: function(Real): Real := sqrt` passes `pst check` and is E0990 when it is built: the routines that the
-compiler supplies itself (`sqrt`, `trunc`, `toString` of a number) have no code of their own to
-point to. `x => sqrt(x)` does it. `Lower` could make that lambda itself where such a name stands as a value.
-From #347 step 2 until step 4 a debug build stopped there with an assertion of the compiler instead of E0990.
-Case build.supplied-values.
-
 ### #372 What the AI trial of jobs and workers asks of std and the tools
 
 std · tools · questions · filed 2026-12-19, from the trial of #355
@@ -1376,6 +1366,21 @@ the guide lacked is in it now. Left, each to decide:
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
 ## Closed
+
+### #362 A routine that the compiler supplies can't be a value
+
+code generation · request · low priority · found 2026-12-19, with #347
+
+`let f: function(Real): Real := sqrt` passes `pst check` and is E0990 when it is built: the routines that the
+compiler supplies itself (`sqrt`, `trunc`, `toString` of a number) have no code of their own to
+point to. `x => sqrt(x)` does it. `Lower` could make that lambda itself where such a name stands as a value.
+From #347 step 2 until step 4 a debug build stopped there with an assertion of the compiler instead of E0990.
+Case build.supplied-values.
+Done 2026-12-20: the name is the lambda that calls it, which `Lower` makes (`suppliedValue`), for what the compiler
+supplies and for functions of C, also with type arguments (`writeln[Integer]`, `new[Node]`). Those that can only be
+called are an error in the check, `E0841`: `addr`, `cast` and `ofHandle`, which need an `unsafe` routine around them,
+`toCString`, whose result lasts as long as the block with the call, and a C function with `...`. Case
+build.supplied-values; the random programs have `popCount[Integer]` as a value.
 
 ### #86 More local improvements in the emitter, after #82
 

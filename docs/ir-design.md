@@ -190,7 +190,8 @@ loop. A loop over the iterator of a list is the loop over its elements, which ar
 is written where it is called if it is an argument of a routine of at most 80 expressions that only
 calls it, once or with a body that small too, and no other argument changes a variable that it
 captures. Its names then mean what they do where the lambda stands, so a captured variable is the
-caller's own value. Any other function value is a block, called through r10 and r11.
+caller's own value. Any other function value is a block, called through r10 and r11. A routine
+without code of its own, such as `sqrt`, is as a value the lambda that calls it (`suppliedValue`).
 
 **A walk over linked nodes.** `while at is Some(node)` borrows the node from `at` until the body's one
 `at := node.next`, where `node` takes over the reference that `at` lets go of.
@@ -228,8 +229,7 @@ and one at its end, if the condition has at most 20 expressions, else once at th
 
 **What it doesn't know.** `Lower` is the only place that writes code for a construct of the language.
 Where it meets one that it doesn't know, it says so (`missing`, which is `E0990`) and goes on, so that
-one build names them all; nothing is written then. Today that is a routine that the compiler supplies, such as
-`sqrt`, as a value (#362), and `toCString` in a default value.
+one build names them all; nothing is written then. Today that is `toCString` in a default value.
 
 **Debug builds** are lowered in the same way, but for this:
 

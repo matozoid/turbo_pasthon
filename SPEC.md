@@ -1887,6 +1887,10 @@ updateAll(var xs, (var n) => inc(var n))
 - No function is `Sendable`, as its type doesn't say what it keeps. One goes to another worker only
   as the argument for a `sendable` parameter (§11.2).
 - A generic routine is a value only with its type arguments: `apply(max[Integer])`.
+- A routine that the compiler supplies and a function of C are values too: `let root: function(Real):
+  Real := sqrt`. Some can only be called (`E0841`): `addr`, `cast` and `ofHandle`, which need an
+  `unsafe` routine around them, `toCString`, whose result lasts as long as the block with the call, and a
+  C function with `...`.
 
 ### 4.12 Generic types
 
@@ -6937,6 +6941,7 @@ CODE` gives the same line.
 | `E0808` | a lambda that uses variables around it, given to C (§10.3) |
 | `E0839` | a lambda for a `sendable` parameter that keeps what can't go to another worker (§11.2) |
 | `E0840` | a function for a `sendable` parameter that isn't written in the call, as a lambda or a routine's name, or a routine with such a parameter as a value (§11.2) |
+| `E0841` | `addr`, `cast`, `ofHandle` or `toCString` of `C`, or a C function with `...`, as a value: they can only be called (§4.11) |
 | `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while`, or an `and` in it (§9.1) |
 | `E0810` | an `if` expression without `else` whose value is already an `Option` (§9.3) |
 | `E0811` | a `wrapper` without exactly one field (§4.4) |
