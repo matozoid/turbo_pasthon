@@ -2353,6 +2353,13 @@ says, the first time. Three things had to be made by hand:
 Small, with them: the constants of a C header are `Integer`s in Pasthon, so each call writes `CInt(ModeWrite)`;
 a constant that states its type (decided, being built) takes that away.
 
+**Decided with the user, 2026-12-20:** `C` gets all three. `sizeOf[T]()` for the types that C has (its numbers, C records,
+pointers). `NullPointer`, for `Pointer`, `Ptr[T]` and `CString`, written without `unsafe`; reading through a pointer still
+needs it. `lend`: a list of a C number type gives C a pointer into its own memory for the time of a lambda,
+`samples.lend(p => sfWritefFloat(sound, p, frames))`; C may read it and write numbers into it, not change its length; no
+copy. The doc says that the pointer is only good while the lambda runs. Then the 125 `cast[Pointer](0)` and the private
+`nil()`s go, and `Files`' byte copies use `lend`.
+
 ### #419 Small things of the language and its messages, met while writing Synth
 
 language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #394, #401, #410 and #414
