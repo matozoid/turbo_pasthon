@@ -1466,6 +1466,17 @@ for i := 1 to 5 do
     writeln("{monotonicMilliseconds() - start} ms {r.tree.sons.length()} {errorCount(r.diagnostics)}")
 ```
 
+2026-12-20, the first two done in release builds: the slots of a dead block are walked without calls (`letGo` in
+compiler/Emit.pst), a child whose count becomes 0 goes on `pending` there, the elements of a list are walked without looking
+at kinds, and a small block goes on its free list in place. With five parses of 1.9 MB of Lua and 2.4 MB of JSON made here:
+Lua 35.95 to 34.10 billion instructions and 20.3 to 19.3 billion cycles, JSON 10.11 to 9.37 and 6.05 to about 5.65; the compiler's
+build of itself 10.02 to 9.78 and 7.02 to 6.84. `rt_release` is still 29% of the JSON run, and about 35% of that is the first
+touch of a block, its `dec`. Tried without effect: asking for the memory of the next blocks ahead (`prefetcht0`).
+
+Left: a routine for each type (#346), and the order. A dead block's children are all touched, and later each again
+when it is freed itself; Nim frees a child at once, while it is still in the cache. That needs a way back to the parent
+without the stack, such as the slot that was just emptied.
+
 ## Closed
 
 ### #376 One generic instance for places that see different routines

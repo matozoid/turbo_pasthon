@@ -1752,18 +1752,21 @@ procedure rtRelease(var this: Em)
     a.label(kept)
     this.walk(Rsi, Rdx, Rcx, R8, R9)
     this.skipPlain(Rdx, R9, target: free)
-    a.label(loop)  { rcx slots left; rdx their kinds, r8 their values }
-    a.testR(Rcx, Rcx)
-    a.jcc("e", label: free)
-    a.cmpMemImm(Rdx, disp: 0, value: Managed)
-    a.jcc("ne", label: skip)
-    a.load(Rdi, R8)
-    this.a.call(this.l.runtime("rt_release"))
-    a.label(skip)
-    a.add(Rdx, R9)
-    a.addImm(R8, value: 8)
-    a.decR(Rcx)
-    a.jmp(loop)
+    if this.l.checked then
+        a.label(loop)  { rcx slots left; rdx their kinds, r8 their values }
+        a.testR(Rcx, Rcx)
+        a.jcc("e", label: free)
+        a.cmpMemImm(Rdx, disp: 0, value: Managed)
+        a.jcc("ne", label: skip)
+        a.load(Rdi, R8)
+        this.a.call(this.l.runtime("rt_release"))
+        a.label(skip)
+        a.add(Rdx, R9)
+        a.addImm(R8, value: 8)
+        a.decR(Rcx)
+        a.jmp(loop)
+    else
+        this.letGo(free)
     a.label(free)
     if this.l.checked then
         this.countBlocks(-1)
@@ -1777,7 +1780,11 @@ procedure rtRelease(var this: Em)
         a.storeImm(Rdi, disp: Prefix + Rc, value: Freed)
         this.callRuntime("rt_quarantine")
     else
-        this.callRuntime("rt_free")
+        let big := a.newLabel("r")
+        this.freeSmall(big)
+        a.jmp(next)
+        a.label(big)
+        this.ccall("free")
     a.jmp(next)
     a.label(idle)
     a.storeWord("draining", src: Rsi)  { 0 }
@@ -1785,6 +1792,56 @@ procedure rtRelease(var this: Em)
     a.popAll(callerSaved())
     a.label(done)
     a.ret()
+
+{ Part of `rtRelease`, for a build without checks: drops a reference to each block in the slots that
+  `walk` set up, and goes to `done`. The count of each goes down here, without a call, and a block
+  whose last reference it was goes on the pending list, the head of which is in r10 meanwhile. }
+procedure letGo(this: Em, done: String)
+    let a := this.a
+    let l := labels(a, "lg", 5)
+    let fields := l[0]
+    let field := l[1]
+    let element := l[2]
+    let next := l[3]
+    let flush := l[4]
+    a.loadWord(R10, name: "pending")
+    a.testR(Rcx, Rcx)
+    a.jcc("e", label: done)
+    a.testR(R9, R9)
+    a.jcc("ne", label: fields)
+    a.label(element)  { of a list: all are references }
+    a.load(Rdi, R8)
+    this.dropSlot(next)
+    a.label(next)
+    a.addImm(R8, value: 8)
+    a.decR(Rcx)
+    a.jcc("ne", label: element)
+    a.jmp(flush)
+    a.label(fields)
+    a.cmpMemImm(Rdx, disp: 0, value: Managed)
+    a.jcc("ne", label: field)
+    a.load(Rdi, R8)
+    this.dropSlot(field)
+    a.label(field)
+    a.addImm(Rdx, value: 8)
+    a.addImm(R8, value: 8)
+    a.decR(Rcx)
+    a.jcc("ne", label: fields)
+    a.label(flush)
+    a.storeWord("pending", src: R10)
+    a.jmp(done)
+
+{ Drops a reference to the block in rdi, if it isn't 0, and puts it before the block in r10 if that
+  was the last one. Goes to `next` if it wasn't. }
+procedure dropSlot(this: Em, next: String)
+    let a := this.a
+    a.testR(Rdi, Rdi)
+    a.jcc("e", label: next)
+    this.ifCounted(Rdi, otherwise: next)
+    a.decMem(Rdi, disp: Rc)
+    a.jcc("ne", label: next)
+    a.store(Rdi, disp: Rc, src: R10)
+    a.mov(R10, Rdi)
 
 { What the code from the IR calls for its references (`Machine`). These five take r11 and
   keep every other general register. }
@@ -3006,14 +3063,10 @@ procedure rtShare(this: Em)
     this.unlock()
     a.ret()
 
-{ Takes back the rsi bytes of memory at rdi, from `rt_memory`. }
-procedure rtFree(this: Em)
+{ Puts the memory of rsi bytes at rdi on its free list, or goes to `big` if it is too large for
+  one. Takes rax, rsi and r11. }
+procedure freeSmall(this: Em, big: String)
     let a := this.a
-    if this.l.checked then
-        this.ccall("free")
-        a.ret()
-        return
-    let big := a.newLabel("fr")
     a.cmpImm(Rsi, value: SmallMax)
     a.jcc("a", label: big)
     a.addImm(Rsi, value: 15)
@@ -3023,6 +3076,16 @@ procedure rtFree(this: Em)
     a.inWord(OpLoad, Rax, name: "free/0", base: R11, index: Rsi)
     a.store(Rdi, disp: 0, src: Rax)
     a.inWord(OpStore, Rdi, name: "free/0", base: R11, index: Rsi)
+
+{ Takes back the rsi bytes of memory at rdi, from `rt_memory`. }
+procedure rtFree(this: Em)
+    let a := this.a
+    if this.l.checked then
+        this.ccall("free")
+        a.ret()
+        return
+    let big := a.newLabel("fr")
+    this.freeSmall(big)
     a.ret()
     a.label(big)
     this.ccall("free")
