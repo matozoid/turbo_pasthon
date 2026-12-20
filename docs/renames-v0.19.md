@@ -37,6 +37,11 @@ program's own directory. A program on an older release first goes to v0.18
   Nothing has to change; `"\u{1B}[?1049h"` and `"\u{1B}[?1049l"` written by hand can be these. A routine of the
   program's own of one of these names goes first.
 
+- **`Strings` has `trimStart()` and `trimEnd()`, and `first()` and `last()` of a `String`** (SPEC §14), an
+  `Option[Char]`. Nothing has to change; a loop that cut blanks or line ends off one end can be `trimEnd()`, and
+  `for c in text do return c` can be `text.first()`. A routine of the program's own of one of these names, as a
+  `trimEnd` many wrote, goes first.
+
 ## The tools
 
 - **`pst fmt` breaks a chain of calls in parentheses before its dots** (SPEC §15.3), one call to a line, and keeps a

@@ -342,7 +342,9 @@ Not a `let` for each step only to make lines short.
 
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
   literal brace). `length` doesn't take a String: use `charCount` (characters) or
-  `byteLength`. To search, use `s.find("x")` from `Strings`, not `in`. Pad with zeros
+  `byteLength`. To search, use `s.find("x")` from `Strings`, not `in`. Blanks at one end only, as
+  the line end of what a program wrote or the spaces after a row? `s.trimEnd()` or `s.trimStart()`,
+  not a loop that cuts a character at a time; `s.trim()` for both. Pad with zeros
   as `{cents:02}`, with spaces before as `{count:8}` and after as `{name:-8}`. `{price:0:2}` always
   writes two decimals, `price.toRoundedString(maxDecimals: 2)` at most two (`2.5`, `3`).
   `writeln(x)` and `"{x}"` write a list, map, set or `Option` too: `[3, 14]`, `[a: 1]`, `Some(3)`.
@@ -504,7 +506,8 @@ Not a `let` for each step only to make lines short.
   `for a, b in zip(xs, b: ys) do`; a map: `for k, v in m do`. Two or more
   loop variables are the fields of the item record, in order and all of them (`_` skips
   one).
-- `xs.first()` and `xs.last()` give an `Option`, and so does `xs.indexOf(x)`:
+- `xs.first()` and `xs.last()` give an `Option`, of a `String` its first or last `Char`, and so does
+  `xs.indexOf(x)`:
   `if names.indexOf("fig") is Some(i) then`; `m.keys()`, `m.values()`
   (of a `Map`) and `s.toList()` a `List`.
 - `any`, `all`, `find`, `count`, `sum`, `collect`, `take`, `skip`, `indexed` and `zip` take

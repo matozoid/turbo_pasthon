@@ -5137,7 +5137,8 @@ writeln([name, "{count}"].join(separator: ": "))
 | `s.startsWith(p)`, `s.endsWith(p)` | whether it does |
 | `s.split(p)`, `parts.join(separator: p)` | the parts as a list, and one text from a list |
 | `s.toLines()` | the lines, split at `\n` or `\r\n`; a line end at the very end starts no line |
-| `s.trim()` | the text without white space around it |
+| `s.trim()`, `s.trimStart()`, `s.trimEnd()` | the text without white space around it, before it or after it |
+| `s.first()`, `s.last()` | the first or last `Char`, an `Option` |
 | `s.replace(a, replacement: b)`, `s.replaceFirst(...)` | with each `a`, or the first one, replaced |
 | `s.repeated(count)` | the text so many times |
 | `s.toUpperCase()`, `s.toLowerCase()` | for every language; of a `Char` too |

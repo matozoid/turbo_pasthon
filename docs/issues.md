@@ -2175,6 +2175,11 @@ naming both; a call that two routines take goes to the one through fewer unions 
 query.union-accepts); hover, signature help, definition and rename had nothing to change. tests/RandomPrograms.pst
 writes it for odd seeds that end in 9; 500 programs (seeds 1001 to 1500) gave no difference. Left: the other points.
 
+2026-12-21: `trimStart` and `trimEnd` in `Strings`, for the same white space as `trim` (SPEC §14). The private copies
+went: Display's `trimEnd`, Runner's `withoutLastLineEnds`, Edit's `withoutTrailingBlanks`, and the loops of Curl and
+LibXml2; compiler/Parser.pst keeps its own (spaces and tabs only), as another change works there. The guide says when.
+`pst query complete` offers them after the dot; `pst lsp` and `pst mcp` have nothing else to change.
+
 ### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
 
 compiler · bug · filed 2026-12-20, found while building #391
@@ -2337,6 +2342,10 @@ takes for its alternate screen buffer once it processes escape sequences (`ENABL
 `colorEnabled` and `enterRawMode` turn on); `CreateConsoleScreenBuffer` would need the program's writes to go to another
 handle. examples/edit lost its escape codes; the guide says when. `pst query`, `pst lsp` and `pst mcp` checked: the two
 come with the unit's other routines, and nothing had to change. Left: the other points.
+
+2026-12-21: the second point done: `first()` and `last()` of a `String` in `Strings`, an `Option[Char]` as a `List` has;
+`last` is found from the end. examples/edit/Cells.pst and `firstChar` of compiler/Resolve.pst use it; the guide and
+SPEC §14 say it. Checked as above.
 
 ### #425 Edit takes 0.25 ms a key, nearly all of it making the screen: `Unicode` gives clusters as texts and measures each again
 
