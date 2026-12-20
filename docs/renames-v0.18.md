@@ -25,6 +25,18 @@ program's own directory. A program on an older release first goes to v0.17
 
 ## The libraries
 
+- **Routines of std and lib with the name of one that the language calls** have another one:
+
+  | v0.17 | v0.18 |
+  |---|---|
+  | `x.toString(maxDecimals: 2)` of a `Real` (`Strings`) | `x.toRoundedString(maxDecimals: 2)` |
+  | `n.toString(16)` of a `BigInt` (`Numbers`) | `n.toBase(16)` |
+  | `rows.toString()`, `rows.toString(separator: ';')` (`Csv`) | `rows.toCsv()`, `rows.toCsv(separator: ';')` |
+  | `e.toString(indent: "  ")`, `doc.toString(indent, declaration: false)` (`Xml`) | `e.toXml(indent: "  ")`, `doc.toXml(indent, declaration: false)`; `toString()` stays |
+  | `s.toString(format)` (`Snippets`) | `s.toText(format)`; `toString()` stays |
+  | `ui.destroy(widget)` (`Gtk`) | `ui.remove(widget)` |
+
+  `rows.toString()` still checks: it now gives the text of the list, `[[a, b]]`. Search for it.
 - **`wait` of `Sources` gives a `Result[List[Integer], Stopped]`** (SPEC §11.2, §14), as a job or a
   worker that was asked to stop no longer waits. In the main code it is always `Ok`. Where the positions
   are used, the check gives an error:

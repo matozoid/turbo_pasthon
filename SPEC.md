@@ -4872,7 +4872,7 @@ writeln([name, "{count}"].join(separator: ": "))
 | `s.toBytes()`, `ofBytes(data)` | the UTF-8 bytes, and the text of them |
 | `parseInteger(s, base := 10)`, `parseReal(s)` | the number, a `Result` |
 | `n.toHex(digits := 1)`, `n.toBinary(digits := 1)` | the digits of an `Integer`, with zeros in front up to that number |
-| `x.toString(maxDecimals: 2)` | a `Real` with at most so many decimals, without zeros at the end: `2.5` |
+| `x.toRoundedString(maxDecimals: 2)` | a `Real` with at most so many decimals, without zeros at the end: `2.5` |
 | `s.globMatch(p)` | whether all of `s` fits a pattern with `*`, `?`, `[a-z]` and `[!...]` |
 | `c.isLetter()`, `c.isDigit()`, ... | what kind of `Char` it is |
 
@@ -5014,7 +5014,7 @@ writeln("{big} {price * decimal(3)}")                    { ... 59.97 }
   (also with an `Integer`), the comparisons and hashing; `quotient(a, b)`, `remainder(a, b)`
   and `divMod(a, b)`, which round toward 0 as `div` and `mod` do; `power(a, n)`,
   `powerModulo(a, exponent: e, modulus: m)`, `gcd(a, b)`, `abs(a)`, `sign(a)`, `isZero(a)`,
-  `isOdd(a)` and `a.bitLength()`. `a.toInteger()` is an `Option`, and `a.toString(base)` takes
+  `isOdd(a)` and `a.bitLength()`. `a.toInteger()` is an `Option`, and `a.toBase(b)` takes
   a base from 2 to 36.
 - `Decimal` is a `BigInt` divided by 10 to the power of its scale. `decimal(x, scale := 0)` and
   `parseDecimal(s)` (`[+-]digits[.digits]`) make one. `+`, `-` and `*` are exact, and the
@@ -5465,7 +5465,7 @@ for b in doc.root.children("b") do
   `Comment` or `Instruction`. `e.elements()` are the elements in it,
   `e.children(local, uri := "*")` those with a name, and `e.child(local)` the first of them.
   `e.attribute(local)` and `e.textContent()` give text.
-- `d.toString(indent := "")` writes it. An indent is only used in elements that hold no text.
+- `d.toXml(indent := "")` writes it, and so does `e.toXml()` for an element. An indent is only used in elements that hold no text.
   `writer()` writes as it goes, with `writeStart`, `writeAttribute`, `writeText`, `writeCData`,
   `writeComment`, `writeEnd` and `text`.
 - `reader(text)` with `r.next()` gives an `Event` at a time: `StartTag`, `EndTag`, `Text`,
@@ -5502,7 +5502,7 @@ try for fields in reader(text, separator: ';') do
 - `reader(text)` gives a record at a time, and `parse(text)` all of them, as
   `List[List[String]]`. A line can end in CRLF, LF or CR, and empty lines are skipped. Errors
   have the line and column.
-- `records.toString(lineEnd := "\r\n")`, `fields.formatRecord()` and `s.formatField()` write
+- `records.toCsv(lineEnd := "\r\n")`, `fields.formatRecord()` and `s.formatField()` write
   it, with quotes only where they are needed.
 
 **`zlib`**: `Zlib` compresses by deflate (RFC 1951), in Pasthon, so on every system.
@@ -5733,7 +5733,7 @@ while running do
 
 | To | There are |
 |---|---|
-| put widgets together | `column`, `row`, `scroller`, `split`, `expander`, `board`, `overlay`, `put`, `clear`, `destroy` |
+| put widgets together | `column`, `row`, `scroller`, `split`, `expander`, `board`, `overlay`, `put`, `clear`, `remove` |
 | show | `label`, `markupLabel`, `badgeLabel`, `image`, `animation`, `spinner`, `separator`, `canvas` |
 | let the user choose | `button`, `iconButton`, `imageButton`, `toggle`, `iconToggle`, `checkBox`, `radios`, `choice`, `combo`, `listBox`, `slider`, `calendar`, `colorButton`, `linkButton`, `iconLink`, `imageLink` |
 | let the user type | `entry`, `searchEntry`, `completingEntry`, `textArea` |
@@ -5743,7 +5743,7 @@ while running do
 All are called on the `ref Ui`. The fine points:
 
 - *Events.* `ui.poll()` never waits, and `ui.source()` covers all that GLib waits for. The
-  close button of a window only gives a `Quit`. `ui.destroy(widget)` takes a widget away with
+  close button of a window only gives a `Quit`. `ui.remove(widget)` takes a widget away with
   all in it, as `ui.clear(container)` does with its contents. Their numbers are gone then: a
   call with one panics, and their events that weren't given yet are dropped.
 - *Places.* On a `board` each widget has a place and size of its own
@@ -5945,7 +5945,7 @@ line `vvv`, with a description before it between `>>>` and `<<<`.
   `SnippetFormat` changes the markers.
 - A file without expectations gets those of this run, and fails once, so that they are looked
   at. With `REGENERATE_EXPECTATIONS` set every file does.
-- The steps are there too: `parseSnippet`, `s.toString()`, `s.inputParts()`,
+- The steps are there too: `parseSnippet`, `s.toText()`, `s.inputParts()`,
   `parts.joinExpectations()`, `s.endLine()`, `snippetFiles`, `runSnippetFile` and
   `printDifference`.
 
