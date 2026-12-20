@@ -4,7 +4,7 @@ unit Processes
   for it; `openUrl` hands an address to the program Windows opens it with, through
   `ShellExecuteW`. }
 
-uses C, Strings, Win32, Paths, WorkerStop
+uses C, Files, Strings, Win32, Paths, WorkerStop
 
 const
     { From `winbase.h`, `winnt.h`, `fileapi.h`, `winerror.h` and `objbase.h`. }
@@ -133,23 +133,26 @@ external "ole32.dll"
     symbol("CoInitializeEx") function coInitializeEx(reserved: Pointer, flags: CUInt): Int32
     symbol("CoUninitialize") procedure coUninitialize()
 
-{ Runs the executable at `path` with arguments `args` and waits for it to finish. The
-  result is its exit code, from 0 to 4294967295 (an exception that ended it shows as its
-  NTSTATUS code, such as 3221225477 for 0xC0000005). `path` gets `.exe` when it has no
-  extension, and one name without a root is looked for as `CreateProcessW` looks: in the
-  directory of the running program, the current directory, the system directories, then
-  `%PATH%`; so `run(path("cmd"), ["/c", "dir"])` works. A batch file runs through
-  `cmd /c`. If the program can't be started, the result is 127, as on Linux. The
-  arguments reach the program as given when it splits its command line by Microsoft's
-  rules, as `CommandLineToArgvW` and the C runtime do. With `output`, the program's standard output
-  goes to that file, created or emptied, and so does its standard error unless `errors`
-  names another file for it. With `input`, the program reads that file as its standard
-  input. `NUL` is the null device, and so is `/dev/null`. With `directory`, it runs in that
-  directory; the paths of the files are relative to the current directory, not to `directory`.
-  With `timeout`, in milliseconds, the program is ended with `TerminateProcess` if it is
-  still running then, and the result is -14, as for a program ended by SIGALRM on Linux.
-  The program gets this program's environment variables, with those of `environment` added
-  or in the place of the ones of the same name; Windows' names don't tell case apart.
+{ Runs the program `path` with arguments `args` and waits for it to finish. The result is
+  its exit code, from 0 to 4294967295 (an exception that ended it shows as its NTSTATUS
+  code, such as 3221225477 for 0xC0000005). A `path` with a `\`, a `/` or a drive is that
+  file, and gets `.exe` when it has no extension, so a program in the current directory is
+  `path(".\tool")`. A name without one is looked for in the directories of this program's
+  `%PATH%`, in their order: with `.exe` behind it, and as it is if it has an extension, such
+  as `tool.bat`; so `run(path("cmd"), ["/c", "dir"])` works. A name that isn't found is an
+  `Err` that says so.
+  A batch file runs through `cmd /c`. If the program can't be started otherwise, the result
+  is 127, as on Linux. The arguments reach the program as given when it splits its command
+  line by Microsoft's rules, as `CommandLineToArgvW` and the C runtime do. With `output`, the
+  program's standard output goes to that file, created or emptied, and so does its standard
+  error unless `errors` names another file for it. With `input`, the program reads that file
+  as its standard input. `NUL` is the null device, and so is `/dev/null`. With `directory`, it
+  runs in that directory; the paths of the files are relative to the current directory, not
+  to `directory`. With `timeout`, in milliseconds, the program is ended with
+  `TerminateProcess` if it is still running then, and the result is -14, as for a program
+  ended by SIGALRM on Linux. The program gets this program's environment variables, with
+  those of `environment` added or in the place of the ones of the same name; Windows' names
+  don't tell case apart.
 
   In a job or worker that is asked to stop, the program is ended with `TerminateProcess`, and `run`
   gives an error. One that was asked before starts no program. }
@@ -165,8 +168,41 @@ export function run(
 ): Result[Integer, String]
     assert timeout.getOr(1) > 0, "run: timeout is {timeout.getOr(0)}"
     if environmentError(environment) is Some(e) then return Err("{path}: {e}")
+    let file := try path.programFor()
     let files := for f in [output, errors, input, directory] do f.fileName()
-    return launch(path.toString(), args, files: files, timeout: timeout.getOr(0), environment: environment)
+    return launch(file, args, files: files, timeout: timeout.getOr(0), environment: environment)
+
+{ The directories of `this`, a `%PATH%`: between semicolons, where double quotes around a
+  directory or a part of it keep a semicolon in it. Empty ones are left out. }
+function searchDirectories(this: String): List[String]
+    var out: List[String] := []
+    var dir := ""
+    var quoted := false
+    for c in "{this};" do
+        if c = '"' then
+            quoted := not quoted
+        else if c = ';' and not quoted then
+            if dir.trim() <> "" then
+                out.add(dir.trim())
+            dir := ""
+        else
+            dir := "{dir}{c}"
+    return out
+
+{ The file that `run` starts for `this`: the path as it is if it has a separator or a drive,
+  else the first file in the directories of `%PATH%` of that name with `.exe` behind it, or as
+  it is if it has an extension, made absolute. }
+unsafe function programFor(this: Path): Result[String, String]
+    let name := this.toString()
+    for c in name do
+        if c in ['\\', '/', ':'] then return Ok(name)
+    let names := if this.extension() <> "" then [name, "{name}.exe"] else ["{name}.exe"]
+    for directory in environmentVariable("PATH").getOr("").searchDirectories() do
+        for n in names do
+            let file := Paths::path(directory).resolve(rest: n)
+            if file.isFile() then
+                return Ok(if file.isAbsolute() then file.toString() else currentDirectory().resolve(file).toString())
+    return Err("{name}: no such program in PATH")
 
 { The text of `this` for `launch`: `NUL` for `/dev/null` (`\dev\null` on Windows), and
   empty without a file. }

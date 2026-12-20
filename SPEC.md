@@ -4919,11 +4919,14 @@ case cli.parse(args()) of
 **`Processes`** runs other programs.
 
 ```pascal
-let status := try run(path("/usr/bin/sort"), ["-u"], input: Some(words), output: Some(sorted))
+let status := try run(path("sort"), ["-u"], input: Some(words), output: Some(sorted))
 ```
 
 - `run(path, args)` waits until the program ends and gives its exit status, minus the signal if
   one ended it, or 127 if it couldn't be started.
+- A `path` with a separator is that file: `path("./tool")` in the current directory. A name
+  without one, `path("sort")`, is looked for in the directories of `PATH`, as a shell does,
+  and one that isn't there is an `Err`.
 - With `output`, `errors` and `input` its standard output, error and input are files. Standard
   error goes with `output` if `errors` isn't given.
 - `directory` is where it runs; the paths of the files are still seen from here. `environment`
@@ -4933,9 +4936,8 @@ let status := try run(path("/usr/bin/sort"), ["-u"], input: Some(words), output:
 - `openUrl(url)` opens an address in the web browser of the desktop, with `xdg-open`, without
   waiting.
 - On Windows:
-  - A path without an extension gets `.exe`, and a single name, `path("cmd")`, is looked for
-    where Windows looks for it: in the directory of this program, the current one, those of the
-    system and then along `PATH`.
+  - A path without an extension gets `.exe`. A name, `path("cmd")`, is looked for along `PATH`
+    with `.exe` behind it, and as it is if it has an extension (`tool.bat`).
   - The arguments are quoted so that a program that takes its command line apart by the rules
     of Microsoft gets them as given.
   - `/dev/null` is `NUL`. A timeout gives -14.

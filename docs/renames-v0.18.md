@@ -146,3 +146,17 @@ program's own directory. A program on an older release first goes to v0.17
 
   The check points at each: `E0512` for `with`, `E0100` and `E0320` for the names that are gone.
   `E0700` says that a type has no `decode` or `encode`: the program has to use its `...Reflect` unit.
+- **`run` of `Processes` looks for a name in `PATH`** (SPEC §14). A path without a `/` (on Windows without
+  a `\`, a `/` or a drive) is no longer a file in the current directory but a program to look for in the
+  directories of `PATH`, as a shell does; on Windows with `.exe` behind it, and no longer in the directory
+  of the program or the current one first. One that isn't found is an `Err` ("tool: no such program in
+  PATH") where `run` gave `Ok(127)`.
+
+  | v0.17 | v0.18 |
+  |---|---|
+  | `run(path("tool"), ...)` for `./tool` | `run(path("./tool"), ...)` (Windows: `path(".\\tool")`) |
+  | `run(path("/usr/bin/env"), ["git", ...])` | `run(path("git"), [...])` |
+  | `run(x, ...) = Ok(127)` for a name that isn't there | `run(x, ...) is Err(_)` |
+
+  Nothing points at it: a name that was meant as a file in the current directory now runs what `PATH`
+  has of that name, or is the `Err`.

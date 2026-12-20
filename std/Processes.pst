@@ -3,7 +3,7 @@ unit Processes
 { Running other programs, on libc: `run` starts one and waits for it; `openUrl` hands an
   address to the desktop's browser. }
 
-uses C, LibC, Paths, WorkerStop
+uses C, Files, LibC, Paths, Strings, WorkerStop
 
 const
     { From <bits/sigaction.h>, SIG_SETMASK, and the size of a `sigset_t`. }
@@ -16,6 +16,8 @@ const
     PollIn = 1
     { How often a child is asked after on a Linux before 5.3, in milliseconds. }
     PidSlice = 20
+    { From <unistd.h>: "may be run". }
+    XOk = 1
 
 external "libc.so.6"
     function syscall(number: CLong, ...): CLong
@@ -24,17 +26,21 @@ external "libc.so.6"
 unsafe function lastError(): String
     return ofCString(strerror(deref(errnoLocation())))
 
-{ Runs the executable at `path` with arguments `args` and waits for it to finish. The
-  result is its exit status, or minus the signal that ended it. If the program can't be
-  started, the child process exits with status 127. With `output`, the program's standard
-  output goes to that file, created or emptied, and so does its standard error unless
-  `errors` names another file for it. With `input`, the program reads that file as its
-  standard input. With `directory`, it runs in that directory; the paths of the files are
-  relative to the current directory, not to `directory`. With `timeout`, in milliseconds, the
-  program is ended with the signal SIGALRM (14) if it is still running then. The program
-  gets this program's environment variables, with those of `environment` added or in the
-  place of the ones of the same name. No signal is blocked in it, also if this program has
-  intercepted some (`Signals`).
+{ Runs the program `path` with arguments `args` and waits for it to finish. The result is
+  its exit status, or minus the signal that ended it. A `path` with a `/` is the file at that
+  path, so a program in the current directory is `path("./tool")`; a name without one is
+  looked for in the directories of this program's `PATH`, in their order, as a file that may
+  be run (an empty entry is the current directory, and without `PATH` they are `/bin` and
+  `/usr/bin`, as for `execvp`). A name that isn't found is an `Err` that says so. If the program
+  can't be started otherwise, the child process exits with status 127. With `output`, the
+  program's standard output goes to that file, created or emptied, and so does its standard
+  error unless `errors` names another file for it. With `input`, the program reads that file
+  as its standard input. With `directory`, it runs in that directory; the paths of the files
+  are relative to the current directory, not to `directory`. With `timeout`, in
+  milliseconds, the program is ended with the signal SIGALRM (14) if it is still running
+  then. The program gets this program's environment variables, with those of `environment`
+  added or in the place of the ones of the same name. No signal is blocked in it, also if
+  this program has intercepted some (`Signals`).
 
   In a job or worker that is asked to stop, the program gets the signal SIGTERM, `run` waits until it
   has ended, and gives an error. One that was asked before starts no program. }
@@ -50,8 +56,23 @@ export function run(
 ): Result[Integer, String]
     assert timeout.getOr(1) > 0, "run: timeout is {timeout.getOr(0)}"
     if environmentError(environment) is Some(e) then return Err("{path}: {e}")
+    let file := try path.programFor()
     let files := for f in [output, errors, input, directory] do if f is Some(p) then p.toString() else ""
-    return launch(path.toString(), args, files: files, timeout: timeout.getOr(0), environment: environment)
+    return launch(file, args, files: files, timeout: timeout.getOr(0), environment: environment)
+
+{ The file that `run` starts for `this`: the path as it is if it has a `/`, else the first
+  file of that name in the directories of `PATH` that may be run, made absolute. }
+unsafe function programFor(this: Path): Result[String, String]
+    let name := this.toString()
+    if name.find("/") is Some(_) then return Ok(name)
+    let p := getenv("PATH".toCString())
+    let directories := if isNull(p) then "/bin:/usr/bin" else ofCString(p)
+    for directory in directories.split(":") do
+        let candidate := if directory = "" then name else "{directory}/{name}"
+        let file := candidate.toCString()
+        if access(file, mode: CInt(XOk)) = 0 and Paths::path(candidate).isFile() then
+            return Ok(if candidate.startsWith("/") then candidate else "{currentDirectory()}/{candidate}")
+    return Err("{name}: no such program in PATH")
 
 { What is wrong with `environment` as environment variables, if anything: a name is not
   empty and holds no `=`, and neither a name nor a value holds a NUL character. }
@@ -236,3 +257,8 @@ test "a program's environment"
     assert run(sh, [], environment: ["": "x"]) is Err(_)
     assert run(sh, [], environment: ["a=b": "x"]) is Err(_)
     assert run(sh, [], environment: ["a": "x\u{0}"]) is Err(_)
+
+test "a name without a / is looked for in PATH"
+    assert run(path("sh"), ["-c", "exit 5"]) = Ok(5)
+    assert run(path("no-such-program-here"), []) = Err("no-such-program-here: no such program in PATH")
+    assert run(path("sh"), ["-c", "exit 6"], environment: ["PATH": "/nowhere"]) = Ok(6)
