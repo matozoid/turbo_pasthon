@@ -60,7 +60,6 @@ in `tests/cases` builds the program, runs it, stops a backup with a signal and d
 | What | Where |
 |---|---|
 | an iterator that can fail, over any `InStream`, with a type parameter: `try for chunk in chunks(file)` | `Chunking.pst` |
-| an own iterator that walks a directory tree, with `next` and `skip` | `FileTrees.pst` |
 | own `InStream`s: a part of a file (`Section`), the bytes of a stored file (`Contents`) | `Packs.pst`, `Contents.pst` |
 | an own `OutStream` that is a resource record, with `destroy` | `SafeFiles.pst` |
 | a trait with a maker and a routine of `this`; the maker for `List[T]` beside it; `T.read(reader)` | `Records.pst` |
@@ -117,7 +116,6 @@ written in Pasthon; `longest`, which looks for a match, alone 36%), SHA-256 8%, 
 
 Each is a comment where it happens, with the number of its entry in `docs/issues.md`:
 
-- `Files` has no walk through a directory tree (#406): `FileTrees.pst` is written to move into it;
 - `Files` can't read or make a symbolic link, set the time of a file, or say who owns it (#407):
   `FileExtras.*.pst` and `Owner.*.pst` declare the C functions themselves;
 - `LibArchive` takes a file whole, and names its library for Linux only (#409): `export` has a file

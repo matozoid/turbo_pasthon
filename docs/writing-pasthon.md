@@ -23,7 +23,9 @@ reference; `pst query explain CODE` explains an error code.
   `"{p}"` or `p.toString()` to write one (`"{x}"` uses the `toString` of any type that has one;
   an enum without one writes the name of its member). Text from outside (an argument, an
   environment variable, a config file) becomes a `Path` where it comes in: `path(args()[0])`.
-  `listDirectory` gives names, not paths. The optional files of `Processes::run` are
+  `listDirectory` gives names, not paths, of one directory. Every file below a directory, however
+  deep? Then `try for entry in dir.walk() do`, with `entry.path` and `entry.info.kind`, not a
+  routine that calls itself for each directory. The optional files of `Processes::run` are
   `Option[Path]`: `output: Some(path("out"))`. A parameter or variable named `path` hides
   the function `path`: name it otherwise, or write `Paths::path(...)`.
 - A name can be written after its unit and `::`: `Paths::path("x")`, `Net::Address`,

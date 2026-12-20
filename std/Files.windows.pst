@@ -36,6 +36,30 @@ type
           file anyone may read and only its owner write. }
         export permissions: Integer
 
+    { What `walk` found: where it is, and what `fileInfo` says of it. }
+    export TreeEntry = record
+        { The entry, as a path that starts with the root that `walk` was given. }
+        export path: Path
+        { The same from the root on: `sub/a.txt` for `root/sub/a.txt`. }
+        export relative: Path
+        { How deep it is: 1 for what is in the root itself. }
+        export depth: Integer
+        export info: FileInfo
+
+    { A directory whose entries `walk` is still to give: `names` from `at` on. }
+    TreeLevel = record
+        relative: Path
+        names: List[String]
+        at: Integer
+
+    { A walk through a directory and all below it, as `walk` makes it: read with `try for`. }
+    export TreeWalk = record
+        root: Path
+        { The directories that the walk is in, the deepest last. }
+        levels: List[TreeLevel]
+        { The directory that was given last, which `next` goes into unless `skip` says not to. }
+        entered: Option[Path]
+
     { What `entryOf` reads of a file. }
     Entry = record
         { The `FILE_ATTRIBUTE_*` bits, -1 if the file isn't on a disk. }
@@ -815,3 +839,45 @@ export unsafe function removeDirectory(this: Path): Result[Done, String]
     release(w)
     if r = 0 then return Err("{this}: {lastError()}")
     return Ok(Done)
+
+{ Each entry below the directory `this`, however deep, one at a time; the directory itself
+  isn't one. Read it with `try for entry in root.walk() do`, or with `next` in a `while` to go
+  on after an error. A directory comes before what is in it, and the entries of one directory
+  in the order of their names, so that two walks of one tree give the same order. A symbolic
+  link is given as a link and never followed, so a link to a directory above makes no circle.
+  Nothing is read until the first `next`. }
+export function walk(this: Path): TreeWalk
+    return TreeWalk(root: this, levels: [], entered: Some(Paths::path("")))
+
+{ The names in the directory at `relative`, in order. }
+function level(this: TreeWalk, relative: Path): Result[TreeLevel, String]
+    var names := try this.root.resolve(relative).listDirectory()
+    names.sort()
+    return Ok(TreeLevel(relative: relative, names: names, at: 0))
+
+{ The next entry of the walk, `None` after the last. After an `Err`, for a directory that
+  can't be listed or an entry that went while the walk was at it, `next` can be called again:
+  the walk goes on with what follows. }
+export function next(var this: TreeWalk): Result[Option[TreeEntry], String]
+    if this.entered is Some(directory) then
+        this.entered := None
+        this.levels.add(try this.level(directory))
+    while this.levels.length() > 0 do
+        let deepest := this.levels.length() - 1
+        let from := this.levels[deepest]
+        if from.at = from.names.length() then
+            this.levels.removeLast()
+            continue
+        inc(var this.levels[deepest].at)
+        let relative := from.relative.resolve(rest: from.names[from.at])
+        let found := this.root.resolve(relative)
+        let info := try found.fileInfo()
+        if info.kind = FileKind.Directory then
+            this.entered := Some(relative)
+        return Ok(Some(TreeEntry(path: found, relative: relative, depth: deepest + 1, info: info)))
+    return Ok(None)
+
+{ Leaves out what is in the directory that `next` gave last: `.git`, `node_modules`. After
+  another entry it does nothing. }
+export procedure skip(var this: TreeWalk)
+    this.entered := None

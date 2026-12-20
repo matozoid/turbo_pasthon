@@ -1925,49 +1925,6 @@ Mcp; `Stmt(s):` and `Expr(e):` with a `case` or an `is` in Typecheck and Resolve
 seed builds (System, C, Encoding, Env, Files, IO, LibC, PathSystem, Paths, Processes, Sources, Strings, Time), where the
 search found none.
 
-### #406 `Files`: a walk through a directory tree
-
-library · request · filed 2026-12-20, from the sample Vault (#388)
-
-`listDirectory` gives the names of one directory. Every file below a directory, however deep, is what a backup, a search,
-a build tool and a catalogue of photos want, and each writes the loop with a list of directories still to do: Vault did,
-and three of the later samples of #388 need it too (Runner, Wiki, Photos), as `removeTree` of `Files` itself does.
-
-Proposed, as it stands and is tested in examples/vault/FileTrees.pst, which uses nothing of the sample and can move into
-`Files` as it is:
-
-    type
-        export TreeEntry = record
-            export path: Path           { starts with the root that `walk` was given }
-            export relative: Path       { from the root on: `sub/a.txt` }
-            export depth: Integer       { 1 for what is in the root itself }
-            export info: FileInfo
-
-        export TreeWalk = record        { private fields }
-
-    export function walk(this: Path): TreeWalk
-    export function next(var this: TreeWalk): Result[Option[TreeEntry], String]
-    export procedure skip(var this: TreeWalk)
-
-`try for entry in root.walk() do` reads it: a `TreeWalk` is a `FallibleIterator`. What it does, each to be confirmed:
-
-- A directory comes before what is in it, and the names of one directory in the order of their text, so that two walks
-  of one tree give the same order. `listDirectory` gives them "in no particular order", so the walk sorts; a caller
-  that doesn't care pays for it.
-- The root itself isn't given. A symbolic link is given as a link and never followed, so there is no circle.
-- `skip()` after a directory leaves out what is in it (`.git`, `node_modules`); after another entry it does nothing.
-- After an `Err` (a directory that can't be listed, an entry that went meanwhile) `next` can be called again and goes on
-  with what follows. `try for` ends at the first, so a program that wants to go on writes the `while` itself.
-- Each entry has its `FileInfo`, which every caller so far wanted, at the price of an `lstat` each; `readdir`'s
-  `d_type` could save it for callers who only want the kind.
-
-Not in it, and asked for by nobody yet: following links, a largest depth, giving a directory after its entries (which
-`removeTree` wants).
-
-**Decided with the user, 2026-12-20:** `Files` gets `walk`: each entry below a directory, one at a time, read with `try for`;
-symbolic links reported and not followed; the entries of one directory in the order of their names. To build from
-examples/vault/FileTrees.pst, which Vault then uses from std.
-
 ### #407 `Files` can't read or make a symbolic link, set a file's time, or say who owns it
 
 library · request · filed 2026-12-20, from the sample Vault (#388)
@@ -2389,6 +2346,50 @@ language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #
   is well; without it each such `case` would be an `if x is None then` before it.
 
 ## Closed
+
+### #406 `Files`: a walk through a directory tree
+
+library · request · filed 2026-12-20, from the sample Vault (#388)
+
+`listDirectory` gives the names of one directory. Every file below a directory, however deep, is what a backup, a search,
+a build tool and a catalogue of photos want, and each writes the loop with a list of directories still to do: Vault did,
+and three of the later samples of #388 need it too (Runner, Wiki, Photos), as `removeTree` of `Files` itself does.
+
+Proposed, as it stands and is tested in examples/vault/FileTrees.pst, which uses nothing of the sample and can move into
+`Files` as it is:
+
+    type
+        export TreeEntry = record
+            export path: Path           { starts with the root that `walk` was given }
+            export relative: Path       { from the root on: `sub/a.txt` }
+            export depth: Integer       { 1 for what is in the root itself }
+            export info: FileInfo
+
+        export TreeWalk = record        { private fields }
+
+    export function walk(this: Path): TreeWalk
+    export function next(var this: TreeWalk): Result[Option[TreeEntry], String]
+    export procedure skip(var this: TreeWalk)
+
+`try for entry in root.walk() do` reads it: a `TreeWalk` is a `FallibleIterator`. What it does, each to be confirmed:
+
+- A directory comes before what is in it, and the names of one directory in the order of their text, so that two walks
+  of one tree give the same order. `listDirectory` gives them "in no particular order", so the walk sorts; a caller
+  that doesn't care pays for it.
+- The root itself isn't given. A symbolic link is given as a link and never followed, so there is no circle.
+- `skip()` after a directory leaves out what is in it (`.git`, `node_modules`); after another entry it does nothing.
+- After an `Err` (a directory that can't be listed, an entry that went meanwhile) `next` can be called again and goes on
+  with what follows. `try for` ends at the first, so a program that wants to go on writes the `while` itself.
+- Each entry has its `FileInfo`, which every caller so far wanted, at the price of an `lstat` each; `readdir`'s
+  `d_type` could save it for callers who only want the kind.
+
+Not in it, and asked for by nobody yet: following links, a largest depth, giving a directory after its entries (which
+`removeTree` wants).
+
+**Decided with the user, 2026-12-20:** `Files` gets `walk`: each entry below a directory, one at a time, read with `try for`;
+symbolic links reported and not followed; the entries of one directory in the order of their names. To build from
+examples/vault/FileTrees.pst, which Vault then uses from std.
+Done 2026-12-20: `walk`, `next`, `skip`, `TreeEntry` and `TreeWalk` in `Files`, on Linux and Windows, as examples/vault/FileTrees.pst had them, which went; Vault, `Snippets`, examples/Duplicates.pst and tools/Rename.pst walk with it. The compiler's own walks in Lsp.pst and Query.pst follow links to directories and give a directory's files before its subdirectories, so they stay. Hover, definition and `pst query symbols` were checked and know it with no change.
 
 ### #386 What can no longer be written since #378
 

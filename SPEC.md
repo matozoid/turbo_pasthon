@@ -4738,6 +4738,7 @@ for name in try path("photos").listDirectory() do
 | `p.fileInfo()` | a `FileInfo`: `kind`, `size` in bytes, `modified` (an `Instant`), `permissions` |
 | `p.realPath()` | the absolute path, without symbolic links, `.` and `..` |
 | `p.listDirectory()` | the names in it, in no particular order |
+| `p.walk()` | each entry below it, however deep, as a `TreeEntry`: `path`, `relative`, `depth`, `info` |
 | `p.copyFile(q)`, `p.rename(q)` | copies it with its permissions, or gives it another name |
 | `p.setPermissions(mode)` | changes the permission bits |
 | `p.removeFile()`, `p.removeDirectory()`, `p.removeTree()` | removes a file, an empty directory, or a directory with all that is in it |
@@ -4752,6 +4753,10 @@ for name in try path("photos").listDirectory() do
   gives. The error texts are those of the system, after the path.
 - `listDirectory` gives names and not paths: the path of one is `p.resolve(name)`. `.`
   and `..` aren't among them.
+- `walk` gives a directory before what is in it, and the entries of one directory in the order
+  of their names. It is read with `try for`; its `next` can be called again after an `Err`, and
+  goes on with what follows, and `skip()` after a directory leaves out what is in it. A symbolic
+  link is given and not followed.
 - The `kind` in a `FileInfo` is `RegularFile`, `Directory`, `SymbolicLink` or `Other`, of the
   link itself and not of what it points to.
 - `tryLock` gives false if another process has the lock. It is a `flock`, which other programs
