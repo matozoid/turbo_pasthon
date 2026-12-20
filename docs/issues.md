@@ -1071,16 +1071,6 @@ needless `iter()`, `indexed`, `indexOf`, `count`, `toSet`, `var` in function typ
 through a `ref` (when `this: T`, when `ref T`), `try` before a kept result, and makers (#329).
 Rules 1 to 3 are to be checked for each as well.
 
-### #335 The leak report of a debug build doesn't say that a circle is the cause
-
-runtime · messages · filed 2026-12-19, from the trial of #328
-
-A parent and its kids that refer to each other are never released. A debug build reports the
-blocks at the end, with their types and lines (exit 70), but not that they keep each other, nor
-that `Weak` is for that. The trial's session had to search std for it. Where blocks that are left
-refer to each other in a circle, the report can say which field closes it, and name `weak`
-(docs/language-changes.md, rule 3). Where it finds no circle it says nothing more.
-
 ### #346 What could still make release builds faster
 
 code generator · request · filed 2026-12-19, from #183
@@ -1366,6 +1356,17 @@ the guide lacked is in it now. Left, each to decide:
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
 ## Closed
+
+### #335 The leak report of a debug build doesn't say that a circle is the cause
+
+runtime · messages · filed 2026-12-19, from the trial of #328
+
+A parent and its kids that refer to each other are never released. A debug build reports the
+blocks at the end, with their types and lines (exit 70), but not that they keep each other, nor
+that `Weak` is for that. The trial's session had to search std for it. Where blocks that are left
+refer to each other in a circle, the report can say which field closes it, and name `weak`
+(docs/language-changes.md, rule 3). Where it finds no circle it says nothing more.
+Done 2026-12-20: the report shows the fields of one circle in their order and the one that closes it, with `Weak` and `weak(r)` (SPEC §11). It starts at the block that was made first and prefers a field that isn't a collection, so that of a parent and its kids it is the parent's reference, whichever was made first. It says nothing without a circle, for one of more than a million blocks, or after fifty million references. Each thread's report looks at its own blocks. The names of the fields are in debug builds and in those with `PST_IR=counts` only: a release build stays as it was. Case build.leak-circle. The trial on a new AI session is still to be done (docs/language-changes.md, rule 4).
 
 ### #362 A routine that the compiler supplies can't be a value
 

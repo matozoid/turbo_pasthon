@@ -4126,6 +4126,8 @@ leak: 4 blocks still alive at exit
   1 × ref Node allocated at Main.pst:9
   1 × Node allocated at Main.pst:10
   1 × ref Node allocated at Main.pst:10
+  a circle keeps them alive: 'Node.next'
+  'Node.next' closes it: what doesn't own the other holds a 'Weak', made with 'weak(r)'
 ```
 
 **Details**
@@ -4143,6 +4145,11 @@ What debug builds check:
 - The leak report goes to standard error. It has a line for each type and place, most blocks
   first. A block that the runtime made itself has no place. `halt` and a panic end the program
   without the report.
+- If blocks that are left refer to each other in a circle, the report shows one: its fields in their
+  order, at most eight, and the one that closes it: the last that isn't a collection, counted from
+  the block that was made first. A collection of std has no fields here, and a variable that a
+  lambda keeps is one. Where there is no circle, or the search for one took too long, the report
+  ends with the blocks.
 - A freed block is marked, and its memory isn't used again until 64 MB of other blocks were
   freed after it. Code that counts a reference to a marked block panics (`P0014`), with its
   place. Only a bug in the compiler or `unsafe` code can cause that.

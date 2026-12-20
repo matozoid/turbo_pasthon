@@ -43,7 +43,9 @@ const
       or the distance from the descriptor to the code of the type's equality routine;
       DDrop the same for a routine called with the block in rdi when its last reference
       goes; DName the distance to the type's name, NUL-terminated, for leak reports; DHash
-      0 or the distance to the code of the type's own hash routine. }
+      0 or the distance to the code of the type's own hash routine. In a checked build, but for a
+      list, a second row of words follows the kinds: for each slot the distance to its
+      name, for leak reports, or 0 (`slotNames`). }
     export DCount = 0
     export DSize = 8
     export DId = 16
@@ -62,6 +64,9 @@ const
     export Cell = 24
     export Target = 16
     export ListCount = -1
+    { What the name of a slot starts with (`slotNames`). }
+    export OneRef = '1'
+    export ManyRefs = '*'
 
 type
     { A call into the runtime, returning at code offset `at`, made by the place with the
@@ -597,11 +602,13 @@ export function descriptor(
     eq: String := "",
     drop: String := "",
     hash: String := "",
+    slots: List[String] := [],
 ): String
     let kinds := for p in parts do this.slotKind(p)
-    return this.descriptorOf(k, kinds, name: name, eq: eq, drop: drop, hash: hash)
+    return this.descriptorOf(k, kinds, name: name, eq: eq, drop: drop, hash: hash, slots: slots)
 
-{ The descriptor `descriptor` makes, from the kinds of the slots. }
+{ The descriptor `descriptor` makes, from the kinds of the slots and, if there are any, their names
+  (`slotNames`). }
 export function descriptorOf(
     var this: Lay,
     k: String,
@@ -610,6 +617,7 @@ export function descriptorOf(
     eq: String,
     drop: String,
     hash: String := "",
+    slots: List[String] := [],
 ): String
     if not (k in this.descs) then
         var bs: List[Byte] := []
@@ -622,8 +630,15 @@ export function descriptorOf(
         bs.word(0)
         for kind in kinds do
             bs.word(kind)
+        if this.checked then
+            for _ in kinds do
+                bs.word(0)
         let lbl := this.a.data(bs, align: 8)
         this.a.dataRef(lbl, offset: DName, target: this.cText(name))
+        if this.checked then
+            for i, slot in slots.indexed() do
+                if slot <> "" then
+                    this.a.dataRef(lbl, offset: DKinds + 8 * (kinds.length() + i), target: this.cText(slot))
         this.descs[k] := lbl
         if eq <> "" then
             this.a.codeRef(lbl, offset: DEq, label: eq)
@@ -632,6 +647,36 @@ export function descriptorOf(
         if hash <> "" then
             this.a.codeRef(lbl, offset: DHash, label: hash)
     return this.descs[k]
+
+{ The names of the fields of record `t` for a leak report that shows what refers to what: `OneRef`
+  or `ManyRefs`, then the text. "" for what it doesn't show: a field without a reference, and the
+  inside of a collection of std. }
+function slotNames(this: Lay, t: Type): List[String]
+    let sym := t.namedSym().value()
+    let inside := sym.unitName = "System" or sym.unitName = "Collections"
+    return (
+        for f in this.fields(t)
+        do if inside
+        or not this.managed(f.ty)
+        or f.ty = stringT() then "" else "{this.refMark(f.ty)}'{sym.name}.{f.name}'"
+    )
+
+{ `ManyRefs` if a value of type `t` is or may be a collection, else `OneRef`. }
+function refMark(this: Lay, t: Type): Char
+    if t.isList() or this.env.isMap(t) or this.env.isAnySet(t) then return ManyRefs
+    if t is NamedT(n) then
+        if n.sym.unitName = "Collections" then return ManyRefs
+        if n.sym.unitName = "System" and t.argsOf().any(u => this.refMark(u) = ManyRefs) then return ManyRefs
+    return OneRef
+
+{ The name for the slot of a box or a variant that holds a `t`: that of the field, if `t` is only
+  its field's value (`transparent`). }
+function nameInside(var this: Lay, t: Type): String
+    while this.kind(t) = "record" and not this.isCRecord(t) and this.transparent(t) do
+        let name := this.slotNames(t)[0]
+        if name <> "" then return name
+        t := this.fields(t)[0].ty
+    return ""
 
 { A descriptor's kind word for a slot of type `t`: 1 for a reference, 2 for a `Real`
   and 3 for a `Real32` (compared as numbers by `=`), 0 for anything else. `lambdaDesc` has 4. }
@@ -645,14 +690,18 @@ export function isRealT(this: Type): Boolean
     return this = realT() or this = real32T()
 
 { The descriptor of the blocks of the lambda at `label`: the distance to its code, then what it
-  captures, of `types`. }
-export function lambdaDesc(var this: Lay, label: String, types: List[Type]): String
+  captures, of `types` and with `names`. }
+export function lambdaDesc(var this: Lay, label: String, types: List[Type], names: List[String]): String
     let kinds := concat([ToCode], for t in types do this.slotKind(t))
-    return this.descriptorOf("lambda|{label}", kinds, name: "lambda", eq: "", drop: "")
+    let shown := for i, t in types.indexed() do (
+        if this.managed(t) and t <> stringT() then "{this.refMark(t)}'{names[i]}' in a lambda"
+        else ""
+    )
+    return this.descriptorOf("lambda|{label}", kinds, name: "lambda", eq: "", drop: "", slots: concat([""], b: shown))
 
 { The descriptor of union `t`'s blocks holding variant `i`. }
 export function variantDesc(var this: Lay, t: Type, i: Integer, v: Type): String
-    return this.descriptor("{t.key()}/{i}", [v], name: t.show())
+    return this.descriptor("{t.key()}/{i}", [v], name: t.show(), slots: [this.nameInside(v)])
 
 { The descriptor of lists of type `t`. }
 export function listDesc(var this: Lay, t: Type): String
@@ -689,6 +738,7 @@ export function boxDesc(var this: Lay, t: Type, span: Span): String
             name: "ref {t.show()}",
             eq: this.runtime("rt_ref_eq"),
             drop: dropLabel,
+            slots: [this.nameInside(t), ""],
         )
     return this.descs[k]
 
@@ -1535,7 +1585,14 @@ export function recordDesc(this: ref Lay, t: Type, span: Span): String
             start: this.sysLabel(span, "newHasher", []),
             finish: this.sysLabel(span, "hashed", []),
         )
-    return this.descriptor(t.key(), this.fieldTypes(t), name: t.show(), eq: eq, hash: hash)
+    return this.descriptor(
+        t.key(),
+        this.fieldTypes(t),
+        name: t.show(),
+        eq: eq,
+        hash: hash,
+        slots: if this.checked then this.slotNames(t) else [],
+    )
 
 { The one block of the field-less record type `t` (`None`), in data, `Immortal`. }
 export function staticRecord(this: ref Lay, t: Type, span: Span): String

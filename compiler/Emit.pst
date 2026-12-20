@@ -55,6 +55,12 @@ const
       of other blocks were freed after it. }
     Freed = -559038737
     Quarantine = 67108864
+    { What the search of a leak report for a circle does at most (`rtCircle`): so many references followed,
+      and so many blocks on the way from the first to the last. It then says nothing. }
+    CircleSteps = 50000000
+    CirclePath = 1000000
+    { How many fields of a circle it shows. }
+    CircleShown = 8
     { In a checked build each heap block follows a prefix: the next and the previous live
       block (the latter as the address of the word pointing to this block), and the
       return address of the runtime call that allocated it, which `sites` maps to its
@@ -1088,6 +1094,7 @@ procedure runtimeRoutine(var this: Em, name: String)
         "rt_freed": this.rtFreed()
         "rt_quarantine": this.rtQuarantine()
         "rt_site": this.rtSite()
+        "rt_circle": this.rtCircle()
         "rt_ref_eq": this.rtRefEq()
         "rt_new": this.rtNew()
         "rt_list_new": this.rtListNew()
@@ -3405,6 +3412,7 @@ procedure rtLeak(var this: Em)
     a.label(l[11])
     a.mov(Rdi, R15)
     this.ccall("free")
+    this.callRuntime("rt_circle")
     this.endPanic()
     { qsort's comparisons, called from C: of two pairs by their addresses, and of two
       groups by count (most first), place and type name. }
@@ -3450,6 +3458,249 @@ procedure rtLeak(var this: Em)
     a.label(fewer)
     a.movImm(Rax, value: 1)
     a.label(done)
+    a.ret()
+
+{ The end of the leak report: whether blocks that are left refer to each other in a circle, through
+  which fields, and which of those closes it. It says nothing if it finds none.
+
+  It goes from the oldest block along each reference to a counted block of this thread, deeper first,
+  and marks in `Site`, which the report has read by then, which blocks are on the way to the
+  one it is at (with their place in that row) and which it is done with (1). One that
+  refers to a block on the way closes a circle. It starts at the oldest because that is mostly the
+  owner of the rest, so that what refers back to it is what closes the circle. For a program that
+  made its parts first, the last field in the row that isn't a collection is taken. }
+procedure rtCircle(this: Em)
+    let a := this.a
+    let l := labels(a, "ci", 16)
+    let found := l[0]
+    let done := l[1]
+    let nextStart := l[2]
+    let start := l[3]
+    let step := l[4]
+    let pop := l[5]
+    let record_ := l[6]
+    let take := l[7]
+    let end := l[8]
+    let nameOf := l[9]
+    let nameless := l[10]
+    let saved := [Rbx, R12, R13, R14, R15]
+    a.pushAll(saved)
+    { No block is marked; rax := how many, r12 := the prefix of the oldest, the last in the list }
+    a.loadWord(Rcx, name: "live")
+    a.xor32(Rax, Rax)
+    a.xor32(R12, R12)
+    let count := a.newLabel("ci")
+    let counted := a.newLabel("ci")
+    a.label(count)
+    a.testR(Rcx, Rcx)
+    a.jcc("e", label: counted)
+    a.storeImm(Rcx, disp: Site, value: 0)
+    a.mov(R12, Rcx)
+    a.incR(Rax)
+    a.load(Rcx, Rcx, disp: Next)
+    a.jmp(count)
+    a.label(counted)
+    a.testR(R12, R12)
+    a.jcc("e", label: end)
+    { rbx := the row of blocks on the way, each with the number of its next slot; r15 := its end }
+    a.movImm(Rdi, value: CirclePath)
+    a.cmp(Rax, Rdi)
+    let few := a.newLabel("ci")
+    a.jcc("a", label: few)
+    a.mov(Rdi, Rax)
+    a.label(few)
+    a.shlImm(Rdi, n: 4)
+    a.mov(R15, Rdi)
+    this.ccall("malloc")
+    a.testR(Rax, Rax)
+    a.jcc("e", label: end)
+    a.mov(Rbx, Rax)
+    a.add(R15, Rbx)
+    a.movImm(R14, value: CircleSteps)
+    a.label(start)  { from the block whose prefix is r12 }
+    a.cmpMemImm(R12, disp: Site, value: 0)
+    a.jcc("ne", label: nextStart)
+    a.mov(R13, Rbx)  { the last in the row }
+    a.lea(Rax, R12, disp: Prefix)
+    let push := a.newLabel("ci")
+    a.label(push)  { the block rax is the last in the row now }
+    a.store(R13, disp: 0, src: Rax)
+    a.storeImm(R13, disp: 8, value: 0)
+    a.store(Rax, disp: Site - Prefix, src: R13)
+    a.label(step)
+    a.load(Rax, R13)
+    a.load(Rsi, Rax, disp: Desc)
+    a.testR(Rsi, Rsi)
+    a.jcc("e", label: pop)  { a string }
+    a.load(Rcx, Rsi, disp: DCount)
+    a.load(R8, R13, disp: 8)
+    a.cmpImm(Rcx, value: ListCount)
+    a.jcc("ne", label: record_)
+    a.cmpMemImm(Rsi, disp: DKinds, value: Managed)
+    a.jcc("ne", label: pop)
+    a.load(Rcx, Rax, disp: Count)
+    a.cmp(R8, Rcx)
+    a.jcc("ge", label: pop)
+    a.addImm(Rax, value: Elems - Fields)
+    a.incMem(R13, disp: 8)
+    a.jmp(take)
+    a.label(record_)
+    a.cmp(R8, Rcx)
+    a.jcc("ge", label: pop)
+    a.incMem(R13, disp: 8)
+    a.loadIndexed(Rcx, Rsi, index: R8, disp: DKinds)
+    a.cmpImm(Rcx, value: Managed)
+    a.jcc("ne", label: step)
+    a.label(take)  { the reference in slot r8 }
+    a.decR(R14)
+    a.jcc("e", label: done)
+    a.loadIndexed(Rax, Rax, index: R8, disp: Fields)
+    a.testR(Rax, Rax)
+    a.jcc("e", label: step)
+    { One in the data has no prefix. Its count is near `Immortal`, or below 0. }
+    a.load(Rcx, Rax, disp: Rc)
+    a.movImm(Rdx, value: Immortal div 2)
+    a.cmp(Rcx, Rdx)
+    a.jcc("ae", label: step)
+    if this.l.threads then
+        a.leaWord(Rcx, name: "live")
+        a.cmpMem(Rcx, Rax, disp: Owner - Prefix)
+        a.jcc("ne", label: step)
+    a.load(Rcx, Rax, disp: Site - Prefix)
+    a.cmpImm(Rcx, value: 1)
+    a.jcc("e", label: step)
+    a.testR(Rcx, Rcx)
+    a.jcc("ne", label: found)
+    a.addImm(R13, value: 16)
+    a.cmp(R13, R15)
+    a.jcc("b", label: push)
+    a.jmp(done)
+    a.label(pop)
+    a.load(Rax, R13)
+    a.storeImm(Rax, disp: Site - Prefix, value: 1)
+    a.cmp(R13, Rbx)
+    a.jcc("e", label: nextStart)
+    a.subImm(R13, value: 16)
+    a.jmp(step)
+    a.label(nextStart)  { the one that was made after it }
+    a.load(R12, R12, disp: PrevAt)
+    a.leaWord(Rcx, name: "live")
+    a.cmp(R12, Rcx)
+    a.jcc("ne", label: start)
+    a.label(done)
+    a.mov(Rdi, Rbx)
+    this.ccall("free")
+    a.label(end)
+    a.popAll(saved)
+    a.ret()
+    { The circle is the row from rcx to r13. r14 := the name of what closes it }
+    a.label(found)
+    a.mov(R12, Rcx)
+    a.xor32(R14, R14)
+    a.mov(Rdi, R13)
+    let look := a.newLabel("ci")
+    let chosen := a.newLabel("ci")
+    let before := a.newLabel("ci")
+    a.label(look)
+    a.call(nameOf)
+    a.testR(Rax, Rax)
+    a.jcc("e", label: before)
+    a.load8(Rcx, Rax)
+    a.cmpImm(Rcx, value: Integer(OneRef))
+    let many := a.newLabel("ci")
+    a.jcc("ne", label: many)
+    a.mov(R14, Rax)
+    a.jmp(chosen)
+    a.label(many)
+    a.testR(R14, R14)
+    a.jcc("ne", label: before)
+    a.mov(R14, Rax)
+    a.label(before)
+    a.subImm(Rdi, value: 16)
+    a.cmp(Rdi, R12)
+    a.jcc("ae", label: look)
+    a.testR(R14, R14)
+    a.jcc("ne", label: chosen)
+    a.movImm(Rdi, value: 2)
+    a.leaData(
+        Rsi,
+        label: this.l.cText(
+            "  a circle keeps them alive: what doesn't own the other holds a 'Weak', made with 'weak(r)'\n",
+        ),
+    )
+    this.ccall("dprintf")
+    a.jmp(done)
+    a.label(chosen)
+    a.movImm(Rdi, value: 2)
+    a.leaData(Rsi, label: this.l.cText("  a circle keeps them alive: "))
+    this.ccall("dprintf")
+    { Each field, but once if it comes again right after itself, as in a ring. r15 := the one before }
+    let show := a.newLabel("ci")
+    let skip := a.newLabel("ci")
+    let shown := a.newLabel("ci")
+    let first := a.newLabel("ci")
+    a.xor32(R15, R15)
+    a.push(Rbx)
+    a.movImm(Rbx, value: CircleShown)
+    a.label(show)
+    a.mov(Rdi, R12)
+    a.call(nameOf)
+    a.testR(Rax, Rax)
+    a.jcc("e", label: skip)
+    a.cmp(Rax, R15)
+    a.jcc("e", label: skip)
+    a.testR(Rbx, Rbx)
+    a.leaData(Rsi, label: this.l.cText(", ..."))
+    a.movImm(Rdi, value: 2)
+    let rest := a.newLabel("ci")
+    a.jcc("e", label: rest)
+    a.leaData(Rsi, label: this.l.cText("%s"))
+    a.testR(R15, R15)
+    a.jcc("e", label: first)
+    a.leaData(Rsi, label: this.l.cText(", %s"))
+    a.label(first)
+    a.mov(R15, Rax)
+    a.lea(Rdx, Rax, disp: 1)
+    this.ccall("dprintf")
+    a.decR(Rbx)
+    a.label(skip)
+    a.addImm(R12, value: 16)
+    a.cmp(R12, R13)
+    a.jcc("be", label: show)
+    a.jmp(shown)
+    a.label(rest)
+    this.ccall("dprintf")
+    a.label(shown)
+    a.pop(Rbx)
+    a.movImm(Rdi, value: 2)
+    a.leaData(
+        Rsi,
+        label: this.l.cText(
+            "\n  %s closes it: what doesn't own the other holds a 'Weak', made with 'weak(r)'\n",
+        ),
+    )
+    a.lea(Rdx, R14, disp: 1)
+    this.ccall("dprintf")
+    a.jmp(done)
+    { rax := the name of the slot in which the block at rdi in the row refers to the next, or 0. Keeps the
+      others but rcx. }
+    a.label(nameOf)
+    a.load(Rax, Rdi)
+    a.load(Rax, Rax, disp: Desc)
+    a.load(Rcx, Rax, disp: DCount)
+    a.cmpImm(Rcx, value: ListCount)
+    a.jcc("e", label: nameless)
+    a.push(Rdx)
+    a.load(Rdx, Rdi, disp: 8)
+    a.add(Rcx, Rdx)  { the names come after the kinds, and that is the number of the next slot }
+    a.loadIndexed(Rcx, Rax, index: Rcx, disp: DKinds - 8)
+    a.pop(Rdx)
+    a.testR(Rcx, Rcx)
+    a.jcc("e", label: nameless)
+    a.add(Rax, Rcx)
+    a.ret()
+    a.label(nameless)
+    a.xor32(Rax, Rax)
     a.ret()
 
 procedure rtOom(this: Em)

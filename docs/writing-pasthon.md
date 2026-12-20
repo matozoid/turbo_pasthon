@@ -171,9 +171,9 @@ that gets hard to read, write the statement.
 - Is a value to be seen by more than one place when it changes, as a node of a graph or the state
   of a window? Then it is a `ref T`. Else it is a `T`: a `ref` doesn't make a call faster, as a
   record isn't copied for one. `=` on two `ref`s asks whether they are the same one.
-- Do two things refer to each other, as a parent and its kids? Then neither ever goes: a leak. Let
-  the one that doesn't own the other hold a `Weak[T]`, made with `weak(r)`. `w.get()` gives an
-  `Option[ref T]`, `None` once it is gone.
+- Do two things refer to each other, as a parent and its kids? Then neither ever goes: a leak, whose
+  report names the field that closes the circle. Let the one that doesn't own the other hold a
+  `Weak[T]`, made with `weak(r)`. `w.get()` gives an `Option[ref T]`, `None` once it is gone.
 - A generic routine has to make a `T`, and has none to start from. Does each type have one
   obvious way to be made? Then ask for a maker in a trait: a function without `this`, with `This`
   in its result. `T.read(text)` calls the one of the type, and the caller gives only the type:
