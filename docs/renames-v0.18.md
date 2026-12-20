@@ -23,7 +23,7 @@ program's own directory. A program on an older release first goes to v0.17
   not in the unit of the record. So a routine for it that this unit doesn't export no longer counts elsewhere: `=` is
   `E0305` there until it is exported.
 - **What the language calls by itself is in the unit of its type, in one form** (SPEC §4.10). That goes for
-  `toString`, `iter`, `entries`, `destroy`, `equals`, `compare`, `hash`, `plus`, `minus`, `times`, `divide`,
+  `toString`, `iter`, `entries`, `next`, `destroy`, `equals`, `compare`, `hash`, `plus`, `minus`, `times`, `divide`,
   `negate`, `contains`, `elementAt` and `setElementAt`. Any other routine of such a name gets another one. The check
   names each: `E0734` for another unit, `E0730` for another form.
 
@@ -36,6 +36,9 @@ program's own directory. A program on an older release first goes to v0.17
   | `contains(this: List[Node], n: Node)` | `n in nodes`, or another name |
   | `function divide(...)` in an `external` block | `symbol("divide") function divideC(...)` |
   | a trait that asks for `compare(this, key: Integer): Integer` | another name |
+  | `next(var this: Reader): Result[Event, String]`, `next(this: ref Parser): Token`: not what a loop calls | `nextEvent`, `nextToken`; or the form of a loop, `Result[Option[Event], String]` |
+  | `next(var n: Integer): Integer`, a counter | `bump`, `following` |
+  | `Xml`'s `r.next()` | `r.nextEvent()` |
 
   An unexported `toString` or `iter` now also works in other units, as the operators did. Where `uses` gave two
   that fit, so `E0421` or `E0350`, there is one left.

@@ -1183,6 +1183,7 @@ function formOf(name, rec: String, second: Boolean := false): String
     let self := if rec = "" then "this" else "this: {rec}"
     let same := if rec = "" then "this, other: This" else "a, b: {rec}"
     let operands := if rec = "" then "this, b: B" else if second then "a: A, b: {rec}" else "a: {rec}, b: B"
+    let byVar := if rec.startsWith("ref ") then "" else "var "
     return case name of
         "equals": "function equals({same}): Boolean"
         "compare": "function compare({same}): Order"
@@ -1194,6 +1195,7 @@ function formOf(name, rec: String, second: Boolean := false): String
         "setElementAt": "procedure setElementAt(var {self}, key: K, value: T)"
         "toString": "function toString({self}): String"
         "destroy": "procedure destroy(var {self})"
+        "next": "function next({byVar}{self}): Option[T]', or one that gives a 'Result[Option[T], E]"
         else: "function {name}({self}): J', with an iterator for 'J"
 
 { Whether `g`, whose parameters are of `types`, has the form of the routine `name` that the language
@@ -1201,8 +1203,10 @@ function formOf(name, rec: String, second: Boolean := false): String
 function hasForm(this: Env, g: Sig, name: String, types: List[Type], self: Type): Boolean
     let n := types.length()
     for i := 0 to n - 1 do
-        let changes := i = 0 and (name = "setElementAt" or name = "hash" or name = "destroy")
-        if g.params[i].isVar <> changes or g.params[i].hasDefault then return false
+        let changes := i = 0 and (name = "setElementAt" or name = "hash" or name = "destroy" or name = "next")
+        { the `next` of a `ref` changes what that refers to }
+        let byRef := name = "next" and types[i] is RefT(_)
+        if g.params[i].isVar <> changes and not byRef or g.params[i].hasDefault then return false
     let first := n > 0 and types[0] = self
     return case name of
         "equals": first and n = 2 and types[1] = self and g.result = booleanT()
@@ -1215,7 +1219,15 @@ function hasForm(this: Env, g: Sig, name: String, types: List[Type], self: Type)
         "setElementAt": first and n >= 3 and not g.isFunction
         "toString": first and n = 1 and g.result = stringT()
         "destroy": first and n = 1 and not g.isFunction
+        "next": first and n = 1 and g.isFunction and not g.fails and this.givesNext(g.result)
         else: first and n = 1 and g.isFunction and not g.fails
+
+{ Whether `result` is what a `next` gives to a loop: an `Option[T]`, or a `Result[Option[T], E]`
+  (SPEC §4.14). }
+function givesNext(this: Env, result: Type): Boolean
+    if this.isSysType(result, "Option") then return true
+    let args := result.argsOf()
+    return this.isSysType(result, "Result") and args.length() = 2 and this.isSysType(args[0], "Option")
 
 { E0730 and E0734 for `sym`, a routine of this file that has the name of one that the language
   calls by itself. Whether `iter` and `entries` give an iterator is asked here, as it takes a

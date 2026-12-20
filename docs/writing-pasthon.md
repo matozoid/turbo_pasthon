@@ -32,8 +32,8 @@ reference; `pst query explain CODE` explains an error code.
   `p.x`); after a unit it is an error (`E0127`).
 - Your own routine goes first where an imported one fits the call as well: write `describe(x)` for
   yours and `Shapes::describe(x)` for the other. No new name or prefix for yours is needed.
-- Does the language call the routine by itself? These are `toString` (`"{p}"`), `iter` and `entries`
-  (`for`), `destroy`, and the operators' `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
+- Does the language call the routine by itself? These are `toString` (`"{p}"`), `iter`, `entries`
+  and `next` (`for`), `destroy`, and the operators' `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
   `divide`, `negate`, `contains`, `elementAt` and `setElementAt` (SPEC §4.10). Then it stands in the
   unit of its type, in the one form that is called, and works in each unit, also without
   `uses Paths` and unexported. Does it take another parameter, give something else, or is the type
@@ -413,6 +413,11 @@ that gets hard to read, write the statement.
   Then drop it as in a statement: `each(lines, line => _ := puts(line.toCString()))`. Only before
   the whole body, not in a branch. Is the value needed? Then the lambda is for a function, without
   `_ :=`.
+- Is `next` what a loop is to call, `for token in lexer do`? Then it is
+  `function next(var this: Lexer): Option[Token]`, with `None` at the end, or one that gives a
+  `Result[Option[Token], LexError]` for a `try for`, beside `Lexer`. A reader that gives
+  something else, such as an event with an end of its own or a plain number, isn't for a loop, and
+  its routine has another name: `nextEvent`, `nextId` (`E0730`).
 - An iterator that can fail (its `next` gives `Result[Option[T], E]`: LibArchive's
   `entries`, Csv's `reader`) is looped over with `try for e in r.entries() do`; `e` is the
   item, and an `Err` is returned. `let names := try for e in r.entries() do e.path` gives

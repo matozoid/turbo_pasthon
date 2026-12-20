@@ -1454,36 +1454,6 @@ The names of what the language calls only take the form that it calls, but the c
 `hash[T](x: T)`. The check leaves them alone. Once the seed has #378, rename them here and in compiler/Lower.pst, and take
 the exception out of `misuse` in compiler/Typecheck.pst.
 
-### #386 What can no longer be written since #378
-
-language · library · questions for the user · filed 2026-12-20, by the agent of #378
-
-- The text of a `Result[Done, String]`: `"{file.close()}"` needs a `toString(this: Done)`, which is now only possible in
-  `System`, and it has none. Six test programs had one of their own. Proposal: `System` gets one that gives `Done`.
-  Decided with the user and done 2026-12-20: `System` has it, so `writeln(file.close())` prints `Ok(Done)`.
-- A trait of a program that asks for an operator, such as `Summed = trait` with `function plus(this, other: This): This`,
-  can't be met by `Integer`, as no unit but `System` can declare a `plus` for it. What is left is another name, `added`,
-  or a `distinct Integer`.
-  Decided with the user 2026-12-20: `System` declares `plus`, `minus`, `times`, `divide` and `negate` for each built-in
-  number type, as it does `compare` (#389), so a number meets such a trait. `1 + 2` stays built in. To build with #389;
-  Lumen's `Matrix` can then hold any such `T`.
-  Done 2026-12-20, with #389: `System` has `plus`, `minus`, `times` and `negate` for each of the ten number types, and
-  `divide` for `Real` and `Real32`, the types that have `/` (an own reading: an `Integer` has no `/`, so a `divide` for
-  it would give a trait an operator that the type hasn't; to decide if it should be `div`). They are written in Pasthon,
-  `return a + b`, and the operators don't call them. A routine for `[T: Summed]` made for `Integer` is the same code as
-  one written for `Integer`: the release build's IR of the two is the same, an `add` and a `mul` in the loop, and so for
-  `Real`. A program that doesn't call them is byte for byte as large as before. Lumen's `Matrix[T, Rows, Cols]` holds any
-  `T: Scalar`, a trait of `Matrices` that asks for `plus`, `times` and the makers `zero` and `one`, which that unit has
-  for `Real` and `Integer`; the picture and the time of a render are as before (2.15 s both). tests/RandomPrograms.pst
-  sends numbers through such a routine for the seeds that end in 4 or 9. Case build.operator-traits.
-- A `toString[T: Named](this: T): String` in the unit of the trait `Named`. The task said that this unit may have one,
-  but a type that has its own routine for `Named` doesn't know that unit, so it would be found where `Named` is in `uses`
-  and nowhere else. std needs none, so only `System` may.
-  Decided with the user 2026-12-20: it stays an error (`E0734`); each type has its own one line in its own unit.
-- `next`, which a `for` calls too, isn't among the names of #378. It can still be declared in any unit.
-  Decided with the user 2026-12-20: `next` joins the list: only in the unit of its type (`E0734`) and only in the forms
-  that `for` and `try for` call (`E0730`). Check the ports for a `next` that means something else, and tell them.
-
 ### #387 What the AI trials of 2026-12-20 found: gaps in the guide, and messages that don't name the repair
 
 docs · compiler · lib · filed 2026-12-20, from the trials of #378, #374, #362, #335 and #330 (docs/language-changes.md, rule 4)
@@ -2271,6 +2241,49 @@ without a word. A `var` argument should have the type of its parameter as it is 
 was, since refusing it may break code that the ports have. To do: refuse it, and look in the ports for what it breaks.
 
 ## Closed
+
+### #386 What can no longer be written since #378
+
+language · library · questions for the user · filed 2026-12-20, by the agent of #378
+
+- The text of a `Result[Done, String]`: `"{file.close()}"` needs a `toString(this: Done)`, which is now only possible in
+  `System`, and it has none. Six test programs had one of their own. Proposal: `System` gets one that gives `Done`.
+  Decided with the user and done 2026-12-20: `System` has it, so `writeln(file.close())` prints `Ok(Done)`.
+- A trait of a program that asks for an operator, such as `Summed = trait` with `function plus(this, other: This): This`,
+  can't be met by `Integer`, as no unit but `System` can declare a `plus` for it. What is left is another name, `added`,
+  or a `distinct Integer`.
+  Decided with the user 2026-12-20: `System` declares `plus`, `minus`, `times`, `divide` and `negate` for each built-in
+  number type, as it does `compare` (#389), so a number meets such a trait. `1 + 2` stays built in. To build with #389;
+  Lumen's `Matrix` can then hold any such `T`.
+  Done 2026-12-20, with #389: `System` has `plus`, `minus`, `times` and `negate` for each of the ten number types, and
+  `divide` for `Real` and `Real32`, the types that have `/` (an own reading: an `Integer` has no `/`, so a `divide` for
+  it would give a trait an operator that the type hasn't; to decide if it should be `div`). They are written in Pasthon,
+  `return a + b`, and the operators don't call them. A routine for `[T: Summed]` made for `Integer` is the same code as
+  one written for `Integer`: the release build's IR of the two is the same, an `add` and a `mul` in the loop, and so for
+  `Real`. A program that doesn't call them is byte for byte as large as before. Lumen's `Matrix[T, Rows, Cols]` holds any
+  `T: Scalar`, a trait of `Matrices` that asks for `plus`, `times` and the makers `zero` and `one`, which that unit has
+  for `Real` and `Integer`; the picture and the time of a render are as before (2.15 s both). tests/RandomPrograms.pst
+  sends numbers through such a routine for the seeds that end in 4 or 9. Case build.operator-traits.
+- A `toString[T: Named](this: T): String` in the unit of the trait `Named`. The task said that this unit may have one,
+  but a type that has its own routine for `Named` doesn't know that unit, so it would be found where `Named` is in `uses`
+  and nowhere else. std needs none, so only `System` may.
+  Decided with the user 2026-12-20: it stays an error (`E0734`); each type has its own one line in its own unit.
+- `next`, which a `for` calls too, isn't among the names of #378. It can still be declared in any unit.
+  Decided with the user 2026-12-20: `next` joins the list: only in the unit of its type (`E0734`) and only in the forms
+  that `for` and `try for` call (`E0730`). Check the ports for a `next` that means something else, and tell them.
+  Done 2026-12-20: `next` is one of the names (SPEC §4.10): `function next(var this: X): Option[T]`, or one that gives a
+  `Result[Option[T], E]`, in the unit of `X`. Own readings: the `this` of a `ref` needs no `var`, as for the trait
+  (`next(this: ref Cursor)`); a trait can ask for `next` only in these forms; an unexported `next` now serves a loop in
+  every unit, as an unexported `iter` does. Refused in this repository and renamed: `Xml`'s `next(var this: Reader):
+  Result[Event, String]` is `nextEvent` (it gives an event with an `EndOfDocument` of its own, not what a loop calls), a
+  routine of `compiler/Lower.pst`, and counters called `next` in six test programs. In the ports, read only: did
+  `src/lib/XmlPull.pst:50` (`next(var r: XmlReader): XmlEvent`, `E0730`; called in `src/DidOsmFile.pst:42` and `:60`) and
+  deflower `mpu6502/tests/Semantics.pst:48` (`next(var random: Random, limit: Integer): Integer`, `E0730`; called at
+  `:106` to `:110` and `:193`). The `next` of `LindeboomSets.pst` (lindeboom, and its copy in deflower) is as a loop calls
+  it. No port calls `Xml`'s `r.next()`. The guide, docs/renames-v0.18.md and `pst query explain` have it; `pst index`,
+  hover and references show a `next` as before, and nothing in `Lsp` or `Mcp` knows the names (rule 6: checked, nothing
+  to change). tests/RandomPrograms.pst wrote `next` in both forms already. Case check.next-routines.
+Done 2026-12-20: each point above has its decision and what was done. Still to do: the trials on a new AI session (docs/language-changes.md, rule 4), and telling did and deflower of their `next`.
 
 ### #389 The order of two texts or numbers as an `Order`: an own `compare` has nothing to pass on to
 

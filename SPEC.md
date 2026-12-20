@@ -1737,14 +1737,16 @@ as `toString` for `"{x}"`. These are they:
 | `"{x}"`, `writeln(x)` | `function toString(this: X): String` |
 | `for x in c` | `function iter(this: X): J`, with an iterator for `J` (§4.14) |
 | `for a, b in c` | `function entries(this: X): J`, with an iterator for `J` (§4.14) |
+| each turn of a loop over an iterator | `function next(var this: X): Option[T]`, or one that gives a `Result[Option[T], E]` for a `try for` (§4.14) |
 | an operator on a record, and the hash of a key | `equals`, `compare`, `hash`, `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt` (§4.4) |
 | the end of a resource record | `procedure destroy(var this: X)` (§11.1) |
 
 Such a routine is declared in the unit of `X`, in exactly this form. So `"{x}"`, a loop and `a + b`
 call the same one in every unit, exported or not.
 In another unit a routine can't have one of these names (`E0734`), nor in another form
-(`E0730`): it gets another name, such as `toRoundedString(x, maxDecimals: 2)`, or the type
-becomes one of its own, `Names = distinct List[String]`.
+(`E0730`): it gets another name, such as `toRoundedString(x, maxDecimals: 2)` or, for a reader
+whose `next` isn't that of a loop, `nextEvent`. Or the type becomes one of its own,
+`Names = distinct List[String]`.
 
 **A trait isn't a type.** It only exists while the program is compiled, and can't be the type
 of a value, a field or an element of a list (`E0420`). For a list of different things there are
@@ -1819,6 +1821,7 @@ What the language calls by itself:
   alias is the type that it stands for. Of an operator with two operands it is the unit of either.
 - Only `System` has such a routine for any type, such as the `iter` of an iterator. In another
   unit one whose `this` is a type parameter is `E0734`.
+- The `this` of a `next` is `var`, or a `ref`, which needs none: `function next(this: ref Cursor): Option[Integer]`.
 - The form leaves the names of the parameters free. A routine for a generic type can have type
   parameters with bounds, and there can be one for `Box[Integer]` beside that for `Box[T]`, which
   goes first; but `=`, order and hash are one for all (§4.4).
@@ -1834,7 +1837,7 @@ What the language calls by itself:
 
 Where a routine is looked for because of a type:
 
-- The other routines that a trait requires, such as `next` for `Iterator` or an `area`, can be
+- The other routines that a trait requires, such as an `area`, can be
   declared in any unit. Those in sight count, and those that the unit of the type and that of
   the trait export. So `load[List[Item]](file)` finds the `read` for lists in the unit that
   declares `Readable`, also where the program doesn't use that unit.
@@ -5586,7 +5589,7 @@ for b in doc.root.children("b") do
 - `d.toXml(indent := "")` writes it, and so does `e.toXml()` for an element. An indent is only used in elements that hold no text.
   `writer()` writes as it goes, with `writeStart`, `writeAttribute`, `writeText`, `writeCData`,
   `writeComment`, `writeEnd` and `text`.
-- `reader(text)` with `r.next()` gives an `Event` at a time: `StartTag`, `EndTag`, `Text`,
+- `reader(text)` with `r.nextEvent()` gives an `Event` at a time: `StartTag`, `EndTag`, `Text`,
   `Comment`, `Instruction`, `Doctype` or `EndOfDocument`. `<a/>` gives a start and an end. A
   name is a `QName`, with `prefix`, `local` and `uri`. In texts references are replaced, and
   line ends are `\n`; a CDATA section is a `Text` with `cdata`.
@@ -7096,11 +7099,11 @@ CODE` gives the same line.
 | `E0701` | a `BitSet` of a type that has more than 256 values, or isn't `Ordinal` (§4.5) |
 | `E0710` | a generic routine does something with a `T` that its bounds don't promise (§8) |
 | `E0720` | instances of a generic in each other, more than 64 deep (§8.1) |
-| `E0730` | a routine with the name of one that the language calls by itself, such as `toString` or `plus`, in another form than is called (§4.10): give it another name |
+| `E0730` | a routine with the name of one that the language calls by itself, such as `toString`, `next` or `plus`, in another form than is called (§4.10): give it another name |
 | `E0731` | a second `equals`, `compare` or `hash` for one record (§4.4) |
 | `E0732` | an `elementAt` and a `setElementAt` for the same keys, but with different types of element (§4.4) |
 | `E0733` | an `equals`, `compare` or `hash` of a generic record for which two units see different routines, so that `=` wouldn't be the same everywhere (§4.4) |
-| `E0734` | a routine that the language calls by itself, such as `toString` or `plus`, in another unit than its type (§4.10): give it another name, or declare a type of your own |
+| `E0734` | a routine that the language calls by itself, such as `toString`, `next` or `plus`, in another unit than its type (§4.10): give it another name, or declare a type of your own |
 | `E0802` | branches of an `if`, `case` or `for` expression with different types that no union joins (§9.3, §4.7) |
 | `E0803` | an `if` or `for` expression as an operand, without parentheses (§9.3, §9.4) |
 | `E0804` | a `case` expression that isn't a whole right side, a whole `return` value, or the body of a lambda that is one (§9.3) |
