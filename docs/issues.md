@@ -1694,6 +1694,15 @@ bytes of a chunk moved one by one in `Chunking.next` (#408).
 2026-12-20, from Wiki: the part of a list again, `part` in examples/wiki/Requests.pst, which copies a request's head
 and body out of the bytes that came, byte by byte.
 
+2026-12-21: the first two points done: `xs.slice(start, stop: end)` and `xs.repeated(count: n)` of a `List` in `System`,
+as a `String` has them (SPEC §4.5; `filled` stays the maker of an `Array`). The private copies went: `part` and `cut` of
+Zlib, `parts` of Hashes, `part` of Lumen's Png.pst and its loop in `encode`, `part` of Wiki's Requests.pst and of
+compiler/Pe.pst, `zeros` of Numbers, the `take`/`skip` of a list in Edit, Lumen, Photos, Synth, Vault and Wiki where the
+bounds are known, and lists of one value made with a counter that nothing reads (Lumen's black picture, Zlib, QrCode,
+Cairo, Synth, Vault, compiler/Ir.pst, Registers.pst, Difflib.pst). The guide says when. `pst query accepts` lists them
+(case query.calls); completion, hover, `pst lsp` and `pst mcp` had nothing else to change. Left: the third point
+(`Random`).
+
 ### #400 Lumen takes 1.8 times as long as its C twin at `gcc -O1`: 39% of it is counting and freeing small records
 
 code generator · speed · filed 2026-12-20, from the sample Lumen (#388); see #346
@@ -1995,6 +2004,8 @@ language · library · diagnostics · filed 2026-12-20, from the sample Vault (#
   where the repaired call should be.
 - `writeln(wait([...]))` is `E0700`: `Stopped` has no `toString`, so a `Result` of `wait` can't be printed while
   looking for a mistake.
+  2026-12-21: done: `toString` of `Stopped` in `System`, beside that of `Done` (SPEC §11.2); `"{wait(...)}"` writes
+  `Err(Stopped)`.
 - `toHex` of an `Integer` (`Strings`) gives capitals, `1A4`, and `toHex` of bytes (`Encoding`) small letters, with
   `upper: Boolean := false`. One of the two surprises.
 - Permissions are octal everywhere else, and Pasthon has no octal: `Files` writes `$1A4 (octal 644)` in each comment,

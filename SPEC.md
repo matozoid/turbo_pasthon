@@ -1266,6 +1266,8 @@ What does the same has the same name on each of them, and on the collections of 
 | `xs.sort(key: p => p.name)` | sorts by what the function gives for each element |
 | `xs.sort(less: (a, b) => a.size > b.size)` | sorts by a function that says whether `a` goes before `b` |
 | `concat(xs, ys)` | gives a new list with the elements of both |
+| `xs.slice(start, stop: end)` | gives a new list of the elements from `start` up to `end`, as `slice` of a `String` |
+| `xs.repeated(count: n)` | gives a new list of the elements `n` times over: `[0].repeated(count: 8)` is eight zeros |
 
 **Maps.** `m[k]` is the value of a key that is there, `m[k] := v` adds or replaces one. To
 count, and to group by a key:
@@ -4573,9 +4575,9 @@ again.
   so the receiver always has a value of its own.
 - Each worker is a thread of the system. A group of jobs starts as many as it needs, `atOnce` at
   most, and these do one job after the other.
-- `Stopped` of `System` is the error of what ended because its worker was asked to stop.
-  Where a unit gives errors as text, it is "the job or worker was asked to stop". Once asked, it
-  stays so, and each later wait ends at once too.
+- `Stopped` of `System` is the error of what ended because its worker was asked to stop; written,
+  it is `Stopped`, as in `Err(Stopped)`. Where a unit gives errors as text, it is "the job or worker
+  was asked to stop". Once asked, it stays so, and each later wait ends at once too.
 - A stop ends what waits in `Workers`, `wait` of `Sources`, `Net` and `readKey` of `Terminal`, the
   questions of `Prompts`, `fetch` of `Curl`, and `run` of `Processes`, whose program it ends too. It
   doesn't end a name lookup, the reading or writing of a file or of standard input, nor what a C
@@ -4791,7 +4793,7 @@ can declare what the compiler itself implements (`external "pst"`, §3.6).
 | What | Names |
 |---|---|
 | types | those of chapter 4, `Option`, `Result`, the traits (§4.10) |
-| collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `toSet`, `concat(xs, ys)`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
+| collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `toSet`, `concat(xs, ys)`, `slice`, `repeated`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
 | iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `zip`, `collect`, `count`, `sum`, `any`, `all`, `find` |
 | numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `popCount` |
 | references (§4.9) | `new`, `weak` |

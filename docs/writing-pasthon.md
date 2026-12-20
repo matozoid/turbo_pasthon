@@ -510,6 +510,9 @@ Not a `let` for each step only to make lines short.
   `xs.indexOf(x)`:
   `if names.indexOf("fig") is Some(i) then`; `m.keys()`, `m.values()`
   (of a `Map`) and `s.toList()` a `List`.
+- A part of a list is `xs.slice(start, stop: end)`, as of a `String`: not `xs.skip(start).take(n).collect()`,
+  nor a loop that copies item by item. A list of `n` times the same item is `[Black].repeated(count: n)`,
+  not `for i := 1 to n do Black` with a counter that nothing reads.
 - `any`, `all`, `find`, `count`, `sum`, `collect`, `take`, `skip`, `indexed` and `zip` take
   whatever `for` goes over: `people.any(p => p.age > 70)`, `people.count(p => p.age > 70)`,
   `prices.sum()`, `lines.skip(1).take(10)`. No `.iter()` before them, nor

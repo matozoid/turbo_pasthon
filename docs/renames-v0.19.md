@@ -42,6 +42,12 @@ program's own directory. A program on an older release first goes to v0.18
   `for c in text do return c` can be `text.first()`. A routine of the program's own of one of these names, as a
   `trimEnd` many wrote, goes first.
 
+- **A `List` has `slice(start, stop: end)` and `repeated(count: n)`** (SPEC §4.5), as a `String` has. Nothing has
+  to change. `xs.skip(a).take(n).collect()` of a list can be `xs.slice(a, stop: a + n)`, and `for i := 1 to n do x`
+  `[x].repeated(count: n)`. A routine of the program's own of one of these names goes first.
+- **`Stopped` has a `toString`**, so a `Result` of `wait` or `send` can be written: `Err(Stopped)`. Nothing has to
+  change.
+
 ## The tools
 
 - **`pst fmt` breaks a chain of calls in parentheses before its dots** (SPEC §15.3), one call to a line, and keeps a
