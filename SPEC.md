@@ -668,7 +668,8 @@ Finding a name:
   4. the exports of the units in `uses`, and of `System`, which every file uses without saying
      so.
 - What is found first hides what comes later. Routines are the exception: those of the file
-  and of all units in `uses` with one name are overloads of each other (§6.7).
+  and of all units in `uses` with one name are overloads of each other, and that of the file goes
+  first where two fit a call equally well (§6.7).
 - A name that two units in `uses` export is ambiguous without its unit (`E0110`). A `case`
   label is first looked up in the type of the value (§7.6).
 - After its unit a name is never hidden: `Paths::path` is the routine, also where a parameter
@@ -2814,6 +2815,19 @@ writeln(kind(1, other: [2]))          { a list of the same }
 writeln(kind(1, other: ["a"]))        { any two }
 ```
 
+If they are still equal, the one that the file declares goes before one of a unit in `uses` or of
+`System`:
+
+```pascal
+uses Shapes                           { exports a describe(x: Integer) too }
+
+function describe(x: Integer): String
+    return "order {x}"
+
+writeln(describe(1))                  { order 1 }
+writeln(Shapes::describe(1))          { the other one }
+```
+
 After the dot of a `ref`, all of this is done for the `ref` itself first, and only if no routine
 fits for what it refers to (§6.6).
 
@@ -2821,7 +2835,13 @@ fits for what it refers to (§6.6).
 
 - For the last rule the types of all parameters count, what the bounds of the type parameters ask
   for (`[T: Ordered]` goes before `[T]`), and which arguments can be left out.
-- Two that fit equally well are `E0510`. If none fits it is `E0511`.
+- Two that then still fit equally well are `E0510`: two of the file, or two of units in `uses`, which the
+  name of the unit tells apart. If none fits it is `E0511`.
+- One of a unit in `uses` that fits better, as it takes an `Integer` as it is where that of the file is
+  generic, goes before that of the file.
+- The routine of the file also goes first as a value, where the function type that is expected fits both
+  (§4.11). It doesn't where a type has to have a routine, for a trait or in a string: there two that fit
+  equally well are an error (§4.10).
 - What is expected of the result doesn't choose. Functions that only differ in what they give are
   called with the type before the dot, `Item.read(text)` (§4.10).
 - The conversion to a union also counts inside a list or map literal, which is checked against
@@ -3299,8 +3319,8 @@ The routines of the bounds:
   chooses among those of all bounds and the routines in sight, as between overloads (§6.7): in
   `[T, S: Sequence[T]](s: S, xs: List[T])`, `s.length()` is that of the bound, and
   `xs.length()` that of `System`.
-- They don't go before the others. Two that fit equally well are `E0510`, also if they come
-  from two bounds.
+- They don't go before the others, nor those of the file before them. Two that fit equally well are
+  `E0510`, also if they come from two bounds.
 - They do hide a name in sight that isn't a routine.
 
 Operators:

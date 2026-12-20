@@ -6086,7 +6086,9 @@ function routineValue(
             if plain.length() > 0 then
                 sigs := plain
     if expected is FuncT(_) then
-        let fit := for g in sigs do if g.tparams.length() = 0 and g.functype() = expected then g
+        var fit := for g in sigs do if g.tparams.length() = 0 and g.functype() = expected then g
+        if fit.length() > 1 then  { as of two that fit a call }
+            fit := for g in fit do if this.declares(g.sym.value()) then g
         if fit.length() = 1 then
             this.narrowTo(span, fit[0].sym)
             this.sendableInValue(fit[0], span)
@@ -8025,6 +8027,32 @@ function rank(this: Match): Integer
     if this.made is Some(x) then return x.depth * 100 + this.tier * 3 + x.general
     return (if this.through then 9 else 0) + this.tier * 3 + this.sig.generality()
 
+{ Those of `this` with the lowest rank. }
+function leastRank(this: List[Match]): List[Match]
+    var best := this[0].rank()
+    for m in this do
+        if m.rank() < best then
+            best := m.rank()
+    return for m in this do if m.rank() = best then m
+
+{ Of `top`, which fit a call equally well, the one whose calls all the others would take too
+  (SPEC §6.7), or all of them if there is none. }
+function special(this: ref TC, top: List[Match]): List[Match]
+    if top.length() < 2 then return top
+    let found := for m in top do if top.all(o => this.covers(m.sig, b: o.sig)) then m
+    return if found.length() = 1 then found else top
+
+{ Of `top`, which still fit equally well, those that the unit itself declares, before those of
+  other units (SPEC §6.7). What a bound asks for is neither, and leaves all of them. }
+function nearest(this: ref TC, top: List[Match]): List[Match]
+    if top.length() < 2 or top.any(m => m.sig.sym is None or m.sig.sym.value().isSignatureNode()) then return top
+    let own := for m in top do if this.declares(m.sig.sym.value()) then m
+    return if own.length() > 0 then this.special(own) else top
+
+{ Whether the unit itself declares `s`. }
+function declares(this: TC, s: ref Symbol): Boolean
+    return s.unitName = this.home.name
+
 function call(this: ref TC, req: CallReq): Type
     var args: List[CArg] := []
     if req.receiver is Some(r) then
@@ -8103,20 +8131,13 @@ function call(this: ref TC, req: CallReq): Type
                 fixes: iterating,
             )
         return errorT()
-    var best := matches[0].rank()
-    for m in matches do
-        if m.rank() < best then
-            best := m.rank()
-    var top := for m in matches do if m.rank() = best then m
+    var top := matches.leastRank()
     if top.length() > 1 and unsure then return errorT()
     { A routine with an error in its types, which has been reported, fits too much. }
     if top.length() > 1 then
         top := for m in top do if not m.sig.hasError() then m
         if top.length() = 0 then return errorT()
-    if top.length() > 1 then  { the one whose calls all the others would take too (SPEC §6.7) }
-        let special := for m in top do if top.all(o => this.covers(m.sig, b: o.sig)) then m
-        if special.length() = 1 then
-            top := special
+    top := this.nearest(this.special(top))
     if top.length() > 1 then
         let options := for m in top do m.sig.describeSig()
         this.fail(
@@ -8610,12 +8631,17 @@ function flexFit(this: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): I
     if k is OverloadsT(o) then
         if want is FuncT(_) then
             var found: List[Subst] := []
+            var own: List[Subst] := []
             for sym in o do
                 let g := this.env.sig(sym)
                 if g.tparams.length() = 0 then
                     var s2 := s
                     if unify(want, g.functype(), var s2, vars) then
                         found.add(s2)
+                        if this.declares(sym) then
+                            own.add(s2)
+            if found.length() > 1 and found.all(f => want.subst(f) = want.subst(found[0])) then
+                found := own
             if found.length() = 1 then
                 s := found[0]
                 return 0
@@ -9213,11 +9239,9 @@ function sourceArg(this: ref TC, a: CArg, x: IterCall): Option[CArg]
 function sameCall(this: ref TC, req: CallReq, m: Match, r: MatchReq, without: List[ref Symbol]): Boolean
     let found := for cand in req.cands do if this.matchCand(cand, r) is Match(x) then x
     if found.length() = 0 then return false
-    var best := found[0]
-    for x in found do
-        if x.rank() < best.rank() then
-            best := x
-    if found.count(x => x.rank() = best.rank()) <> 1 or best.sig.sym <> m.sig.sym then return false
+    let top := this.nearest(this.special(found.leastRank()))
+    if top.length() <> 1 or top[0].sig.sym <> m.sig.sym then return false
+    let best := top[0]
     for tp in m.sig.tparams do
         if not without.containsSym(tp) and best.s.get(tp.id) <> m.s.get(tp.id) then return false
     return best.result.subst(best.s) = m.result.subst(m.s)

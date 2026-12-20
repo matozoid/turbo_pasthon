@@ -30,6 +30,8 @@ reference; `pst query explain CODE` explains an error code.
   `Terminal::Stream.Output`. It has to be where two units in `uses` have the name (`E0110`)
   or something nearer hides it. A dot is for what is in a type or a value (`Color.Red`,
   `p.x`); after a unit it is an error (`E0127`).
+- Your own routine goes first where an imported one fits the call as well: write `describe(x)` for
+  yours and `Shapes::describe(x)` for the other. No new name or prefix for yours is needed.
 - A type brings its own unit (SPEC §4.10): `"{p}"`, `writeln(p)`, `for x in v`, `=` and map
   keys work on a `Path` from `currentDirectory()` without `uses Paths`. A call by name,
   `p.toString()` or `p.name()`, needs the unit in `uses`.

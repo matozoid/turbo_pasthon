@@ -12,6 +12,12 @@ program's own directory. A program on an older release first goes to v0.17
    means.
 3. Run the program's tests.
 
+## The language
+
+- **A routine of the file goes before an imported one that fits a call as well** (SPEC §6.7). That was `E0510`, so
+  nothing has to change. A routine that got another name for it can have the one that it should have; the imported
+  one is called as `Unit::name(...)`.
+
 ## The libraries
 
 - **`wait` of `Sources` gives a `Result[List[Integer], Stopped]`** (SPEC §11.2, §14), as a job or a

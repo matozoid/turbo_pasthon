@@ -1333,6 +1333,8 @@ the guide lacked is in it now. Left, each to decide:
   comment says so.
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
+## Closed
+
 ### #374 A unit can't name its own routine where an imported one is like it
 
 compiler · language · question · high · filed 2026-12-20, from did
@@ -1352,8 +1354,7 @@ Proposal: the name of the file's own unit or program may stand before `::`, and 
 or not. The message of `E0510` can then name both forms, with a fix for each. The other choice: the own routine wins from
 an imported one that fits equally well. That needs no writing, but then a routine added to the file silently changes what
 a call does. To decide with the user.
-
-## Closed
+Done 2026-12-20, decided by the user: the unit's own routine goes first where an imported one, also one of `System`, fits equally well (SPEC §6.7), in a call and as a value. No name of the unit itself before `::`: it would make code less readable and is almost always redundant. One that fits better still goes first, two imported ones that fit equally well are still `E0510`, and so is one of a bound beside one in sight. Where a type has to have a routine (a trait, a string) two that fit equally well stay an error (§4.10). Case build.own-routine.
 
 ### #375 `Gtk`: the looks and icons that did's windows still lack
 
