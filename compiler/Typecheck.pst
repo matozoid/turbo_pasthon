@@ -562,6 +562,11 @@ type
         { How general it is, for a choice between two (`generality`). }
         general: Integer
 
+    { What is wrong with a routine that has the name of one that the language calls. }
+    Misuse = record
+        code: String
+        message: String
+
     { A routine that a trait may find for types like `about` (None: for any) in one file and
       not in another (`ownAnswers`). }
     export Answer = record
@@ -616,11 +621,6 @@ function pointAfter(this: Span): Span
 function plural(n: Integer): String
     if n > 1 then return "s"
     return ""
-
-export function containsSym(this: List[ref Symbol], s: ref Symbol): Boolean
-    for x in this do
-        if x = s then return true
-    return false
 
 function containsType(this: List[Type], t: Type): Boolean
     for x in this do
@@ -972,8 +972,8 @@ export function isSysType(this: Env, t: Type, name: String): Boolean
         else:
             return false
 
-{ The destroy hooks (SPEC §11.1): resource record symbol -> its `destroy` procedure, a
-  non-generic `procedure destroy(var r: R)` in the record's unit. }
+{ The destroy hooks (SPEC §11.1): resource record symbol -> its `destroy` procedure. Only those
+  that `misuse` finds nothing wrong with. }
 export function hooks(this: ref Env): Map[Integer, ref Symbol]
     if this.unhooked.length() = 0 then return this.hookMap
     let units := this.unhooked
@@ -982,39 +982,14 @@ export function hooks(this: ref Env): Map[Integer, ref Symbol]
         for item in u.parsed.file.items do
             if item is Decl(d) then
                 if d is Routine(r) then
-                    if r.sig.name.name = "destroy" then
-                        this.hookOf(u, r)
+                    if r.sig.name.name = "destroy" and this.defSym(u.path, r.sig.name.span) is Some(sym) then
+                        if this.misuse(u, sym) is None then
+                            this.hookMap.putIfAbsent(this.sig(sym).params[0].ty.namedSym().value().id, sym)
     return this.hookMap
 
-procedure hookOf(this: ref Env, u: ref Unit, r: Routine)
-    let found := this.defSym(u.path, r.sig.name.span)
-    if found is None then return
-    let sym := found.value()
-    let g := this.sig(sym)
-    if g.isFunction or g.tparams.length() > 0 or g.params.length() <> 1 or not g.params[0].isVar then
-        return
-    let t := g.params[0].ty
-    case t of
-        NamedT(n):
-            if this.kindOf(t) <> "record" or n.args.length() > 0 then return
-            if n.sym.unitName <> u.name then
-                this.envError(
-                    r.sig.name.span,
-                    u.path,
-                    "E1102",
-                    "a destroy hook for '{n.sym.name}' must be declared in its unit, '{n.sym.unitName}'",
-                )
-            else if not (n.sym.id in this.hookMap) then
-                this.hookMap[n.sym.id] := sym
-        else:
-            return
-
-{ The operator routines (SPEC §4.4). A routine in a record's unit named like an operator
-  and taking one of the unit's records where the operator takes it (`opRecord`) is that
-  operator, and must have its shape.
+{ The operator routines (SPEC §4.4) among the routines that the language calls by itself.
   `equals(a, b: R): Boolean`, `compare(a, b: R): Order` and `hash(var h: Hasher, x: R)`
-  give record R its own `=`, `<` and hash, by "record id|name"; a generic record's
-  routine has the same type parameters, in the same order. The others (`plus`, `minus`,
+  give record R its own `=`, `<` and hash, by "record id|name". The others (`plus`, `minus`,
   `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt`) are what `+`,
   `-`, `*`, `/`, unary `-`, `in`, `c[k]` and `c[k] := v` stand for, by "unit name|name". }
 export function userOps(this: ref Env): Map[String, ref Symbol]
@@ -1024,8 +999,9 @@ export function userOps(this: ref Env): Map[String, ref Symbol]
     for u in units do
         for item in u.parsed.file.items do
             if item is Decl(d) then
-                if d is Routine(r) then
-                    this.opOf(u, r)
+                if d is Routine(r) and r.sig.name.name.isOpName() then
+                    if this.defSym(u.path, r.sig.name.span) is Some(sym) then
+                        this.addOp(u, sym)
         this.sameElement(u)
     return this.opMap
 
@@ -1059,149 +1035,202 @@ export function operatorOf(this: ref Env, sym: ref Symbol): String
         else:
             return ""
 
-procedure opOf(this: ref Env, u: ref Unit, r: Routine)
-    let found := this.defSym(u.path, r.sig.name.span)
-    if found is None then return
-    let sym := found.value()
-    if sym.name.isOpName() then
-        if this.opRecord(u, sym, sym.name) is Some(t) then
-            this.addOp(u, r, sym, sym.name, t)
+{ Takes `sym`, a routine of unit `u` with the name of an operator routine, as that operator, if
+  `misuse` finds nothing wrong with it. }
+procedure addOp(this: ref Env, u: ref Unit, sym: ref Symbol)
+    let name := sym.name
+    let self := this.forType(u.name, this.sig(sym), name)
+    if self is None or this.kindOf(self.value()) <> "record" or this.misuse(u, sym) is Some(_) then return
+    if name in ["equals", "compare", "hash"] then
+        let rs := self.value().namedSym().value()
+        let k := "{rs.id}|{name}"
+        if k in this.opMap then
+            this.envError(sym.span.value(), u.path, "E0731", "'{rs.name}' already has a '{name}'")
+            return
+        this.opMap[k] := sym
+    else
+        let k := "{u.name}|{name}"
+        this.opRoutines.putIfAbsent(k, [])
+        this.opRoutines[k].add(sym)
+    this.operatorOf[sym.id] := name
 
-{ The type of the first parameter of routine `sym` that is a record of unit `u`, or a
-  `ref` to one, among those where operator `name` takes its record: `equals`, `compare`
-  and the arithmetic ones the first two, `hash` the second (and the first, unless it is
-  a `Hasher`), the others the first. }
-function opRecord(this: ref Env, u: ref Unit, sym: ref Symbol, name: String): Option[Type]
-    let ps := this.sig(sym).params
-    var at := [0]
-    if name in ["equals", "compare", "plus", "minus", "times", "divide"] then
-        at := [0, 1]
-    else if name = "hash" then
-        at := [1]
-        if ps.length() > 0 and not (ps[0].ty = this.sys("Hasher").value().named([])) then
-            at := [0, 1]
-    for i in at do
-        if i < ps.length() and this.ownRecord(u, ps[i].ty.unref()) then
-            return Some(ps[i].ty)
+{ ------------------------------------ the routines that the language calls by itself }
+
+{ The unit that declares `t`, and for a `ref` what it refers to; "" for a type parameter, which
+  can be of any unit. What the compiler itself supplies is of `System`, or of `C`. }
+function homeOf(t: Type): String
+    return case t of
+        NamedT(n): n.sym.unitName
+        RefT(r): homeOf(r)
+        ParamT(_): ""
+        PrimT(p): if p = "Pointer" or p = "CString" then "C" else "System"
+        BuiltinT(b): if b.name = "Ptr" then "C" else "System"
+        else: "System"
+
+{ The types of the parameters of `g`, called `name`, that can be the one that it is for: either
+  operand of an operator with two, for `hash` what comes with the `Hasher`, else the first. }
+function forTypes(this: Env, g: Sig, name: String): List[Type]
+    let two := name in ["equals", "compare", "hash", "plus", "minus", "times", "divide"]
+    return (
+        for i := 0 to min(g.params.length(), if two then 2 else 1) - 1
+        do if name <> "hash"
+        or not this.isSysType(g.params[i].ty, "Hasher") then g.params[i].ty
+    )
+
+{ The type for which unit `home` declares `g`, called `name`; None if it is for another unit's. }
+function forType(this: Env, home: String, g: Sig, name: String): Option[Type]
+    for t in this.forTypes(g, name) do
+        if homeOf(t) = home then return Some(t)
     return None
 
-procedure addOp(
-    this: ref Env,
-    u: ref Unit,
-    r: Routine,
-    sym: ref Symbol,
-    name: String,
-    found: Type,
-)
-    if name in ["equals", "compare", "hash"] then
-        this.ownOp(u, r, sym, name, found)
-    else
-        this.callOp(u, r, sym, name, found)
-
-{ Whether `t` is a record declared in unit `u`. }
-function ownRecord(this: ref Env, u: ref Unit, t: Type): Boolean
-    case t of
-        NamedT(n):
-            return this.kindOf(t) = "record" and n.sym.unitName = u.name
-        else:
-            return false
-
-procedure ownOp(
-    this: ref Env,
-    u: ref Unit,
-    r: Routine,
-    sym: ref Symbol,
-    name: String,
-    found: Type,
-)
+{ What is wrong with `sym`, a routine of unit `u` that has the name of one that the language calls
+  by itself (SPEC §4.10): it isn't in the unit of its type, or not in the form that is called. }
+function misuse(this: ref Env, u: ref Unit, sym: ref Symbol): Option[Misuse]
+    let name := sym.name
     let g := this.sig(sym)
-    let hasher := this.sys("Hasher").value().named([])
-    var at := 0
-    if name = "hash" then
-        at := 1
-    let t := found.unref()
-    let rec := t.show()
-    var shape := "function equals(a, b: {rec}): Boolean"
-    var ok := g.isFunction and g.params.length() = 2
-    if name = "equals" then
-        ok := ok and g.result = booleanT()
-    else if name = "compare" then
-        shape := "function compare(a, b: {rec}): Order"
-        ok := ok and g.result = this.sys("Order").value().named([])
-    else
-        shape := "procedure hash(var h: Hasher, x: {rec})"
-        ok := not g.isFunction and g.params.length() = 2
-        ok := ok and g.params[0].ty = hasher and g.params[0].isVar and not g.params[0].hasDefault
-    for i := at to g.params.length() - 1 do
-        let p := g.params[i]
-        ok := ok and p.ty = t and not p.isVar and not p.hasDefault
-    if t is NamedT(n) then
-        ok := ok and n.args.length() = g.tparams.length()
-        for i := 0 to n.args.length() - 1 do
-            ok := ok and i < g.tparams.length() and n.args[i] = ParamT(sym: g.tparams[i])
-    let rs := t.namedSym().value()
-    if not ok then
-        this.envError(
-            r.sig.name.span,
-            u.path,
-            "E0730",
-            "'{name}' for '{rs.name}' gives it its own {opText(name)}, so it must be '{shape}'; under another name it is an ordinary routine",
+    if g.result.hasError() or g.params.any(p => p.ty.hasError()) then return None
+    if sym.isExtern then
+        if u.std then return None  { what the compiler supplies }
+        return Some(Misuse(
+            code: "E0730",
+            message: "the language calls '{name}' by itself, and never a C routine: give this one another name, after the directive 'symbol(\"{name}\")'",
+        ))
+    let types := this.forTypes(g, name)
+    let found := this.forType(u.name, g, name)
+    { System's for any type, or for a type that has its operators from the compiler. }
+    if u.std and u.name = "System" and (
+        found is None
+        or name.isOpName()
+        and this.kindOf(found.value()) <> "record"
+    ) then
+        return None
+    if found is None and types.length() > 0 then
+        let first := types[0]
+        let home := homeOf(first)
+        if home = "" then
+            return Some(Misuse(
+                code: "E0734",
+                message: "'{name}' for any type, as '{first.show()}' is, belongs in 'System': the language calls it by itself, and the same one from every unit. Declare one for each type, in its unit, or give this one another name",
+            ))
+        let others := (
+            for t in types
+            do if name <> "hash"
+            and homeOf(t) <> home
+            and homeOf(t) <> "" then " or '{homeOf(t)}'"
         )
-        return
-    let k := "{rs.id}|{name}"
-    if k in this.opMap then
-        this.envError(r.sig.name.span, u.path, "E0731", "'{rs.name}' already has a '{name}'")
-    else
-        this.opMap[k] := sym
-        this.operatorOf[sym.id] := name
+        return Some(Misuse(
+            code: "E0734",
+            message: "'{name}' for {first.show()} belongs in the unit of that type, '{home}'{others.join()}: the language calls it by itself, and the same one from every unit. Give this one another name, or declare a type of your own",
+        ))
+    let self := found.getOr(thisT())
+    let rec := if found is None then "T" else if name.isOpName() then self.unref().show() else self.show()
+    if found is Some(_) and name.isOpName() and not (self is RefT(_)) and this.kindOf(self) <> "record" then
+        return Some(Misuse(
+            code: "E0730",
+            message: "'{name}' is the operator {opText(name)} of a record, and {rec} is none: give this routine another name",
+        ))
+    let ps := for p in g.params do p.ty
+    var ok := this.hasForm(g, name, ps, self)
+    if found is None or name.isOpName() and self is RefT(_) then
+        ok := false
+    { One equality for all `Ring[T]`. }
+    if name in ["equals", "compare", "hash"] and self is NamedT(n) then
+        ok := ok and n.args = (for p in g.tparams do p.param())
+    var why := ""
+    if name = "destroy" then
+        if g.tparams.length() > 0 then
+            ok := false
+            why := ", and a generic record can't have one"
+        else if this.kindOf(self) <> "record" then
+            ok := false
+            why := ", for a record"
+    if ok then return None
+    let form := formOf(name, rec, second: types.length() > 1 and types[0] <> self)
+    return Some(Misuse(
+        code: "E0730",
+        message: "'{name}' is called by the language itself{if name.isOpName() then ", for {opText(name)}" else ""}, so it must be '{form}'{why}; any other form needs another name",
+    ))
 
-procedure callOp(
-    this: ref Env,
-    u: ref Unit,
-    r: Routine,
-    sym: ref Symbol,
-    name: String,
-    found: Type,
-)
-    let g := this.sig(sym)
-    let n := g.params.length()
-    let rec := found.unref().show()
-    var shape := "function {name}(a: A, b: {rec}): C"
-    if n > 0 and g.params[0].ty = found then
-        shape := "function {name}(a: {rec}, b: B): C"
-    var ok := g.isFunction and n = 2
-    var first := 0
-    if name = "negate" then
-        shape := "function negate(a: {rec}): T"
-        ok := g.isFunction and n = 1
-    else if name = "contains" then
-        shape := "function contains(this: {rec}, x: T): Boolean"
-        ok := ok and g.result = booleanT()
-    else if name = "elementAt" then
-        shape := "function elementAt(this: {rec}, key: K): T"
-        ok := g.isFunction and n >= 2
-    else if name = "setElementAt" then
-        shape := "procedure setElementAt(var this: {rec}, key: K, value: T)"
-        ok := not g.isFunction and n >= 3 and g.params[0].isVar
-        first := 1
-    for i := first to n - 1 do
-        ok := ok and not g.params[i].isVar
-    for p in g.params do
-        ok := ok and not p.hasDefault
-    ok := ok and not (found is RefT(_))
-    if not ok then
-        this.envError(
-            r.sig.name.span,
-            u.path,
+{ How routine `name` is declared for a type written `rec`; with `second`, for the one at the right of
+  an operator with two. In a trait, `rec` is "". }
+function formOf(name, rec: String, second: Boolean := false): String
+    let self := if rec = "" then "this" else "this: {rec}"
+    let same := if rec = "" then "this, other: This" else "a, b: {rec}"
+    let operands := if rec = "" then "this, b: B" else if second then "a: A, b: {rec}" else "a: {rec}, b: B"
+    return case name of
+        "equals": "function equals({same}): Boolean"
+        "compare": "function compare({same}): Order"
+        "hash": "procedure hash(var h: Hasher, x: {rec})"
+        "plus", "minus", "times", "divide": "function {name}({operands}): C"
+        "negate": if rec = "" then "function negate(this): T" else "function negate(a: {rec}): T"
+        "contains": "function contains({self}, x: T): Boolean"
+        "elementAt": "function elementAt({self}, key: K): T"
+        "setElementAt": "procedure setElementAt(var {self}, key: K, value: T)"
+        "toString": "function toString({self}): String"
+        "destroy": "procedure destroy(var {self})"
+        else: "function {name}({self}): J', with an iterator for 'J"
+
+{ Whether `g`, whose parameters are of `types`, has the form of the routine `name` that the language
+  calls by itself, for the type `self`. }
+function hasForm(this: Env, g: Sig, name: String, types: List[Type], self: Type): Boolean
+    let n := types.length()
+    for i := 0 to n - 1 do
+        let changes := i = 0 and (name = "setElementAt" or name = "hash" or name = "destroy")
+        if g.params[i].isVar <> changes or g.params[i].hasDefault then return false
+    let first := n > 0 and types[0] = self
+    return case name of
+        "equals": first and n = 2 and types[1] = self and g.result = booleanT()
+        "compare": first and n = 2 and types[1] = self and this.isSysType(g.result, "Order")
+        "hash": n = 2 and this.isSysType(types[0], "Hasher") and types[1] = self and not g.isFunction
+        "plus", "minus", "times", "divide": n = 2 and (first or types[1] = self) and g.isFunction and not g.fails
+        "negate": first and n = 1 and g.isFunction and not g.fails
+        "contains": first and n = 2 and g.result = booleanT()
+        "elementAt": first and n >= 2 and g.isFunction and not g.fails
+        "setElementAt": first and n >= 3 and not g.isFunction
+        "toString": first and n = 1 and g.result = stringT()
+        "destroy": first and n = 1 and not g.isFunction
+        else: first and n = 1 and g.isFunction and not g.fails
+
+{ E0730 and E0734 for `sym`, a routine of this file that has the name of one that the language
+  calls by itself. Whether `iter` and `entries` give an iterator is asked here, as it takes a
+  look at other routines. }
+procedure calledByLanguage(this: ref TC, sym: ref Symbol)
+    if not sym.name.isLanguageName() then return
+    if this.env.misuse(this.home, sym) is Some(x) then
+        this.fail(sym.span.value(), x.code, x.message)
+    else if sym.name = "iter" or sym.name = "entries" then
+        let g := this.env.sig(sym)
+        if not g.result.hasError() and not this.canIterate(sym.name, g.result) then
+            this.fail(
+                sym.span.value(),
+                "E0730",
+                "'{sym.name}' is called by the language itself, for a loop, so it must give an iterator, and {g.result.show()} isn't one: it has no 'next(var this): Option[T]'; any other form needs another name",
+            )
+
+{ Whether `result` will do for the routine `name`: an iterator for `iter` and `entries`, or in a trait
+  what can be one, and anything for the others. }
+function canIterate(this: ref TC, name: String, result: Type): Boolean
+    if name <> "iter" and name <> "entries" then return true
+    return result.isParam() or result = thisT() or this.iteratorItem(result) is Some(_)
+
+{ E0730 for `m`, what a trait asks for under the name of a routine that the language calls by
+  itself, in another form than that: no type can have it. }
+procedure askedForm(this: ref TC, m: ref Symbol)
+    let g := this.env.sig(m)
+    if not m.name.isLanguageName() or g.result.hasError() or g.params.any(p => p.ty.hasError()) then return
+    let types := for p in g.params do p.ty
+    if m.name = "hash" then
+        this.fail(
+            m.span.value(),
             "E0730",
-            "'{name}' taking a '{found.show()}' of its unit is the operator {opText(name)}, so it must be '{shape}'; under another name it is an ordinary routine",
+            "a trait can't ask for a 'hash': ask for 'Hashable' beside it, '[T: Hashable + ...]'",
         )
-        return
-    let k := "{u.name}|{name}"
-    var list := this.opRoutines.getOr(k, default: [])
-    list.add(sym)
-    this.opRoutines[k] := list
-    this.operatorOf[sym.id] := name
+    else if not this.env.hasForm(g, m.name, types, thisT()) or not this.canIterate(m.name, g.result) then
+        this.fail(
+            m.span.value(),
+            "E0730",
+            "'{m.name}' is called by the language itself, so a trait can only ask for '{formOf(m.name, "")}'; any other form needs another name",
+        )
 
 { A record's `elementAt` and `setElementAt` for the same keys give and take the same type
   (SPEC §4.4): `c[k]` is one element, read or written. }
@@ -1229,7 +1258,7 @@ procedure sameElement(this: ref Env, u: ref Unit)
                     "'setElementAt' for '{rs.namedSym().value().name}' takes {value.show()}, but its 'elementAt' gives {ge.result.show()}: they must be the same type",
                 )
 
-{ What operator routine `name` gives, for messages. }
+{ The operator for which the language calls routine `name`, for messages. }
 function opText(name: String): String
     case name of
         "equals":
@@ -1237,7 +1266,7 @@ function opText(name: String): String
         "compare":
             return "'<'"
         "hash":
-            return "hash"
+            return "a hash"
         "plus":
             return "'+'"
         "minus":
@@ -1289,26 +1318,9 @@ function boundOps(this: TC, ts: List[Type], name: String): List[Cand]
         var taken := false
         for i := 0 to min(types.length(), ts.length()) - 1 do
             taken := taken or types[i] = self and ts[i] = self
-        if taken and this.env.opShape(c.sig, name, types, self) then
+        if taken and this.env.hasForm(c.sig, name, types, self) then
             out.add(c)
     return out
-
-{ Whether a trait's routine `g`, whose parameters are of `types` for type `self`, has the
-  shape of operator routine `name`. }
-function opShape(this: Env, g: Sig, name: String, types: List[Type], self: Type): Boolean
-    let n := types.length()
-    for i := 0 to n - 1 do
-        if g.params[i].isVar <> (name = "setElementAt" and i = 0) then
-            return false
-    return case name of
-        "equals": n = 2 and types[1] = self and g.result = booleanT()
-        "compare": n = 2 and types[1] = self and this.isSysType(g.result, "Order")
-        "plus", "minus", "times", "divide": n = 2 and g.isFunction
-        "negate": n = 1 and g.isFunction
-        "contains": n = 2 and g.result = booleanT()
-        "elementAt": n >= 2 and g.isFunction
-        "setElementAt": n >= 3 and not g.isFunction
-        else: false
 
 { Whether operator routine `s` has, at some operand's place, a parameter of that
   operand's record. }
@@ -2071,24 +2083,22 @@ function typeUnit(this: Env, t: Type): Option[ref Unit]
         else:
             return None
 
-{ The `toString` that the unit of the enum `t` declares for it, exported or not, which gives its
-  text in place of the member's name (SPEC §4.10). None for any other type. }
-export function enumText(this: ref Env, t: Type): Option[ref Symbol]
-    if this.kindOf(t) <> "enum" then return None
-    if this.typeUnit(t) is Some(u) then
-        for s in u.top.getOr("toString", default: []) do
-            if s.node is Routine(_) then
-                let g := this.sig(s)
-                let one := g.isFunction and g.params.length() = 1 and g.tparams.length() = 0
-                if one and g.params[0].ty = t and not g.params[0].isVar and g.result = stringT() then
-                    return Some(s)
-    return None
-
-{ The routines called `name` that Pasthon may call by itself for a value of type `t`
-  (SPEC §4.10, a type brings its own unit): the visible ones, and those exported by the
-  unit that declares `t` and, if a trait asks for them, by the unit `asking` that declares
-  the trait. }
+{ The routines called `name` that count for a value of type `t` where the code doesn't name one
+  (SPEC §4.10). One that the language calls by itself is in the unit of `t`, exported or not, or is
+  System's for any type, as the `iter` of an iterator: the same one from every unit. Of another name
+  they are the visible ones, and those exported by the unit that declares `t` and, if a trait asks
+  for them, by the unit `asking` that declares the trait. }
 export function typeRoutines(this: ref TC, t: Type, name: String, asking: String := ""): List[ref Symbol]
+    if name.isLanguageName() then
+        let home := homeOf(t)
+        var own: List[ref Symbol] := []
+        for u in [this.env.units.get(home), this.env.units.get("System")] do
+            if u is Some(x) then
+                for s in x.top.getOr(name, default: []) do
+                    if not s.kind.isRoutine() or own.containsSym(s) then continue
+                    if x.name <> "System" or s.exported and (home = "System" or this.env.sig(s).generality() = 2) then
+                        own.add(s)
+        return own
     var out := this.visibleRoutines(name)
     for found in [this.env.typeUnit(t), this.env.units.get(asking)] do
         if found is Some(u) and u <> this.home then
@@ -2111,19 +2121,16 @@ function asked(this: ref Env): Map[String, List[ref Symbol]]
 
 { The routines in sight here that `provider` may choose for some type, and that it wouldn't see
   from each other unit: what isn't exported, or isn't in the unit of the type or the trait, which
-  are brought along everywhere (`typeRoutines`). With those called `entries`, which a loop asks for. }
+  are brought along everywhere (`typeRoutines`). What the language calls by itself is never one. }
 export function ownAnswers(this: ref TC): List[Answer]
     var out: List[Answer] := []
     for name, ms in this.env.asked() do
+        if name.isLanguageName() then continue
         for f in this.visibleRoutines(name) do
             for m in ms do
                 if this.env.answersHere(f, m) is Some(a) then
                     out.add(a)
                     break
-    for f in this.visibleRoutines("entries") do
-        let params := this.env.sig(f).params
-        if params.length() = 1 and not this.env.isBrought(f, params[0].ty) then
-            out.add(Answer(sym: f, about: Some(params[0].ty)))
     return out
 
 { Whether `f`, a routine for a `t`, is seen from every unit that has a `t`. }
@@ -2270,6 +2277,7 @@ procedure runDecl(this: ref TC, d: Decl)
         Routine(r):
             this.routine(r)
             if this.symAt(r.sig.name.span) is Some(s) then
+                this.calledByLanguage(s)
                 this.oneMeaning(s)
                 this.besideField(s)
         ExternBlock(b):
@@ -2283,6 +2291,7 @@ procedure runDecl(this: ref TC, d: Decl)
                     ExternDecl(x):
                         if this.symAt(x.sig.name.span) is Some(s) then
                             _ := this.signature(s)
+                            this.calledByLanguage(s)
                             if not x.sig.isFunction and x.sig.result is Some(t) then
                                 this.fail(
                                     t.typeSpan(),
@@ -3309,6 +3318,7 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
                     this.failForm(g.isFunction, g.span, t)
             for r in info.routines do
                 this.makerForm(r)
+                this.askedForm(r)
     else if info.kind = "union" then
         if d.body is UnionType(ut) then
             var seen: List[Type] := []
@@ -4809,7 +4819,7 @@ export function boundIterator(this: ref TC, t: Type): Option[Type]
     return None
 
 { How a loop goes over `t`, an `Iterable`: by the iterator that the routine `iter` of `t`
-  makes, visible or brought by `t` (SPEC §4.10). None if it isn't one, or isn't one of an
+  makes (SPEC §4.10). None if it isn't one, or isn't one of an
   iterator: `this.why` says why. If `iterator` is given, only an `iter` that gives that
   type counts. }
 export function looped(this: ref TC, t: Type, iterator: Type := noType()): Option[Looped]
@@ -4823,7 +4833,7 @@ export function looped(this: ref TC, t: Type, iterator: Type := noType()): Optio
     this.depth := 0
     let provided := this.provider(t, d.routines[0], sub: sub, s: var s, vars: setOf([j]))
     if provided is None and this.why = "" then
-        this.why := "it isn't an Iterable: {this.withoutIter(t)}"
+        this.why := "it isn't an Iterable: {this.without("iter", t)}"
     let fd := try provided
     let fs := this.env.sig(fd.f)
     let made := fs.result.subst(fd.sf)
@@ -4837,14 +4847,15 @@ export function looped(this: ref TC, t: Type, iterator: Type := noType()): Optio
 function givesItself(this: ref Env, f: ref Symbol): Boolean
     return f.unitName = "System" and this.sig(f).params[0].ty is ParamT(_)
 
-{ Why `t`, which no `iter` takes, is no `Iterable`, and for a program's own type what makes it
-  one. }
-function withoutIter(this: TC, t: Type): String
-    case t of
-        ParamT(p): return "'{p.name}' has no bound Iterable[J]"
-        NamedT(_):
-            return "no visible function 'iter' takes {t.show()}; a 'function iter(this: {t.show()})' that gives an iterator makes it one"
-        else: return "no visible function 'iter' takes {t.show()}"
+{ For a message: that a `t` has no routine `name` that the language would call, and where to
+  declare it. }
+function without(this: TC, name: String, t: Type): String
+    if t is ParamT(p) then
+        return "'{p.name}' has no bound {if name = "toString" then "Printable" else if name = "iter" then "Iterable[J]" else "that asks for '{name}'"}"
+    let home := homeOf(t)
+    if home = this.home.name then return "declare '{formOf(name, t.show())}'"
+    if home = "System" or home = "C" then return "'{home}' has no '{name}' for {t.show()}"
+    return "its unit, '{home}', has no '{formOf(name, t.show())}'"
 
 { What the iterator that `entries` makes of `t` gives. }
 function entriesItem(this: ref TC, t: Type): Option[LoopItem]
@@ -4852,8 +4863,8 @@ function entriesItem(this: ref TC, t: Type): Option[LoopItem]
         return this.iteratorItem(this.env.sig(fd.f).result.subst(fd.sf))
     return None
 
-{ The one-parameter `routine` (`iter`, `entries`), visible or brought by `t` (SPEC
-  §4.10), that makes an iterator of `t`, with the bindings of its type parameters. }
+{ The one-parameter `routine` (`iter`, `entries`) that makes an iterator of `t`, with the
+  bindings of its type parameters (SPEC §4.10). }
 export function maker(this: ref TC, t: Type, routine: String): Option[Found]
     var found: List[Found] := []
     this.why := ""
@@ -5960,10 +5971,7 @@ function printable(this: ref TC, e: Expr): Type
     if printable is Some(_) then
         var s: Subst := [:]
         if not this.satisfies(t, TraitT(sym: printable.value(), args: []), var s, [], 0) then
-            var why := "declare 'function toString(this: {t.show()}): String'"
-            if this.ambiguity() then
-                why := this.why
-            this.fail(e.exprSpan(), "E0421", "{t.show()} can't be shown in a string: it isn't Printable ({why})")
+            this.fail(e.exprSpan(), "E0421", "{t.show()} can't be shown in a string: it isn't Printable ({this.why})")
     return t
 
 function listLit(this: ref TC, x: ListLit, expected: Type): Type
@@ -9370,14 +9378,11 @@ procedure loopedIter(this: ref TC, s: ForIn, t: Type)
     if found is None then return
     let x := found.value()
     if x.through then return
-    { The compiler itself goes over these, and not by an `iter` that the program has. }
-    let direct := x.ty = stringT() or x.ty.isBuiltin("List") or x.ty.isBuiltin("Array")
-    if direct and x.iter.unitName <> "System" then return
     if s.vars.length() > 1 then
         { More variables take the items of `entries`, if there is one. }
         for over in [x.ty, t] do
             if this.maker(over, routine: "entries") is Some(_) or this.ambiguity() then return
-            if this.madeElsewhere(over, "entries", None) then return
+            if this.madeOtherwise(over, "entries", None) then return
     else if this.env.isMap(x.ty) then
         if this.iteratorItem(t) is Some(i) and i.item <> x.ty.argsOf()[0] then return
     this.needlessIter(x, "'for' goes over any Iterable", dotted: false)
@@ -9407,21 +9412,19 @@ function iterCall(this: ref TC, e: Expr): Option[IterCall]
             return None
         if this.looped(a.ty) is Some(l) then
             let same := if l.made is Some(made) then made.f = sym else this.env.givesItself(sym)
-            return if same and not this.madeElsewhere(a.ty, sym.name, Some(sym)) then found else None
+            return if same and not this.madeOtherwise(a.ty, sym.name, Some(sym)) then found else None
     return None
 
-{ Whether a unit has a `routine`, other than `known`, for what `t` can be once its type
-  parameters are known: generic code over a `List[T]` goes by an `iter(this: List[Color])` of
-  the program where `T` is a `Color` (SPEC §8.2). }
-function madeElsewhere(this: TC, t: Type, routine: String, known: Option[ref Symbol]): Boolean
+{ Whether the unit of `t` has a `routine`, other than `known`, for what `t` can be once its type
+  parameters are known: generic code over a `Bag[T]` goes by the `iter(this: Bag[Color])` beside
+  that of `Bag[T]` where `T` is a `Color` (SPEC §8.2). }
+function madeOtherwise(this: ref TC, t: Type, routine: String, known: Option[ref Symbol]): Boolean
     var inside: List[Integer] := []
     t.paramsIn(var inside)
     if t is ParamT(_) or inside.length() = 0 then return false
-    for _, u in this.env.units do
-        for f in u.top.getOr(routine, default: []) do
-            if not f.kind.isRoutine() or Some(f) = known then continue
-            let ps := this.env.sig(f).params
-            if ps.length() = 1 and ps[0].ty.head() = t.head() then return true
+    for f in this.typeRoutines(t, routine) do
+        let ps := this.env.sig(f).params
+        if Some(f) <> known and ps.length() = 1 and ps[0].ty.head() = t.head() then return true
     return false
 
 { W0814 for the call `x`, because of what `why` says. `dotted`: it stands before a dot. }
@@ -9883,7 +9886,7 @@ function structural(
             if this.why = "" then
                 this.why := (
                     if m.isMaker() then "it needs a '{this.toWrite(m, sub)}', and none is visible"
-                    else if this.env.isSys(wanted.sym, "Iterable") then this.withoutIter(t)
+                    else if m.name.isLanguageName() then this.without(m.name, t)
                     else "no visible function '{m.name}' takes {t.show()} as required"
                 )
             return false
@@ -10314,7 +10317,7 @@ function refRoutine(this: ref Env, s: ref Symbol, r: Routine): Option[ref Needle
 function standsAlone(this: ref Env, x: ref NeedlessRef): Boolean
     let s := x.sym
     if x.facts.pinned or x.facts.fields < this.refs.uses.getOr(x.facts.own, default: 0) then return false
-    if s.name.isOpName() or this.isHook(s) then return false
+    if s.name.isLanguageName() then return false
     let g := this.sig(s)
     let tc := this.checker(this.byFile[s.file])
     if tc.calledField(x.target, s.name) is Some(_) then return false
@@ -10330,8 +10333,7 @@ function standsAlone(this: ref Env, x: ref NeedlessRef): Boolean
                 return false
     for m in this.refs.asked.getOr(s.name, default: []) do
         if this.sig(m).sameCount(g: g) then return false
-    { `for k, v in r` asks for this one. }
-    return not (s.name = "entries" and g.params.length() = 1)
+    return true
 
 { Whether a call could have as many arguments for `this` as for `g`. }
 function sameCount(this: Sig, g: Sig): Boolean

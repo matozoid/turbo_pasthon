@@ -32,9 +32,23 @@ reference; `pst query explain CODE` explains an error code.
   `p.x`); after a unit it is an error (`E0127`).
 - Your own routine goes first where an imported one fits the call as well: write `describe(x)` for
   yours and `Shapes::describe(x)` for the other. No new name or prefix for yours is needed.
-- A type brings its own unit (SPEC §4.10): `"{p}"`, `writeln(p)`, `for x in v`, `=` and map
-  keys work on a `Path` from `currentDirectory()` without `uses Paths`. A call by name,
-  `p.toString()` or `p.name()`, needs the unit in `uses`.
+- Does the language call the routine by itself? These are `toString` (`"{p}"`), `iter` and `entries`
+  (`for`), `destroy`, and the operators' `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
+  `divide`, `negate`, `contains`, `elementAt` and `setElementAt` (SPEC §4.10). Then it stands in the
+  unit of its type, in the one form that is called, and works in each unit, also without
+  `uses Paths` and unexported. Does it take another parameter, give something else, or is the type
+  of another unit, as `List[Order]` is of `System`? Then it gets another name:
+
+  ```pascal
+  function toString(this: Order): String                  { beside Order: for "{order}" }
+      return "{this.item}: {this.count}"
+
+  function toTable(this: List[Order], width: Integer): String     { a name of its own }
+      return (for o in this do "{o.item:width} {o.count}").join(separator: "\n")
+  ```
+
+  A callback for C's `qsort` is `byCount`, not `compare`. A call by name, `p.toString()` or
+  `p.name()`, needs the unit in `uses`.
 - Declarations go in indented `type` and `const` blocks, one record field per line:
 
   ```pascal
@@ -283,11 +297,8 @@ that gets hard to read, write the statement.
   `function compare(a, b: R): Order` for `<` too, plus
   `procedure hash(var h: Hasher, r: R)`. `+ - * /`, unary `-`, `in`, `c[k]` and `c[k] := v`
   stand for routines `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`
-  and `setElementAt`; no other operator can be given a meaning. There is no keyword: a
-  routine of one of these names in the record's unit that takes the record where the
-  operator does is that operator, and another shape is an error (`E0730`), so name a
-  routine that isn't one otherwise (`compareNodes(g: Graph, a, b: Node)`). Don't write
-  `operator` before one: that is `E0051`.
+  and `setElementAt`; no other operator can be given a meaning, and only a record has them.
+  There is no keyword: don't write `operator` before one (`E0051`).
 - Conversions that keep the value use the type's name, both ways: `Int32(x)` between
   integer types, `Real(i)`, `Integer(c)` and `Char(i)` for code points,
   `Integer(Color.Green)` and `Color(i)` for an enum member's place. From `Real` to

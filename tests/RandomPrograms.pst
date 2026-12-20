@@ -45,7 +45,9 @@ program RandomPrograms
 
   Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
   `List[T].grown(n)`, the latter also in generic routines. If the seed gives 5 after `mod 7`, its
-  enum has a `toString`.
+  enum has a `toString`. An odd one that gives 3 after `mod 7` has a record for which it declares
+  all that the language calls by itself (SPEC §4.10): operators, loops, text, equality, order and
+  hash.
 
   The case `build.random` does a few; after a change of a pass or of the registers, run it by
   hand with a few thousand. }
@@ -120,6 +122,8 @@ type
         leaks: Boolean := false
         { Whether it makes messages of values, as for another thread, and freezes some. }
         sends: Boolean := false
+        { Whether it has the record `Purse`, with a routine for each operator and loop. }
+        purses: Boolean := false
         { Whether it has jobs. }
         jobs: Boolean := false
         lines: List[String] := []
@@ -238,6 +242,9 @@ function expr(var this: Maker, ty: String, depth: Integer): String
     if this.roll(14) = 0 then
         let grown := this.grown(ty, d)
         if grown <> "" then return grown
+    if this.purses and this.roll(10) = 0 then
+        let pursed := this.pursed(ty, d)
+        if pursed <> "" then return pursed
     if not (ty in Types) then return this.made(ty, d)
     case ty of
         "Boolean": return this.condition(d)
@@ -245,6 +252,35 @@ function expr(var this: Maker, ty: String, depth: Integer): String
         "Color": return if this.roll(3) = 0 then "Color(({this.expr("Integer", d)}) and 1)" else this.leaf(ty)
         "Char": return if this.roll(3) = 0 then "Char(({this.expr("Integer", d)}) and 1023)" else this.leaf(ty)
         else: return this.integer(ty, d)
+
+{ A `Purse`, often made by its operators. }
+function purse(var this: Maker, d: Integer): String
+    let n := this.expr("Integer", min(d, 1))
+    if d <= 0 or this.roll(3) = 0 then return "purse({n})"
+    let a := this.purse(d - 1)
+    return case this.roll(6) of
+        0: "(-{a})"
+        1: "({a} * {this.leaf("Integer")})"
+        2: "({this.leaf("Integer")} * {a})"
+        3: "({a} - {this.purse(d - 1)})"
+        4: "oneOf({a} < {this.purse(d - 1)}, {this.purse(0)}, {this.purse(0)})"
+        else: "({a} + {this.purse(d - 1)})"
+
+{ A `ty` from a `Purse`, by what the language calls for it; "" if it gives none. }
+function pursed(var this: Maker, ty: String, d: Integer): String
+    let a := this.purse(min(d, 2))
+    let n := this.expr("Integer", min(d, 1))
+    return case ty of
+        "Integer": this.pick(["{a}[{n}]", "spent({a}, {n})", "{a}.sum()", "({a} / {a})"])
+        "Boolean": this.pick([
+            "({a} = {this.purse(1)})",
+            "({a} >= {this.purse(1)})",
+            "({n} in {a})",
+            "({a} in [{this.purse(1)}].toSet())",
+        ])
+        "String": this.pick(["\"\{{a}}\"", "\"\{[{a}]}\"", "textOf({a})"])
+        "List[Integer]": this.pick(["(for x in {a} do x)", "(for k, x in {a} do k xor x)", "{a}.collect()"])
+        else: ""
 
 { A lambda for a job that gives a `ty`. It only keeps what can go to another worker, and calls
   nothing that prints, such as a routine of the program or a destroy hook. }
@@ -255,6 +291,7 @@ function job(var this: Maker, ty: String): String
     this.blocks := false
     this.c := false
     this.sends := false
+    this.purses := false
     this.jobs := false
     this.result := ""
     let body := this.expr(ty, 2)
@@ -426,7 +463,8 @@ function function_(var this: Maker, ty: String, d: Integer): String
         "IntFun":
             { One that the compiler supplies, which the reference can't make a value of. }
             if named and this.jobs and this.roll(3) = 0 then return "popCount[Integer]"
-            if named then return this.pick(["plus", "echo[Integer]", "adding(3, \"ab\")", "composed(plus, plus)"])
+            if named then
+                return this.pick(["oneMore", "echo[Integer]", "adding(3, \"ab\")", "composed(oneMore, oneMore)"])
             if this.roll(5) = 0 then return "adding({this.expr("Integer", d)}, {this.expr("String", d)})"
             return "intFun({this.lambda(["Integer"], "Integer", d)})"
         "DuoFun": return if named then "echo[Duo]" else "duoFun({this.lambda(["Duo"], "Duo", d)})"
@@ -2104,7 +2142,7 @@ const
                 first := Some(new(Link(node: new(Node(n: i, s: node.s)), next: first)))
             return first
 
-        function plus(x: Integer): Integer
+        function oneMore(x: Integer): Integer
             return x + 1
 
         function adding(n: Integer, s: String): IntFun
@@ -2302,6 +2340,90 @@ const
             return h
 
         """
+    { For an odd seed that gives 3 after `mod 7`: all that the language calls by itself. Its numbers
+      stay small, so that no build panics for them. }
+    Purses = """
+        type
+            Purse = record
+                coins: List[Integer]
+                name: String
+
+        function purse(n: Integer): Purse
+            return Purse(coins: [n and 255, n and 7, 3], name: "p\{n and 15}")
+
+        function eachCoin(this: Purse, f: function(Integer): Integer): Purse
+            return Purse(coins: for x in this.coins do f(x) and 1023, name: "\{this.name.byteLength()}'")
+
+        function oneOf(first: Boolean, a, b: Purse): Purse
+            return if first then a else b
+
+        function plus(a, b: Purse): Purse
+            return Purse(coins: for i, x in a.coins.indexed() do x + b[i] and 1023, name: "\{a.name}")
+
+        function minus(a, b: Purse): Purse
+            return a + -b
+
+        function negate(a: Purse): Purse
+            return a.eachCoin(x => -x)
+
+        function times(a: Purse, n: Integer): Purse
+            let small := n and 63
+            return a.eachCoin(x => x * small)
+
+        function times(n: Integer, a: Purse): Purse
+            return a * n
+
+        function divide(a, b: Purse): Integer
+            return (a[0] + 1) div (b[0] + 1)
+
+        function contains(this: Purse, x: Integer): Boolean
+            return (x and 255) in this.coins
+
+        function elementAt(this: Purse, i: Integer): Integer
+            return this.coins[(i and 1023) mod this.coins.length()]
+
+        procedure setElementAt(var this: Purse, i: Integer, x: Integer)
+            this.coins[(i and 1023) mod this.coins.length()] := x and 1023
+
+        function equals(a, b: Purse): Boolean
+            return a.coins = b.coins
+
+        function compare(a, b: Purse): Order
+            let x := a.coins.sum()
+            let y := b.coins.sum()
+            if x < y then return Order.Less
+            if x > y then return Order.Greater
+            return if a.coins = b.coins then Order.Equal else if a[0] < b[0] then Order.Less else Order.Greater
+
+        procedure hash(var h: Hasher, p: Purse)
+            h.combine(p.coins)
+
+        function iter(this: Purse): ListIterator[Integer]
+            return this.coins.iter()
+
+        function entries(this: Purse): ListIterator[Pair[Integer, Integer]]
+            return (for i, x in this.coins.indexed() do Pair(first: i, second: x)).iter()
+
+        function toString(this: Purse): String
+            return "\{this.name}:\{(for x in this.coins do "\{x}").join(separator: ",")}"
+
+        function textOf[T: Printable](x: T): String
+            return "<\{x}|\{x.toString()}>"
+
+        function spent(p: Purse, n: Integer): Integer
+            var q := p
+            q[n] := n
+            q[1] := q[1] + 1
+            var counts: Map[Purse, Integer] := [:]
+            for x in [p, q, p + q, q] do
+                counts[x] := counts.getOr(x, 0) + 1
+            var h := 0
+            for x, count in counts do
+                for k, coin in x do
+                    h := (h * 5 xor coin * count + k) and $FFFFF
+            return h
+
+        """
     { For a seed that gives 5 after `mod 7`: the enum has a text of its own. The reference writes the
       name of the member instead, so these programs aren't compared with it. }
     ColorText = """
@@ -2364,6 +2486,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
         c: seed mod 3 = 0,
         small: seed mod 3 > 0 and seed mod 4 >= 2,
         leaks: seed mod 8 = 7,
+        purses: seed mod 2 = 1 and seed mod 7 = 3,
         sends: seed mod 10 = 1 or seed mod 10 = 5,
         jobs: seed mod 10 = 1 or seed mod 10 = 5,
     )
@@ -2393,6 +2516,8 @@ function program_(seed: Integer, name: String): Pair[String, String]
     m.line(0, GrownStart)
     if m.blocks then
         m.line(0, GrownRest)
+    if m.purses then
+        m.line(0, Purses)
     let source := if m.c then m.foreign(name) else ""
     for k := 1 to (if m.blocks then 6 else 4) do
         m.routine(k)

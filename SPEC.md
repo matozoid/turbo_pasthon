@@ -674,8 +674,8 @@ Finding a name:
   label is first looked up in the type of the value (§7.6).
 - After its unit a name is never hidden: `Paths::path` is the routine, also where a parameter
   is called `path`.
-- A routine that Pasthon calls by itself for a value, `toString` for `"{x}"` or `iter` for
-  `for`, is also found in the unit of the value's type, in `uses` or not (§4.10).
+- A routine that the language calls by itself for a value, such as `toString` for `"{x}"`, is
+  in the unit of the value's type, and found there, in `uses` or not (§4.10).
 - `E0109`: the unit has the name but doesn't export it. `E0126`: `::` after something that
   isn't a unit. `E0100`: `::` after a name that is unknown, also that of a unit that isn't in
   `uses`.
@@ -1150,27 +1150,13 @@ Other kinds of records:
 - Records are stored as strings are (§11), so C can't use them. Those declared in an `external`
   block are C structs (§10.5).
 
-Which routines are operator routines:
+Operator routines:
 
-- A routine is one when it has one of these names, is declared in the unit (or program) that
-  declares a record, and takes one of the records of that unit, or a `ref` to one, where the
-  operator takes its record:
-  - `equals`, `compare`, `plus`, `minus`, `times` and `divide` as their first or second
-    parameter;
-  - `hash` as its second parameter, or as its first when that isn't a `Hasher`;
-  - `negate`, `contains`, `elementAt` and `setElementAt` as their first parameter.
-- It must then be declared as in the table, `R` being the record itself and not a `ref`. No
-  other parameter is `var`, and none has a default. Another form is an error at the
-  declaration, which says what the form is (`E0730`): `compare(g: Graph, a, b: Node): Order` in
-  the unit of `Graph` would be the `<` of `Graph` with three parameters, so it needs another
-  name, such as `compareNodes`.
-- A routine that has the record elsewhere is an ordinary one:
-  `contains(this: List[Node], n: Node)`, or `hash(var h: Hasher, n: Integer)` in `System`,
-  where the record `Hasher` comes first.
-- Outside the unit of the record the names are free: `equals(a, b: Path)` in another unit is an
-  ordinary function, and `=` on a `Path` doesn't call it.
-- No keyword marks them, as none marks `destroy`, `toString` or `iter`. (The word `operator`,
-  which once did, is `E0051`.)
+- Their names, places and forms are fixed, as for everything that the language calls by itself
+  (§4.10): in the unit of the record, or of one of the two operands, and as in the table, `R`
+  being the record itself and not a `ref`. No other parameter is `var`, and none has a default.
+- Only a record has them: one for an enum or a union is `E0730`.
+- No keyword marks them. (The word `operator`, which once did, is `E0051`.)
 
 Equality, order and hash:
 
@@ -1193,10 +1179,9 @@ Equality, order and hash:
 
 The other operators:
 
-- The operator chooses among the overloads of the name in the units of the operands, whether
-  they are visible or not (§4.10), as a call does: `2 * m` and `m * 2` need a `times` each. Two that
-  fit equally well are `E0510`, also if one is of the file itself. The routines can be called by
-  their names too.
+- The operator chooses among the overloads of the name in the units of the operands, as a call
+  does: `2 * m` and `m * 2` need a `times` each. Two that fit equally well are `E0510`. The
+  routines can be called by their names too.
 - An arithmetic operator on a record means only its own routine: `a - b` isn't `a + (-b)`.
 - `c[k]` is one element, to read and to write: if there are an `elementAt` and a `setElementAt`
   for the same keys, what the one gives is what the other takes (`E0732`). Without a
@@ -1694,6 +1679,23 @@ A procedure in a trait can be one that can fail (§6.1): `procedure save(this): 
 A bound can ask for more than one, `[T: Measurable + Named]`. A trait can have type parameters,
 and is then written as a type is: `[T, I: Iterator[T]]`.
 
+**What the language calls by itself.** Some routines are called without their name in the code,
+as `toString` for `"{x}"`. These are they:
+
+| Called for | Routine |
+|---|---|
+| `"{x}"`, `writeln(x)` | `function toString(this: X): String` |
+| `for x in c` | `function iter(this: X): J`, with an iterator for `J` (§4.14) |
+| `for a, b in c` | `function entries(this: X): J`, with an iterator for `J` (§4.14) |
+| an operator on a record, and the hash of a key | `equals`, `compare`, `hash`, `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt` (§4.4) |
+| the end of a resource record | `procedure destroy(var this: X)` (§11.1) |
+
+Such a routine is declared in the unit of `X`, in exactly this form. So `"{x}"`, a loop and `a + b`
+call the same one in every unit, exported or not.
+In another unit a routine can't have one of these names (`E0734`), nor in another form
+(`E0730`): it gets another name, such as `toRoundedString(x, maxDecimals: 2)`, or the type
+becomes one of its own, `Names = distinct List[String]`.
+
 **A trait isn't a type.** It only exists while the program is compiled, and can't be the type
 of a value, a field or an element of a list (`E0420`). For a list of different things there are
 unions (§4.7).
@@ -1760,29 +1762,30 @@ A call on a type, `X.name(...)`:
 - The member of an enum goes before a function: `Color.Red`. A record without fields is a value
   too (§4.4), and `None.name()` calls a routine of `this` on it if there is one.
 
-A type brings its own unit:
+What the language calls by itself:
 
-- Where a routine is looked for because of the type of a value, and not because the code names
-  it, those that the unit of the type exports count as well as those in sight. That is the case
-  for:
-  - the routines that a trait requires, such as `toString` for `Printable`, `next` for
-    `Iterator`, and the members of a bound (§8.2);
-  - what the language calls for a value: interpolation, and so `write` (§2.8), and `iter` and
-    `entries` in a `for` (§4.14);
-  - the operator routines (§4.4), which are only those of the units of the operands.
-- So a unit that gets a `Path` from `Files::currentDirectory()` can write `"{p}"` without
-  `uses Paths`.
-- For a routine that a trait requires, maker or not, those that the unit of the trait exports
-  count too. So `load[List[Item]](file)` finds the `read` for lists in the unit that declares
-  `Readable`, also where the program doesn't use that unit.
-- The unit is that of the declaration of the type, and for a `ref` that of what it refers to.
-  For a `List[Path]` it is `System`, whose `toString` for lists asks whether `Path` is
-  `Printable`, which brings `Paths`.
-- A call by name doesn't change by this: `p.toString()` needs `toString` in sight.
-- The routines found in both ways are one set, in which a choice is made as between overloads
-  (§6.7). Two that fit equally well are an error where the trait is checked: `E0421` in a
-  string, `E0700` for a bound, `E0350` for a loop. So a routine in sight never silently differs
-  from that of the type or of the trait.
+- The unit of a type is the one that declares it, for a `ref` that of what it refers to, and
+  `System` or `C` for what they declare: numbers, `String`, `List[Order]`, function types. An
+  alias is the type that it stands for. Of an operator with two operands it is the unit of either.
+- Only `System` has such a routine for any type, such as the `iter` of an iterator. In another
+  unit one whose `this` is a type parameter is `E0734`.
+- The form leaves the names of the parameters free. A routine for a generic type can have type
+  parameters with bounds, and there can be one for `Box[Integer]` beside that for `Box[T]`, which
+  goes first; but `=`, order and hash are one for all (§4.4).
+- A C routine is never one: it gets another name with `symbol` (§10.1).
+- A trait can ask for one, in the same form (`E0730`), but for `hash` there is `Hashable`. The
+  routine that a type has for it is then that of its unit.
+- A call by its name is a call as any other: `p.toString()` needs `toString` in sight, so
+  exported, and its unit in `uses`.
+
+Where a routine is looked for because of a type:
+
+- The other routines that a trait requires, such as `next` for `Iterator` or an `area`, can be
+  declared in any unit. Those in sight count, and those that the unit of the type and that of
+  the trait export. So `load[List[Item]](file)` finds the `read` for lists in the unit that
+  declares `Readable`, also where the program doesn't use that unit.
+- Of those a choice is made as between overloads (§6.7). Two that fit equally well are an error
+  where the trait is checked: `E0421` in a string, `E0700` for a bound, `E0350` for a loop.
 
 The traits of `System`:
 
@@ -1792,10 +1795,8 @@ The traits of `System`:
   fields, variants or elements are, so that an `Option[String]`, a `Pair[Integer, String]` and
   a `List[List[Char]]` can be keys. What is `Ordinal` is also `Equatable` and `Hashable`.
 - The primitive types (but not those of C) and enums are `Printable`, and every other type is
-  by a `toString`.
-- An enum's text is the name of its member, or what its own `toString` gives: one for that enum
-  in the unit that declares it, exported or not. So `"{c}"` is the same in each unit. In that
-  `toString`, `"{this}"` calls it again, as for any type.
+  by a `toString`. The text of an enum without one is the name of the member. In a `toString`,
+  `"{this}"` calls it again.
 
 How values print:
 
@@ -2098,8 +2099,7 @@ What the loop does:
   `for x in it`, `it` is where it was. An iterator that takes its items from another one calls
   `this.source.next()` instead of looping over it.
 - `for x in e.iter() do` is the same loop as `for x in e do`, and gets warning `W0814`.
-- The `iter` can be one in sight, or one that the type brings (§4.10). A type for which there is
-  none, or whose `iter` gives no iterator, is `E0350`.
+- The `iter` is that of the unit of the type (§4.10). A type without one is `E0350`.
 - A `List`, an `Array`, a `String` and an enum type are gone over by the compiler itself, without
   an iterator.
 - Each loop is compiled for the type of its iterator, so `next` is a direct call. The iterators
@@ -2120,8 +2120,8 @@ Loop variables:
   of fields, are `E0351`. A field that is private to another unit can only be skipped
   (`E0321`).
 - With two or more, the items are those of `e.entries()` if there is an `entries` for the type,
-  in sight or brought by it, as for `Map` and `SortedMap`. Otherwise they are those that `e`
-  gives, and so they are in generic code for a `C: Iterable[J]`, also if `C` is a `Map`.
+  as for `Map` and `SortedMap`. Otherwise they are those that `e` gives, and so they are in generic
+  code for a `C: Iterable[J]`, also if `C` is a `Map`.
 
 Where `W0814` is given:
 
@@ -2129,8 +2129,8 @@ Where `W0814` is given:
   items of the same type. There is none where the type has a routine or a field of that name
   that goes first, where the routine asks more of its argument than an `Iterable` or gives it
   back, or for two or more loop variables over what has an `entries`, such as a `Map`.
-- In generic code over a `List[T]` there is none either if the program has an `iter` of its own
-  for some `List`, as that one may be meant where `T` is known (§8.2).
+- In generic code over a `Bag[T]` there is none either if there is an `iter` for some `Bag`
+  beside that for any, as that one may be meant where `T` is known (§8.2).
 
 Generic code:
 
@@ -3335,8 +3335,7 @@ The routines of the bounds:
 
 Operators:
 
-- The routine of a bound has `this` where the operator routine has the record. In another form
-  it can only be called by its name.
+- The routine of a bound has `this` where the operator routine has the record.
 - For `=` and the comparisons it goes before what `Equatable` and `Ordered` (§4.10) give, as
   the own routine of a record goes before the comparison of its fields.
 - A bound with a `compare` doesn't make `T` `Ordered`. To pass a `T` where `Ordered` is asked,
@@ -3345,8 +3344,9 @@ Operators:
 Where they are found:
 
 - The routine that the type has, or the field, is looked up where the trait is checked, with
-  what is in sight there, and in the units of the type and of the trait (§4.10). In the example
-  that is the program, where `area` of `Circle` is.
+  what is in sight there, and in the units of the type and of the trait; what the language calls
+  by itself only in that of the type (§4.10). In the example that is the program, where `area` of
+  `Circle` is.
 - That also holds in what the generic routine calls: if `totalArea` passes its list on to another
   generic routine, the `area` is still that of the program. Two units that each have an `area` for the
   same type each get their own, whatever else is in the program.
@@ -4263,7 +4263,7 @@ unsafe procedure destroy(var this: Regex)
 Destroy hooks:
 
 - The hook is in the unit of the record, and is exactly `procedure destroy(var this: R)`
-  (elsewhere it is `E1102`). A `resource record` without one is `E1107`, also a generic one,
+  (§4.10). A `resource record` without one is `E1107`, also a generic one,
   which can't have it. It can't be called, or used as a value (`E1101`).
 - Another kind of record has no hook. A distinct type (§4.4) with one is `E1108`, and a record
   that isn't marked `W0813`, with a fix that marks it; it is a resource record all the same. A C
@@ -4883,8 +4883,8 @@ writeln([name, "{count}"].join(separator: ": "))
   the end of a word `ς`. That of a `Char` stays one character.
 - `parseInteger` takes a base from 2 to 36, with letters in either case after the 9, and no
   `0x`. `parseReal` takes `[+-]digits[.digits][(e|E)[+-]digits]`.
-- `toHex` and `toBinary` write capitals, and `-` before a negative number. `toString` with
-  `maxDecimals` rounds as `{x:0:d}` does (§2.8).
+- `toHex` and `toBinary` write capitals, and `-` before a negative number. `toRoundedString`
+  rounds as `{x:0:d}` does (§2.8).
 - `ofBytes` replaces invalid UTF-8 with U+FFFD. The separator of `split` and the target of
   `replace` can't be empty.
 
@@ -6970,10 +6970,11 @@ CODE` gives the same line.
 | `E0701` | a `BitSet` of a type that has more than 256 values, or isn't `Ordinal` (§4.5) |
 | `E0710` | a generic routine does something with a `T` that its bounds don't promise (§8) |
 | `E0720` | instances of a generic in each other, more than 64 deep (§8.1) |
-| `E0730` | a routine with the name of an operator routine, for a record of its unit, but not in the form that the operator needs (§4.4) |
+| `E0730` | a routine with the name of one that the language calls by itself, such as `toString` or `plus`, in another form than is called (§4.10): give it another name |
 | `E0731` | a second `equals`, `compare` or `hash` for one record (§4.4) |
 | `E0732` | an `elementAt` and a `setElementAt` for the same keys, but with different types of element (§4.4) |
 | `E0733` | an `equals`, `compare` or `hash` of a generic record for which two units see different routines, so that `=` wouldn't be the same everywhere (§4.4) |
+| `E0734` | a routine that the language calls by itself, such as `toString` or `plus`, in another unit than its type (§4.10): give it another name, or declare a type of your own |
 | `E0802` | branches of an `if`, `case` or `for` expression with different types that no union joins (§9.3, §4.7) |
 | `E0803` | an `if` or `for` expression as an operand, without parentheses (§9.3, §9.4) |
 | `E0804` | a `case` expression that isn't a whole right side, a whole `return` value, or the body of a lambda that is one (§9.3) |
@@ -7050,7 +7051,6 @@ Destroy hooks and resource records (§11.1).
 | Code | Meaning |
 |---|---|
 | `E1101` | a destroy hook called, or used as a value: it runs by itself (§11.1) |
-| `E1102` | a destroy hook in another unit than its record (§11.1) |
 | `E1103` | a resource record without a `ref` around it: as the type of something, made outside `new`, or copied with `deref` (§11.1) |
 | `E1104` | a `const record` without a destroy hook or a `Pointer` or `Ptr` field, or with a field that can change (§11.1) |
 | `E1105` | a field of a `const record` changed outside its destroy hook (§11.1) |

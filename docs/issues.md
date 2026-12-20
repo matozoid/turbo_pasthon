@@ -1333,60 +1333,6 @@ the guide lacked is in it now. Left, each to decide:
   comment says so.
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
-### #378 A routine of one's own for what the compiler does itself: `toString` of an `Integer`, `iter` of a `List`
-
-language · decided · high · filed 2026-12-20, from the review of name resolution
-
-The text of numbers, strings and enums without a `toString`, and a loop over a `List`, are built in. Another routine for them
-can be declared, and is then used in some places and not in others, without a message:
-
-- an imported enum `Color` and an own `toString(this: Color)`: `c.toString()` gives the own text, `"{c}"` gives `Red`;
-- an own `iter(this: List[Integer])`: `for x in xs` doesn't use it, `for x in xs.iter()` and `xs.sum()` do;
-- an own `toString(this: Integer)`: the same. `n.toString()` was `E0510` until #374, and now takes the own one. In
-  `show[T: Printable](x: T)`, `x.toString()` for an `Integer` is then `E0990` from the code generator, which is a bug.
-
-Proposal: such a declaration is an error, as a `destroy` outside the unit of its record is: `toString`, `iter` and
-`entries` can't be declared for a type whose text or loop the compiler makes, which holds for an enum outside its own unit.
-To decide with the user. A related thing to settle with it: an own `toString(this: List[String])` changes `"{names}"` in the
-units that see it and not in the others, as it is less general than that of `System`.
-
-**Decided with the user, 2026-12-20, wider than the proposal:** a routine that the language calls by itself, with no name in
-the code, can only be declared in the unit of its type. These are `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
-`divide`, `negate`, `contains`, `elementAt`, `setElementAt`, `toString`, `iter`, `entries` and `destroy`. Anywhere else it is an
-error at the declaration. It works the same in every unit, with or without `export`. The types of `System` (numbers, `String`,
-`List`, ...) have theirs in `System` only. Of an operator with two operands, the unit of one of them is enough. An enum follows
-the same rule as a record: its `toString` is in its own unit, and without one its text is the name of the member. A routine
-that a trait asks for and that code calls by its name (`size`, `decode`) stays free. So `"{names}"` no longer depends on
-where it stands.
-
-**Decided with the user, 2026-12-20, too:** these names only take the exact form that the language calls, everywhere: no other
-parameters, also not with a default, and no other result. `E0730` asked it only of the operator routines in the unit of the
-record (SPEC §4.4). A wrong form is an error at the declaration that shows the right one. So `toString(x, maxDecimals: 2)`,
-`compare(x, y: List[Integer]): Integer` and `destroy(ui, widget: w)` need another name.
-
-The exported routines that this takes the name of, with the new names, decided with the user on 2026-12-20:
-
-| Now | New |
-|---|---|
-| `x.toString(maxDecimals: 2)` of a `Real` (`Strings`) | `x.toRoundedString(maxDecimals: 2)` |
-| `n.toString(base: 16)` of a `BigInt` (`Numbers`) | `n.toBase(16)` |
-| `rows.toString(separator: ';')` (`Csv`) | `rows.toCsv(separator: ';')` |
-| `e.toString(indent: "  ")` and `doc.toString(indent, declaration)` (`Xml`) | `toXml` with the same parameters, and `toString()` without any |
-| `s.toString(format)` (`Snippets`) | `s.toText(format)`, and `toString()` without any |
-| `ui.destroy(widget)` (`Gtk`) | `ui.remove(widget)` |
-
-Not in master. An agent was stopped halfway on 2026-12-20; what it had is on the local branch `wip-378` (not pushed,
-not reviewed, not tested). What to mind when building it:
-
-- `E0730` (form) and `E1102` (`destroy` in the wrong unit) exist: widen one or add a code, one meaning a code.
-- What existed because of the freedom goes: the enum's own path for its text (`enumText`), the built-in text and loops
-  that skip an own routine, ambiguity that can't happen any more, and what #376 added for these names. The `E0990` above too.
-- SPEC §2.8, §3.5, §4.4, §4.10, §4.14 and §8.2 get one rule, stated once.
-- To find out: whether a general routine with a type parameter first, as `System` has, only belongs in `System` or the
-  unit of the trait; and whether `p.toString()` by name still needs the unit in `uses`.
-- Private helpers in `Random`, `Unicode`, `compiler/Decimal.pst` and `compiler/Passes.pst` need other names.
-- docs/renames-v0.18.md, a check of the ports, and the five rules of docs/language-changes.md.
-
 ### #380 Smaller differences in how names are found
 
 compiler · tools · filed 2026-12-20, from the review of name resolution
@@ -1501,7 +1447,92 @@ Left: a routine for each type (#346), and the order. A dead block's children are
 when it is freed itself; Nim frees a child at once, while it is still in the cache. That needs a way back to the parent
 without the stack, such as the slot that was just emptied.
 
+### #384 An operator's operands are checked against the type that its result should have
+
+compiler · bug · filed 2026-12-20, found by the random programs of #378
+
+`operands` in compiler/Typecheck.pst gives both operands the type that is expected of the result, as a literal needs it:
+`let x: Real := 2.0 * (1.0 + y)`. For an operator of a record that is another type, and an `if` among the operands takes
+it as a demand. With `divide(a, b: P): Integer` this is `E0300`, "expected Integer, found P", for each branch:
+
+```pascal
+let y: Integer := (2 * (if b then p else q)) / x
+```
+
+Without the `: Integer` it is right. In tests/RandomPrograms.pst `oneOf` goes around it.
+
+### #385 After the next release: `System`'s `contains(x, xs)` and the external `hash` get other names
+
+library · filed 2026-12-20, from #378
+
+The names of what the language calls only take the form that it calls, but the code generator of v0.17 calls these two of
+`System` by their names, so the seed needs them: `contains[T](x: T, xs: List[T])` for `x in xs`, and the external
+`hash[T](x: T)`. The check leaves them alone. Once the seed has #378, rename them here and in compiler/Lower.pst, and take
+the exception out of `misuse` in compiler/Typecheck.pst.
+
+### #386 What can no longer be written since #378
+
+language · library · questions for the user · filed 2026-12-20, by the agent of #378
+
+- The text of a `Result[Done, String]`: `"{file.close()}"` needs a `toString(this: Done)`, which is now only possible in
+  `System`, and it has none. Six test programs had one of their own. Proposal: `System` gets one that gives `Done`.
+- A trait of a program that asks for an operator, such as `Summed = trait` with `function plus(this, other: This): This`,
+  can't be met by `Integer`, as no unit but `System` can declare a `plus` for it. What is left is another name, `added`,
+  or a `distinct Integer`.
+- A `toString[T: Named](this: T): String` in the unit of the trait `Named`. The task said that this unit may have one,
+  but a type that has its own routine for `Named` doesn't know that unit, so it would be found where `Named` is in `uses`
+  and nowhere else. std needs none, so only `System` may.
+- `next`, which a `for` calls too, isn't among the names of #378. It can still be declared in any unit.
+
 ## Closed
+
+### #378 A routine of one's own for what the compiler does itself: `toString` of an `Integer`, `iter` of a `List`
+
+language · decided · high · filed 2026-12-20, from the review of name resolution
+
+The text of numbers, strings and enums without a `toString`, and a loop over a `List`, are built in. Another routine for them
+can be declared, and is then used in some places and not in others, without a message:
+
+- an imported enum `Color` and an own `toString(this: Color)`: `c.toString()` gives the own text, `"{c}"` gives `Red`;
+- an own `iter(this: List[Integer])`: `for x in xs` doesn't use it, `for x in xs.iter()` and `xs.sum()` do;
+- an own `toString(this: Integer)`: the same. `n.toString()` was `E0510` until #374, and now takes the own one. In
+  `show[T: Printable](x: T)`, `x.toString()` for an `Integer` is then `E0990` from the code generator, which is a bug.
+
+Proposal: such a declaration is an error, as a `destroy` outside the unit of its record is: `toString`, `iter` and
+`entries` can't be declared for a type whose text or loop the compiler makes, which holds for an enum outside its own unit.
+To decide with the user. A related thing to settle with it: an own `toString(this: List[String])` changes `"{names}"` in the
+units that see it and not in the others, as it is less general than that of `System`.
+
+**Decided with the user, 2026-12-20, wider than the proposal:** a routine that the language calls by itself, with no name in
+the code, can only be declared in the unit of its type. These are `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
+`divide`, `negate`, `contains`, `elementAt`, `setElementAt`, `toString`, `iter`, `entries` and `destroy`. Anywhere else it is an
+error at the declaration. It works the same in every unit, with or without `export`. The types of `System` (numbers, `String`,
+`List`, ...) have theirs in `System` only. Of an operator with two operands, the unit of one of them is enough. An enum follows
+the same rule as a record: its `toString` is in its own unit, and without one its text is the name of the member. A routine
+that a trait asks for and that code calls by its name (`size`, `decode`) stays free. So `"{names}"` no longer depends on
+where it stands.
+
+**Decided with the user, 2026-12-20, too:** these names only take the exact form that the language calls, everywhere: no other
+parameters, also not with a default, and no other result. `E0730` asked it only of the operator routines in the unit of the
+record (SPEC §4.4). A wrong form is an error at the declaration that shows the right one. So `toString(x, maxDecimals: 2)`,
+`compare(x, y: List[Integer]): Integer` and `destroy(ui, widget: w)` need another name.
+
+The exported routines that this takes the name of, with the new names, decided with the user on 2026-12-20:
+
+| Now | New |
+|---|---|
+| `x.toString(maxDecimals: 2)` of a `Real` (`Strings`) | `x.toRoundedString(maxDecimals: 2)` |
+| `n.toString(base: 16)` of a `BigInt` (`Numbers`) | `n.toBase(16)` |
+| `rows.toString(separator: ';')` (`Csv`) | `rows.toCsv(separator: ';')` |
+| `e.toString(indent: "  ")` and `doc.toString(indent, declaration)` (`Xml`) | `toXml` with the same parameters, and `toString()` without any |
+| `s.toString(format)` (`Snippets`) | `s.toText(format)`, and `toString()` without any |
+| `ui.destroy(widget)` (`Gtk`) | `ui.remove(widget)` |
+
+Done 2026-12-20. The wrong unit is the new `E0734`, also for `destroy`, so `E1102` is gone; a wrong form is `E0730`. SPEC §4.10
+has the rule. A general routine, whose `this` is a type parameter, only belongs in `System`: one in the unit of a trait would be
+found in some units and not in others. A call by name still needs the unit in `uses`, and the routine exported. The enum's
+own path, the loops that skipped an own `iter`, and the part of #376 for these names are gone, and so is the `E0990` (cases
+check.language-routines and build.language-routines). What is left: #385 and the questions of #386.
 
 ### #376 One generic instance for places that see different routines
 
