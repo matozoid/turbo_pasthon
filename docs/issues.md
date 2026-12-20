@@ -1333,6 +1333,41 @@ the guide lacked is in it now. Left, each to decide:
   comment says so.
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
+### #374 A unit can't name its own routine where an imported one is like it
+
+compiler · language · question · high · filed 2026-12-20, from did
+
+A unit has `describe(x: Integer)` and uses `Shapes`, which exports one with the same parameters. The unit can't call its
+own:
+
+- `describe(1)` is `E0510`, "ambiguous": the routines of the file and of the units in `uses` are overloads of each
+  other (SPEC §6.7), and neither fits better.
+- `Mid::describe(1)`, in unit `Mid` itself, is `E0100`: "this is unit Mid itself: write 'describe' alone", which leads
+  back to the first error.
+
+`Shapes::describe(1)` works, so only the unit's own one is out of reach. What is left is to rename it. A program has the
+same.
+
+Proposal: the name of the file's own unit or program may stand before `::`, and finds what the file declares, exported
+or not. The message of `E0510` can then name both forms, with a fix for each. The other choice: the own routine wins from
+an imported one that fits equally well. That needs no writing, but then a routine added to the file silently changes what
+a call does. To decide with the user.
+
+### #375 `Gtk`: the looks and icons that did's windows still lack
+
+lib · high · filed 2026-12-20, from did
+
+None of it is urgent, says did. `Gtk` has no way to do these:
+
+- **An entry with a wrong value**: GTK's style class `error`, put on and taken off as `setSuggested` does with
+  `suggested-action`.
+- **An icon in a `menuItem`**: it has only a text now.
+- **Another icon on an icon button** that is there already: `iconButton` takes it only when it makes the button.
+- **Rows of a `listBox` that look current or disabled**: the list has no selection (mode 0), and a `Row` has no field for
+  either. Whether a disabled row can still be chosen is to be settled with it.
+- **A key code for Shift**: pressing it gives a key event with key 0, as `keyOf` knows `Alt` but not `Shift`
+  ($FFE1, $FFE2). Control gives 0 too and belongs with it.
+
 ## Closed
 
 ### #373 JSON and XML of an enum that has a `toString` can't be read back
