@@ -76,6 +76,19 @@ program's own directory. A program on an older release first goes to v0.17
   Two calls that were told apart only by a union and a wider one, `show(e: ReadError)` and `show(e: LoadError)`,
   stay as they were: the one that takes the argument as it is goes first.
 
+- **`System` has `compare(a, b): Order` for integers, reals, `Char`, `String` and enums, and `plus`, `minus`, `times`,
+  `divide` and `negate` for the number types** (SPEC §4.4). Nothing has to change; `<` and `+` don't call them.
+
+  | v0.17 | v0.18 |
+  |---|---|
+  | `return if a.value < b.value then Order.Less else if a.value = b.value then Order.Equal else Order.Greater` | `return compare(a.value, b.value)` |
+  | a private `sign(a, b: Integer): Order` | `compare(a, b)` |
+  | a trait with `added(this, other: This): This`, as `Integer` couldn't have a `plus` | a trait with `plus`, and `a + b` |
+
+  A program's own routine called `compare`, `plus`, `minus`, `times`, `divide` or `negate` for numbers or text was
+  `E0734` already. A call `compare(a, b)` of two numbers that reached another routine through a conversion now
+  takes that of `System`, which fits as written.
+
 ## The libraries
 
 - **Routines of std and lib with the name of one that the language calls** have another one:

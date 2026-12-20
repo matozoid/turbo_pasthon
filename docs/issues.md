@@ -1467,6 +1467,15 @@ language · library · questions for the user · filed 2026-12-20, by the agent 
   Decided with the user 2026-12-20: `System` declares `plus`, `minus`, `times`, `divide` and `negate` for each built-in
   number type, as it does `compare` (#389), so a number meets such a trait. `1 + 2` stays built in. To build with #389;
   Lumen's `Matrix` can then hold any such `T`.
+  Done 2026-12-20, with #389: `System` has `plus`, `minus`, `times` and `negate` for each of the ten number types, and
+  `divide` for `Real` and `Real32`, the types that have `/` (an own reading: an `Integer` has no `/`, so a `divide` for
+  it would give a trait an operator that the type hasn't; to decide if it should be `div`). They are written in Pasthon,
+  `return a + b`, and the operators don't call them. A routine for `[T: Summed]` made for `Integer` is the same code as
+  one written for `Integer`: the release build's IR of the two is the same, an `add` and a `mul` in the loop, and so for
+  `Real`. A program that doesn't call them is byte for byte as large as before. Lumen's `Matrix[T, Rows, Cols]` holds any
+  `T: Scalar`, a trait of `Matrices` that asks for `plus`, `times` and the makers `zero` and `one`, which that unit has
+  for `Real` and `Integer`; the picture and the time of a render are as before (2.15 s both). tests/RandomPrograms.pst
+  sends numbers through such a routine for the seeds that end in 4 or 9. Case build.operator-traits.
 - A `toString[T: Named](this: T): String` in the unit of the trait `Named`. The task said that this unit may have one,
   but a type that has its own routine for `Named` doesn't know that unit, so it would be found where `Named` is in `uses`
   and nowhere else. std needs none, so only `System` may.
@@ -1606,36 +1615,6 @@ takes 33 s with one job (#408). Left: samples 4 to 8.
 2026-12-20: Runner is built, in examples/runner with its README and `bench.sh`; the case examples.runner runs it on a
 small project and stops it with a signal. It has every feature of its row. It found #411 to #414, and more of #393 and
 #410. A task that does nothing costs 1.5 ms where `make` takes 0.8 ms (#411). Left: samples 5 to 8.
-
-### #389 The order of two texts or numbers as an `Order`: an own `compare` has nothing to pass on to
-
-library · request · filed 2026-12-20, from the sample Ledger (#388)
-
-A `distinct String` such as `Account` gets no order from what it holds (SPEC §4.4), so it writes a `compare`. That one
-wants to give the order of the two texts, and no routine does: `compare(a.value, b.value)` is `E0511`, as `System` has a
-`compare` for no type of its own. What is left is
-
-    return if a.value < b.value then Order.Less else if a.value = b.value then Order.Equal else Order.Greater
-
-which compares twice, and stands twice in Ledger (`Accounts.pst`, `Money.pst`). std has it too: `Time` has a private
-`sign(a, b: Integer): Order` for its own `compare`s. Asked: `compare` in `System` for every `Ordered` type that it
-declares, numbers, `String`, `Char`, `Boolean` and enums, so that `compare(a.name, b.name)` works in an own `compare` and
-a second key reads as in `Money.pst`:
-
-    let byCommodity := compare(a.commodity, b.commodity)
-    return if byCommodity <> Order.Equal then byCommodity else compare(a.amount, b.amount)
-
-Related, to decide with it: a distinct type takes `=` and the hash from what it holds, and not `<`. Once it has a
-`compare` it has to have a `hash` too, three routines for "ordered as its text". A way to say "ordered as what it holds"
-would take them all away.
-
-**Decided with the user, 2026-12-20:** `System` gets `compare(a, b): Order` for every type of its own that has `<`: the
-numbers, `String`, `Char`, `Boolean` and enums. `<` doesn't start to call it. `Time`'s private `sign` and Ledger's long lines
-then go. To build after #348 is merged (it moves `System`'s lines). A distinct type gets no order from what it holds (decided the same
-day): it has `=` and a hash as a record with one field has them (SPEC §4.10), and an order only with its own `compare`,
-which is then `return compare(a.value, b.value)`. To look at without a question: whether an own `compare` on a distinct type
-or record has to bring an own `hash` with it, where the `=` that it gives agrees with that of the fields. #404 keeps the
-wider question.
 
 ### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
 
@@ -2293,6 +2272,45 @@ was, since refusing it may break code that the ports have. To do: refuse it, and
 
 ## Closed
 
+### #389 The order of two texts or numbers as an `Order`: an own `compare` has nothing to pass on to
+
+library · request · filed 2026-12-20, from the sample Ledger (#388)
+
+A `distinct String` such as `Account` gets no order from what it holds (SPEC §4.4), so it writes a `compare`. That one
+wants to give the order of the two texts, and no routine does: `compare(a.value, b.value)` is `E0511`, as `System` has a
+`compare` for no type of its own. What is left is
+
+    return if a.value < b.value then Order.Less else if a.value = b.value then Order.Equal else Order.Greater
+
+which compares twice, and stands twice in Ledger (`Accounts.pst`, `Money.pst`). std has it too: `Time` has a private
+`sign(a, b: Integer): Order` for its own `compare`s. Asked: `compare` in `System` for every `Ordered` type that it
+declares, numbers, `String`, `Char`, `Boolean` and enums, so that `compare(a.name, b.name)` works in an own `compare` and
+a second key reads as in `Money.pst`:
+
+    let byCommodity := compare(a.commodity, b.commodity)
+    return if byCommodity <> Order.Equal then byCommodity else compare(a.amount, b.amount)
+
+Related, to decide with it: a distinct type takes `=` and the hash from what it holds, and not `<`. Once it has a
+`compare` it has to have a `hash` too, three routines for "ordered as its text". A way to say "ordered as what it holds"
+would take them all away.
+
+**Decided with the user, 2026-12-20:** `System` gets `compare(a, b): Order` for every type of its own that has `<`: the
+numbers, `String`, `Char`, `Boolean` and enums. `<` doesn't start to call it. `Time`'s private `sign` and Ledger's long lines
+then go. To build after #348 is merged (it moves `System`'s lines). A distinct type gets no order from what it holds (decided the same
+day): it has `=` and a hash as a record with one field has them (SPEC §4.10), and an order only with its own `compare`,
+which is then `return compare(a.value, b.value)`. To look at without a question: whether an own `compare` on a distinct type
+or record has to bring an own `hash` with it, where the `=` that it gives agrees with that of the fields. #404 keeps the
+wider question.
+
+Looked at, 2026-12-20, the `hash` that an own `compare` asks for: the requirement has a reason, and stays. A record or
+distinct type with a `compare` and no `equals` has the `=` of that `compare`: `a = b` is `compare(a, b) = Order.Equal`
+(SPEC §4.4), and no longer that of its fields. The hash that the fields would give agrees with that `=` only if the
+`compare` calls nothing equal that differs in a field, and the compiler can't see that: a `compare` by a name without
+regard to case, or by one field of two, makes equal keys with different hashes, and a `Map` would then hold both. For
+`return compare(a.value, b.value)` on a distinct type the two do agree, and the `hash` is three lines that say nothing
+new; what would take them away is a way to say "ordered as what it holds", which #404 keeps.
+Done 2026-12-20: `System` has `compare(a, b): Order` for the integers, `Char` and the enums (one routine for any `T: Ordinal + Ordered`), for `Real`, `Real32` and `String` (SPEC §4.4). `<` doesn't call it: the release build's IR of a loop with `<` or `+` is the same as before, and `compare(x, limit) = Order.Less` in a loop is compiled in place, two comparisons and two selects. Own readings: a `Boolean` has no `<` (`E0305`), so it gets no `compare`, though the decision names it; a NaN is `Greater` on either side; `String` compares twice where the texts aren't in order, as the line it replaces did (a routine of the runtime that gives the order at once would halve that). `Time`'s `sign` is gone, and so are the long lines of Ledger's `Accounts` and `Money`, of `Numbers` (`BigInt`, `Decimal`) and of lib/glib's `Collation`. The guide and docs/renames-v0.18.md have it. The language server and the MCP tools (rule 6): `pst query symbols System`, hover, completion and `pst index` show the new routines as any other of `System`, and `pst query accepts` on a number lists them beside `min` and `max` (case query.calls); nothing in `Lsp` or `Mcp` had to change. Case build.operator-traits. Still to do: the trial on a new AI session (docs/language-changes.md, rule 4).
+
 ### #391 `try` doesn't pass an error union on to a wider union
 
 language · decided · filed 2026-12-20, from the sample Ledger (#388)
@@ -2318,7 +2336,7 @@ that this is the way. To decide: convert a union to a wider one, in `try` and wh
 **Decided with the user, 2026-12-20:** a union converts by itself to a wider union that has all its variants: in `try`, in a
 `return`, as an argument and in an assignment. Where the small union is itself a variant of the wide one, that goes first, as
 today. Nothing converts from wide to small: that takes a `case`. To build after #348.
-Done 2026-12-20: a value of a union is converted to a union that has all its variants, wherever that one is expected (SPEC §4.7): as an argument, in an assignment or a declaration with a type, in a `return`, as an item, a field or a branch, and as the error of a `try` (§9.2). It holds there the variant that it held; a variant that is a block of its own is the same value, and the others are put in a block of the wide union. Where the small union is itself a variant of the wide one, it becomes that variant. A routine that takes the argument as it is goes before one that takes it converted, and two that both convert are `E0510`, as for a variant. Not converted: from wide to small (`E0300` and `E0508` name the variants that are lacking), a whole `Result` or `Option` (the message says `Ok(try ...)`), a `var` argument, and the two sides of `=`. Own decisions, the narrowest reading each: the variants count as declared, so a union inside the small one must be a variant of the wide one too; an argument that would have to tell a type parameter of the wide union isn't converted; several values without an expected type, `[small, wide]`, get no union from it; two unions with the same variants convert both ways. Ledger's `LoadError` names its three variants and `try` passes a `JournalError` on. tests/RandomPrograms.pst writes it for the odd seeds that end in 9 (a `Fault` as a `Shape`), and the guide and docs/renames-v0.18.md have it. The language server and the MCP tools (rule 6): `pst query accepts`, `pst_accepts` and completion after a dot now also give the routines of a union for a variant of it and for a smaller union, which they didn't for a variant either (case query.union-accepts); hover and the types that `pst query type` shows needed nothing. Cases build.union-wider and check.union-wider. Found with it: #415. Still to do: the trial on a new AI session (docs/language-changes.md, rule 4).
+Done 2026-12-20: a value of a union is converted to a union that has all its variants, wherever that one is expected (SPEC §4.7): as an argument, in an assignment or a declaration with a type, in a `return`, as an item, a field or a branch, and as the error of a `try` (§9.2). It holds there the variant that it held; a variant that is a block of its own is the same value, and the others are put in a block of the wide union. Where the small union is itself a variant of the wide one, it becomes that variant. A routine that takes the argument as it is goes before one that takes it converted, and two that both convert are `E0510`, as for a variant. Not converted: from wide to small (`E0300` and `E0508` name the variants that are lacking), a whole `Result` or `Option` (the message says `Ok(try ...)`), a `var` argument, and the two sides of `=`. Own decisions, the narrowest reading each: the variants count as declared, so a union inside the small one must be a variant of the wide one too; an argument that would have to tell a type parameter of the wide union isn't converted; several values without an expected type, `[small, wide]`, get no union from it; two unions with the same variants convert both ways. Ledger's `LoadError` names its three variants and `try` passes a `JournalError` on. tests/RandomPrograms.pst writes it for the odd seeds that end in 9 (a `Fault` as a `Shape`), and the guide and docs/renames-v0.18.md have it. The language server and the MCP tools (rule 6): `pst query accepts`, `pst_accepts` and completion after a dot now also give the routines of a union for a variant of it and for a smaller union, which they didn't for a variant either (case query.union-accepts); hover and the types that `pst query type` shows needed nothing. Cases build.union-wider and check.union-wider; 650 random programs agree in all their builds (seeds 3000 to 3499, and 150 that end in 9 from 4009 on). Found with it: #415. Still to do: the trial on a new AI session (docs/language-changes.md, rule 4).
 
 ### #392 A constant can't say its type, so a `BitSet` constant needs a function around its literal
 

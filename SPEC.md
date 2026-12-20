@@ -1158,6 +1158,22 @@ Operator routines:
   (§4.10): in the unit of the record, or of one of the two operands, and as in the table, `R`
   being the record itself and not a `ref`. No other parameter is `var`, and none has a default.
 - Only a record has them: one for an enum or a union is `E0730`.
+- The numbers, `Char`, `String` and enums have their operators from the compiler. `System`
+  declares the routines for them too, which the operators don't call: `compare(a, b)` gives the
+  `Order` of two integers, reals, characters, texts or members of an enum, and `plus`, `minus`,
+  `times` and `negate` are there for each number type, `divide` for `Real` and `Real32`. So the
+  `compare` of a record passes on to that of what it holds, and a number meets a trait that asks
+  for an operator (§4.10):
+  ```pascal
+  function compare(a, b: Account): Order          { Account = distinct String }
+      return compare(a.value, b.value)
+
+  function compare(a, b: Money): Order            { the commodity first, then the amount }
+      let byCommodity := compare(a.commodity, b.commodity)
+      return if byCommodity <> Order.Equal then byCommodity else compare(a.amount, b.amount)
+  ```
+  A `Boolean` has no order, so no `compare`. A `Real` that is no number (NaN) is `Greater`
+  than any other, and any other than it.
 - No keyword marks them. (The word `operator`, which once did, is `E0051`.)
 
 Equality, order and hash:
@@ -1808,7 +1824,11 @@ What the language calls by itself:
   goes first; but `=`, order and hash are one for all (§4.4).
 - A C routine is never one: it gets another name with `symbol` (§10.1).
 - A trait can ask for one, in the same form (`E0730`), but for `hash` there is `Hashable`. The
-  routine that a type has for it is then that of its unit.
+  routine that a type has for it is then that of its unit. For a number that is `System`, which
+  has `compare`, `plus`, `minus`, `times`, `divide` and `negate` for the types whose operators
+  are the compiler's (§4.4). So `[T: Summed]`, with a `Summed` that asks for `plus`, takes
+  `Integer`, `Real` and a record with a `plus`, and `a + b` on two `T`s is for a number the
+  addition itself, as fast as written for that type.
 - A call by its name is a call as any other: `p.toString()` needs `toString` in sight, so
   exported, and its unit in `uses`.
 

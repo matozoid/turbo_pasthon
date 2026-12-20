@@ -340,6 +340,16 @@ that gets hard to read, write the statement.
   stand for routines `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`
   and `setElementAt`; no other operator can be given a meaning, and only a record has them.
   There is no keyword: don't write `operator` before one (`E0051`).
+- Is the order of a type that of something in it, as an `Account = distinct String` goes by its
+  text? Then its `compare` passes on: `return compare(a.value, b.value)`. `System` has `compare`
+  for numbers, `Char`, `String` and enums. By two things, the first decides unless it is equal:
+  `let byName := compare(a.name, b.name)`, then
+  `return if byName <> Order.Equal then byName else compare(a.age, b.age)`. Not
+  `if a < b then Order.Less else if ...`, which compares twice.
+- Does a generic routine add or multiply its `T`s? Then its trait asks for the routine of the
+  operator, `function plus(this, other: This): This`, and `a + b` works on a `T`. Numbers meet
+  it, as `System` has `plus`, `minus`, `times`, `negate` and (for reals) `divide` for them, and
+  a record with its own does. A nought to start from is a maker in the trait, `T.zero()`.
 - Conversions that keep the value use the type's name, both ways: `Int32(x)` between
   integer types, `Real(i)`, `Integer(c)` and `Char(i)` for code points,
   `Integer(Color.Green)` and `Color(i)` for an enum member's place. From `Real` to

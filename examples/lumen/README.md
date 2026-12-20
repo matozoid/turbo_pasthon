@@ -99,9 +99,10 @@ in the runtime that counts, allocates and frees the small records of each step: 
 |---|---|
 | a record with operators: `plus`, `minus`, `times` (three of them), `divide`, `negate` | `Vectors.pst` |
 | an enum that a `for` goes over, and a `case` expression on it | `Vectors.pst` (`Axis`, `along`), `Geometry.pst` (`span`) |
-| constant type parameters: `Matrix[Rows, Cols]`, `Array[T, N]`, `N` as a value | `Matrices.pst` |
+| constant type parameters: `Matrix[T, Rows, Cols]`, `Array[T, N]`, `N` as a value | `Matrices.pst` |
+| a trait that asks for operators and makers, met by the numbers: `Scalar` with `plus`, `times`, `zero`, `one` | `Matrices.pst` |
 | `elementAt` and `setElementAt` with two keys: `m[row, column]`, `image[x, y]` | `Matrices.pst`, `Images.pst` |
-| generic operators whose types must fit: `Matrix[R, K] * Matrix[K, C]` | `Matrices.pst`, used in `Cameras.pst` (`lens`) |
+| generic operators whose types must fit: `Matrix[T, R, K] * Matrix[T, K, C]` | `Matrices.pst`, used in `Cameras.pst` (`lens`) |
 | an alias for an array type, array literals | `Cameras.pst` (`Vec4`) |
 | `requires` | `Matrices.pst`, `Geometry.pst` (`facet`), `Images.pst`, `Cameras.pst` |
 | a union of shapes, taken apart with `case`; a private field so that only a maker makes the record | `Geometry.pst` (`Solid`, `Facet`) |
@@ -125,8 +126,6 @@ Each is a comment where it happens, with the number of its entry in `docs/issues
 - a constant type argument can't be an expression, so a matrix holds an array of rows and not one
   `Array[Real, Rows * Cols]`; a field doesn't tell `filled` its length; an array whose length is a
   parameter has no text (#396): `Matrices.pst`;
-- a trait that asks for `plus` and `times` can't be met by `Real` (#386), so a `Matrix` holds reals
-  and not any `T`: `Matrices.pst`;
 - `tools/Reflect` can't take a type of another unit with a `decode` of its own, or a default that
   names something of another unit (#398): `Triple` and the `Option`s in `Scenes.pst`;
 - a list has no `slice` (#399): `part` in the tests of `Png.pst`.

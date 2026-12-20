@@ -84,7 +84,5 @@ pst run ../../tools/Reflect.pst -- Camt.pst
 
 Each is a comment where it happens, with the number of its entry in `docs/issues.md`:
 
-- the order of two texts has no routine that an own `compare` can pass on to (#389): `Accounts.pst`,
-  `Money.pst`;
 - `XmlCodec` can't read an element with an attribute and text, the `<Amt Ccy="EUR">` of CAMT (#390):
   the currency is that of the account, in `Statements.pst`.
