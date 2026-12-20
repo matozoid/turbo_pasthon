@@ -3314,8 +3314,28 @@ assert width <= MaxWidth, "{width} is too wide"
 
 **Details**
 
-- It panics with `P0020`, in release builds too.
+- It panics with `P0020`, in release builds too. The panic quotes the condition, and then the
+  message.
 - The message is any `String` expression. It is evaluated only when the check fails.
+- In a debug build, and so in `pst test`, a condition that compares two values with `=`, `<>`,
+  `<`, `<=`, `>` or `>=` shows them too, each as `"{x}"` writes it, if both are `Printable`
+  (§4.10). Each side is computed once, before they are compared:
+
+  ```
+  panic P0020: assertion failed: total(cart) = 12
+    left:  14
+    right: 12
+      at Shop.pst:9:5
+  ```
+
+  A value of several lines goes on the lines below its name. Two texts of which one has more
+  lines are shown from the first line in which they differ, three lines of each, after the two
+  lines before it.
+- A variant compared with its union is shown as a value of the union: `Err(no)` and `Ok(5)`. A
+  value that isn't `Printable`, as a record without a `toString`, isn't shown.
+- In an `and` chain each part is checked in turn, and the panic names the part that failed
+  (`failed: ...`) and shows its values.
+- A release build shows only the condition and the message.
 - What to check with `requires` instead, and what to return as a `Result`, is in §6.5 and §12.
 
 ---
@@ -4582,7 +4602,7 @@ panic P0005: value on None
 | `P0014` | a retain or release of a freed block, in a debug build (§11): a compiler bug, or `unsafe` code |
 | `P0015` | threads wait for each other, so none can go on (§11.2): its lines say where each waits, and for what |
 | `P0016` | a use of a block that another thread has, in a debug build: a fault in the units that make threads, or `unsafe` code |
-| `P0020` | `assert` failed |
+| `P0020` | `assert` failed; a debug build shows the two values that it compared (§7.10) |
 
 `halt(code)` ends the program at once, with that exit status.
 
@@ -4592,7 +4612,8 @@ panic P0005: value on None
   if memory leaked (§11).
 - Paths are relative to the directory of the program. Of a standard unit only the file's name
   is shown.
-- A `requires` or `assert` quotes the condition that failed, and an `assert` its message.
+- A `requires` or `assert` quotes the condition that failed, and an `assert` its message and, in
+  a debug build, the two values that it compared (§7.10).
 - Deferred statements (§7.8) and destroy hooks (§11.1) don't run on a panic or a `halt`.
 
 ---
@@ -4617,6 +4638,8 @@ test:
 ok   Shop.pst:10: double doubles
 FAIL Shop.pst:13: half is wrong
     panic P0020: assertion failed: half(4) = 3
+      left:  2
+      right: 3
         at Shop.pst:14:5
 1 passed, 1 failed
 ```

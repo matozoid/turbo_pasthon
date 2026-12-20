@@ -1633,6 +1633,17 @@ made of its fields as `=` is, would let the panic show any two values.
 2026-12-20, from Runner: twice more, for the text that a run printed against a text block of twelve lines
 (examples/runner/Scheduler.pst), seen by adding the text as the message of the `assert` and taking it out again.
 
+2026-12-20: the request done. In a debug build, and so in `pst test`, a failed `assert` whose condition compares two
+`Printable` values shows them, `left:` and `right:`, each computed once; a value of several lines goes below its name,
+and two texts of which one has more lines are shown from the first line that differs, after the two before it
+(`assertedSides` in System). In an `and` chain it names the part that failed. A variant compared with its union is
+shown as the union, `Err(no)` against `Ok(5)`. A release build says what it said (SPEC §7.10, case build.assert-values;
+re-recorded: the panics of test.shop, cli.test, Panics.*, StringsUnit.test_split_needs_a_separator, and the Windows
+recording of build.workers' Ends). `pst mcp`'s `pst_run` keeps the lines in its `message` and still finds the place
+(case mcp.run); `pst lsp` and `pst query` had nothing to change. Three messages that only repeated a side went (Gtk,
+Ledger, Synth). Left, to decide with the user: a text for every record, made of its fields as `=` is, so that a record
+without `toString` is shown too (Lumen's paragraph above); now it isn't shown.
+
 ### #394 Messages that don't name the repair, met while writing Ledger
 
 diagnostics · filed 2026-12-20, from the sample Ledger (#388); after #387

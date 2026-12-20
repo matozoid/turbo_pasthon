@@ -263,6 +263,10 @@ type
           that are there. }
         toPin: Set[Integer] := []
         pinned: Map[Integer, Integer] := [:]
+        { The expressions that have been computed already, by their ids: the places in `now` of
+          the variables that have their values, which reading them again gives (the sides of an
+          `assert`, `asserted`). }
+        given: Map[Integer, Integer] := [:]
         { The addresses that `var` parameters are from, by their places in `now`. }
         homes: Map[Integer, Integer] := [:]
         held: List[Held] := []
@@ -1170,19 +1174,7 @@ procedure stmtHere(this: ref Lowering, s: Stmt)
             this.caseOf(x.subject, x.arms, [], fin)
             this.land(fin)
         Assert(x):
-            var message := "assertion failed: {l.text(x.cond.exprSpan())}"
-            if x.message is Some(m) then
-                if m is StringLit(sl) then
-                    message := "{message}: {sl.value}"
-                else  { one that is only made when it is needed }
-                    let yes := this.join()
-                    let no := this.join()
-                    this.condition(x.cond, yes, no)
-                    this.land(no)
-                    this.panicWith("panic P0020: {message}: ", m, x.span)
-                    this.land(yes)
-                    return
-            this.holds(x.cond, "P0020", message, x.span)
+            this.asserted(x.cond, x)
         Defer(x):
             _ := this.variable(this.f.constant(0), Ty.Nothing, flags: this.defers.length())
             this.defers.add(Deferral(
@@ -1255,6 +1247,153 @@ procedure discard(this: ref Lowering, e: Expr)
         this.drop(v, this.l.dropFlags(this.l.typeOfExpr(e)))
 
 { Panics unless `cond` holds. }
+{ The message of `x` if it is made only when it is needed: one that isn't a literal. }
+function laterMessage(this: Assert): Option[Expr]
+    if this.message is Some(m) then
+        if m is StringLit(_) then return None
+        return Some(m)
+    return None
+
+{ The part `cond` of the condition of `x`, which is all of it or a part of its `and` chain, each
+  part checked in turn. In a debug build a comparison of two values that can be shown, each of
+  them computed once, shows them when it fails (SPEC §7.10). A message that isn't a literal is
+  only made when it is needed. }
+procedure asserted(this: ref Lowering, cond: Expr, x: Assert)
+    let l := this.l
+    if cond.unparen() is Binary(b) and b.op = "and" then
+        this.asserted(b.left, x)
+        if this.at >= 0 then
+            this.asserted(b.right, x)
+        return
+    var message := "assertion failed: {l.text(x.cond.exprSpan())}"
+    if x.message is Some(m) then
+        if m is StringLit(sl) then
+            message := "{message}: {sl.value}"
+    if l.strict and this.shownSides(cond) is Some(b) then
+        this.comparison(b, cond, x, message)
+        return
+    if x.laterMessage() is Some(m) then
+        let yes := this.join()
+        let no := this.join()
+        this.condition(cond, yes, no)
+        this.land(no)
+        this.panicWith("panic P0020: {message}: ", m, x.span)
+        this.land(yes)
+        return
+    this.check(this.value(cond), "P0020", message, x.span)
+
+{ `cond` as a comparison whose two sides a failed `assert` can show: values that are `Printable`,
+  shown as of the union where one is a variant of the other (SPEC §7.10). }
+function shownSides(this: Lowering, cond: Expr): Option[Binary]
+    case cond.unparen() of
+        Binary(b):
+            if not b.op.isCompare() then return None
+            let shown := this.shownAs(b)
+            let site := if shown = this.l.typeOfExpr(b.left) then b.left else b.right
+            return if this.printable(shown, site: site) then Some(b) else None
+        else:
+            return None
+
+{ The type as which the sides of `b` are shown: the union of the two, if one is a variant of the
+  other. }
+function shownAs(this: Lowering, b: Binary): Type
+    let l := this.l
+    let rt := l.typeOfExpr(b.right)
+    return if l.kind(rt) = "union" then rt else l.typeOfExpr(b.left)
+
+{ Whether `"{x}"` writes a value of type `t`, found at `site`, an expression of that type. }
+function printable(this: Lowering, t: Type, site: Expr): Boolean
+    let l := this.l
+    if t.hasError() then return false
+    if t = stringT() or l.textRoutine(t) is Some(_) or l.kind(t) = "enum" then return true
+    return l.printer(site, t) is Some(_)
+
+{ The comparison `b`, the part `cond` of the condition of `x`, whose sides are computed once and
+  kept, then compared. If that fails the panic says `message` and then each side, by
+  `assertedSides` of System. }
+procedure comparison(this: ref Lowering, b: Binary, cond: Expr, x: Assert, message: String)
+    let l := this.l
+    let count := this.now.length()
+    let lt := l.typeOfExpr(b.left)
+    let rt := l.typeOfExpr(b.right)
+    let left := this.variable(this.value(b.left), l.ownedTy(lt), flags: l.dropFlags(lt))
+    if this.at < 0 then
+        this.forget()
+        return
+    let right := this.variable(this.value(b.right), l.ownedTy(rt), flags: l.dropFlags(rt))
+    if this.at < 0 then
+        this.forget()
+        this.forget()
+        return
+    this.given[b.left.exprId()] := left
+    this.given[b.left.unparen().exprId()] := left
+    this.given[b.right.exprId()] := right
+    this.given[b.right.unparen().exprId()] := right
+    let yes := this.join()
+    let no := this.join()
+    this.branch(this.value(cond), yes, no)
+    this.land(no)
+    if this.at >= 0 then
+        let shown := this.shownAs(b)
+        let site := if shown = lt then b.left else b.right
+        var parts := [this.data(l.literal("panic P0020: {message}"))]
+        if x.laterMessage() is Some(m) then
+            parts.add(this.data(l.literal(": ")))
+            parts.add(this.textOf(m))
+        let part := l.text(cond.exprSpan())
+        parts.add(this.data(l.literal(if part = l.text(x.cond.exprSpan()) then "\n" else "\n  failed: {part}\n")))
+        let count2 := this.held.length()
+        let a := Reading(v: this.textOfValue(left, lt, shown, site, b.span), own: true)
+        this.hold(a, stringT())
+        let c := Reading(v: this.textOfValue(right, rt, shown, site, b.span), own: true)
+        this.forgetHeld(count2)
+        let texts := this.f.constant(Integer(shown = stringT()))
+        parts.add(this.callSystem(
+            "assertedSides",
+            [],
+            [a, c, Reading(v: texts)],
+            types: [stringT(), stringT(), booleanT()],
+            result: stringT(),
+            span: b.span,
+        ))
+        parts.add(this.data(l.literal(this.placeOfPanic(x.span))))
+        this.panicOf(this.callRuntime("rt_concat", this.laidOut(parts), Ty.Owned))
+    this.land(yes)
+    for e in [b.left, b.right] do
+        this.given.remove(e.exprId())
+        this.given.remove(e.unparen().exprId())
+    this.letGoOfVariables(count)
+    while this.now.length() > count do
+        this.forget()
+
+{ The value in the variable `i`, of type `have`, as `"{x}"` writes it as a `want`, owned: `site` is
+  an expression of type `want`, where its `toString` is found. }
+function textOfValue(this: ref Lowering, i: Integer, have, want: Type, site: Expr, span: Span): Integer
+    let l := this.l
+    let v := Integer(this.now[i])
+    let r := (if have = want then Reading(v: v) else Reading(
+        v: this.inUnion(this.another(v, have), have, want, span),
+        own: true,
+    ))
+    if want = stringT() then return if r.own then r.v else this.another(r.v, want)
+    let found := l.printer(site, want)
+    if l.kind(want) = "enum" and (if found is Some(f) then f.sym.unitName = "System" else true) then
+        let name := this.callRuntime("rt_enum_name", [r.v, this.data(l.memberNames(want))], Ty.Owned)
+        this.letGo(r, want)
+        return name
+    if l.textRoutine(want) is Some(routine) then
+        let text := this.callRuntime(routine, [r.v], Ty.Owned)
+        this.letGo(r, want)
+        return text
+    let callee := found.value()
+    let target := l.labelOf(site.exprSpan(), callee.sym, callee.targs, sites: callee.sites)
+    let steady := this.steady(r, want)
+    let from := this.f.args.length()
+    this.f.args.add(Int32(steady.v))
+    let text := this.put(Op.Call, Ty.Owned, x: from, y: 1, n: this.f.text(target))
+    this.letGo(steady, want)
+    return text
+
 procedure holds(this: ref Lowering, cond: Expr, code, message: String, span: Span)
     if cond.unparen() is Binary(b) and b.op = "and" then
         this.holds(b.left, code, message, span)
@@ -3062,6 +3201,7 @@ function read(this: ref Lowering, e: Expr): Reading
 
 function readHere(this: ref Lowering, e: Expr): Reading
     let l := this.l
+    if this.given.length() > 0 and this.given.get(e.exprId()) is Some(i) then return Reading(v: Integer(this.now[i]))
     case e of
         Paren(x):
             return this.read(x.inner)
@@ -3520,10 +3660,14 @@ procedure append(this: ref Lowering, target: Expr, parts: List[InterpPart])
 
 { Panics with the text `before`, the string `message` and the place `span`. }
 procedure panicWith(this: ref Lowering, before: String, message: Expr, span: Span)
-    let l := this.l
     if this.at < 0 then return
     let v := this.joined([TextPart(text: before), message, TextPart(text: "\n{this.placeOfPanic(span)}")])
     if this.at < 0 then return
+    this.panicOf(v)
+
+{ Panics with the text `v`, which is owned. }
+procedure panicOf(this: ref Lowering, v: Integer)
+    let l := this.l
     let bytes := this.put(Op.Address, Ty.Address, x: v, n: memoryAt(Memory.Block, disp: BytesAt))
     let length := this.put(Op.Load, Ty.Int, x: v, n: memoryAt(Memory.Block, disp: Len))
     { The first argument isn't used. }
@@ -3856,6 +4000,8 @@ function valueHere(this: ref Lowering, e: Expr): Integer
     let l := this.l
     let f := this.f
     let t := l.typeOfExpr(e)
+    if this.given.length() > 0 and this.given.get(e.exprId()) is Some(i) then
+        return this.another(Integer(this.now[i]), t)
     if l.opCall(e) is Some(c) then
         let v := this.call(c)
         return if e is Binary(b) and b.op.isCompare() then this.comparedBy(b.op, c, v) else v
