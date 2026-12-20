@@ -249,6 +249,23 @@ type
         { Keys of covered variants (their position), members, or `true` / `false`. }
         covered: Set[String]
         ranges: List[LRange]
+        { What the labels over a union take, in their order. }
+        rows: List[PatRow]
+        { Whether a pattern inside a label was wrong, so that `rows` doesn't say what is covered. }
+        broken: Boolean
+
+    { What a label over a union takes: one variant, or any. }
+    Pat = record
+        { The variant's position in the union; -1 for a name, `_` or `else`, which take any. }
+        variant: Integer
+        { The pattern for what the variant holds; empty for a name or `_`. }
+        sub: List[Pat]
+
+    PatRow = record
+        pat: Pat
+        span: Span
+        { Whether `E0601` was given for it. }
+        repeated: Boolean
 
     { An integer or real literal, possibly negated: 0 none, 1 integer, 2 real. }
     Lit = record
@@ -1793,6 +1810,15 @@ export function variants(this: ref Env, t: Type): List[Type]
             return []
         else:
             return []
+
+{ What a label or a pattern names of the variant `v`: what a distinct type holds (SPEC §4.4),
+  and any other variant itself. }
+export function heldBy(this: ref Env, v: Type): Type
+    if v is NamedT(n) then
+        let d := this.decl(n.sym)
+        if d.kind = "record" and d.isDistinct and d.fields.length() = 1 then
+            return d.fields[0].ty.subst(d.params.zipSubst(n.args))
+    return v
 
 { The kind of a declared type; "" for other types. }
 export function kindOf(this: ref Env, t: Type): String
@@ -3847,6 +3873,7 @@ procedure walkLabels(this: ref TC, ls: List[Label])
                 this.walkExpr(r.high, noParent())
             VariantLabel(v):
                 this.walkTypeName(v.variant, noParent())
+                this.walkLabels(v.inner)
 
 procedure walkStmt(this: ref TC, s: Stmt)
     case s of
@@ -5458,7 +5485,16 @@ function labelSpanOf(this: Label): Span
             return v.span
 
 function caseInfo(t: Type, kind: String): CaseInfo
-    return CaseInfo(ty: t, kind: kind, variants: [], members: [], covered: [], ranges: [])
+    return CaseInfo(
+        ty: t,
+        kind: kind,
+        variants: [],
+        members: [],
+        covered: [],
+        ranges: [],
+        rows: [],
+        broken: false,
+    )
 
 function caseBegin(this: ref TC, t: Type): CaseInfo
     if t.hasError() then return caseInfo(t, "error")
@@ -5500,7 +5536,17 @@ function variantShown(this: CaseInfo, i: Integer): String
                 return "{s.unitName}::{shown}"
     return shown
 
-function caseEnd(this: TC, info: CaseInfo, hasElse: Boolean, span: Span): Boolean
+{ The `i`th variant as a label names it: with its unit where another variant has the name. }
+function variantWritten(this: CaseInfo, i: Integer): String
+    let name := this.variants[i].variantName()
+    for j := 0 to this.variants.length() - 1 do
+        if j <> i and this.variants[j].variantName() = name then
+            if this.variants[i].namedSym() is Some(s) then
+                return "{s.unitName}::{name}"
+    return name
+
+function caseEnd(this: ref TC, info: CaseInfo, hasElse: Boolean, span: Span): Boolean
+    if info.kind = "union" then return this.unionEnd(info, hasElse, span)
     if info.kind = "error" or hasElse then return true
     if info.kind = "value" then
         this.fail(span, "E0602", "'case' over {info.ty.show()} needs an 'else' arm")
@@ -5518,6 +5564,94 @@ function caseEnd(this: TC, info: CaseInfo, hasElse: Boolean, span: Span): Boolea
         return false
     return true
 
+{ What a `case` over a union lacks (`E0602`), and its labels that take nothing (`W0817`). }
+function unionEnd(this: ref TC, info: CaseInfo, hasElse: Boolean, span: Span): Boolean
+    if info.broken then return true
+    var before: List[Pat] := []
+    for r in info.rows do
+        if not r.repeated and not this.reaches(info.ty, before, r.pat) then
+            this.warn(
+                r.span,
+                "W0817",
+                "this label is never reached: the labels before it take every value that it fits",
+            )
+        before.add(r.pat)
+    if hasElse then return true
+    let missing := this.missingForms(info.ty, before)
+    if missing.length() > 0 then
+        this.fail(
+            span,
+            "E0602",
+            "'case' doesn't cover {missing.join(separator: ", ")}; add arms for them, or 'else'",
+        )
+        return false
+    return true
+
+function anyPat(): Pat
+    return Pat(variant: -1, sub: [])
+
+{ The patterns for what variant `i` holds in those of `this` that name it. }
+function held(this: List[Pat], i: Integer): List[Pat]
+    var out: List[Pat] := []
+    for r in this do
+        if r.variant = i then
+            out.add(if r.sub.length() = 0 then anyPat() else r.sub[0])
+    return out
+
+{ What a label names of variant `v`: what a distinct type holds, or the variant itself. }
+function heldType(this: TC, v: Type): Type
+    return this.wrapped(v).getOr(v)
+
+{ The values of type `t` that none of `rows` takes, each as the shortest pattern that takes
+  them: `Ok(None)`, `Err(_)`, and `_` for all of them. }
+function missingForms(this: ref TC, t: Type, rows: List[Pat]): List[String]
+    for r in rows do
+        if r.variant < 0 then return []
+    let info := this.caseBegin(t)
+    if info.kind <> "union" then return ["_"]
+    var out: List[String] := []
+    for i := 0 to info.variants.length() - 1 do
+        let v := info.variants[i]
+        let name := info.variantWritten(i)
+        let sub := rows.held(i)
+        if sub.length() = 0 then
+            out.add(if this.hasNoFields(v) then name else "{name}(_)")
+        else
+            for m in this.missingForms(this.heldType(v), sub) do
+                out.add("{name}({m})")
+    return out
+
+{ Whether variant `v` is a record without fields, whose label is its name alone. }
+function hasNoFields(this: TC, v: Type): Boolean
+    return this.env.kindOf(v) = "record" and this.env.decl(v.namedSym().value()).fields.length() = 0
+
+{ Whether `p` takes a value of type `t` that none of `rows`, the labels before it, takes. }
+function reaches(this: ref TC, t: Type, rows: List[Pat], p: Pat): Boolean
+    for r in rows do
+        if r.variant < 0 then return false
+    if p.variant < 0 then return this.missingForms(t, rows).length() > 0
+    let sub := rows.held(p.variant)
+    if sub.length() = 0 then return true
+    let info := this.caseBegin(t)
+    if p.variant >= info.variants.length() then return true
+    return this.reaches(
+        this.heldType(info.variants[p.variant]),
+        sub,
+        if p.sub.length() = 0 then anyPat() else p.sub[0],
+    )
+
+{ Notes that a label at `span` takes variant `i` of the union, with `sub` for what it holds:
+  `E0601` if a label without a pattern took that variant before. }
+procedure coverVariant(this: TC, var info: CaseInfo, span: Span, i: Integer, name: String, sub: List[Pat])
+    let key := i.toString()
+    var repeated := false
+    if sub.length() = 0 then
+        repeated := key in info.covered
+        if repeated then
+            this.fail(span, "E0601", "'{name}' is already covered by an earlier label")
+        info.covered.add(key)
+    info.rows.add(PatRow(pat: Pat(variant: i, sub: sub), span: span, repeated: repeated))
+
 procedure cover(this: TC, var info: CaseInfo, span: Span, key, name: String)
     if key in info.covered then
         this.fail(span, "E0601", "'{name}' is already covered by an earlier label")
@@ -5531,9 +5665,9 @@ procedure caseLabels(this: ref TC, var info: CaseInfo, labels: List[Label])
         case label of
             VariantLabel(v):
                 this.variantLabel(var info, v)
-                if labels.length() > 1 and this.symAt(v.binding.span) is Some(_) then
+                if labels.length() > 1 and label.bindingOf() is Some(bound) then
                     this.fail(
-                        v.binding.span,
+                        bound.span,
                         "E0607",
                         "a label that binds the variant needs an arm of its own",
                     )
@@ -5639,7 +5773,7 @@ function closeVariants(this: CaseInfo, name: String, span: Span): List[Fix]
     return fixes
 
 { The name a label gives the variant `this` by; "" for a type without one. }
-function variantName(this: Type): String
+export function variantName(this: Type): String
     case this of
         NamedT(n):
             return n.sym.name
@@ -5688,10 +5822,10 @@ function bareVariant(this: TC, info: CaseInfo, name: String, span: Span): Option
     this.env.index.add(this.file, span, [found[0]])
     return Some(found[0])
 
-procedure variantLabel(this: TC, var info: CaseInfo, label: VariantLabel)
+procedure variantLabel(this: ref TC, var info: CaseInfo, label: VariantLabel)
     let tn := label.variant
-    let binding := this.symAt(label.binding.span)
     var vt := errorT()
+    var at := -1
     let name := tn.parts.join(separator: "::")
     if info.kind = "union" then
         var sym: Option[ref Symbol] := None
@@ -5702,12 +5836,31 @@ procedure variantLabel(this: TC, var info: CaseInfo, label: VariantLabel)
         if sym is Some(s) then
             if this.variantOf(info, s) is Some(i) then
                 vt := info.variants[i]
-                this.cover(var info, label.span, i.toString(), name)
+                at := i
             else
                 this.notVariant(info, name, tn.span)
     else if info.kind <> "error" then
         this.fail(label.span, "E0603", "'{name}(...)' needs a union to match, not {info.ty.show()}")
-    this.setType(binding, this.wrapped(vt).getOr(vt))
+    let ht := this.heldType(vt)
+    if label.inner.length() = 0 then
+        this.setType(this.symAt(label.binding.span), ht)
+        if at >= 0 then
+            this.coverVariant(var info, label.span, at, name, [])
+        return
+    var sub := this.caseBegin(ht)
+    if sub.kind = "union" then
+        this.caseLabels(var sub, label.inner)
+    else if sub.kind <> "error" then
+        this.fail(
+            label.inner[0].labelSpanOf(),
+            "E0603",
+            "'{name}' holds {ht.show()}, which isn't a union: a pattern tests variants only; write '{name}(value)' and test 'value' by itself",
+        )
+    if sub.rows.length() = 1 and not sub.broken then
+        if at >= 0 then
+            this.coverVariant(var info, label.span, at, name, [sub.rows[0].pat])
+    else
+        info.broken := true
 
 { What distinct type `t` holds (SPEC §4.4), which a `case` arm or an `is` binds; none if `t`
   isn't one. }
@@ -5774,7 +5927,7 @@ function namedLabel(this: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean)
                 "variant {v.show()} has fields; bind it: '{name}(x)' or '{name}(_)'",
             )
         if doCover then
-            this.cover(var info, span, i.toString(), name)
+            this.coverVariant(var info, span, i, name, [])
     return None
 
 { E0604: the enum member `name`, `Color.Red`, where its enum is known: a label or an item

@@ -219,6 +219,17 @@ type
         v: Integer
         words: List[Boolean] := []
 
+    { One step into a pattern: variant `i` of the union `t`. }
+    PatStep = record
+        t: Type
+        i: Integer
+
+    { What is left of a label of arm `arm` at a place in a `case`'s tree of tests: nothing
+      where it takes any value. }
+    TreeRow = record
+        label: List[Label]
+        arm: Integer
+
     { Code that is still to come, which may change what was read before it. }
     Ahead = record
         exprs: List[Expr] := []
@@ -1781,7 +1792,16 @@ procedure caseOf(
     let st := l.typeOfExpr(subject)
     let count := this.now.length()
     let n := stmtArms.length() + exprArms.length()
-    if subject.unparen() is Call(c) and this.opens(c, st) is Some(callee) then
+    var rows: List[TreeRow] := []
+    var nested := false
+    for i := 0 to n - 1 do
+        let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
+        for lb in labels do
+            rows.add(TreeRow(label: [lb], arm: i))
+            nested := nested or lb.isNested()
+        if labels.length() = 0 then
+            rows.add(TreeRow(label: [], arm: i))
+    if not nested and subject.unparen() is Call(c) and this.opens(c, st) is Some(callee) then
         let ways := this.optionArms(st, stmtArms, exprArms)
         if ways.first <> ways.second then
             let d := this.newSink(st)
@@ -1812,6 +1832,26 @@ procedure caseOf(
         if this.at >= 0 then
             _ := this.variable(v, l.ownedTy(st), flags: l.dropFlags(st))
     if this.at < 0 then
+        this.cutTo(count)
+        return
+    if nested then
+        let arms := for i := 0 to n - 1 do this.join()
+        var items := for i := 0 to n - 1 do -1
+        this.tree(v, st, rows, arms, var items)
+        for i := 0 to n - 1 do
+            this.land(arms[i])
+            if this.at < 0 then continue
+            let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
+            if labels.bound(l) is Some(sym) then
+                let bt := l.subT(l.symType(sym))
+                if lent or not l.managed(bt) then
+                    this.declare(sym.id, items[i], l.borrowedTy(bt))
+                else
+                    this.declare(sym.id, this.takenOut(items[i], bt, v: v, t: st), Ty.Owned, flags: l.dropFlags(bt))
+                    this.now[count] := None32
+            this.arm(i, stmtArms, exprArms, r, t, sink)
+            this.letGoOfVariables(count)
+            this.jump(fin)
         this.cutTo(count)
         return
     for i := 0 to n - 1 do
@@ -1890,8 +1930,105 @@ function optionArms(
 
 { The name that a label in `this` binds: then it is alone in its arm (`E0607`). }
 function bound(this: List[Label], l: ref Lay): Option[ref Symbol]
-    if this.length() = 1 and this[0] is VariantLabel(vl) then return l.refSym(vl.binding.span)
+    if this.length() = 1 and this[0].bindingOf() is Some(name) then return l.refSym(name.span)
     return None
+
+{ Whether a pattern stands in the parentheses of label `this`. }
+function isNested(this: Label): Boolean
+    if this is VariantLabel(v) then return v.inner.length() > 0
+    return false
+
+{ What a label names of variant `i` of the union `t`: what a distinct type holds, or the variant
+  itself (`named`). }
+function heldType(this: Lay, t: Type, i: Integer): Type
+    let variant := this.env.variants(t)[i]
+    if variant.namedSym() is Some(sym) and this.env.decl(sym).isDistinct then return this.fieldTypes(variant)[0]
+    return variant
+
+{ The steps into label `lb` over the union `t`, from the outside in. }
+function steps(var this: Lay, t: Type, lb: Label): List[PatStep]
+    var out: List[PatStep] := []
+    var at := [lb]
+    while true do
+        let i := this.variantIndex(t, at[0])
+        out.add(PatStep(t: t, i: i))
+        var inner: List[Label] := []
+        if at[0] is VariantLabel(v) then
+            inner := v.inner
+        if inner.length() = 0 then break
+        t := this.heldType(t, i)
+        at := inner
+    return out
+
+{ What the last of `steps` is tested on, if the union `v` holds all those before it; else
+  goes to `no`. }
+function inward(this: ref Lowering, v: Integer, steps: List[PatStep], no: ref Join): Integer
+    for k := 0 to steps.length() - 2 do
+        if this.at < 0 then break
+        let mid := this.join()
+        this.branch(this.holding(v, steps[k].t, i: steps[k].i), mid, no)
+        this.land(mid)
+        if this.at >= 0 then
+            v := this.named(v, steps[k].t, i: steps[k].i)
+    return v
+
+{ The tests of a `case` with patterns in its labels (SPEC §7.6): goes to the join in `arms` of
+  the first arm whose label fits `v`, of type `t`, with `rows` for the labels that can still
+  fit, in their order. Each variant is tested once on the way. `items` gets what the label of
+  an arm names, borrowed from `v`. }
+procedure tree(
+    this: ref Lowering,
+    v: Integer,
+    t: Type,
+    rows: List[TreeRow],
+    arms: List[ref Join],
+    var items: List[Integer],
+)
+    if this.at < 0 or rows.length() = 0 then return
+    if rows[0].label.length() = 0 then
+        this.jump(arms[rows[0].arm])
+        return
+    let l := this.l
+    var variants: List[Integer] := []
+    var places: List[Integer] := []
+    var any := -1
+    for r in rows do
+        var at := -1
+        if r.label.length() > 0 then
+            at := l.variantIndex(t, r.label[0])
+            if not (at in variants) then
+                variants.add(at)
+        else if any < 0 then
+            any := r.arm
+        places.add(at)
+    for k, i in variants.indexed() do
+        { One of the arms has to fit (`E0602`), so the last variant takes what is left. }
+        let last := k = variants.length() - 1 and any < 0
+        let next := this.join()
+        if not last then
+            let yes := this.join()
+            this.branch(this.holding(v, t, i: i), yes, next)
+            this.land(yes)
+        if this.at >= 0 then
+            var sub: List[TreeRow] := []
+            var item := -1
+            for j, r in rows.indexed() do
+                if places[j] < 0 then
+                    sub.add(r)
+                else if places[j] = i then
+                    var inner: List[Label] := []
+                    if r.label[0] is VariantLabel(x) then
+                        inner := x.inner
+                        if item < 0 and (inner.length() > 0 or x.binding.name <> "_") then
+                            item := this.named(v, t, i: i)
+                        if inner.length() = 0 and x.binding.name <> "_" then
+                            items[r.arm] := item
+                    sub.add(TreeRow(label: inner, arm: r.arm))
+            this.tree(item, l.heldType(t, i), sub, arms, var items)
+        if last then return
+        this.land(next)
+        if this.at < 0 then return
+    this.jump(arms[any])
 
 { Forgets the variables from place `count` on, where no path leads to from here. }
 procedure cutTo(var this: Lowering, count: Integer)
@@ -2035,10 +2172,12 @@ function owes(this: Lowering, i: Integer): Boolean
 procedure bind(this: ref Lowering, x: IsExpr, no: ref Join, ahead: Ahead)
     let l := this.l
     let t := l.typeOfExpr(x.subject)
-    let i := l.variantIndex(t, x.label)
+    let steps := l.steps(t, x.label)
+    let last := steps[steps.length() - 1]
+    let i := steps[0].i
     let sym := [x.label].bound(l).value()
     let bt := l.subT(l.symType(sym))
-    if l.isSome(t, i) and x.subject.unparen() is Call(c) and this.opens(c, t) is Some(callee) then
+    if steps.length() = 1 and l.isSome(t, i) and x.subject.unparen() is Call(c) and this.opens(c, t) is Some(callee) then
         let d := this.newSink(t)
         this.callOption(c, callee, d)
         this.land(d.none)
@@ -2052,14 +2191,16 @@ procedure bind(this: ref Lowering, x: IsExpr, no: ref Join, ahead: Ahead)
     if this.at < 0 then return
     let yes := this.join()
     let out := this.join()
-    this.branch(this.holding(v, t, i: i), yes, if place and not this.ownsFrom(no.count) then no else out)
+    let miss := if place and not this.ownsFrom(no.count) then no else out
+    let inner := this.inward(v, steps, miss)
+    this.branch(this.holding(inner, last.t, i: last.i), yes, miss)
     this.land(out)
     if this.at >= 0 then
         if not place then
             this.drop(v, l.dropFlags(t))
         this.fallTo(no)
     this.land(yes)
-    let item := this.named(v, t, i: i)
+    let item := this.named(inner, last.t, i: last.i)
     if lent or not l.managed(bt) then
         if not place then
             this.drop(v, l.dropFlags(t))
@@ -2078,6 +2219,29 @@ procedure bind(this: ref Lowering, x: IsExpr, no: ref Join, ahead: Ahead)
 procedure isTest(this: ref Lowering, x: IsExpr, yes, no: ref Join)
     let l := this.l
     let t := l.typeOfExpr(x.subject)
+    if x.label.isNested() then
+        let steps := l.steps(t, x.label)
+        let last := steps[steps.length() - 1]
+        let place := l.managed(t) and this.isPlace(x.subject)
+        let v := if place then this.read(x.subject).v else this.value(x.subject)
+        if this.at < 0 then return
+        if place then
+            let inner := this.inward(v, steps, no)
+            this.branch(this.holding(inner, last.t, i: last.i), yes, no)
+            return
+        let hit := this.join()
+        let miss := this.join()
+        let inner := this.inward(v, steps, miss)
+        this.branch(this.holding(inner, last.t, i: last.i), hit, miss)
+        this.land(hit)
+        if this.at >= 0 then
+            this.drop(v, l.dropFlags(t))
+            this.jump(yes)
+        this.land(miss)
+        if this.at >= 0 then
+            this.drop(v, l.dropFlags(t))
+            this.jump(no)
+        return
     let i := l.variantIndex(t, x.label)
     if x.subject.unparen() is Call(c) and this.opens(c, t) is Some(callee) then
         let count := this.now.length()
@@ -3663,7 +3827,7 @@ function valueHere(this: ref Lowering, e: Expr): Integer
         IfExpr(x):
             return this.conditional(x, t)
         IsExpr(x):
-            if not (x.subject.unparen() is Call(_)) then return this.isValue(x)
+            if not (x.subject.unparen() is Call(_) or x.label.isNested()) then return this.isValue(x)
             let r := this.variable(f.constant(0), Ty.Int)
             let yes := this.join()
             let fin := this.join()

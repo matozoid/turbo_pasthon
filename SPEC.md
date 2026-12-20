@@ -3047,6 +3047,7 @@ case n of
 | `Red:` | that member of an enum |
 | `Circle(c):` | that variant of a union, whose value is named `c` |
 | `None:`, `Circle(_):` | that variant, without a name |
+| `Ok(Some(c)):`, `Ok(None):` | that variant, if what it holds is the variant in its parentheses |
 | `else:` | everything that no label fits |
 
 Over an enum or a union the labels cover every member or variant, or there is an `else`. Over
@@ -3061,6 +3062,17 @@ case shape of
     Rect(r):   return r.w * r.h
 ```
 
+Where a variant holds a union, its parentheses can hold a pattern for that: a variant of it, with
+parentheses of its own or without a value. So one `case` tells apart what would take a `case` in
+each arm:
+
+```pascal
+case readln() of
+    Ok(Some(line)): writeln(line)
+    Ok(None):       writeln("the end")
+    Err(e):         return Err(e)
+```
+
 For one variant out of more, `if x is V(v) then` is shorter (§9.1). `case` can also give a
 value (§9.3).
 
@@ -3069,14 +3081,32 @@ value (§9.3).
 Arms and labels:
 
 - The body of an arm is one statement on the line of the label, or an indented block.
-- Labels that overlap are `E0601`.
-- A member or variant without an arm, or an `else` that is missing, is `E0602`.
+- Labels that overlap are `E0601`: a range that has a value of another label, and a member or
+  a variant that is named twice, `Some(a):` after `Some(_):`.
+- A member or variant without an arm, or an `else` that is missing, is `E0602`. For a union
+  the message names what is missing as the labels to write, each the shortest that takes it:
+  `Ok(None)` where only `Ok(Some(line)):` and `Err(e):` stand, `Err(_)` where no label names
+  `Err`.
 - An enum's label is the bare member. `Color.Red:` is `E0604`, with a fix.
 - A label that names the variant's value has an arm of its own (`E0607`): in `X(x), Y(y):` one
   of the two names would hold nothing.
-- In the parentheses stands a name or `_`, no pattern: `Ok(Some(line)):` and `Ok(None):` are
-  `E0055`. What `Ok(found):` names is matched in a `case` of its own under it, and after `is`
-  with `r is Ok(found) and found is Some(line)`.
+
+Patterns:
+
+- In the parentheses of a variant stands a name, `_`, or a variant of the union that it holds, as
+  deep as is written: `Err(ParseError(BadSyntax(e))):`. A name is for the value at its place, and
+  `_` takes any. A name with a capital is a variant without a value, `Ok(None):`, as no variable
+  has one (§2.5).
+- A pattern tests variants only. A number, a text or the member of an enum in it is an error
+  (`E0040`, `E0603`), and so are the fields of a record, `Circle(r: 3)` or `Pair(a, b)`: the label
+  names the value, and the arm compares it or reads its fields.
+- The labels are tried from the top, and the first that fits has the arm. `Some(Circle(c)):`
+  stands before `Some(other):`, which takes the rest.
+- A label that fits nothing, as those before it take all of it, gets warning `W0817`:
+  `Some(Circle(c)):` after `Some(_):`, and `Some(other):` after a label for each variant in
+  `Some`.
+- The variants in a pattern are looked up as those of a label are, each in the union that holds
+  it, and may name their unit: `Some(Xml::Node(n)):`.
 
 Which type a label belongs to:
 
@@ -3443,6 +3473,7 @@ let rest := not low
 | `x in c` | the `List`, `Array`, `Set` or `BitSet` `c` has the element `x`, or the `Map` `c` the key `x` |
 | `x is V(v)` | the union `x` holds its variant `V`, whose value is then named `v` |
 | `x is V(_)`, `x is None` | the same, without a name |
+| `x is V(W(v))`, `x is V(None)` | `x` holds `V`, and that holds the variant `W` or `None` |
 
 `=` compares what is in records, unions, lists, maps, sets and strings. On a `ref` it asks
 whether both refer to the same value (§4.9).
@@ -3511,8 +3542,9 @@ Conversions:
   of the `while`, not by an `else` or `else if`. It can't be assigned, and it is a new name:
   one that hides another is `E0205`.
 - The left side is evaluated once. No name changes its type in a branch.
-- One `is` names one value: not several (`Pair(a, b)`), and not one inside another
-  (`Some(Circle(c))`). The same goes for `case`.
+- A pattern can stand in the variant's parentheses, as in a label of a `case` (§7.6):
+  `r is Ok(Some(line))`, `r is Err(ParseError(_))`, `r is Ok(None)`. It names at most one
+  value, and not the fields of a record (`Pair(a, b)`).
 - `=` or `<>` with the name of a variant without fields (`o = None`) is `E0608`, with a fix
   that writes `is`: `o <> None` becomes `o is Some(_)`. For a union of more variants, the
   opposite of `x is Empty` is `not (x is Empty)`.
@@ -6769,7 +6801,7 @@ caseStmt     = "case" expr "of" NEWLINE INDENT caseArm { caseArm } DEDENT ;
 caseArm      = labels ":" oneOrBlock ;
 labels       = label { "," label } | "else" ;
 label        = expr [".." expr] | variant ;                                          (* §7.6 *)
-variant      = [IDENT "::"] IDENT "(" loopName ")" ;
+variant      = [IDENT "::"] IDENT "(" (loopName | variant | sum) ")" ;         (* a pattern, §7.6 *)
 loopName     = IDENT | DISCARD ;
 ```
 
@@ -6832,6 +6864,9 @@ What the rules leave out:
 - After an `is` without a name in parentheses comes the name of a variant, `None` or
   `Xml::Nothing`. The parser takes any `sum` there, and the checker says what is wrong with
   another (`E0603`).
+- In the parentheses of a `variant`, a name with a capital or one after `::` or `.` is a `sum`,
+  for a variant without a value: `Ok(None)`, `Some(Xml::Nothing)`. Any other name is a
+  `loopName`, as no variable has a capital (§2.5).
 - An `ifExpr` or `forExpr` is an operand only in parentheses (`E0803`), and a `caseExpr` is
   nowhere but in a `rhs` (`E0804`).
 
@@ -6866,7 +6901,6 @@ CODE` gives the same line.
 | `E0052` | a parameter `this` that isn't the first or has no type, or one in a trait that has a type (§6.6) |
 | `E0053` | `try` before an `if` or `case` statement, which has no value (§9.2) |
 | `E0054` | `export` before a `type` or `const` section instead of on its declarations, or on a member of a trait, which is exported with the trait (§3.5) |
-| `E0055` | a pattern inside the pattern of a `case` label or an `is`, `Ok(Some(x))` or `Ok(None)`: a pattern names one variant and what it holds, which is matched in a `case` or `is` of its own (§7.6) |
 
 **Details**
 
@@ -6969,7 +7003,7 @@ CODE` gives the same line.
 | `E0524` | `try` inside a `var` argument (§6.3) |
 | `E0525` | an argument reads what a later argument of the same call changes (§6.3) |
 | `E0530` | an argument of the same type as an earlier parameter other than `this`, given without its name (§6.4); fix: write the name |
-| `E0601` | two `case` labels that fit the same value (§7.6) |
+| `E0601` | two `case` labels that fit the same value: ranges that overlap, or a member or variant named twice (§7.6) |
 | `E0602` | a `case` that doesn't cover every value: an arm or the `else` is missing (§7.6) |
 | `E0603` | a `case` label, or a variant after `is`, that the type of the value doesn't have (§7.6, §9.1) |
 | `E0604` | an enum member written `Color.Red` where the enum is known, as a `case` label or in a `BitSet` (§4.3); fix: `Red` |
@@ -7090,6 +7124,7 @@ run` or `pst test`.
 | `W0814` | an `iter()` that isn't needed, in a loop or before a routine that takes any `Iterable`: `xs.iter().any(f)` for `xs.any(f)` (§4.14); fix: leave it out |
 | `W0815` | a `this: ref T` of a routine that needs only what it refers to (§6.6); fix: `this: T`, or `var this: T` if it changes it |
 | `W0816` | a `frozen let` in a loop, which takes new memory each time (§11.2); fix: load it before the loop |
+| `W0817` | a `case` label over a union that is never reached, as the labels before it, with patterns in them, take every value that it fits (§7.6) |
 
 ---
 

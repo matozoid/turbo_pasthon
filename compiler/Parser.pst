@@ -2450,29 +2450,19 @@ function patternAhead(this: State): Boolean
         return c.isUpper() and this.peek(1).kind = TokenKind.Rparen
     return false
 
-{ E0055 for the pattern here, inside the label of the variant `outer`, which stands after `is`
-  if `inIs`. }
-function nestedPattern(var this: State, outer: String, inIs: Boolean): Parsed[Label]
-    let first := this.peek().span
-    var last := first
-    var depth := 0
-    while not (this.at(TokenKind.Newline) or this.at(TokenKind.Eof)) do
-        if this.at(TokenKind.Lparen) then
-            depth := depth + 1
-        else if this.at(TokenKind.Rparen) then
-            if depth = 0 then break
-            depth := depth - 1
-        last := this.advance().span
-    let inner := this.src.sub(first.start, end: last.end)
-    let how := (
-        if inIs then "write 'is {outer}(value)', and after it 'and value is {inner}'"
-        else "write '{outer}(value):', and under it 'case value of' with the label '{inner}:'"
-    )
-    return this.fail(
-        "E0055",
-        join(first, b: last),
-        message: "'{outer}({inner})' is a pattern in a pattern, which isn't in the language yet: {how}",
-    )
+{ The pattern in the parentheses of a label: a variant with its own parentheses, or the name
+  of one without a value (SPEC §7.6). }
+function innerPattern(this: ref State, inIs: Boolean): Parsed[Label]
+    if this.bindingAhead() then
+        let lb := try this.label(inIs: inIs)
+        return Ok(lb)
+    let start := this.peek().span
+    let v := try this.additive()
+    return Ok(ValueLabel(span: this.finish(start), value: v))
+
+{ What to do with a value that a pattern can't test, after `is` if `inIs`. }
+function compareIt(inIs: Boolean): String
+    return if inIs then "name the value and compare it after 'and'" else "name the value and compare it in the arm"
 
 function label(this: ref State, inIs: Boolean := false): Parsed[Label]
     let start := this.peek().span
@@ -2482,16 +2472,26 @@ function label(this: ref State, inIs: Boolean := false): Parsed[Label]
         if sep is Some(_) then
             names.add(this.advance())
         this.step()
+        var binding := Ident(span: this.peek().span, name: "_")
+        var inner: List[Label] := []
         if this.patternAhead() then
-            let outer := this.src.sub(names[0].span.start, end: names[names.length() - 1].span.end)
-            return this.nestedPattern(outer, inIs: inIs)
-        if not (this.at(TokenKind.Ident) or this.at(TokenKind.Underscore)) then
-            return this.fail(
-                "E0040",
-                this.peek().span,
-                message: "expected a name for the variant value, or '_'",
-            )
-        let binding := try this.loopVar()
+            let p := try this.innerPattern(inIs)
+            binding := Ident(span: p.labelSpanOf(), name: "_")
+            inner.add(p)
+        else
+            if not (this.at(TokenKind.Ident) or this.at(TokenKind.Underscore)) then
+                return this.fail(
+                    "E0040",
+                    this.peek().span,
+                    message: "expected a name for the variant's value, '_', or a variant of it as in 'Ok(Some(x))': a pattern tests variants only; {compareIt(inIs)}",
+                )
+            binding := try this.loopVar()
+            if this.at(TokenKind.Comma) or this.at(TokenKind.Colon) then
+                return this.fail(
+                    "E0040",
+                    this.peek().span,
+                    message: "a pattern names one value, the variant's, and not the fields of a record: write '{names[names.length() - 1].text}({binding.name})', and read the fields from '{binding.name}'",
+                )
         _ := try this.expect(TokenKind.Rparen, what: "')'")
         let variant := TypeName(
             span: join(names[0].span, b: names[names.length() - 1].span),
@@ -2500,7 +2500,12 @@ function label(this: ref State, inIs: Boolean := false): Parsed[Label]
             partSpans: for n in names do n.span,
             separators: if sep is Some(s) then [s] else [],
         )
-        return Ok(VariantLabel(span: this.finish(start), variant: variant, binding: binding))
+        return Ok(VariantLabel(
+            span: this.finish(start),
+            variant: variant,
+            binding: binding,
+            inner: inner,
+        ))
     let low := try this.expr()
     if this.accept(TokenKind.Dotdot) then
         let high := try this.expr()

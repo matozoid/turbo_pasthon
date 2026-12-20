@@ -1120,7 +1120,9 @@ procedure names(var this: Completions, a: Analysis, path: String, offset: Intege
 procedure labelNames(var this: Completions, a: Analysis, path: String, t: Text, start: Integer)
     if a.checked.env is None then return
     let env := a.checked.env.value()
-    let subject := lex(t.str, file: path).tokens.labelSubject(start: start)
+    let tokens := lex(t.str, file: path).tokens
+    var outer: List[String] := []
+    let subject := tokens.labelSubject(start: tokens.patternStart(start, var outer))
     if subject is None then return
     let sym := a.subjectSym(path, subject.value())
     if sym is None then return
@@ -1128,6 +1130,14 @@ procedure labelNames(var this: Completions, a: Analysis, path: String, t: Text, 
     if ty is Some(f) and f is FuncT(ft) then
         ty := Some(ft.result)
     if ty is None then return
+    { Inside a pattern, the variants of what the variants around it hold (SPEC §7.6). }
+    for name in outer do
+        var held: Option[Type] := None
+        for v in env.variants(ty.value()) do
+            if v.variantName() = name then
+                held := Some(env.heldBy(v))
+        if held is None then return
+        ty := held
     if env.kindOf(ty.value()) = "enum" then
         this.members(a, path: path, receiver: ty.value().namedSym().value())
     let syms := for v in env.variants(ty.value()) do if v.namedSym() is Some(s) then s
@@ -1158,6 +1168,21 @@ function subjectSym(this: Analysis, path: String, subject: Token): Option[ref Sy
             if s.kind <> Kind.FieldSym and (r.span.end <= subject.span.start or not s.kind.isLocal()) then
                 found := Some(s)
     return found
+
+{ Where the label starts that the pattern at `start` stands in, with the names of the variants
+  around it added to `outer`, from the outside in: for `Ok(Some(` they are `Ok` and `Some`.
+  `start` itself where it is in no parentheses of a variant. }
+function patternStart(this: List[Token], start: Integer, var outer: List[String]): Integer
+    var k := 0
+    while k < this.length() and this[k].span.start < start do
+        k := k + 1
+    while k >= 2 and this[k - 1].kind = TokenKind.Lparen and this[k - 2].kind = TokenKind.Ident do
+        outer.insert(0, this[k - 2].text)
+        k := k - 2
+        if k >= 2 and this[k - 1].kind = TokenKind.DoubleColon and this[k - 2].kind = TokenKind.Ident then
+            k := k - 2
+        start := this[k].span.start
+    return start
 
 { The name that says what the label starting at `start` matches: `s` of `s is ...` and of
   `case s of`, the last name of a longer subject (`a.b`), and the routine of a call. None

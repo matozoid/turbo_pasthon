@@ -1101,31 +1101,6 @@ Smaller, or not measured:
 Measured by hand or in the programs, and not worth it: leaving out bounds checks that can't fail
 (nothing in the sieve), and `unique` once before a loop (nothing).
 
-### #348 A pattern inside a pattern: `x is Some(JsonArray(_))`
-
-language · decided · high · filed 2026-12-19, from batchpad
-
-A pattern names a variant and gives a name to what it holds. A variant inside another can't be
-asked for in one: `x is Some(JsonArray(_))` is `E0040`. Batchpad's move to v0.15 met it 8 times,
-on the `Option[Json]` that Json's readers give, and wrote `x.getOr(JsonNull) is JsonArray(_)`.
-That needs a default that is surely another variant, and gives no name to the list where one is
-wanted: that takes a second `is`, `if x is Some(v) and v is JsonArray(items) then`.
-
-2026-12-20, from the sample Ledger (#388): met six times in 1,800 lines, as `Ok(Some(t))` of a lexer, `Err(SyntaxError(e))`
-and `is Err(Unbalanced(_))` of error unions, and `Some(TomlString(s))` of `Toml`. It is the form that is written first.
-
-To decide: whether patterns nest, in `is` and in the labels of `case`; whether the fields of a
-record can be in one; and what the check that a `case` covers everything (and the warning for a
-label that can't be reached) then says of `Some(JsonArray(_))` beside `Some(_)` and `None`. To
-look at first: how often std, lib, the compiler and the ports have two tests where one nested
-pattern would do. #349 takes away batchpad's 8 places, which asked for it.
-
-**Decided with the user, 2026-12-20:** patterns nest, for variants only, in `is` and in the labels of `case`, as deep as
-is written: `x is Some(JsonArray(items))`, `Ok(Some(token)):`, `Err(SyntaxError(e)):`. A plain name binds the whole value,
-`_` takes any. A `case` must still cover everything, and the error names a form that is missing (`Ok(None)`). Labels are
-tried from the top; one that can't be reached, as `Some(JsonArray(_))` after `Some(_)`, gets a warning. No patterns on the
-fields of a record, and no numbers or texts inside one. `E0055`, which says that patterns don't nest, goes.
-
 ### #350 Whether `parseInstant(text)` and the like become `Instant.parse(text)`
 
 std · question for the user · filed 2026-12-19, from #332
@@ -1987,7 +1962,46 @@ something that `Some[T]`, the distinct type, takes from its `T`: it is a rule of
 variants in the order in which the union names them, and two values of one variant by that variant's own order). To find
 out: what an `Option` and a `Result` do with `<` and `sorted()` today, and whether this rule for unions is the one to have.
 
+### #405 After the next release: the compiler's tests in two steps become patterns in patterns
+
+compiler · filed 2026-12-20, from #348
+
+A pattern can stand in a pattern since #348, which the seed, v0.17, can't parse. So compiler/ still tests in two steps
+where one pattern says it. About 25 places, found by looking for a name that a label or an `is` gives and that the next
+line tests: `if item is Decl(d) then` with `if d is Routine(r) then` under it, nine times in Resolve, Typecheck,
+PlatformFiles, Pst and Emit (`item is Decl(Routine(r))`); `Ok(item):` with `if item is Some(_) then` in Parser, Lsp and
+Mcp; `Stmt(s):` and `Expr(e):` with a `case` or an `is` in Typecheck and Resolve; `x.message is Some(m)` and then
+`m is StringLit(sl)` in Lower. Once the seed has #348, write those as one pattern, and look again in the std units that the
+seed builds (System, C, Encoding, Env, Files, IO, LibC, PathSystem, Paths, Processes, Sources, Strings, Time), where the
+search found none.
+
 ## Closed
+
+### #348 A pattern inside a pattern: `x is Some(JsonArray(_))`
+
+language · decided · high · filed 2026-12-19, from batchpad
+
+A pattern names a variant and gives a name to what it holds. A variant inside another can't be
+asked for in one: `x is Some(JsonArray(_))` is `E0040`. Batchpad's move to v0.15 met it 8 times,
+on the `Option[Json]` that Json's readers give, and wrote `x.getOr(JsonNull) is JsonArray(_)`.
+That needs a default that is surely another variant, and gives no name to the list where one is
+wanted: that takes a second `is`, `if x is Some(v) and v is JsonArray(items) then`.
+
+2026-12-20, from the sample Ledger (#388): met six times in 1,800 lines, as `Ok(Some(t))` of a lexer, `Err(SyntaxError(e))`
+and `is Err(Unbalanced(_))` of error unions, and `Some(TomlString(s))` of `Toml`. It is the form that is written first.
+
+To decide: whether patterns nest, in `is` and in the labels of `case`; whether the fields of a
+record can be in one; and what the check that a `case` covers everything (and the warning for a
+label that can't be reached) then says of `Some(JsonArray(_))` beside `Some(_)` and `None`. To
+look at first: how often std, lib, the compiler and the ports have two tests where one nested
+pattern would do. #349 takes away batchpad's 8 places, which asked for it.
+
+**Decided with the user, 2026-12-20:** patterns nest, for variants only, in `is` and in the labels of `case`, as deep as
+is written: `x is Some(JsonArray(items))`, `Ok(Some(token)):`, `Err(SyntaxError(e)):`. A plain name binds the whole value,
+`_` takes any. A `case` must still cover everything, and the error names a form that is missing (`Ok(None)`). Labels are
+tried from the top; one that can't be reached, as `Some(JsonArray(_))` after `Some(_)`, gets a warning. No patterns on the
+fields of a record, and no numbers or texts inside one. `E0055`, which says that patterns don't nest, goes.
+Done 2026-12-20: a pattern stands in the parentheses of a variant, as deep as is written, in the labels of a `case` statement and expression and after `is` (SPEC §7.6, §9.1, §16). The check of a `case` works on the rows of its labels: `E0602` names what is missing as the shortest labels to write (`Ok(None)`, and `Err(_)` where it said `Err[String]`), a label that those before it leave nothing for is the new `W0817`, and a variant named twice without a pattern stays `E0601`. The code tests each variant once on the way to an arm, as a tree. `E0055` is gone; a number, a text, an enum's member or the fields of a record in a pattern get `E0040` or `E0603` with what to write. The guide has the rule, `Prompts`, `Toml`, `Reflect` and Ledger's `Rules` use it, and the compiler's own two steps wait for the seed (#405). The random programs write patterns in the seeds that end in 3 or 7, with two new unions; 500 ran, none differed. Language server and MCP checked: completion offers the variants of what the variant around it holds (new, case lsp.nested-patterns); hover, definition, rename, `pst query`, the fixes of `W0802` and `E0206` and `pst ast` needed nothing; `pst index` and the MCP tools' descriptions say nothing of patterns. Open: the trial on a new AI session (rule 4).
 
 ### #397 `Zlib` compresses a few bytes of 144 or more to data that no one can read
 

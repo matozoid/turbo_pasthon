@@ -40,6 +40,19 @@ program's own directory. A program on an older release first goes to v0.17
   An unexported `toString` or `iter` now also works in other units, as the operators did. Where `uses` gave two
   that fit, so `E0421` or `E0350`, there is one left.
 
+- **A pattern can stand in a pattern** (SPEC §7.6, §9.1). Nothing has to change. Where a variant holds a union,
+  one test or one `case` does what took two:
+
+  | v0.17 | v0.18 |
+  |---|---|
+  | `if r is Ok(found) and found is Some(line) then` | `if r is Ok(Some(line)) then` |
+  | `if x.getOr(JsonNull) is JsonArray(_) then` | `if x is Some(JsonArray(_)) then` |
+  | `Ok(found):` with a `case found of` under it for `Some(line):` and `None:` | `Ok(Some(line)):` and `Ok(None):` |
+  | `Err(e):` with `if e is BadSyntax(b) then` in it | `Err(BadSyntax(b)):`, then `Err(other):` for the rest |
+
+  What a `case` over a union doesn't cover is now named as the labels to write: `Ok(_), Err(_)` where the
+  message was `Ok[Integer], Err[String]`.
+
 ## The libraries
 
 - **Routines of std and lib with the name of one that the language calls** have another one:

@@ -346,6 +346,11 @@ that gets hard to read, write the statement.
   gives an `Option` (but leaves the item out as the value of a `for` expression):
   `let name := if found is Some(e) then e.name` is an `Option[String]`, and
   `if r is Ok(v) then v * 2` one without the error.
+- Does the variant hold a union itself, as the `Option` in `readln()`'s `Result`? Write its
+  variant in the parentheses, as deep as it goes: `if r is Ok(Some(line)) then`, and as the
+  labels of a `case`, tried from the top, `Ok(Some(line)):`, `Ok(None):`, `Err(e):`. Is it a
+  number, a text or a record to look into? That isn't tested in the parentheses: name it and
+  compare it, `if o is Some(n) and n = 3 then`, `Some(c): if c.r > 1 then ...`.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.

@@ -43,6 +43,10 @@ program RandomPrograms
   builds one at a time, and then the release build must print the same with the plain calls instead,
   and with four at once. What a job computes prints nothing itself.
 
+  If the seed ends in 3 or 7, labels of `case` and the variants after `is` have patterns in them
+  for a union in a union, `Ok(Some(b))`, as deep as three, also with a label after them that takes
+  the rest, `Ok(b)`. The reference doesn't know those.
+
   Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
   `List[T].grown(n)`, the latter also in generic routines. If the seed gives 5 after `mod 7`, its
   enum has a `toString`. An odd one that gives 3 after `mod 7` has a record for which it declares
@@ -76,6 +80,7 @@ const
     Unions = [
         "Option[Duo]", "Option[ref Node]", "Option[Integer]", "Option[String]", "Option[ref Hook]", "Shape", "Shape",
         "Shape", "Result[Duo, String]", "Result[Integer, Small]", "Result[Option[String], Fault]", "Fault",
+        "Option[Shape]", "Result[Option[Shape], Fault]",
     ]
     { Those of the maps and sets, which `Blocks` has too. }
     Maps = ["Map[String, Integer]", "Map[Integer, Duo]", "Map[String, List[Integer]]", "Map[Key, ref Node]"]
@@ -126,6 +131,8 @@ type
         purses: Boolean := false
         { Whether it has jobs. }
         jobs: Boolean := false
+        { Whether its labels have patterns in them. }
+        nests: Boolean := false
         lines: List[String] := []
         { What can be read here. }
         locals: List[Local] := []
@@ -525,10 +532,32 @@ function variants(ty: String): List[Pair[String, String]]
         Pair(first: "Empty", second: ""),
     ]
 
+{ Whether `ty` is a union. }
+function isUnion(ty: String): Boolean
+    return ty.startsWith("Option") or ty.startsWith("Result") or ty = "Shape" or ty = "Fault"
+
+{ Labels that together take every value of the union `ty`, tried from the top, as `variants`
+  gives them. If the program nests patterns, some have one for the union that their variant
+  holds: `Ok(Some(@))` and `Ok(None)` for `Ok(@)`, or only the first of those and then `Ok(@)` for
+  what is left. }
+function patterns(var this: Maker, ty: String): List[Pair[String, String]]
+    var out: List[Pair[String, String]] := []
+    for v in variants(ty) do
+        if not this.nests or not isUnion(v.second) or this.roll(4) = 0 then
+            out.add(v)
+            continue
+        let inner := this.patterns(v.second)
+        let kept := if this.roll(3) = 0 then 1 + this.roll(inner.length() - 1) else inner.length()
+        for i := 0 to kept - 1 do
+            out.add(Pair(first: v.first.replace(target: "@", replacement: inner[i].first), second: inner[i].second))
+        if kept < inner.length() then
+            out.add(v)
+    return out
+
 { An `if` of type `ty` that takes a union apart. }
 function chosen(var this: Maker, ty: String, d: Integer): String
     let union := this.pick(Unions)
-    let vs := variants(union)
+    let vs := this.patterns(union)
     let name := this.newName("b")
     let subject := this.expr(union, d)
     let v := vs[this.roll(vs.length())]
@@ -551,7 +580,7 @@ function mentions(text, name: String): Boolean
 { `case` with a value of type `ty`, after `start`, which is what gets the value. }
 procedure caseValue(var this: Maker, depth: Integer, start, ty: String)
     let union := this.pick(Unions)
-    let vs := variants(union)
+    let vs := this.patterns(union)
     let name := this.newName("b")
     let place := if this.roll(2) = 0 then this.reading(union) else ""
     let there := this.failing(ty)
@@ -762,7 +791,7 @@ function made(var this: Maker, ty: String, depth: Integer): String
                 1: return "{name}(Word({this.expr("String", d)}))"
                 2: return "{name}(Empty)"
                 else: return "{name}({this.expr("Duo", d)})"
-        "Option[Integer]", "Option[String]", "Option[ref Hook]":
+        "Option[Integer]", "Option[String]", "Option[ref Hook]", "Option[Shape]":
             let item := argsOf(ty)[0]
             case this.roll(4) of
                 0: return "nothing[{item}]()"
@@ -771,6 +800,7 @@ function made(var this: Maker, ty: String, depth: Integer): String
         "Result[Duo, String]": return "duoOr({this.variant(ty, d)})"
         "Result[Integer, Small]": return "integerOr({this.variant(ty, d)})"
         "Result[Option[String], Fault]": return "textOr({this.variant(ty, d)})"
+        "Result[Option[Shape], Fault]": return "shapeOr({this.variant(ty, d)})"
         "ref Node":
             if depth = 0 then return "new(Node(n: {this.roll(9)}))"
             return "new(Node(n: {this.expr("Integer", d)}, s: {this.expr("String", d)}, duo: {this.expr("Duo", d)}))"
@@ -1127,7 +1157,7 @@ procedure entry(var this: Maker, depth: Integer)
 { A statement that takes a union apart: `case`, or `if` or `while` with `is`. }
 procedure taking(var this: Maker, depth: Integer)
     let union := this.pick(Unions)
-    let vs := variants(union)
+    let vs := this.patterns(union)
     let place := if this.roll(2) = 0 then this.reading(union) else ""
     let subject := if place <> "" then place else this.expr(union, 2)
     let name := this.newName("b")
@@ -1901,6 +1931,9 @@ const
         function textOr(x: Result[Option[String], Fault]): Result[Option[String], Fault]
             return x
 
+        function shapeOr(x: Result[Option[Shape], Fault]): Result[Option[Shape], Fault]
+            return x
+
         function toString(this: Shape): String
             return case this of
                 Small(x): "small \{x.n}"
@@ -2028,6 +2061,14 @@ const
             return case x of
                 Ok(y): sum(y)
                 Err(y): sum(y) + 14
+
+        function sum(x: Option[Shape]): Integer
+            return if x is Some(s) then sum(s) + 16 else 17
+
+        function sum(x: Result[Option[Shape], Fault]): Integer
+            return case x of
+                Ok(y): sum(y)
+                Err(y): sum(y) + 18
 
         function sum(xs: List[Shape]): Integer
             var h := 15
@@ -2489,6 +2530,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
         purses: seed mod 2 = 1 and seed mod 7 = 3,
         sends: seed mod 10 = 1 or seed mod 10 = 5,
         jobs: seed mod 10 = 1 or seed mod 10 = 5,
+        nests: seed mod 10 = 3 or seed mod 10 = 7,
     )
     for t in [
         "program Random{seed}",
