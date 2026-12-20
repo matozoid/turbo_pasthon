@@ -4991,7 +4991,15 @@ let status := try run(path("sort"), ["-u"], input: Some(words), output: Some(sor
   is an `Err`.
 - `directory` is where it runs; the paths of the files are still seen from here. `environment`
   adds variables to those of this program, or replaces them.
-- After `timeout` milliseconds it is ended with SIGALRM (14).
+- It is the first of a process group of its own, which holds what it starts. After `timeout`
+  milliseconds the group gets SIGALRM (14), and in a job or worker that is asked to stop SIGTERM:
+  so a shell's command and what it started end together.
+- Does it read this program's terminal (no `input`, and that terminal is this program's
+  standard input), and has this program that in the foreground? Then its group gets the
+  terminal, as a shell gives it to a command, until it ends. Ctrl-C and Ctrl-Z reach it and what
+  it started, and this program goes on with the status, -2 after Ctrl-C. Ctrl-Z stops this
+  program too, and `fg` lets both go on. A second program started while the first has the
+  terminal doesn't get it, and stops if it reads it.
 - No signal is blocked in it, also if this program has intercepted some (`Signals`).
 - `openUrl(url)` opens an address in the web browser of the desktop, with `xdg-open`, without
   waiting.
@@ -5001,6 +5009,8 @@ let status := try run(path("sort"), ["-u"], input: Some(words), output: Some(sor
   - The arguments are quoted so that a program that takes its command line apart by the rules
     of Microsoft gets them as given.
   - `/dev/null` is `NUL`. A timeout gives -14.
+  - The group is a job object, which ends what the program started at a timeout or a stop, and
+    when this program ends. The console stays as it is: Ctrl-C reaches all programs on it.
 
 **`Signals`** lets a program that is told to stop, with Ctrl-C or by the system, end as it
 chooses.

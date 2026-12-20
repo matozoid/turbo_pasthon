@@ -2076,6 +2076,24 @@ Ctrl-C then reaches the child and its children, and this program goes on with th
 doesn't get the terminal, and waits on it if it reads it. A child that doesn't read the terminal gets a group of its own and
 nothing more. A stop or a timeout ends the whole group in both cases. To build; then Runner's `exec` workaround goes.
 
+2026-12-20: the first point is done. `launch` in std/Processes.pst puts the child in a group of its own
+(`setpgid` in the child and in this program, whichever comes first), and gives it the terminal with
+`tcsetpgrp`, SIGTTOU blocked in that thread alone, when it has no `input`, the standard input is a terminal
+and this program's group has it in the foreground; it takes it back when the child ends, also after a stop
+or a failure. A timeout is now this program's: SIGALRM to the group at the deadline (`kill(-pid, ...)`), in
+the place of the child's `setitimer`, which reached the child alone; a stop sends SIGTERM and SIGCONT to the
+group. Decided by the builder: a child with the terminal that is stopped (Ctrl-Z) stops this program's group
+too (`kill(0, SIGTSTP)`), and after `fg` gets the terminal back and SIGCONT, as without that the terminal
+hung with this program waiting for a stopped child; it is noticed by asking each 20 ms, as a pidfd doesn't
+wake for a stop. On Windows the child starts suspended, goes into a job object with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and a timeout or a stop is `TerminateJobObject`; when the child ends
+by itself the limit is taken off before the job is closed, so what it left running goes on, as on Linux. Tests:
+the unit's "a timeout ends what the program started too" (`run` and `runForOutput`, by a marker in `ps`),
+and the case processes.groups: a worker that is stopped leaves no `sleep`, `pst run` of a program that reads
+a line under script(1), and Ctrl-C there. Runner's tests and examples.runner no longer write `exec`. `pst
+lsp`, `pst mcp`, `query` and `index` were checked: nothing to change, as nothing of the language changed and
+hover shows the new text of `run`. Left: the handle for a running child, still a question.
+
 ### #412 `Toml`: a value doesn't know where it was written
 
 library · request · declined · filed 2026-12-20, from the sample Runner (#388)

@@ -24,6 +24,13 @@ const
     StdErrorHandle = CUInt($FFFFFFF4)  { (DWORD)-12 }
     DuplicateSameAccess = CUInt(2)
     CreateUnicodeEnvironment = CUInt($400)
+    CreateSuspended = CUInt(4)
+    { `JobObjectExtendedLimitInformation` of `JOBOBJECTINFOCLASS` and
+      `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`winnt.h`). }
+    JobObjectExtendedLimitInformation = CInt(9)
+    KillOnJobClose = CUInt($2000)
+    { The size of a `JobLimits`. }
+    JobLimitsBytes = 144
     CoinitApartmentThreaded = CUInt(2)
     CoinitDisableOle1Dde = CUInt(4)
     SwShowNormal = CInt(1)
@@ -71,6 +78,23 @@ external "kernel32.dll"
             stdInput: Pointer
             stdOutput: Pointer
             stdError: Pointer
+        { `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` (`winnt.h`), with the
+          `JOBOBJECT_BASIC_LIMIT_INFORMATION` and the `IO_COUNTERS` in it: 144 bytes. }
+        JobLimits = record
+            perProcessUserTimeLimit: Int64
+            perJobUserTimeLimit: Int64
+            limitFlags: CUInt
+            minimumWorkingSetSize: CSize
+            maximumWorkingSetSize: CSize
+            activeProcessLimit: CUInt
+            affinity: UInt64
+            priorityClass: CUInt
+            schedulingClass: CUInt
+            ioCounters: Array[UInt64, 6]
+            processMemoryLimit: CSize
+            jobMemoryLimit: CSize
+            peakProcessMemoryUsed: CSize
+            peakJobMemoryUsed: CSize
         { `PROCESS_INFORMATION` (`processthreadsapi.h`). }
         ProcessInformation = record
             process: Pointer
@@ -108,6 +132,17 @@ external "kernel32.dll"
     symbol("GetExitCodeProcess") function getExitCodeProcess(process: Pointer, code: Ptr[CUInt]): CInt
     symbol("TerminateProcess") function terminateProcess(process: Pointer, code: CUInt): CInt
     symbol("GetCurrentProcess") function getCurrentProcess(): Pointer
+    symbol("ResumeThread") function resumeThread(thread: Pointer): CUInt
+    { `jobapi.h` and `winbase.h`. }
+    symbol("CreateJobObjectW") function createJobObjectW(attributes: Pointer, name: Ptr[UInt16]): Pointer
+    symbol("SetInformationJobObject") function setInformationJobObject(
+        job: Pointer,
+        infoClass: CInt,
+        info: Ptr[JobLimits],
+        length: CUInt,
+    ): CInt
+    symbol("AssignProcessToJobObject") function assignProcessToJobObject(job: Pointer, process: Pointer): CInt
+    symbol("TerminateJobObject") function terminateJobObject(job: Pointer, code: CUInt): CInt
     symbol("DuplicateHandle") function duplicateHandle(
         sourceProcess: Pointer,
         source: Pointer,
@@ -188,14 +223,18 @@ external "ole32.dll"
   error unless `errors` names another file for it. With `input`, the program reads that file
   as its standard input. `NUL` is the null device, and so is `/dev/null`. With `directory`, it
   runs in that directory; the paths of the files are relative to the current directory, not
-  to `directory`. With `timeout`, in milliseconds, the program is ended with
-  `TerminateProcess` if it is still running then, and the result is -14, as for a program
-  ended by SIGALRM on Linux. The program gets this program's environment variables, with
+  to `directory`. With `timeout`, in milliseconds, the program and all that it started are
+  ended if it is still running then, and the result is -14, as for a program ended by SIGALRM
+  on Linux. The program gets this program's environment variables, with
   those of `environment` added or in the place of the ones of the same name; Windows' names
   don't tell case apart.
 
-  In a job or worker that is asked to stop, the program is ended with `TerminateProcess`, and `run`
-  gives an error. One that was asked before starts no program. }
+  The program is put in a job object, which holds what it starts: a timeout or a stop ends them
+  all, and so does the end of this program while `run` waits. The console stays as it is, so
+  Ctrl-C reaches every program on it.
+
+  In a job or worker that is asked to stop, the program and all that it started are ended, and
+  `run` gives an error. One that was asked before starts no program. }
 export function run(
     path: Path,
     args: List[String],
@@ -372,7 +411,7 @@ unsafe function openOwned(var this: List[Pointer], name: String, writing: Boolea
 
 { Waits for `process` to end, at most `timeout` milliseconds unless it is 0, and gives its
   exit code, or `TimedOut` after ending it. A stop of this job or worker ends it too. }
-unsafe function waitFor(process: Pointer, timeout: Integer): Result[Integer, String]
+unsafe function waitFor(process: Pointer, job: Pointer, timeout: Integer): Result[Integer, String]
     var left := timeout
     { In the main code nobody asks for a stop. }
     let stop := stopSignal()
@@ -382,7 +421,7 @@ unsafe function waitFor(process: Pointer, timeout: Integer): Result[Integer, Str
         let ms := if timeout = 0 then Infinite else CUInt(min(left, $7FFFFFFF))
         let r := waitForMultipleObjects(count, handles: cast[Ptr[Pointer]](addr(var handles)), all: 0, milliseconds: ms)
         if r = 1 then
-            _ := terminateProcess(process, code: 1)
+            endAll(process, job: job)
             _ := waitForSingleObject(process, Infinite)
             return Err(StopText)
         if r = WaitFailed then
@@ -390,7 +429,7 @@ unsafe function waitFor(process: Pointer, timeout: Integer): Result[Integer, Str
         if r <> WaitTimeout then break
         left := left - Integer(ms)
         if left = 0 then
-            _ := terminateProcess(process, code: 1)
+            endAll(process, job: job)
             _ := waitForSingleObject(process, Infinite)
             return Ok(TimedOut)
     var code := CUInt(0)
@@ -550,7 +589,7 @@ unsafe function launch(
             processAttributes: none,
             threadAttributes: none,
             inheritHandles: if redirected then 1 else 0,
-            creationFlags: CreateUnicodeEnvironment,
+            creationFlags: CreateUnicodeEnvironment + CreateSuspended,
             environment: cast[Pointer](block),
             currentDirectory: cwd,
             startupInfo: addr(var info),
@@ -566,10 +605,14 @@ unsafe function launch(
         for h in reading do
             _ := closeHandle(h)
         return Ok(127)
+    { Suspended until it is in the job, so that what it starts is in the job too. }
+    let job := jobFor(pi.process)
+    _ := resumeThread(pi.thread)
     _ := closeHandle(pi.thread)
+    defer letGo(job)
     var left := timeout
     if capturing then
-        let gathered := gather(pi.process, pipes: reading, timeout: timeout, into: var captured)
+        let gathered := gather(pi.process, job: job, pipes: reading, timeout: timeout, into: var captured)
         for h in reading do
             _ := closeHandle(h)
         case gathered of
@@ -578,10 +621,69 @@ unsafe function launch(
             Err(e):
                 _ := closeHandle(pi.process)
                 return Err(e)
-    let result := if left < 0 then waitFor(pi.process, timeout: 0) else waitFor(pi.process, timeout: left)
+    let result := (
+        if left < 0 then waitFor(pi.process, job: job, timeout: 0)
+        else waitFor(pi.process, job: job, timeout: left)
+    )
     _ := closeHandle(pi.process)
     if left < 0 and result is Ok(_) then return Ok(TimedOut)
     return result
+
+{ A job object for `process`, which is suspended, with `process` in it: what that starts is
+  in it too, and closing the job's last handle ends them all, also when this program ends.
+  Null if it can't be made, as on a Windows before 8 in a job that allows no other. }
+unsafe function jobFor(process: Pointer): Pointer
+    let job := createJobObjectW(cast[Pointer](0), name: cast[Ptr[UInt16]](0))
+    if isNull(job) then return job
+    var limits := jobLimits(KillOnJobClose)
+    if setInformationJobObject(
+        job,
+        infoClass: JobObjectExtendedLimitInformation,
+        info: addr(var limits),
+        length: CUInt(JobLimitsBytes),
+    ) = 0 or assignProcessToJobObject(job, process: process) = 0 then
+        _ := closeHandle(job)
+        return cast[Pointer](0)
+    return job
+
+{ The limits of a job with `flags` (`JOB_OBJECT_LIMIT_...`) and nothing else. }
+function jobLimits(flags: CUInt): JobLimits
+    return JobLimits(
+        perProcessUserTimeLimit: 0,
+        perJobUserTimeLimit: 0,
+        limitFlags: flags,
+        minimumWorkingSetSize: 0,
+        maximumWorkingSetSize: 0,
+        activeProcessLimit: 0,
+        affinity: 0,
+        priorityClass: 0,
+        schedulingClass: 0,
+        ioCounters: filled(0),
+        processMemoryLimit: 0,
+        jobMemoryLimit: 0,
+        peakProcessMemoryUsed: 0,
+        peakJobMemoryUsed: 0,
+    )
+
+{ Ends `process` and all that it started: its `job`, or the process alone without one. }
+unsafe procedure endAll(process: Pointer, job: Pointer)
+    if isNull(job) then
+        _ := terminateProcess(process, code: 1)
+    else
+        _ := terminateJobObject(job, code: 1)
+
+{ Lets go of the `job` of a program that has ended. What it started and left running goes on,
+  as on Linux: the job no longer ends it when it is closed. }
+unsafe procedure letGo(job: Pointer)
+    if isNull(job) then return
+    var limits := jobLimits(CUInt(0))
+    _ := setInformationJobObject(
+        job,
+        infoClass: JobObjectExtendedLimitInformation,
+        info: addr(var limits),
+        length: CUInt(JobLimitsBytes),
+    )
+    _ := closeHandle(job)
 
 { A pipe for the output of a child: its reading end added to `reading`, its writing end,
   which the child inherits, to `this` and given; null if it can't be made. }
@@ -604,6 +706,7 @@ unsafe function pipeInto(var this: List[Pointer], var reading: List[Pointer]): P
   asked to stop. }
 unsafe function gather(
     process: Pointer,
+    job: Pointer,
     pipes: List[Pointer],
     timeout: Integer,
     var into: List[List[Byte]],
@@ -659,11 +762,11 @@ unsafe function gather(
             if r = 0 then
                 running := false
             else if r = 1 then
-                _ := terminateProcess(process, code: 1)
+                endAll(process, job: job)
                 _ := waitForSingleObject(process, Infinite)
                 return Err(StopText)
             else if timeout > 0 and Integer(getTickCount64()) - start >= timeout then
-                _ := terminateProcess(process, code: 1)
+                endAll(process, job: job)
                 running := false
                 timedOut := true
         else if stop >= 0 then

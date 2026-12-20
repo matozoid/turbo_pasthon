@@ -6,26 +6,42 @@ unit Processes
 uses C, Encoding, Files, LibC, Paths, Strings, WorkerStop
 
 const
-    { From <bits/sigaction.h>, SIG_SETMASK, and the size of a `sigset_t`. }
+    { From <bits/sigaction.h>, SIG_BLOCK and SIG_SETMASK, and the size of a `sigset_t`. }
+    SigBlock = 0
     SigSetMask = 2
     SigSetBytes = 128
+    { From <bits/signum-generic.h> and <bits/signum-arch.h>. }
+    SigAlrm = 14
     SigTerm = 15
-    { From <sys/wait.h> and <asm/unistd_64.h>. }
+    SigCont = 18
+    SigTstp = 20
+    SigTtou = 22
+    { From <bits/waitflags.h> and <asm/unistd_64.h>: WNOHANG, WUNTRACED, and the number of
+      `pidfd_open`. }
     WaitNoHang = 1
+    WaitStopped = 2
     PidfdOpen = CLong(434)
     PollIn = 1
-    { How often a child is asked after on a Linux before 5.3, in milliseconds. }
+    { How often a child is asked after on a Linux before 5.3, and one that has the terminal, in
+      milliseconds. }
     PidSlice = 20
     { From <unistd.h>, <asm-generic/errno-base.h> and <fcntl.h>: "may be run", "interrupted", and
       "not in a program that is started". }
     XOk = 1
     EIntr = 4
     CloseOnExec = $80000
+    { From <linux/time.h>: CLOCK_MONOTONIC. }
+    MonotonicClock = 1
     { How much `runForOutput` reads at a time. }
     PipeSize = 65536
 
 external "libc.so.6"
     function syscall(number: CLong, ...): CLong
+    function setpgid(pid, group: CInt): CInt
+    function getpgrp(): CInt
+    function tcgetpgrp(fd: CInt): CInt
+    function tcsetpgrp(fd, group: CInt): CInt
+    function getpid(): CInt
 
 { The message for C's `errno`. }
 unsafe function lastError(): String
@@ -50,13 +66,22 @@ type
   error unless `errors` names another file for it. With `input`, the program reads that file
   as its standard input. With `directory`, it runs in that directory; the paths of the files
   are relative to the current directory, not to `directory`. With `timeout`, in
-  milliseconds, the program is ended with the signal SIGALRM (14) if it is still running
-  then. The program gets this program's environment variables, with those of `environment`
-  added or in the place of the ones of the same name. No signal is blocked in it, also if
-  this program has intercepted some (`Signals`).
+  milliseconds, the program and all that it started get the signal SIGALRM (14) if it is still
+  running then. The program gets this program's environment variables, with those of
+  `environment` added or in the place of the ones of the same name. No signal is blocked in it,
+  also if this program has intercepted some (`Signals`).
 
-  In a job or worker that is asked to stop, the program gets the signal SIGTERM, `run` waits until it
-  has ended, and gives an error. One that was asked before starts no program. }
+  The program is the first of a process group of its own, which holds what it starts. Does it
+  read this program's terminal (no `input`, and the terminal is this program's standard input),
+  and has this program that in the foreground? Then the terminal goes to its group, as a shell
+  gives it to a command, and comes back when it ends: Ctrl-C and Ctrl-Z reach the program and
+  what it started, and not this one, which goes on with the status (-2 for Ctrl-C). Ctrl-Z stops
+  this program too, and both go on with `fg`. A program started while another has the terminal
+  doesn't get it, and stops if it reads it.
+
+  In a job or worker that is asked to stop, the program and all that it started get the signal
+  SIGTERM, `run` waits until the program has ended, and gives an error. One that was asked
+  before starts no program. }
 export function run(
     path: Path,
     args: List[String],
@@ -143,9 +168,34 @@ function environmentError(environment: Map[String, String]): Option[String]
                 return Some("a NUL character in the environment variable {k}")
     return None
 
-{ `run`, with its `output`, `errors`, `input` and `directory` in `files`, and the alarm after
-  `timeout` milliseconds unless it is 0. With two lists in `captured`, the standard output and
-  the standard error come through pipes into them, in the place of `output` and `errors`. }
+type
+    { A child of `launch` while it runs. }
+    Child = record
+        { Its process id, which is that of its process group too. }
+        pid: CInt
+        { Whether it has this program's terminal, which this program takes back when it ends. }
+        terminal: Boolean
+        { When its group gets SIGALRM, in the milliseconds of `milliseconds`; 0 for never. }
+        deadline: Integer
+        { Whether it has ended and was waited for, with its `status` then, or why that failed. }
+        reaped: Boolean
+        status: CInt
+        failure: String
+        { A `sigset_t` in C's memory with SIGTTOU alone. }
+        ttou: Pointer
+
+{ `run`, with its `output`, `errors`, `input` and `directory` in `files`, and its group ended
+  with SIGALRM after `timeout` milliseconds unless it is 0. With two lists in `captured`, the
+  standard output and the standard error come through pipes into them, in the place of `output`
+  and `errors`.
+
+  The child is the first of a process group of its own, so that a stop or a timeout reaches all
+  that it started. If it reads this program's terminal (no `input`) while this program's group
+  has that in the foreground, its group gets the terminal, as a shell gives it to a command: it
+  reads the keys, and Ctrl-C and Ctrl-Z reach it and what it started, and not this program. When
+  it ends, this program takes the terminal back. One that is stopped (Ctrl-Z) stops this
+  program's group too, and goes on when that does. Another child at the same time, which finds
+  the terminal given away, doesn't get it, and stops if it reads it. }
 unsafe function launch(
     path: String,
     args: List[String],
@@ -165,6 +215,9 @@ unsafe function launch(
     let names := environment.keys().cStrings()
     let values := environment.values().cStrings()
     let noSignals := calloc(1, CSize(SigSetBytes))  { an empty set is all zeros }
+    let ttou := calloc(1, CSize(SigSetBytes))
+    deref(cast[Ptr[UInt64]](ttou)) := UInt64(1) shl (SigTtou - 1)  { the bit of signal n is n - 1 }
+    let terminal := files[2] = "" and readsTerminal()
     { the pipes for the output and for the errors, -1 where there are none }
     var outPipe := PipeEnds(ends: [-1, -1])
     var errPipe := PipeEnds(ends: [-1, -1])
@@ -180,42 +233,122 @@ unsafe function launch(
             files: paths,
             outPipe: outPipe.ends[1],
             errPipe: errPipe.ends[1],
-            timeout: timeout,
             names: names,
             values: values,
             blocked: noSignals,
+            terminal: if terminal then ttou else cast[Pointer](0),
         )
         argv.letGo()
         paths.letGo()
         names.letGo()
         values.letGo()
         free(noSignals)
+        free(ttou)
         cExit(CInt(127))
     if pid < 0 and message = "" then
         message := lastError()
+    var child := Child(
+        pid: pid,
+        terminal: pid > 0 and terminal,
+        deadline: if timeout > 0 then milliseconds() + timeout else 0,
+        reaped: false,
+        status: 0,
+        failure: "",
+        ttou: ttou,
+    )
+    if pid > 0 then
+        { The child does the same: whichever comes first, the group is there before the child
+          runs its program and before this program sends the group a signal. }
+        _ := setpgid(pid, group: pid)
+        if child.terminal then
+            handTerminal(pid, ttou: ttou)
     for fd in [outPipe.ends[1], errPipe.ends[1]] do
         if fd >= 0 then _ := cClose(fd)
-    var status := CInt(0)
     if pid > 0 and captured.length() = 2 then
-        gather(pid, output: outPipe.ends[0], errors: errPipe.ends[0], into: var captured)
+        child.gather(output: outPipe.ends[0], errors: errPipe.ends[0], into: var captured)
     for fd in [outPipe.ends[0], errPipe.ends[0]] do
         if fd >= 0 then _ := cClose(fd)
-    if pid > 0 and not ended(pid, var status, var message) then
+    if pid > 0 and not child.ended() then
         message := StopText
+    if child.terminal then
+        handTerminal(getpgrp(), ttou: ttou)
+    if message = "" then
+        message := child.failure
     argv.letGo()
     paths.letGo()
     names.letGo()
     values.letGo()
     free(noSignals)
+    free(ttou)
     if message <> "" then return Err("{path}: {message}")
-    let s := Integer(status)
+    let s := Integer(child.status)
     if (s and $7F) = 0 then return Ok((s shr 8) and $FF)
     return Ok(-(s and $7F))
 
-{ Reads what the child `pid` writes to the pipes `output` and `errors` into the two lists of `into`,
-  both at once, until it has closed both. A stop of this job or worker ends the child with
+{ Whether a child that reads the standard input would read this program's terminal, and this
+  program's process group has that terminal in the foreground. }
+unsafe function readsTerminal(): Boolean
+    return isatty(CInt(0)) = 1 and tcgetpgrp(CInt(0)) = getpgrp()
+
+{ Gives the terminal of the standard input to the process group `group`. A group that hasn't
+  it in the foreground gets SIGTTOU for that, which would stop it, unless it blocks the signal:
+  so shells do, with `ttou`, a set of that one signal, and so does this, in this thread alone. }
+unsafe procedure handTerminal(group: CInt, ttou: Pointer)
+    let old := calloc(1, CSize(SigSetBytes))
+    _ := sigprocmask(CInt(SigBlock), ttou, old: old)
+    _ := tcsetpgrp(CInt(0), group: group)
+    _ := sigprocmask(CInt(SigSetMask), old, old: cast[Pointer](0))
+    free(old)
+
+{ Ends the child's process group with `signal`, and SIGCONT after it, as a stopped process
+  only ends when it goes on. }
+unsafe procedure signalGroup(this: Child, signal: Integer)
+    _ := kill(CInt(0) - this.pid, signal: CInt(signal))
+    _ := kill(CInt(0) - this.pid, signal: CInt(SigCont))
+
+{ Does what is due for the child now. At its deadline its group gets SIGALRM. With the terminal
+  it is asked after: if it has ended it is waited for, and if it was stopped (Ctrl-Z) the
+  terminal comes back, this program's group stops too, as the shell expects of a command that
+  it started, and when that goes on (`fg`) the child gets the terminal again and goes on. }
+unsafe procedure watch(var this: Child)
+    if this.deadline > 0 and milliseconds() >= this.deadline then
+        this.signalGroup(SigAlrm)
+        this.deadline := 0
+    if this.reaped then return
+    var status := CInt(0)
+    let options := WaitNoHang + (if this.terminal then WaitStopped else 0)
+    let r := waitpid(this.pid, addr(var status), options: CInt(options))
+    if r = 0 then return
+    if r < 0 or (Integer(status) and $FF) <> $7F then
+        this.reaped := true
+        this.status := status
+        if r < 0 then this.failure := lastError()
+        return
+    handTerminal(getpgrp(), ttou: this.ttou)
+    _ := kill(CInt(0), signal: CInt(SigTstp))
+    handTerminal(this.pid, ttou: this.ttou)
+    _ := kill(CInt(0) - this.pid, signal: CInt(SigCont))
+
+{ How long a `poll` may wait before the child has to be watched again, in milliseconds: until
+  its deadline, a moment if it has the terminal, as a stop doesn't end a `poll`, or -1 for as
+  long as it takes. }
+unsafe function patience(this: Child): CInt
+    var wait := if this.terminal then PidSlice else -1
+    if this.deadline > 0 then
+        let left := max(0, this.deadline - milliseconds())
+        wait := if wait < 0 then left else min(wait, left)
+    return CInt(wait)
+
+{ The time of a clock that only goes on, in milliseconds. }
+unsafe function milliseconds(): Integer
+    var t := Timespec(sec: 0, nsec: 0)
+    _ := clockGettime(CInt(MonotonicClock), addr(var t))
+    return Integer(t.sec) * 1000 + Integer(t.nsec) div 1_000_000
+
+{ Reads what the child writes to the pipes `output` and `errors` into the two lists of `into`,
+  both at once, until it has closed both. A stop of this job or worker ends the child's group with
   SIGTERM, and the reading. }
-unsafe procedure gather(pid: CInt, output: CInt, errors: CInt, var into: List[List[Byte]])
+unsafe procedure gather(var this: Child, output: CInt, errors: CInt, var into: List[List[Byte]])
     let stop := stopSignal()
     var fds: Array[UInt64, 3] := [watching(Integer(output)), watching(Integer(errors)), watching(stop)]
     var left := 2
@@ -223,9 +356,11 @@ unsafe procedure gather(pid: CInt, output: CInt, errors: CInt, var into: List[Li
     defer free(buffer)
     while left > 0 do
         if isStopping() then
-            _ := kill(pid, signal: CInt(SigTerm))
+            this.signalGroup(SigTerm)
             return
-        if poll(cast[Ptr[UInt64]](addr(var fds)), count: 3, timeout: CInt(-1)) < 0 then
+        let r := poll(cast[Ptr[UInt64]](addr(var fds)), count: 3, timeout: this.patience())
+        this.watch()
+        if r < 0 then
             if Integer(deref(errnoLocation())) <> EIntr then return
             continue
         for i := 0 to 1 do
@@ -238,27 +373,25 @@ unsafe procedure gather(pid: CInt, output: CInt, errors: CInt, var into: List[Li
                 fds[i] := watching(-1)
                 dec(var left)
 
-{ Waits until the child `pid` has ended, and gives its `status`, or a `message` if that fails. A stop
-  of this job or worker ends the child: then it is false. }
-unsafe function ended(pid: CInt, var status: CInt, var message: String): Boolean
+{ Waits until the child has ended, and keeps its status, or why that failed. A stop of this job
+  or worker ends the child's group: then it is false. }
+unsafe function ended(var this: Child): Boolean
     let stop := stopSignal()
-    if stop < 0 then
-        if waitpid(pid, addr(var status), options: CInt(0)) < 0 then
-            message := lastError()
-        return true
     { Readable once the child has ended. `poll` passes over -1. }
-    let child := Integer(syscall(PidfdOpen, pid, CInt(0)))
+    let child := if this.reaped then -1 else Integer(syscall(PidfdOpen, this.pid, CInt(0)))
     var fds: Array[UInt64, 2] := [watching(child), watching(stop)]
     var goesOn := true
     while true do
-        let r := waitpid(pid, addr(var status), options: CInt(WaitNoHang))
-        if r < 0 then message := lastError()
-        if r <> 0 then break
+        this.watch()
+        if this.reaped then break
         if goesOn and isStopping() then
             goesOn := false
             fds[1] := watching(-1)
-            _ := kill(pid, signal: CInt(SigTerm))
-        _ := poll(cast[Ptr[UInt64]](addr(var fds)), count: 2, timeout: CInt(if child < 0 then PidSlice else -1))
+            this.signalGroup(SigTerm)
+        var wait := this.patience()
+        if child < 0 and (wait < 0 or wait > CInt(PidSlice)) then
+            wait := CInt(PidSlice)
+        _ := poll(cast[Ptr[UInt64]](addr(var fds)), count: 2, timeout: wait)
     if child >= 0 then
         _ := cClose(CInt(child))
     return goesOn
@@ -267,21 +400,26 @@ unsafe function ended(pid: CInt, var status: CInt, var message: String): Boolean
 function watching(fd: Integer): UInt64
     return UInt64(fd and $FFFFFFFF) or (UInt64(PollIn) shl 32)
 
-{ The child process becomes the program of `argv`, as `launch` says, with its standard output
-  and error to the pipes `outPipe` and `errPipe` unless they are -1, the variables `names`
-  set to `values` and the signals of `blocked` blocked: a program keeps that set when it starts
-  another. Returns only if it can't. It takes no memory but for what `setenv` asks of C, whose
-  memory works in a child too. }
+{ The child process becomes the program of `argv`, as `launch` says: the first of a process
+  group of its own, which gets the terminal unless `terminal` is null, a set of SIGTTOU alone
+  for that; with its standard output and error to the pipes `outPipe` and `errPipe` unless they
+  are -1, the variables `names` set to `values` and the signals of `blocked` blocked: a program
+  keeps that set when it starts another. Returns only if it can't. It takes no memory but for
+  what `setenv` asks of C, whose memory works in a child too. }
 unsafe procedure become(
     argv: Ptr[CString],
     files: Ptr[CString],
     outPipe: CInt,
     errPipe: CInt,
-    timeout: Integer,
     names: Ptr[CString],
     values: Ptr[CString],
     blocked: Pointer,
+    terminal: Pointer,
 )
+    _ := setpgid(CInt(0), group: CInt(0))
+    if not isNull(terminal) then
+        _ := sigprocmask(CInt(SigBlock), terminal, old: cast[Pointer](0))
+        _ := tcsetpgrp(CInt(0), group: getpgrp())
     let output := deref(files)
     let errors := deref(files + 1)
     let input := deref(files + 2)
@@ -309,16 +447,7 @@ unsafe procedure become(
         if setenv(deref(names + i), value: deref(values + i), overwrite: 1) <> 0 then
             return
         i := i + 1
-    if timeout > 0 then
-        var timer := ITimerVal(
-            intervalSeconds: 0,
-            intervalMicroseconds: 0,
-            seconds: timeout div 1000,
-            microseconds: timeout mod 1000 * 1000,
-        )
-        _ := setitimer(CInt(0), addr(var timer), old: cast[Ptr[ITimerVal]](0))  { ITIMER_REAL }
-    if not isNull(blocked) then
-        _ := sigprocmask(CInt(SigSetMask), blocked, old: cast[Pointer](0))
+    _ := sigprocmask(CInt(SigSetMask), blocked, old: cast[Pointer](0))
     _ := execv(deref(argv), argv)
 
 { Whether `this` isn't empty. }
@@ -389,3 +518,25 @@ test "the output of a program, as text"
         timeout: Some(200),
     ) = Ok(ProgramOutput(status: -14, output: "a\n", errors: ""))
     assert runForOutput(path("no-such-program-here"), []) is Err(_)
+
+test "a timeout ends what the program started too"
+    let sh := path("/bin/sh")
+    { a number that no other test that runs at the same time has }
+    let seconds := "32.{getpid()}"
+    { the sleeps would hold the pipes of `runForOutput` for 32 seconds }
+    assert run(sh, ["-c", "sleep {seconds}1 & sleep {seconds}1; wait"], timeout: Some(300)) = Ok(-14)
+    assert runForOutput(
+        sh,
+        ["-c", "sleep {seconds}2 & sleep {seconds}2"],
+        timeout: Some(300),
+    ) = Ok(ProgramOutput(status: -14, output: "", errors: ""))
+    assert leftOver("sleep {seconds}") = []
+
+{ The processes whose command lines hold `marker`, as `ps` lists them, ended: what a test
+  started and should have ended. }
+unsafe function leftOver(marker: String): List[String]
+    let listed := runForOutput(path("ps"), ["-eo", "pid=,args="]).value()
+    let found := for line in listed.output.split("\n") do if line.find(marker) is Some(_) then line.trim()
+    for line in found do
+        _ := kill(CInt(parseInteger(line.split(" ")[0]).value()), signal: CInt(9))
+    return found

@@ -117,9 +117,6 @@ would make is said to run "as it needs" that task.
 
 ## What it doesn't do
 
-- A command that is stopped is the shell of the task. What that shell started goes on, unless
-  the command is `exec program ...`: `Processes` ends one process, not its group (#411). At a
-  terminal Ctrl-C reaches them all the same, as the terminal sends it to the whole group.
 - The place of a mistake is found by reading the lines of the file for `[tasks.NAME]` and
   `key =`, as `Toml` gives values without their places (#412). A task written another way, as
   `tasks.a.run = "..."`, is read, and a mistake in it has the file's name without a line.

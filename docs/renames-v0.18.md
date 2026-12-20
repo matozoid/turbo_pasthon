@@ -167,3 +167,10 @@ program's own directory. A program on an older release first goes to v0.17
 
   Nothing points at it: a name that was meant as a file in the current directory now runs what `PATH`
   has of that name, or is the `Err`.
+- **A program that `run` and `runForOutput` start has a process group of its own** (SPEC §14), on Windows a
+  job object. Nothing has to change. A timeout and a stop now end what the program started too, so a
+  shell command that was written `exec sleep 20` for that can be `sleep 20; echo late` again. At a
+  terminal, a program that reads it (no `input`) gets it while it runs: Ctrl-C ends that program and what
+  it started, and no longer this one, which goes on with the status -2. A program that should end at
+  Ctrl-C while one of its children runs gives the child an `input`, as `Some(path("/dev/null"))`, or
+  looks at the status.
