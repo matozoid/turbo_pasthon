@@ -1973,6 +1973,12 @@ To weigh: whether records should have `=` and a hash by themselves at all, since
 rethinking of `wrapper` and records with one member is near); a way to ask for them in one word where they aren't given;
 and how often an `=` that nobody wrote compares something that shouldn't be compared, in our own code and the ports.
 
+Added by the user, 2026-12-20, on order: for `Some` the order belongs a level higher, with the union. An `Option[T]` is
+ordered where `None` goes before all the `Some`s, or after them all, and two `Some`s as what they hold. So the order isn't
+something that `Some[T]`, the distinct type, takes from its `T`: it is a rule of `Option`, or of unions in general (the
+variants in the order in which the union names them, and two values of one variant by that variant's own order). To find
+out: what an `Option` and a `Result` do with `<` and `sorted()` today, and whether this rule for unions is the one to have.
+
 ## Closed
 
 ### #397 `Zlib` compresses a few bytes of 144 or more to data that no one can read
