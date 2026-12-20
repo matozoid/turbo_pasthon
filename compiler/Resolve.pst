@@ -72,6 +72,9 @@ type
         files: Map[String, ref Unit] := [:]
         { When shared, the paths the files to check were given as, by their real paths. }
         given: Map[String, String] := [:]
+        { What the bare names in `case` labels would be anywhere else, by `labelKey`: the type
+          checker asks for it if the matched type has no such name (SPEC §7.6). }
+        labelNames: Map[String, Lookup] := [:]
 
     export Resolved = record
         export main: Option[ref Unit]
@@ -171,13 +174,6 @@ function spanOfType(this: TypeExpr): Span
             return x.span
         FuncType(x):
             return x.span
-
-function isName(this: Expr): Boolean
-    case this of
-        Name(_):
-            return true
-        else:
-            return false
 
 export procedure error(
     this: ref Checker,
@@ -2002,20 +1998,7 @@ function resolveName(
 ): List[ref Symbol]
     let found := this.lookup(name)
     if found.ambiguous.length() > 0 then
-        var fixes: List[Fix] := []
-        var units: List[String] := []
-        for u in found.ambiguous do
-            fixes.add(Fix(
-                description: "qualify as '{u.name}::{name}'",
-                edits: [Edit(span: span, text: "{u.name}::{name}")],
-            ))
-            units.add(u.name)
-        this.fail(
-            "E0110",
-            span,
-            message: "'{name}' is ambiguous: declared in units {units.join(separator: ", ")}; qualify it",
-            fixes: fixes,
-        )
+        this.c.severalUnits(this.file, name, span, found.ambiguous)
         return []
     if found.symbols.length() = 0 then
         this.unknown(name, span)
@@ -2025,6 +2008,21 @@ function resolveName(
         s.reads := s.reads + 1
     this.note(span, targets: found.symbols)
     return found.symbols
+
+{ E0110 for `name`, which each of `units` exports. }
+procedure severalUnits(this: ref Checker, file, name: String, span: Span, units: List[ref Unit])
+    let fixes := for u in units do Fix(
+        description: "qualify as '{u.name}::{name}'",
+        edits: [Edit(span: span, text: "{u.name}::{name}")],
+    )
+    let names := for u in units do u.name
+    this.error(
+        file,
+        "E0110",
+        span,
+        message: "'{name}' is ambiguous: declared in units {names.join(separator: ", ")}; qualify it",
+        fixes: fixes,
+    )
 
 function unitMember(this: Resolver, unitSym: ref Symbol, ident: Ident): List[ref Symbol]
     case this.unitNames.get(unitSym.name) of
@@ -2540,24 +2538,44 @@ procedure stmt(var this: Resolver, s: Stmt)
         else:
             pass
 
+function labelKey(file: String, span: Span): String
+    return "{file}:{span.start}"
+
+{ What the bare name at `span` in a `case` label of `file` is if the matched type has no such
+  name. If that is nothing, or what several units export, it is reported, with `fixes` for the
+  first, and the list is empty. }
+export function labelName(this: ref Checker, file, name: String, span: Span, fixes: List[Fix] := []): List[ref Symbol]
+    let found := this.labelNames.getOr(labelKey(file, span), default: Lookup(symbols: [], ambiguous: []))
+    if found.ambiguous.length() > 0 then
+        this.severalUnits(file, name, span, found.ambiguous)
+    else if found.symbols.length() = 0 then
+        this.error(file, "E0100", span, message: "unknown name '{name}'", fixes: fixes)
+    return found.symbols
+
+{ The expression `e` of a label. A bare name needs the type that is matched, so what it is
+  otherwise is only kept for the type checker (`labelName`). }
+procedure labelExpr(var this: Resolver, e: Expr)
+    if e is Name(n) then
+        this.c.labelNames[labelKey(this.file, n.span)] := this.lookup(n.name)
+    else
+        this.expr(e)
+
 procedure labels(var this: Resolver, ls: List[Label])
     for label in ls do
         case label of
             ValueLabel(v):
-                if v.value.isName() then  { bare names need the subject's type }
-                    continue
                 if v.value is FieldAccess(f) and f.target is Name(u) and this.isOwn(u.name, f.separator, name: f.name.name) then
                     this.ownMember(Ident(span: u.span, name: u.name), f.separator, member: f.name)
                 else
-                    this.expr(v.value)
+                    this.labelExpr(v.value)
             RangeLabel(rl):
-                if not rl.low.isName() then
-                    this.expr(rl.low)
-                if not rl.high.isName() then
-                    this.expr(rl.high)
+                this.labelExpr(rl.low)
+                this.labelExpr(rl.high)
             VariantLabel(vl):
                 if vl.variant.parts.length() = 2 then
                     this.qualifiedVariant(vl.variant)
+                else
+                    this.c.labelNames[labelKey(this.file, vl.variant.span)] := this.lookup(vl.variant.parts[0])
                 this.define(Kind.Binding, vl.binding, node: vl, unusedFix: Some(vl.binding.span))
 
 { Whether `qualifier`, before the separator `sep` and `name` in a label, is the

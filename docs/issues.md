@@ -1345,18 +1345,6 @@ first place that asks. `Outer` has its own unexported `size` and `toString` for 
 declares changes what another unit does, without a message. SPEC decides it: each place gets its own routines, so the
 instance has to be told apart by the routines that were chosen too, where they differ.
 
-### #377 A bare constant in a `case` label is looked up in another way than elsewhere
-
-compiler · bug · high · filed 2026-12-20, from the review of name resolution
-
-- In `function pick[N: Integer](xs: Array[Integer, N], n: Integer)` with a constant `N = 5` in the file, the label `N:` is
-  5 and not the type parameter: SPEC §3.5 looks at type parameters first. It is silent. Without the constant it is `E0100`,
-  "unknown name 'N'".
-- A label that two units in `uses` export is `E0100`, "unknown name", and should be `E0110`.
-
-`constLabel` in compiler/Typecheck.pst uses `visible`, which only knows the level of the unit; the fallback of
-`bareVariant` does the same.
-
 ### #378 A routine of one's own for what the compiler does itself: `toString` of an `Integer`, `iter` of a `List`
 
 language · question · high · filed 2026-12-20, from the review of name resolution
@@ -1397,6 +1385,19 @@ compiler · tools · filed 2026-12-20, from the review of name resolution
 - `E0836`, a field and a routine that are called alike, is only given if one unit has both.
 
 ## Closed
+
+### #377 A bare constant in a `case` label is looked up in another way than elsewhere
+
+compiler · bug · high · filed 2026-12-20, from the review of name resolution
+
+- In `function pick[N: Integer](xs: Array[Integer, N], n: Integer)` with a constant `N = 5` in the file, the label `N:` is
+  5 and not the type parameter: SPEC §3.5 looks at type parameters first. It is silent. Without the constant it is `E0100`,
+  "unknown name 'N'".
+- A label that two units in `uses` export is `E0100`, "unknown name", and should be `E0110`.
+
+`constLabel` in compiler/Typecheck.pst uses `visible`, which only knows the level of the unit; the fallback of
+`bareVariant` does the same.
+Done 2026-12-20: the name of a constant in a label is looked up as it is anywhere else (SPEC §7.6): a type parameter hides it (`E0605`), and one that two units in `uses` export is `E0110`, with the fixes. The same for the alias of a variant. A label that names a constant text also made the check of the IR fail, as the label had no type. Case build.label-names.
 
 ### #374 A unit can't name its own routine where an imported one is like it
 

@@ -3076,6 +3076,8 @@ Which type a label belongs to:
   `Tree`'s isn't in `uses`.
 - Only a name that no variant has is looked up as other names are (§3.5), for an alias of a
   variant.
+- Over any other value a name is always looked up as other names are. It has to be that of a constant
+  (`E0605`), and a type parameter of its name hides that.
 - A union's label may name the variant's unit, also the unit it stands in: `Xml::Node(n):`,
   `Xml::Nothing:`.
 - A union with two variants of one name, `Trees::Node | Shapes::Node`, needs the unit: there
