@@ -1,0 +1,331 @@
+unit Motions
+
+{ Where a motion takes the cursor, worked out from the text alone. A word is a run of
+  word characters or a run of other signs (`Cells.classOf`), and an empty line is a word
+  of its own, as in vi. A search looks for the text as it is typed, from the cursor on,
+  and goes round past the end of the file. }
+
+uses Buffers, Cells, Commands, Strings
+
+type
+    { What a motion needs to know besides the text: the column that `j` and `k` keep, how
+      many lines `<C-f>` moves, and the last search. }
+    export Context = record
+        export wanted: Integer
+        export screenLines: Integer
+        export search: Option[Search]
+
+    { Where a motion ends, and what to say about it, such as that a search went round. }
+    export Target = record
+        export at: Position
+        export note: String := ""
+
+    { What a word motion sees at a place: a cluster of a class, or an empty line. }
+    Place = (Blank, WordCharacter, Punctuation, EmptyLine)
+
+    { A place in the text, cluster by cluster, over the lines. `crossed` says whether the
+      last step went to another line. }
+    Walker = record
+        buffer: Buffer
+        line: Integer
+        clusters: List[Cluster]
+        index: Integer
+        crossed: Boolean := false
+
+const
+    { The column that `$` asks `j` and `k` to keep: the end of every line. }
+    export EndColumn = 1_000_000_000
+
+{ Where `motion` takes the cursor from `from`, `count` times; an error if it can't go
+  anywhere, as `n` before any search. }
+export function target(
+    b: Buffer,
+    from: Position,
+    motion: Motion,
+    count: Integer,
+    context: Context,
+): Result[Target, String]
+    let last := b.lineCount() - 1
+    let n := max(count, 1)
+    return case motion of
+        Left: Ok(Target(at: stepped(b, from: from, count: -n)))
+        Right: Ok(Target(at: stepped(b, from: from, count: n)))
+        Up: Ok(Target(at: onLine(b, line: max(from.line - n, 0), column: context.wanted)))
+        Down: Ok(Target(at: onLine(b, line: min(from.line + n, last), column: context.wanted)))
+        ScreenDown: Ok(Target(at: onLine(
+            b,
+            line: min(from.line + n * context.screenLines, last),
+            column: context.wanted,
+        )))
+        ScreenUp: Ok(Target(at: onLine(b, line: max(from.line - n * context.screenLines, 0), column: context.wanted)))
+        WordForward: Ok(Target(at: repeated(b, from: from, count: n, step: wordForward)))
+        WordBackward: Ok(Target(at: repeated(b, from: from, count: n, step: wordBackward)))
+        WordEnd: Ok(Target(at: repeated(b, from: from, count: n, step: wordEnd)))
+        LineStart: Ok(Target(at: Position(line: from.line, offset: 0)))
+        FirstNonBlank: Ok(Target(at: Position(line: from.line, offset: firstNonBlank(b.line(from.line)))))
+        LineEnd: Ok(Target(at: lineEnd(b, line: min(from.line + n - 1, last))))
+        ToLine(number): Ok(Target(at: firstOf(b, line: max(min(number - 1, last), 0))))
+        LastLine: Ok(Target(at: firstOf(b, line: last)))
+        SearchNext: searched(b, from: from, search: context.search, again: true, count: n)
+        SearchPrevious: searched(b, from: from, search: context.search, again: false, count: n)
+
+{ Whether an operator with `span` takes whole lines: `dj` deletes two. }
+export function isLinewise(what: Span): Boolean
+    return case what of
+        Motion(Up), Motion(Down), Motion(ScreenDown), Motion(ScreenUp), Motion(ToLine(_)), Motion(LastLine), WholeLines: true
+        else: false
+
+{ Whether an operator with `span` takes the cluster that the motion ends on too: `de`
+  deletes the last letter of the word, `dw` not the first of the next. }
+export function isInclusive(what: Span): Boolean
+    return case what of
+        Motion(WordEnd), Motion(LineEnd): true
+        else: false
+
+{ ------------------------------------------------------------- along a line }
+
+{ `count` clusters further on the line of `from`, or back if it is negative; never past
+  the last cluster or before the first. }
+function stepped(b: Buffer, from: Position, count: Integer): Position
+    let line := b.line(from.line)
+    var offset := from.offset
+    for i := 1 to abs(count) do
+        offset := if count > 0 then nextStart(line, offset: offset) else previousStart(line, offset: offset)
+    return Position(line: from.line, offset: min(offset, lastStart(line)))
+
+{ The place on line `line` at column `column`, or its last cluster if it is shorter. }
+export function onLine(b: Buffer, line: Integer, column: Integer): Position
+    return Position(line: line, offset: offsetAt(b.line(line), column: column))
+
+function firstOf(b: Buffer, line: Integer): Position
+    return Position(line: line, offset: firstNonBlank(b.line(line)))
+
+function lineEnd(b: Buffer, line: Integer): Position
+    return Position(line: line, offset: lastStart(b.line(line)))
+
+{ --------------------------------------------------------------------- words }
+
+function walkerAt(b: Buffer, at: Position): Walker
+    let clusters := clustersOf(b.line(at.line))
+    var index := 0
+    while index + 1 < clusters.length() and clusters[index + 1].start <= at.offset do
+        inc(var index)
+    return Walker(buffer: b, line: at.line, clusters: clusters, index: index)
+
+function position(this: Walker): Position
+    let offset := if this.clusters.length() = 0 then 0 else this.clusters[this.index].start
+    return Position(line: this.line, offset: offset)
+
+function place(this: Walker): Place
+    if this.clusters.length() = 0 then return Place.EmptyLine
+    return case this.clusters[this.index].classOf() of
+        Blank: Place.Blank
+        WordCharacter: Place.WordCharacter
+        Punctuation: Place.Punctuation
+
+{ One cluster on, to the next line after the last; `false` at the end of the text. }
+function forward(var this: Walker): Boolean
+    this.crossed := false
+    if this.index + 1 < this.clusters.length() then
+        inc(var this.index)
+        return true
+    if this.line + 1 >= this.buffer.lineCount() then return false
+    inc(var this.line)
+    this.clusters := clustersOf(this.buffer.line(this.line))
+    this.index := 0
+    this.crossed := true
+    return true
+
+{ One cluster back, to the last of the line before from the first; `false` at the start. }
+function backward(var this: Walker): Boolean
+    this.crossed := false
+    if this.index > 0 then
+        dec(var this.index)
+        return true
+    if this.line = 0 then return false
+    dec(var this.line)
+    this.clusters := clustersOf(this.buffer.line(this.line))
+    this.index := max(this.clusters.length() - 1, 0)
+    this.crossed := true
+    return true
+
+{ Whether the next cluster on the same line is of `place`: then the walker goes there. }
+function extend(var this: Walker, place: Place, ahead: Boolean): Boolean
+    var next := this
+    let moved := if ahead then next.forward() else next.backward()
+    if not moved or next.crossed or next.place() <> place then return false
+    this := next
+    return true
+
+{ `w`: the start of the next word, or an empty line. }
+function wordForward(b: Buffer, from: Position): Position
+    var w := walkerAt(b, at: from)
+    let first := w.place()
+    if first = Place.WordCharacter or first = Place.Punctuation then
+        while w.extend(first, ahead: true) do
+            pass
+    var moved := w.forward()
+    while moved and w.place() = Place.Blank do
+        moved := w.forward()
+    return w.position()
+
+{ `b`: the start of this word, or of the one before if the cursor is at its start. }
+function wordBackward(b: Buffer, from: Position): Position
+    var w := walkerAt(b, at: from)
+    var moved := w.backward()
+    while moved and w.place() = Place.Blank do
+        moved := w.backward()
+    let kind := w.place()
+    if kind <> Place.EmptyLine then
+        while w.extend(kind, ahead: false) do
+            pass
+    return w.position()
+
+{ `e`: the end of this word, or of the next if the cursor is at its end. }
+function wordEnd(b: Buffer, from: Position): Position
+    var w := walkerAt(b, at: from)
+    var moved := w.forward()
+    while moved and (w.place() = Place.Blank or w.place() = Place.EmptyLine) do
+        moved := w.forward()
+    let kind := w.place()
+    while w.extend(kind, ahead: true) do
+        pass
+    return w.position()
+
+function repeated(b: Buffer, from: Position, count: Integer, step: function(Buffer, Position): Position): Position
+    for i := 1 to count do
+        from := step(b, from)
+    return from
+
+{ ------------------------------------------------------------------- search }
+
+{ The `count`th match of the last search: in its direction for `n` (`again`), the other way
+  for `N`. }
+function searched(
+    b: Buffer,
+    from: Position,
+    search: Option[Search],
+    again: Boolean,
+    count: Integer,
+): Result[Target, String]
+    let last := if search is Some(s) then s else return Err("No previous search")
+    let forward := last.forward = again
+    var found := Target(at: from)
+    for i := 1 to count do
+        found := try find(b, from: found.at, pattern: last.pattern, forward: forward)
+    return Ok(found)
+
+{ The next place of `pattern` after `from`, or before it; past an end it goes on at the
+  other. }
+export function find(b: Buffer, from: Position, pattern: String, forward: Boolean): Result[Target, String]
+    if not (pattern in b) then return Err("Pattern not found: {pattern}")
+    let count := b.lineCount()
+    let first := b.line(from.line)
+    if forward then
+        let start := nextStart(first, offset: from.offset)
+        if first.find(pattern, start: start) is Some(offset) then
+            return Ok(Target(at: Position(line: from.line, offset: offset)))
+        for i := 1 to count do
+            let n := (from.line + i) mod count
+            if b.line(n).find(pattern) is Some(offset) then
+                let note := if from.line + i >= count then "search hit BOTTOM, continuing at TOP" else ""
+                return Ok(Target(at: Position(line: n, offset: offset), note: note))
+    else
+        if lastBefore(first, pattern: pattern, stop: from.offset) is Some(offset) then
+            return Ok(Target(at: Position(line: from.line, offset: offset)))
+        for i := 1 to count do
+            let n := (from.line - i + count) mod count
+            if lastBefore(b.line(n), pattern: pattern, stop: b.line(n).byteLength() + 1) is Some(offset) then
+                let note := if from.line - i < 0 then "search hit TOP, continuing at BOTTOM" else ""
+                return Ok(Target(at: Position(line: n, offset: offset), note: note))
+    return Err("Pattern not found: {pattern}")
+
+{ The last place of `pattern` in `line` that starts before byte `stop`. }
+function lastBefore(line: String, pattern: String, stop: Integer): Option[Integer]
+    var found: Option[Integer] := None
+    var start := 0
+    while line.find(pattern, start: start) is Some(offset) and offset < stop do
+        found := Some(offset)
+        start := offset + 1
+    return found
+
+{ ------------------------------------------------------------------------ tests }
+
+function at(line: Integer, offset: Integer): Position
+    return Position(line: line, offset: offset)
+
+function context(): Context
+    return Context(wanted: 0, screenLines: 3, search: None)
+
+{ Where `motion` goes from `from`, as `line:offset`, or the error. }
+function goes(text: String, from: Position, motion: Motion, count: Integer := 1, c: Context := context()): String
+    return case target(bufferOf(text), from: from, motion: motion, count: count, context: c) of
+        Ok(t): if t.note = "" then "{t.at}" else "{t.at} {t.note}"
+        Err(e): e
+
+test "words, signs and blanks"
+    let text := "foo.bar  baz(1)\n\n  last word"
+    assert goes(text, from: at(0, offset: 0), motion: WordForward) = "0:3"
+    assert goes(text, from: at(0, offset: 3), motion: WordForward) = "0:4"
+    assert goes(text, from: at(0, offset: 4), motion: WordForward) = "0:9"
+    assert goes(text, from: at(0, offset: 13), motion: WordForward) = "0:14"
+    assert goes(text, from: at(0, offset: 14), motion: WordForward) = "1:0"
+    assert goes(text, from: at(1, offset: 0), motion: WordForward) = "2:2"
+    assert goes(text, from: at(0, offset: 0), motion: WordForward, count: 5) = "0:13"
+    assert goes(text, from: at(2, offset: 7), motion: WordForward) = "2:10"
+    assert goes(text, from: at(2, offset: 2), motion: WordBackward) = "1:0"
+    assert goes(text, from: at(1, offset: 0), motion: WordBackward) = "0:14"
+    assert goes(text, from: at(0, offset: 11), motion: WordBackward) = "0:9"
+    assert goes(text, from: at(0, offset: 0), motion: WordBackward) = "0:0"
+    assert goes(text, from: at(0, offset: 0), motion: WordEnd) = "0:2"
+    assert goes(text, from: at(0, offset: 2), motion: WordEnd) = "0:3"
+    assert goes(text, from: at(0, offset: 14), motion: WordEnd) = "2:5"
+
+test "words of other scripts, and emoji"
+    let text := "na\u{EF}ve \u{4E2D}\u{6587} \u{1F600}\u{1F600}!"
+    assert goes(text, from: at(0, offset: 0), motion: WordForward) = "0:7"
+    assert goes(text, from: at(0, offset: 7), motion: WordForward) = "0:14"
+    assert goes(text, from: at(0, offset: 7), motion: WordEnd) = "0:10"
+    assert goes(text, from: at(0, offset: 14), motion: WordEnd) = "0:22"
+
+test "along a line and between lines, keeping the column"
+    let text := "abc\n\u{4E2D}\u{6587}x\nlonger line\n"
+    assert goes(text, from: at(0, offset: 1), motion: Right, count: 9) = "0:2"
+    assert goes(text, from: at(0, offset: 1), motion: Left, count: 9) = "0:0"
+    assert goes(text, from: at(1, offset: 3), motion: Right) = "1:6"
+    let keep := Context(wanted: 2, screenLines: 3, search: None)
+    assert goes(text, from: at(0, offset: 2), motion: Down, c: keep) = "1:3"
+    assert goes(text, from: at(0, offset: 2), motion: Down, count: 9, c: keep) = "2:2"
+    let far := Context(wanted: EndColumn, screenLines: 3, search: None)
+    assert goes(text, from: at(2, offset: 0), motion: Up, c: far) = "1:6"
+    assert goes(text, from: at(2, offset: 4), motion: LineStart) = "2:0"
+    assert goes("  \tx", from: at(0, offset: 0), motion: FirstNonBlank) = "0:3"
+    assert goes(text, from: at(0, offset: 0), motion: LineEnd, count: 2) = "1:6"
+
+test "to a line by its number"
+    let text := "one\n  two\nthree"
+    assert goes(text, from: at(0, offset: 2), motion: ToLine(2)) = "1:2"
+    assert goes(text, from: at(0, offset: 2), motion: ToLine(99)) = "2:0"
+    assert goes(text, from: at(2, offset: 2), motion: ToLine(0)) = "0:0"
+    assert goes(text, from: at(0, offset: 2), motion: LastLine) = "2:0"
+    assert goes(text, from: at(0, offset: 0), motion: ScreenDown) = "2:0"
+
+test "a search goes round, and says so"
+    let text := "a cat\nno dog\ncat dog"
+    let b := bufferOf(text)
+    assert find(b, from: at(0, offset: 2), pattern: "cat", forward: true) = Ok(Target(at: at(2, offset: 0)))
+    assert find(b, from: at(2, offset: 0), pattern: "cat", forward: true) = Ok(Target(at: at(0, offset: 2), note: "search hit BOTTOM, continuing at TOP"))
+    assert find(b, from: at(2, offset: 0), pattern: "cat", forward: false) = Ok(Target(at: at(0, offset: 2)))
+    assert find(b, from: at(0, offset: 2), pattern: "dog", forward: false) = Ok(Target(at: at(2, offset: 4), note: "search hit TOP, continuing at BOTTOM"))
+    assert find(b, from: at(2, offset: 4), pattern: "dog", forward: false) = Ok(Target(at: at(1, offset: 3)))
+    assert find(b, from: at(0, offset: 0), pattern: "cow", forward: true) = Err("Pattern not found: cow")
+    let only := Context(wanted: 0, screenLines: 3, search: Some(Search(pattern: "dog", forward: true)))
+    assert goes(text, from: at(0, offset: 0), motion: SearchNext, count: 2, c: only) = "2:4"
+    assert goes(text, from: at(2, offset: 4), motion: SearchPrevious, c: only) = "1:3"
+    assert goes(text, from: at(0, offset: 0), motion: SearchNext) = "No previous search"
+
+test "how operators take a motion"
+    assert isLinewise(span(Down)) and isLinewise(span(ToLine(3))) and isLinewise(WholeLines)
+    assert not isLinewise(span(WordForward)) and not isLinewise(span(SearchNext))
+    assert isInclusive(span(WordEnd)) and isInclusive(span(LineEnd))
+    assert not isInclusive(span(WordForward)) and not isInclusive(span(Left)) and not isInclusive(WholeLines)

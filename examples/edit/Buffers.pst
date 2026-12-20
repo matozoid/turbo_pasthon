@@ -1,0 +1,221 @@
+unit Buffers
+
+{ The text being edited, as a list of lines.
+
+  Why a list of lines, and not a gap buffer or a piece table: everything an editor of this
+  kind does goes by line. The screen shows lines, the cursor is on a line, `j` and `dd`
+  count them, and a search goes through them one by one. With a list each of those is an
+  index, and typing changes one short string, however large the file is. A gap buffer of
+  bytes would make a `String` of a line for each of those, and a piece table would need an
+  index of the line ends beside it. What a list does badly is an edit over many lines,
+  which builds the list again: a few milliseconds for 200,000 lines, once for `dG`.
+
+  A place is a `Position`: a line, from 0, and a byte offset in it, which `Cells` turns
+  into columns. Every change is `insert` or `remove`, which give what `History` needs to
+  take it back. }
+
+uses Files, Paths, Strings
+
+type
+    { A place in the text: line `line`, from 0, at byte `offset` of it. }
+    export Position = record
+        export line: Integer
+        export offset: Integer
+
+    { Lines of text: never none, as an empty file has one empty line. Made by `bufferOf`
+      and `load`. }
+    export Buffer = record
+        lines: List[String]
+
+{ ------------------------------------------------------------------- positions }
+
+export function toString(this: Position): String
+    return "{this.line}:{this.offset}"
+
+{ Positions in the order of the text. }
+export function compare(a, b: Position): Order
+    let byLine := compare(a.line, b.line)
+    return if byLine <> Order.Equal then byLine else compare(a.offset, b.offset)
+
+procedure hash(var h: Hasher, p: Position)
+    h.combine(p.line)
+    h.combine(p.offset)
+
+{ Where `text` ends when it is put at `this`: after its last line end, or further on the
+  same line. }
+export function endAfter(this: Position, text: String): Position
+    let parts := text.split("\n")
+    if parts.length() = 1 then return Position(line: this.line, offset: this.offset + text.byteLength())
+    return Position(line: this.line + parts.length() - 1, offset: parts.last().value().byteLength())
+
+{ --------------------------------------------------------------------- buffers }
+
+{ The lines of `text`. A line end at its very end starts no other line, as in a file. }
+export function bufferOf(text: String): Buffer
+    let lines := text.toLines()
+    return Buffer(lines: if lines.length() = 0 then [""] else lines)
+
+{ The text of `path`, which must be UTF-8. A file that doesn't exist is an empty buffer,
+  to be written by `save`. }
+export function load(file: Path): Result[Buffer, String]
+    if not file.isFile() and not file.isDirectory() then return Ok(bufferOf(""))
+    let opened := try open(file)
+    return Ok(bufferOf(try opened.readAll()))
+
+{ Writes the lines to `file`, each with a line end. }
+export procedure save(this: Buffer, file: Path): Err[String]
+    let written := try create(file)
+    try written.writeAll(this.toText())
+    try written.close()
+
+{ The whole text, each line with a line end, as `save` writes it. }
+export function toText(this: Buffer): String
+    return (for line in this do "{line}\n").join()
+
+{ For `for line in buffer`. }
+export function iter(this: Buffer): ListIterator[String]
+    return this.lines.iter()
+
+{ Whether `text` is on one of the lines: `"x" in buffer`. A text with a line end is never
+  found, as no line has one. }
+export function contains(this: Buffer, text: String): Boolean
+    return this.any(line => line.find(text) is Some(_))
+
+{ The bytes of the text as `save` writes it: its lines, each with a line end. }
+export function byteCount(this: Buffer): Integer
+    return (for line in this do line.byteLength() + 1).sum()
+
+export function lineCount(this: Buffer): Integer
+    return this.lines.length()
+
+{ Line `n`, from 0. }
+export function line(this: Buffer, n: Integer): String
+    requires n >= 0 and n < this.lines.length()
+    return this.lines[n]
+
+{ The place after the last character. }
+export function endOf(this: Buffer): Position
+    let last := this.lines.length() - 1
+    return Position(line: last, offset: this.lines[last].byteLength())
+
+{ The text from `start` up to `stop`, with a line end between lines. }
+export function textBetween(this: Buffer, start: Position, stop: Position): String
+    requires start <= stop
+    if start.line = stop.line then return this.lines[start.line].slice(start.offset, stop: stop.offset)
+    var parts := [this.lines[start.line].slice(start.offset, stop: this.lines[start.line].byteLength())]
+    for n := start.line + 1 to stop.line - 1 do
+        parts.add(this.lines[n])
+    parts.add(this.lines[stop.line].slice(0, stop: stop.offset))
+    return parts.join(separator: "\n")
+
+{ Puts `text` at `at`, and gives where it ends. }
+export function insert(var this: Buffer, at: Position, text: String): Position
+    let current := this.lines[at.line]
+    let before := current.slice(0, stop: at.offset)
+    let after := current.slice(at.offset, stop: current.byteLength())
+    let parts := text.split("\n")
+    if parts.length() = 1 then
+        this.lines[at.line] := "{before}{text}{after}"
+    else
+        var added := [parts[0]]
+        for i := 1 to parts.length() - 2 do
+            added.add(parts[i])
+        added.add("{parts.last().value()}{after}")
+        added[0] := "{before}{added[0]}"
+        this.replaceLines(at.line, count: 1, by: added)
+    return at.endAfter(text)
+
+{ Takes away the text from `start` up to `stop`, and gives it. }
+export function remove(var this: Buffer, start: Position, stop: Position): String
+    requires start <= stop
+    let removed := this.textBetween(start, stop: stop)
+    let head := this.lines[start.line].slice(0, stop: start.offset)
+    let last := this.lines[stop.line]
+    let joined := "{head}{last.slice(stop.offset, stop: last.byteLength())}"
+    if start.line = stop.line then
+        this.lines[start.line] := joined
+    else
+        this.replaceLines(start.line, count: stop.line - start.line + 1, by: [joined])
+    return removed
+
+{ Puts `by` in the place of `count` lines from line `first`. One line for one is changed
+  where it is; otherwise the list is made again, which is quicker than inserting or
+  removing many items one by one, each of which moves the rest. }
+procedure replaceLines(var this: Buffer, first: Integer, count: Integer, by: List[String])
+    if count = 1 and by.length() = 1 then
+        this.lines[first] := by[0]
+        return
+    var lines: List[String] := this.lines.take(first).collect()
+    lines.append(by)
+    for i := first + count to this.lines.length() - 1 do
+        lines.add(this.lines[i])
+    this.lines := lines
+
+{ ------------------------------------------------------------------------ tests }
+
+function at(line: Integer, offset: Integer): Position
+    return Position(line: line, offset: offset)
+
+test "lines from text and back"
+    assert bufferOf("").lineCount() = 1
+    assert bufferOf("").toText() = "\n"
+    assert bufferOf("a\nb\n").lineCount() = 2
+    assert bufferOf("a\nb").toText() = "a\nb\n"
+    assert bufferOf("a\n\u{E9}").byteCount() = 5
+    assert bufferOf("a\r\nb\r\n").toText() = "a\nb\n"
+    assert bufferOf("a\n\nb\n").line(1) = ""
+    assert bufferOf("one\ntwo").endOf() = at(1, offset: 3)
+
+test "positions are in the order of the text"
+    assert at(1, offset: 5) < at(2, offset: 0)
+    assert at(2, offset: 1) > at(2, offset: 0)
+    assert at(2, offset: 1) = at(2, offset: 1)
+    assert [at(3, offset: 0), at(1, offset: 9), at(1, offset: 2)].toSet().length() = 3
+    assert at(0, offset: 2).endAfter("abc") = at(0, offset: 5)
+    assert at(0, offset: 2).endAfter("ab\ncd\n\u{E9}") = at(2, offset: 2)
+
+test "insert in a line, and over lines"
+    var b := bufferOf("hello world\nbye\n")
+    assert b.insert(at(0, offset: 5), text: ",") = at(0, offset: 6)
+    assert b.toText() = "hello, world\nbye\n"
+    assert b.insert(at(0, offset: 6), text: "\nnew\n") = at(2, offset: 0)
+    assert b.toText() = "hello,\nnew\n world\nbye\n"
+    assert b.insert(b.endOf(), text: "\nend") = at(4, offset: 3)
+    assert b.lineCount() = 5
+
+test "remove gives what it took"
+    var b := bufferOf("one\ntwo\nthree\n")
+    assert b.remove(at(0, offset: 1), stop: at(0, offset: 3)) = "ne"
+    assert b.toText() = "o\ntwo\nthree\n"
+    assert b.remove(at(0, offset: 1), stop: at(2, offset: 2)) = "\ntwo\nth"
+    assert b.toText() = "oree\n"
+    assert b.remove(at(0, offset: 0), stop: b.endOf()) = "oree"
+    assert b.toText() = "\n"
+
+test "a removal undone by inserting what it gave, and the other way round"
+    let text := "\u{4E2D}\u{6587}\nab\u{1F600}cd\n\ne\u{301}\n"
+    var b := bufferOf(text)
+    let start := at(0, offset: 3)
+    let removed := b.remove(start, stop: at(1, offset: 6))
+    assert removed = "\u{6587}\nab\u{1F600}"
+    assert b.insert(start, text: removed) = at(1, offset: 6)
+    assert b.toText() = text
+
+test "for line in buffer, and text in buffer"
+    let b := bufferOf("alpha\nbeta\ngamma\n")
+    let initials := for line in b do line.slice(0, stop: 1)
+    assert initials = ["a", "b", "g"]
+    assert "et" in b
+    assert not ("ag" in b)
+    assert not ("a\nb" in b)
+
+test "a file that doesn't exist is empty until it is saved"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let file := dir.resolve("new.txt")
+    var b := load(file).value()
+    assert b.toText() = "\n"
+    _ := b.insert(at(0, offset: 0), text: "first\nsecond")
+    assert b.save(file) is Ok(_)
+    assert load(file).value().toText() = "first\nsecond\n"
+    assert load(dir) is Err(_)

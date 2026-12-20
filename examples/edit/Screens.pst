@@ -1,0 +1,112 @@
+unit Screens
+
+{ What the terminal shows of an editor: the lines from `top` on, each from column `left`,
+  then a status line. A long line isn't wrapped: the whole screen moves sideways, so that
+  the cursor stays on it (`Editors.scroll`). A wide character cut by an edge of the screen
+  is shown as blanks. Lines after the end of the text are `~`.
+
+  A `Screen` is plain text, so a test compares it with what it expects, and `Terminals`
+  draws it with escape sequences. }
+
+uses Buffers, Cells, Editors, Paths, Strings, Unicode
+
+type
+    export Screen = record
+        { The rows from the top: text, then the status line. }
+        export rows: List[String]
+        { Where the cursor is, from 0. }
+        export cursorRow: Integer
+        export cursorColumn: Integer
+        { The width of the screen, which a row may not fill. }
+        export columns: Integer
+
+{ The screen of `editor`. }
+export function screenOf(editor: Editor): Screen
+    let b := editor.buffer
+    var rows: List[String] := []
+    for n := editor.top to editor.top + editor.textRows() - 1 do
+        rows.add(if n < b.lineCount() then rowOf(b.line(n), left: editor.left, width: editor.columns) else "~")
+    rows.add(editor.statusLine())
+    let line := b.line(editor.cursor.line)
+    var row := editor.cursor.line - editor.top
+    var column := columnOf(line, offset: editor.cursor.offset) - editor.left
+    if editor.mode = Mode.CommandLine then
+        row := editor.textRows()
+        column := "{editor.prompt}{editor.typed}".displayWidth()
+    return Screen(rows: rows, cursorRow: row, cursorColumn: min(column, editor.columns - 1), columns: editor.columns)
+
+{ The part of `line` from column `left` that fits in `width` columns. }
+export function rowOf(line: String, left: Integer, width: Integer): String
+    var parts: List[String] := []
+    var column := 0
+    for c in clustersOf(line) do
+        let start := column
+        let cells := c.cellsAt(column)
+        column := column + c.widthAt(column)
+        if column <= left then continue
+        if start >= left + width then break
+        if start < left or column > left + width then
+            parts.add(" ".repeated(count: min(column, left + width) - max(start, left)))
+        else
+            parts.add(cells)
+    return parts.join()
+
+{ The last row: the command line being typed, or a message, the mode, or the name of the
+  file; and at the right where the cursor is, as line and column from 1. }
+function statusLine(this: Editor): String
+    if this.mode = Mode.CommandLine then return "{this.prompt}{this.typed}".fit(this.columns)
+    let line := this.buffer.line(this.cursor.line)
+    let ruler := "{this.cursor.line + 1},{columnOf(line, offset: this.cursor.offset) + 1}"
+    let name := if this.file is Some(f) then "\"{f}\"" else "[No Name]"
+    let text := (
+        if this.message <> "" then this.message
+        else if this.mode = Mode.Insert then "-- INSERT --"
+        else if this.modified() then "{name} [+]"
+        else name
+    )
+    let room := max(this.columns - ruler.displayWidth() - 1, 0)
+    return "{text.fit(room).pad(room)} {ruler}"
+
+{ The rows as one text, for tests and `edit --keys`, without blanks at the ends of rows. }
+export function toText(this: Screen): String
+    return (for row in this.rows do "{withoutTrailingBlanks(row)}\n").join()
+
+{ `Strings` has `trim` for both ends and nothing for one (#414). }
+function withoutTrailingBlanks(row: String): String
+    while row.endsWith(" ") do
+        row := row.slice(0, stop: row.byteLength() - 1)
+    return row
+
+{ ------------------------------------------------------------------------ tests }
+
+test "a row from a column, with wide characters cut by the edges"
+    assert rowOf("hello world", left: 0, width: 5) = "hello"
+    assert rowOf("hello world", left: 6, width: 10) = "world"
+    assert rowOf("\u{4E2D}\u{6587}\u{5B57}", left: 1, width: 4) = " \u{6587} "
+    assert rowOf("a\tb", left: 0, width: 20) = "a       b"
+    assert rowOf("a\tb", left: 4, width: 20) = "    b"
+    assert rowOf("x\u{1}y", left: 0, width: 9) = "x^Ay"
+    assert rowOf(
+        "e\u{301}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}!",
+        left: 0,
+        width: 9,
+    ) = "e\u{301}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}!"
+    assert rowOf("", left: 3, width: 9) = ""
+
+test "lines, tildes and the status line"
+    var e := editorOf("first\n\u{4E2D}\u{6587}\n", columns: 20, rows: 4)
+    e.cursor := Position(line: 1, offset: 3)
+    let s := screenOf(e)
+    assert s.toText() = "first\n\u{4E2D}\u{6587}\n~\n[No Name]        2,3\n"
+    assert s.cursorRow = 1 and s.cursorColumn = 2
+    e.message := "a message that is far too long for the line"
+    assert screenOf(e).rows[3] = "a message that i 2,3"
+
+test "the command line has the cursor"
+    var e := editorOf("text\n", columns: 20, rows: 3)
+    e.mode := Mode.CommandLine
+    e.prompt := '/'
+    e.typed := "\u{4E2D}x"
+    let s := screenOf(e)
+    assert s.rows[2] = "/\u{4E2D}x"
+    assert s.cursorRow = 2 and s.cursorColumn = 4

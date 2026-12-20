@@ -1,0 +1,362 @@
+unit Commands
+
+{ What the keys of normal mode and the command line mean, as values: `3dw` is
+  `Counted(count: 3, command: Delete(WordForward))`, `:wq` is `WriteQuit`. Parsing knows
+  nothing of the text; `Editors` carries a command out.
+
+  A key is its name, as `KeyNames` writes it: `x`, `<Esc>`, `<C-r>`. Normal mode reads
+
+      [count] operator [count] motion      3dw  d3w  c$  y2j
+      [count] operator operator            dd  3cc  yy
+      [count] motion                       5j  w  G  12G  gg  n
+      [count] command                      x  p  u  <C-r>  i  o  :  /
+
+  and the counts of an operator and its motion multiply. }
+
+uses Strings
+
+type
+    { Where a motion goes: by a cluster, a line, a word, to an end of the line, by a
+      screen, to a line by its number, to the next place a search finds. }
+    export Left = record
+    export Right = record
+    export Up = record
+    export Down = record
+    export WordForward = record
+    export WordBackward = record
+    export WordEnd = record
+    export LineStart = record
+    export FirstNonBlank = record
+    export LineEnd = record
+    export ScreenDown = record
+    export ScreenUp = record
+    { Line `n`, counted from 1 as the screen shows them. }
+    export ToLine = distinct Integer
+    export LastLine = record
+    export SearchNext = record
+    export SearchPrevious = record
+
+    export Motion = (
+        Left | Right | Up | Down | WordForward | WordBackward | WordEnd | LineStart | FirstNonBlank | LineEnd
+        | ScreenDown | ScreenUp | ToLine | LastLine | SearchNext | SearchPrevious
+    )
+
+    { The lines that the cursor is on and the count after it: the span of `dd`. }
+    export WholeLines = record
+
+    { What an operator acts on: the text that a motion goes over, or whole lines. }
+    export Span = Motion | WholeLines
+
+    { Where `i`, `a`, `I`, `A`, `o` and `O` start to insert. }
+    export Insertion = (BeforeCursor, AfterCursor, LineFirst, LineLast, LineBelow, LineAbove)
+
+    export Move = distinct Motion
+    export Delete = distinct Span
+    export Change = distinct Span
+    export Yank = distinct Span
+    { `p` and `P`: what was deleted or yanked, after the cursor or before it. }
+    export PutAfter = record
+    export PutBefore = record
+    export Insert = distinct Insertion
+    export Undo = record
+    export Redo = record
+    { `:`, `/` or `?`: the command line opens, with this before what is typed. }
+    export Prompt = distinct Char
+    { A search typed after `/` or `?`. }
+    export Search = record
+        export pattern: String
+        export forward: Boolean
+    { `:w` and `:w FILE`. }
+    export Write = distinct Option[String]
+    { `:q`, and `:q!`, which leaves changes unsaved. }
+    export Quit = record
+        export force: Boolean
+    { `:wq` and `:x`. }
+    export WriteQuit = record
+
+    export Command = (
+        Move | Delete | Change | Yank | PutAfter | PutBefore | Insert | Undo | Redo | Prompt | Search | Write | Quit
+        | WriteQuit
+    )
+
+    { A command and how many times: `3dw`. Without a count it is 1. }
+    export Counted = record
+        export count: Integer
+        export command: Command
+
+    { Keys that start a command but don't end one yet, as `d` or `3`. }
+    export Unfinished = record
+    { Keys that no command starts with. }
+    export Unknown = record
+
+    export Parsed = Counted | Unfinished | Unknown
+
+const
+    { Keys that move the cursor on their own, and after an operator. `G` and `gg` aren't
+      among them, as their count is a line number. }
+    Motions: Map[String, Motion] = [
+        "h": Left,
+        "<Left>": Left,
+        "<BS>": Left,
+        "l": Right,
+        "<Right>": Right,
+        " ": Right,
+        "k": Up,
+        "<Up>": Up,
+        "j": Down,
+        "<Down>": Down,
+        "w": WordForward,
+        "b": WordBackward,
+        "e": WordEnd,
+        "0": LineStart,
+        "<Home>": LineStart,
+        "^": FirstNonBlank,
+        "$": LineEnd,
+        "<End>": LineEnd,
+        "<C-f>": ScreenDown,
+        "<PageDown>": ScreenDown,
+        "<C-b>": ScreenUp,
+        "<PageUp>": ScreenUp,
+        "n": SearchNext,
+        "N": SearchPrevious,
+    ]
+
+    { Keys that are a whole command. }
+    Simple: Map[String, Command] = [
+        "x": Delete(span(Right)),
+        "<Del>": Delete(span(Right)),
+        "X": Delete(span(Left)),
+        "D": Delete(span(LineEnd)),
+        "C": Change(span(LineEnd)),
+        "s": Change(span(Right)),
+        "S": Change(WholeLines),
+        "Y": Yank(WholeLines),
+        "p": PutAfter,
+        "P": PutBefore,
+        "i": Insert(Insertion.BeforeCursor),
+        "<Insert>": Insert(Insertion.BeforeCursor),
+        "a": Insert(Insertion.AfterCursor),
+        "I": Insert(Insertion.LineFirst),
+        "A": Insert(Insertion.LineLast),
+        "o": Insert(Insertion.LineBelow),
+        "O": Insert(Insertion.LineAbove),
+        "u": Undo,
+        "<C-r>": Redo,
+        ":": Prompt(':'),
+        "/": Prompt('/'),
+        "?": Prompt('?'),
+    ]
+
+{ ----------------------------------------------------------------- normal mode }
+
+{ `m` as a `Span`. A motion is converted to a `Span` where one is expected, but not on to
+  the `Delete` that holds a `Span`: `Delete(Right)` is `E0300` (#414). }
+export function span(m: Motion): Span
+    return m
+
+{ The command that `keys` make, the keys of normal mode since the last command. }
+export function parseKeys(keys: List[String]): Parsed
+    var at := 0
+    let first := countAt(keys, var at)
+    if at = keys.length() then return Unfinished
+    let key := keys[at]
+    inc(var at)
+    if Simple.get(key) is Some(command) then
+        return if at = keys.length() then Counted(count: first.getOr(1), command: command) else Unknown
+    if key = "d" or key = "c" or key = "y" then
+        let second := countAt(keys, var at)
+        if at = keys.length() then return Unfinished
+        let count := product(first, second)
+        if motionUnfinished(keys, at: at) then return Unfinished
+        var what: Span := WholeLines
+        if motionAt(keys, var at, count: count) is Some(m) then
+            what := m
+        else if keys[at] = key then
+            inc(var at)
+        else
+            return Unknown
+        if at < keys.length() then return Unknown
+        let command: Command := case key of
+            "d": Delete(what)
+            "c": Change(what)
+            else: Yank(what)
+        return Counted(count: timesOf(what, count: count), command: command)
+    at := at - 1
+    if motionUnfinished(keys, at: at) then return Unfinished
+    if motionAt(keys, var at, count: first) is Some(m) and at = keys.length() then
+        return Counted(count: timesOf(m, count: first), command: Move(m))
+    return Unknown
+
+{ The count that starts at `keys[at]`, if one does, and `at` after it. A count doesn't
+  start with `0`, which is a motion. }
+function countAt(keys: List[String], var at: Integer): Option[Integer]
+    var count: Option[Integer] := None
+    while at < keys.length() and keys[at].byteLength() = 1 and isCountDigit(keys[at], first: count is None) do
+        let digit := parseInteger(keys[at]).value()
+        count := Some(count.getOr(0) * 10 + digit)
+        inc(var at)
+    return count
+
+function isCountDigit(key: String, first: Boolean): Boolean
+    return key >= "0" and key <= "9" and not (first and key = "0")
+
+{ How many times a command over `what` is done: a line number isn't a count. }
+function timesOf(what: Span, count: Option[Integer]): Integer
+    return if what is Motion(ToLine(_)) then 1 else count.getOr(1)
+
+{ Whether the motion at `keys[at]` needs a key that hasn't come yet: the second `g`. }
+function motionUnfinished(keys: List[String], at: Integer): Boolean
+    return keys[at] = "g" and at + 1 = keys.length()
+
+{ The motion at `keys[at]`, and `at` after it. `G` and `gg` go to line `count` when there
+  is one. `None` if no motion is there, and `at` stays. }
+function motionAt(keys: List[String], var at: Integer, count: Option[Integer]): Option[Motion]
+    let key := keys[at]
+    var found: Option[Motion] := Motions.get(key)
+    if key = "G" then
+        found := Some(if count is Some(n) then ToLine(n) else LastLine)
+    else if key = "g" and at + 1 < keys.length() and keys[at + 1] = "g" then
+        found := Some(ToLine(count.getOr(1)))
+        inc(var at)
+    if found is Some(_) then inc(var at)
+    return found
+
+{ The counts before an operator and before its motion, multiplied: `2d3w` deletes six
+  words. `None` if neither is there. }
+function product(first: Option[Integer], second: Option[Integer]): Option[Integer]
+    if first is None and second is None then return None
+    return Some(first.getOr(1) * second.getOr(1))
+
+{ ---------------------------------------------------------------- command line }
+
+{ The command typed after `:`. }
+export function parseCommandLine(text: String): Result[Command, String]
+    let words := for word in text.trim().split(" ") do if word <> "" then word
+    if words.length() = 0 then return Err("no command")
+    let name := words[0]
+    if words.length() > 2 or (words.length() = 2 and name <> "w") then return Err("Trailing characters: {text}")
+    if parseInteger(name) is Ok(n) then return Ok(Move(ToLine(n)))
+    return case name of
+        "w": Ok(Write(if words.length() = 2 then Some(words[1]) else None))
+        "q": Ok(Quit(force: false))
+        "q!": Ok(Quit(force: true))
+        "wq", "x": Ok(WriteQuit)
+        "$": Ok(Move(LastLine))
+        else: Err("Not an editor command: {text}")
+
+{ ----------------------------------------------------------------- as text }
+
+{ A motion as words, for tests. }
+export function words(this: Span): String
+    return case this of
+        Motion(m): m.words()
+        WholeLines: "lines"
+
+export function words(this: Motion): String
+    return case this of
+        Left: "left"
+        Right: "right"
+        Up: "up"
+        Down: "down"
+        WordForward: "to the next word"
+        WordBackward: "to the word before"
+        WordEnd: "to the end of the word"
+        LineStart: "to the start of the line"
+        FirstNonBlank: "to the first non-blank"
+        LineEnd: "to the end of the line"
+        ScreenDown: "a screen down"
+        ScreenUp: "a screen up"
+        ToLine(n): "to line {n}"
+        LastLine: "to the last line"
+        SearchNext: "to the next match"
+        SearchPrevious: "to the match before"
+
+export function toString(this: Command): String
+    return case this of
+        Move(m): "move {m.words()}"
+        Delete(s): "delete {s.words()}"
+        Change(s): "change {s.words()}"
+        Yank(s): "yank {s.words()}"
+        PutAfter: "put after"
+        PutBefore: "put before"
+        Insert(e): "insert {e}"
+        Undo: "undo"
+        Redo: "redo"
+        Prompt(c): "prompt {c}"
+        Search(s): "search {if s.forward then "forward" else "back"} for '{s.pattern}'"
+        Write(file): "write {file.getOr("the file")}"
+        Quit(q): if q.force then "quit, losing changes" else "quit"
+        WriteQuit: "write and quit"
+
+{ ------------------------------------------------------------------------ tests }
+
+{ What the keys of `text`, a character a key, mean, as text. }
+function meaning(text: String): String
+    let keys := for c in text do "{c}"
+    return case parseKeys(keys) of
+        Counted(c): "{c.count} {c.command}"
+        Unfinished: "unfinished"
+        Unknown: "unknown"
+
+test "motions, with and without a count"
+    assert meaning("j") = "1 move down"
+    assert meaning("5j") = "5 move down"
+    assert meaning("12w") = "12 move to the next word"
+    assert meaning("0") = "1 move to the start of the line"
+    assert meaning("10l") = "10 move right"
+    assert meaning("$") = "1 move to the end of the line"
+    assert parseKeys(["<C-f>"]) = Counted(count: 1, command: Move(ScreenDown))
+    assert parseKeys(["2", "<Down>"]) = Counted(count: 2, command: Move(Down))
+
+test "G and gg take a line number"
+    assert meaning("G") = "1 move to the last line"
+    assert meaning("42G") = "1 move to line 42"
+    assert meaning("gg") = "1 move to line 1"
+    assert meaning("7gg") = "1 move to line 7"
+    assert meaning("g") = "unfinished"
+    assert meaning("gx") = "unknown"
+    assert meaning("dG") = "1 delete to the last line"
+    assert meaning("d3G") = "1 delete to line 3"
+
+test "operators with motions, doubled, and counts that multiply"
+    assert parseKeys(["3", "d", "w"]) = Counted(count: 3, command: Delete(span(WordForward)))
+    assert meaning("d3w") = "3 delete to the next word"
+    assert meaning("2d3w") = "6 delete to the next word"
+    assert meaning("dd") = "1 delete lines"
+    assert meaning("3yy") = "3 yank lines"
+    assert meaning("cc") = "1 change lines"
+    assert meaning("c$") = "1 change to the end of the line"
+    assert meaning("ye") = "1 yank to the end of the word"
+    assert meaning("dn") = "1 delete to the next match"
+    assert meaning("dy") = "unknown"
+    assert meaning("d") = "unfinished"
+    assert meaning("2d") = "unfinished"
+    assert meaning("2d4") = "unfinished"
+
+test "commands of one key"
+    assert meaning("x") = "1 delete right"
+    assert meaning("4x") = "4 delete right"
+    assert meaning("D") = "1 delete to the end of the line"
+    assert meaning("p") = "1 put after"
+    assert meaning("3P") = "3 put before"
+    assert meaning("o") = "1 insert LineBelow"
+    assert meaning("u") = "1 undo"
+    assert parseKeys(["<C-r>"]) = Counted(count: 1, command: Redo)
+    assert meaning("/") = "1 prompt /"
+    assert meaning("") = "unfinished"
+    assert meaning("3") = "unfinished"
+    assert meaning("Z") = "unknown"
+    assert meaning("xx") = "unknown"
+
+test "the command line"
+    assert parseCommandLine("w") = Ok(Write(None))
+    assert parseCommandLine(" w  other.txt ") = Ok(Write(Some("other.txt")))
+    assert parseCommandLine("q") = Ok(Quit(force: false))
+    assert parseCommandLine("q!") = Ok(Quit(force: true))
+    assert parseCommandLine("wq") = Ok(WriteQuit)
+    assert parseCommandLine("x") = Ok(WriteQuit)
+    assert parseCommandLine("120") = Ok(Move(ToLine(120)))
+    assert parseCommandLine("$") = Ok(Move(LastLine))
+    assert parseCommandLine("") = Err("no command")
+    assert parseCommandLine("wqa") = Err("Not an editor command: wqa")
+    assert parseCommandLine("q now") = Err("Trailing characters: q now")

@@ -1,0 +1,65 @@
+unit Terminals
+
+{ The editor on a real terminal: raw mode for the keys, the alternate screen so that the
+  shell's text comes back at the end, and a screen drawn by the rows that changed since
+  the last one. The terminal's size is asked again when it changes, which `Signals` says
+  with `WindowChanged` (SIGWINCH). SIGTERM and SIGHUP end the editor as `:q!` does, with
+  the terminal put back. }
+
+uses Editors, IO, KeyMaps, KeyNames, Paths, Screens, Signals, Sources, Strings, Terminal
+
+const
+    { The terminal's alternate screen, as a full-screen program uses it. `Terminal` has no
+      routine for these (#424). }
+    EnterAlternateScreen = "\u{1B}[?1049h"
+    LeaveAlternateScreen = "\u{1B}[?1049l"
+    { A screen when the terminal doesn't say its size. }
+    DefaultSize = Size(columns: 80, rows: 24)
+
+{ Edits `file` on the terminal until `:q`. }
+export procedure editOnTerminal(file: Path): Err[String]
+    { Before anything starts a thread, as `interceptSignals` asks. }
+    let signals := try interceptSignals([Signal.WindowChanged, Signal.Terminate, Signal.Hangup])
+    let size := terminalSize()
+    var editor := try open(file, columns: size.columns, rows: size.rows)
+    let raw := try enterRawMode()
+    write(EnterAlternateScreen)
+    defer write("{clearScreen()}{showCursor()}{LeaveAlternateScreen}")
+    var shown: List[String] := []
+    draw(screenOf(editor), var shown)
+    while editor.running and wait([raw.source(), signals.source()]) is Ok(ready) do
+        if 1 in ready then
+            let came := signals.poll()
+            if Signal.Terminate in came or Signal.Hangup in came then break
+            if Signal.WindowChanged in came then
+                let now := terminalSize()
+                editor.resize(columns: now.columns, rows: now.rows)
+                shown := []
+        if 0 in ready and try raw.readKey(timeout: Some(0)) is Some(key) then
+            editor.press(nameOf(key))
+        draw(screenOf(editor), var shown)
+    try raw.leaveRawMode()
+
+function terminalSize(): Size
+    return size().getOr(DefaultSize)
+
+{ Draws the rows of `screen` that differ from `shown`, which then holds them; all of them
+  when `shown` is empty. The status line is bold, the `~` after the text blue. }
+procedure draw(screen: Screen, var shown: List[String])
+    var out := [hideCursor()]
+    if shown.length() <> screen.rows.length() then
+        out.add(clearScreen())
+        shown := for _ in screen.rows do ""
+    let last := screen.rows.length() - 1
+    for i, row in screen.rows.indexed() do
+        if row <> shown[i] or i = last then
+            let look := (
+                if i = last then style().bold()
+                else if row = "~" then style().foreground(BasicColor.Blue)
+                else style()
+            )
+            out.add("{cursorTo(i + 1, column: 1)}{row.applyStyle(look, stream: Stream.Output)}{clearToEndOfLine()}")
+            shown[i] := row
+    out.add(cursorTo(screen.cursorRow + 1, column: screen.cursorColumn + 1))
+    out.add(showCursor())
+    write(out.join())

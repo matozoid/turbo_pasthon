@@ -1,0 +1,70 @@
+program Edit
+
+{ A small modal text editor for the terminal, in the manner of vi.
+
+      edit FILE
+      edit --keys KEYS FILE [--size COLUMNSxROWS]
+
+  The second form types the keys of the file KEYS, with no terminal, and prints the screen
+  at the end: for tests. README.md says what the keys do and where the rest is. }
+
+uses Args, Env, Files, IO, Paths, Sessions, Strings, Terminals
+
+function cli(): Command
+    return Command(
+        name: "edit",
+        about: "Edits a text file in the terminal, in the manner of vi.",
+        options: [
+            option(
+                "keys",
+                short: "k",
+                value: "KEYS",
+                help: "Types the keys of this file without a terminal, and prints the screen at the end",
+            ),
+            option("size", value: "COLUMNSxROWS", default: "80x24", help: "The screen of --keys"),
+        ],
+        arguments: [argument("file", help: "The file to edit; it is made when it is written")],
+    )
+
+{ `80x24` as a size of at least 10 columns and 2 rows. }
+function parseSize(text: String): Result[Size, String]
+    let parts := text.split("x")
+    let wrong := "--size: '{text}' isn't COLUMNSxROWS, at least 10x2"
+    if parts.length() <> 2 then return Err(wrong)
+    let size := case parseInteger(parts[0]) of
+        Ok(columns): (
+            if parseInteger(parts[1]) is Ok(rows) then Size(columns: columns, rows: rows)
+            else return Err(wrong)
+        )
+        Err(_): return Err(wrong)
+    if size.columns < 10 or size.rows < 2 then return Err(wrong)
+    return Ok(size)
+
+type
+    Size = record
+        columns: Integer
+        rows: Integer
+
+procedure run(arguments: List[String]): Err[String]
+    let p := try cli().parse(arguments)
+    if p.help then
+        writeln(cli().usage().trim())
+        return
+    let file := path(p.text("file").value())
+    if p.text("keys") is Some(keys) then
+        let size := try parseSize(p.text("size").value())
+        let opened := try open(path(keys))
+        write(try replayed(file, keys: try opened.readAll(), columns: size.columns, rows: size.rows))
+    else
+        try editOnTerminal(file)
+
+if run(args()) is Err(e) then
+    writelnError("edit: {e}")
+    halt(1)
+
+test "sizes"
+    assert parseSize("80x24") = Ok(Size(columns: 80, rows: 24))
+    assert parseSize("10x2") = Ok(Size(columns: 10, rows: 2))
+    assert parseSize("9x24") is Err(_)
+    assert parseSize("80") is Err(_)
+    assert parseSize("80xy") = Err("--size: '80xy' isn't COLUMNSxROWS, at least 10x2")

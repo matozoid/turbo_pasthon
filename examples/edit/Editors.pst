@@ -1,0 +1,589 @@
+unit Editors
+
+{ The state of the editor, and what each command does to it. A command comes parsed
+  (`Commands`); `KeyMaps` turns keys into commands and calls the routines here, and
+  `Screens` shows the state. Nothing here knows of the terminal, so the tests make an
+  `Editor` and give it commands.
+
+  Every change of the text goes through `replace`, which keeps it in the history, so that
+  each command can be undone. A command is one step of the history; a change that ends in
+  insert mode stays open until Escape, so that `cw` and what is typed after it are undone
+  together. }
+
+uses Buffers, Cells, Commands, Files, History, Motions, Paths, Strings
+
+type
+    export Mode = (Normal, Insert, CommandLine)
+
+    { What `d`, `c` and `y` keep, for `p` and `P`: some text, or whole lines, each with its
+      line end. }
+    export Register = record
+        export text: String := ""
+        export linewise: Boolean := false
+
+    { The text between two places, and whether it is whole lines. }
+    Region = record
+        start: Position
+        stop: Position
+        linewise: Boolean
+
+    export Editor = record
+        export buffer: Buffer
+        { Where `:w` writes; `None` until a name is given. }
+        export file: Option[Path]
+        export cursor: Position := Position(line: 0, offset: 0)
+        { The column that `j` and `k` go to, which a short line in between doesn't change. }
+        wanted: Integer := 0
+        export mode: Mode := Mode.Normal
+        { In command-line mode: `:`, `/` or `?`, and what was typed after it. }
+        export prompt: Char := ':'
+        export typed: String := ""
+        { The keys of normal mode that don't make a command yet, as `2d`. }
+        export pending: List[String] := []
+        export register: Register := Register()
+        history: History := History()
+        lastSearch: Option[Search] := None
+        { What the status line says until the next key. }
+        export message: String := ""
+        { The state of the history when the file was read or written. }
+        saved: Integer := 0
+        { The first line and the first column that the screen shows. }
+        export top: Integer := 0
+        export left: Integer := 0
+        { The size of the screen: the text, and the status line below it. }
+        export columns: Integer
+        export rows: Integer
+        { `false` after `:q`. }
+        export running: Boolean := true
+
+{ An editor of `file`, which needn't exist yet, on a screen of `columns` by `rows`. }
+export function open(file: Path, columns: Integer, rows: Integer): Result[Editor, String]
+    let buffer := try load(file)
+    let exists := file.isFile()
+    var editor := Editor(buffer: buffer, file: Some(file), columns: columns, rows: rows)
+    let note := if exists then "{buffer.lineCount()}L, {buffer.byteCount()}B" else "[New]"
+    editor.message := "\"{file}\" {note}"
+    return Ok(editor)
+
+{ An editor of `text`, without a file, for tests. }
+export function editorOf(text: String, columns: Integer := 40, rows: Integer := 10): Editor
+    return Editor(buffer: bufferOf(text), file: None, columns: columns, rows: rows)
+
+{ Whether the text differs from the file as it was read or last written. }
+export function modified(this: Editor): Boolean
+    return this.history.state() <> this.saved
+
+{ How many lines of text the screen shows, above the status line. }
+export function textRows(this: Editor): Integer
+    return max(this.rows - 1, 1)
+
+{ ------------------------------------------------------------------- commands }
+
+{ Does `counted`; what goes wrong is said on the status line. }
+export procedure execute(var this: Editor, counted: Counted)
+    this.message := ""
+    if this.perform(counted) is Err(e) then this.fail(e)
+    this.scroll()
+
+procedure perform(var this: Editor, counted: Counted): Err[String]
+    let n := counted.count
+    case counted.command of
+        Move(m): try this.move(m, count: n)
+        Change(Motion(WordForward)): try this.change(endOfWord(this.buffer, at: this.cursor), count: n)
+        Delete(what): try this.delete(what, count: n)
+        Change(what): try this.change(what, count: n)
+        Yank(what): try this.yank(what, count: n)
+        PutAfter: try this.put(after: true, count: n)
+        PutBefore: try this.put(after: false, count: n)
+        Insert(entry): this.startInsert(entry)
+        Undo: try this.undo(count: n)
+        Redo: try this.redo(count: n)
+        Prompt(c): this.startCommandLine(c)
+        Search(s): try this.search(s)
+        Write(name): try this.write(name)
+        Quit(q): try this.quit(force: q.force)
+        WriteQuit: try this.writeQuit()
+
+{ `cw` changes to the end of the word, as `ce` does, and keeps the blank after it, as vi
+  does; on a blank it is `cw` itself. }
+function endOfWord(b: Buffer, at: Position): Span
+    let line := b.line(at.line)
+    let onBlank := at.offset < line.byteLength() and line.slice(at.offset, stop: nextStart(line, offset: at.offset)).trim() = ""
+    return span(if onBlank then WordForward else WordEnd)
+
+{ The context that `Motions` needs. }
+function context(this: Editor): Context
+    return Context(wanted: this.wanted, screenLines: max(this.textRows() - 2, 1), search: this.lastSearch)
+
+procedure move(var this: Editor, motion: Motion, count: Integer): Err[String]
+    let reached := try target(this.buffer, from: this.cursor, motion: motion, count: count, context: this.context())
+    this.cursor := reached.at
+    this.message := reached.note
+    if this.message = "" and this.lastSearch is Some(s) and (motion is SearchNext or motion is SearchPrevious) then
+        this.message := "{if s.forward = (motion is SearchNext) then "/" else "?"}{s.pattern}"
+    case motion of
+        Up, Down: pass
+        ScreenDown: this.top := min(this.top + count * this.context().screenLines, this.buffer.lineCount() - 1)
+        ScreenUp: this.top := max(this.top - count * this.context().screenLines, 0)
+        LineEnd: this.wanted := EndColumn
+        else: this.keepColumn()
+
+{ The column of the cursor is the one that `j` and `k` keep from now on. }
+procedure keepColumn(var this: Editor)
+    this.wanted := columnOf(this.buffer.line(this.cursor.line), offset: this.cursor.offset)
+
+{ The text that an operator with `span` acts on, from the cursor; an error if the motion
+  goes nowhere. }
+function regionOf(this: Editor, span: Span, count: Integer): Result[Region, String]
+    let from := this.cursor
+    let last := this.buffer.lineCount() - 1
+    let reached := case span of
+        WholeLines: Position(line: min(from.line + count - 1, last), offset: 0)
+        Motion(Right): this.clustersOn(count)
+        Motion(m): (try target(this.buffer, from: from, motion: m, count: count, context: this.context())).at
+    if isLinewise(span) then
+        return Ok(Region(
+            start: Position(line: min(from.line, reached.line), offset: 0),
+            stop: Position(line: max(from.line, reached.line), offset: 0),
+            linewise: true,
+        ))
+    var start := min(from, reached)
+    var stop := max(from, reached)
+    if isInclusive(span) then
+        stop := Position(line: stop.line, offset: nextStart(this.buffer.line(stop.line), offset: stop.offset))
+    { `dw` on the last word of a line stops at its end, and doesn't join the next. }
+    if span is Motion(WordForward) and stop.line > start.line then
+        stop := Position(line: start.line, offset: this.buffer.line(start.line).byteLength())
+    return Ok(Region(start: start, stop: stop, linewise: false))
+
+{ `count` clusters after the cursor, or the end of its line: what `x` deletes, also the
+  last cluster, where `l` can't go. }
+function clustersOn(this: Editor, count: Integer): Position
+    let line := this.buffer.line(this.cursor.line)
+    var offset := this.cursor.offset
+    for i := 1 to count do
+        offset := nextStart(line, offset: offset)
+    return Position(line: this.cursor.line, offset: offset)
+
+{ The text of whole lines `first` to `last`, each with its line end, as a register keeps
+  it. }
+function linesText(this: Editor, first: Integer, last: Integer): String
+    return (for n := first to last do "{this.buffer.line(n)}\n").join()
+
+{ Puts `text` in the place of what is between `start` and `stop`, as an edit of the open
+  step. }
+procedure replace(var this: Editor, start: Position, stop: Position, text: String)
+    let removed := this.buffer.textBetween(start, stop: stop)
+    if removed = "" and text = "" then return
+    this.history.apply(var this.buffer, edit: Edit(at: start, removed: removed, inserted: text))
+
+{ Takes away whole lines `first` to `last`, and keeps them in the register. }
+procedure removeLines(var this: Editor, first: Integer, last: Integer)
+    this.register := Register(text: this.linesText(first, last: last), linewise: true)
+    let end := this.buffer.lineCount() - 1
+    let lastLength := this.buffer.line(last).byteLength()
+    if last < end then
+        this.replace(Position(line: first, offset: 0), stop: Position(line: last + 1, offset: 0), text: "")
+    else if first > 0 then
+        let before := Position(line: first - 1, offset: this.buffer.line(first - 1).byteLength())
+        this.replace(before, stop: Position(line: last, offset: lastLength), text: "")
+    else
+        this.replace(Position(line: 0, offset: 0), stop: Position(line: last, offset: lastLength), text: "")
+    let line := min(first, this.buffer.lineCount() - 1)
+    this.cursor := Position(line: line, offset: firstNonBlank(this.buffer.line(line)))
+    let count := last - first + 1
+    if count > 2 then this.message := "{count} fewer lines"
+
+procedure delete(var this: Editor, span: Span, count: Integer): Err[String]
+    let region := try this.regionOf(span, count: count)
+    this.history.begin(this.cursor)
+    if region.linewise then
+        this.removeLines(region.start.line, last: region.stop.line)
+    else
+        this.register := Register(text: this.buffer.textBetween(region.start, stop: region.stop))
+        this.replace(region.start, stop: region.stop, text: "")
+        this.cursor := region.start
+        this.clampCursor()
+    this.history.commit()
+    this.keepColumn()
+
+{ Deletes as `delete` does and goes to insert mode, in the same step of the history. Whole
+  lines leave one empty line to type on. }
+procedure change(var this: Editor, span: Span, count: Integer): Err[String]
+    let region := try this.regionOf(span, count: count)
+    this.history.begin(this.cursor)
+    if region.linewise then
+        let last := region.stop.line
+        this.register := Register(text: this.linesText(region.start.line, last: last), linewise: true)
+        let end := Position(line: last, offset: this.buffer.line(last).byteLength())
+        this.replace(region.start, stop: end, text: "")
+        this.cursor := region.start
+    else
+        this.register := Register(text: this.buffer.textBetween(region.start, stop: region.stop))
+        this.replace(region.start, stop: region.stop, text: "")
+        this.cursor := region.start
+    this.mode := Mode.Insert
+
+procedure yank(var this: Editor, span: Span, count: Integer): Err[String]
+    let region := try this.regionOf(span, count: count)
+    if region.linewise then
+        this.register := Register(text: this.linesText(region.start.line, last: region.stop.line), linewise: true)
+        let lines := region.stop.line - region.start.line + 1
+        if lines > 2 then this.message := "{lines} lines yanked"
+    else
+        this.register := Register(text: this.buffer.textBetween(region.start, stop: region.stop))
+        this.cursor := region.start
+        this.keepColumn()
+
+{ `p` and `P`: the register `count` times, after the cursor or before it; whole lines
+  below the line of the cursor or above it. }
+procedure put(var this: Editor, after: Boolean, count: Integer): Err[String]
+    let r := this.register
+    if r.text = "" then return Err("Nothing in register")
+    let text := r.text.repeated(count: count)
+    this.history.begin(this.cursor)
+    let line := this.cursor.line
+    if r.linewise then
+        let below := if after then line + 1 else line
+        if below = this.buffer.lineCount() then
+            let end := Position(line: line, offset: this.buffer.line(line).byteLength())
+            this.replace(end, stop: end, text: "\n{text.slice(0, stop: text.byteLength() - 1)}")
+        else
+            let at := Position(line: below, offset: 0)
+            this.replace(at, stop: at, text: text)
+        this.cursor := Position(line: below, offset: firstNonBlank(this.buffer.line(below)))
+    else
+        let current := this.buffer.line(line)
+        let offset := if after then nextStart(current, offset: this.cursor.offset) else this.cursor.offset
+        let at := Position(line: line, offset: offset)
+        this.replace(at, stop: at, text: text)
+        let end := at.endAfter(text)
+        this.cursor := Position(line: end.line, offset: previousStart(this.buffer.line(end.line), offset: end.offset))
+    this.history.commit()
+    this.keepColumn()
+
+procedure undo(var this: Editor, count: Integer): Err[String]
+    for i := 1 to count do
+        let back := this.history.undo(var this.buffer)
+        if back is Some(at) then
+            this.cursor := at
+        else
+            this.clampCursor()
+            return Err("Already at oldest change")
+    this.clampCursor()
+    this.keepColumn()
+
+procedure redo(var this: Editor, count: Integer): Err[String]
+    for i := 1 to count do
+        let again := this.history.redo(var this.buffer)
+        if again is Some(at) then
+            this.cursor := at
+        else
+            this.clampCursor()
+            return Err("Already at newest change")
+    this.clampCursor()
+    this.keepColumn()
+
+{ Says what went wrong, and drops the keys typed so far. }
+procedure fail(var this: Editor, message: String)
+    this.message := message
+    this.pending := []
+
+{ Keeps the cursor on a cluster of its line, as normal mode wants it. }
+procedure clampCursor(var this: Editor)
+    let line := min(this.cursor.line, this.buffer.lineCount() - 1)
+    let text := this.buffer.line(line)
+    this.cursor := Position(line: line, offset: min(this.cursor.offset, lastStart(text)))
+
+{ ---------------------------------------------------------------- insert mode }
+
+procedure startInsert(var this: Editor, entry: Insertion)
+    this.history.begin(this.cursor)
+    let line := this.cursor.line
+    let text := this.buffer.line(line)
+    case entry of
+        BeforeCursor: pass
+        AfterCursor: this.cursor := Position(line: line, offset: nextStart(text, offset: this.cursor.offset))
+        LineFirst: this.cursor := Position(line: line, offset: firstNonBlank(text))
+        LineLast: this.cursor := Position(line: line, offset: text.byteLength())
+        LineBelow:
+            let end := Position(line: line, offset: text.byteLength())
+            this.replace(end, stop: end, text: "\n")
+            this.cursor := Position(line: line + 1, offset: 0)
+        LineAbove:
+            let start := Position(line: line, offset: 0)
+            this.replace(start, stop: start, text: "\n")
+            this.cursor := start
+    this.mode := Mode.Insert
+
+{ Types `text` at the cursor. }
+export procedure typeText(var this: Editor, text: String)
+    this.replace(this.cursor, stop: this.cursor, text: text)
+    this.cursor := this.cursor.endAfter(text)
+    this.keepColumn()
+    this.scroll()
+
+{ Backspace in insert mode: the cluster before the cursor goes, or the line end before
+  it. }
+export procedure eraseBack(var this: Editor)
+    let at := this.cursor
+    if at.offset > 0 then
+        let before := Position(line: at.line, offset: previousStart(this.buffer.line(at.line), offset: at.offset))
+        this.replace(before, stop: at, text: "")
+        this.cursor := before
+    else if at.line > 0 then
+        let end := Position(line: at.line - 1, offset: this.buffer.line(at.line - 1).byteLength())
+        this.replace(end, stop: at, text: "")
+        this.cursor := end
+    this.keepColumn()
+    this.scroll()
+
+{ Moves the cursor in insert mode, where it may stand after the last cluster: by a cluster,
+  a line, or to an end of the line. }
+export procedure moveInInsert(var this: Editor, motion: Motion)
+    let at := this.cursor
+    let line := this.buffer.line(at.line)
+    let vertical := motion is Up or motion is Down
+    this.cursor := case motion of
+        Left: Position(line: at.line, offset: previousStart(line, offset: at.offset))
+        Right: Position(line: at.line, offset: nextStart(line, offset: at.offset))
+        Up: this.atWanted(max(at.line - 1, 0))
+        Down: this.atWanted(min(at.line + 1, this.buffer.lineCount() - 1))
+        LineStart: Position(line: at.line, offset: 0)
+        else: Position(line: at.line, offset: line.byteLength())
+    if not vertical then this.keepColumn()
+    this.scroll()
+
+{ The place on line `n` at the wanted column, or after its end. }
+function atWanted(this: Editor, n: Integer): Position
+    return Position(line: n, offset: offsetAt(this.buffer.line(n), column: this.wanted, pastEnd: true))
+
+{ Escape: back to normal mode, with the cursor on the cluster before it, and all that was
+  typed one step of the history. }
+export procedure leaveInsert(var this: Editor)
+    this.history.commit()
+    this.mode := Mode.Normal
+    let line := this.buffer.line(this.cursor.line)
+    this.cursor := Position(line: this.cursor.line, offset: previousStart(line, offset: this.cursor.offset))
+    this.clampCursor()
+    this.keepColumn()
+    this.scroll()
+
+{ --------------------------------------------------------------- command line }
+
+procedure startCommandLine(var this: Editor, prompt: Char)
+    this.mode := Mode.CommandLine
+    this.prompt := prompt
+    this.typed := ""
+
+{ Leaves the command line without doing anything. }
+export procedure cancelCommandLine(var this: Editor)
+    this.mode := Mode.Normal
+    this.typed := ""
+
+{ Types `text` at the end of the command line. }
+export procedure typeOnCommandLine(var this: Editor, text: String)
+    this.typed := "{this.typed}{text}"
+
+{ Backspace on the command line: its last cluster goes, and with nothing typed the command
+  line itself. }
+export procedure eraseOnCommandLine(var this: Editor)
+    if this.typed = "" then
+        this.cancelCommandLine()
+    else
+        this.typed := this.typed.slice(0, stop: lastStart(this.typed))
+
+{ Enter on the command line: does what was typed. }
+export procedure runCommandLine(var this: Editor)
+    let typed := this.typed
+    this.cancelCommandLine()
+    if this.prompt = ':' then
+        case parseCommandLine(typed) of
+            Ok(command): this.execute(Counted(count: 1, command: command))
+            Err(e): this.message := e
+    else
+        let forward := this.prompt = '/'
+        if typed = "" then
+            if this.lastSearch is Some(last) then
+                this.execute(Counted(count: 1, command: Search(pattern: last.pattern, forward: forward)))
+            else
+                this.message := "No previous search"
+        else
+            this.execute(Counted(count: 1, command: Search(pattern: typed, forward: forward)))
+
+procedure search(var this: Editor, s: Search): Err[String]
+    this.lastSearch := Some(s)
+    let found := try find(this.buffer, from: this.cursor, pattern: s.pattern, forward: s.forward)
+    this.cursor := found.at
+    this.message := if found.note <> "" then found.note else "{if s.forward then "/" else "?"}{s.pattern}"
+    this.keepColumn()
+
+{ ---------------------------------------------------------------------- files }
+
+{ `:w`, to `name` or to the file of the editor. A name given when the editor has none
+  becomes its file. }
+procedure write(var this: Editor, name: Option[String]): Err[String]
+    let file := (
+        if name is Some(n) then Paths::path(n)
+        else if this.file is Some(f) then f
+        else return Err("No file name")
+    )
+    if this.file is None then this.file := Some(file)
+    if this.buffer.save(file) is Err(e) then return Err("\"{file}\" {e}")
+    if Some(file) = this.file then this.saved := this.history.state()
+    this.message := "\"{file}\" {this.buffer.lineCount()}L, {this.buffer.byteCount()}B written"
+
+procedure quit(var this: Editor, force: Boolean): Err[String]
+    if this.modified() and not force then return Err("No write since last change (add ! to override)")
+    this.running := false
+
+procedure writeQuit(var this: Editor): Err[String]
+    try this.write(None)
+    if not this.modified() then this.running := false
+
+{ --------------------------------------------------------------------- screen }
+
+{ Moves what the screen shows so that the cursor is on it: as little as it takes, up or
+  down a line, and sideways a column, for long lines. }
+export procedure scroll(var this: Editor)
+    let rows := this.textRows()
+    this.top := max(min(this.top, this.cursor.line), this.cursor.line - rows + 1)
+    let line := this.buffer.line(this.cursor.line)
+    let column := columnOf(line, offset: this.cursor.offset)
+    let width := (
+        if this.cursor.offset < line.byteLength() then clusterWidth(line, offset: this.cursor.offset, column: column)
+        else 1
+    )
+    this.left := max(min(this.left, column), column + width - this.columns)
+
+{ The terminal has another size: the screen is made to fit it, with the cursor on it, and
+  as far to the left as that allows. }
+export procedure resize(var this: Editor, columns: Integer, rows: Integer)
+    this.columns := max(columns, 1)
+    this.rows := max(rows, 2)
+    this.left := 0
+    this.scroll()
+
+{ The width of the cluster at `offset`, which starts at `column`. }
+function clusterWidth(line: String, offset: Integer, column: Integer): Integer
+    let next := nextStart(line, offset: offset)
+    return Cluster(start: offset, text: line.slice(offset, stop: next)).widthAt(column)
+
+{ ------------------------------------------------------------------------ tests }
+
+procedure run(var this: Editor, command: Command, count: Integer := 1)
+    this.execute(Counted(count: count, command: command))
+
+test "deleting words and lines, and putting them back"
+    var e := editorOf("one two three\nfour\nfive\n")
+    e.run(Delete(span(WordForward)), count: 2)
+    assert e.buffer.toText() = "three\nfour\nfive\n"
+    assert e.register = Register(text: "one two ")
+    e.run(PutBefore)
+    assert e.buffer.toText() = "one two three\nfour\nfive\n"
+    assert e.cursor = Position(line: 0, offset: 7)
+    e.run(Delete(WholeLines), count: 2)
+    assert e.buffer.toText() = "five\n"
+    assert e.register = Register(text: "one two three\nfour\n", linewise: true)
+    e.run(PutAfter)
+    assert e.buffer.toText() = "five\none two three\nfour\n"
+    assert e.cursor = Position(line: 1, offset: 0)
+
+test "the last lines and all lines"
+    var e := editorOf("a\nb\nc\n")
+    e.run(Move(LastLine))
+    e.run(Delete(WholeLines))
+    assert e.buffer.toText() = "a\nb\n" and e.cursor.line = 1
+    e.run(Move(ToLine(1)))
+    e.run(Delete(span(LastLine)))
+    assert e.buffer.toText() = "\n"
+    e.run(PutAfter)
+    assert e.buffer.toText() = "\na\nb\n"
+
+test "dw stops at the end of the line, de takes the last letter"
+    var e := editorOf("ab cd\nef\n")
+    e.cursor := Position(line: 0, offset: 3)
+    e.run(Delete(span(WordForward)))
+    assert e.buffer.toText() = "ab \nef\n"
+    e.cursor := Position(line: 0, offset: 0)
+    e.run(Delete(span(WordEnd)))
+    assert e.buffer.toText() = " \nef\n"
+
+test "cw changes the word, and what is typed after is one step"
+    var e := editorOf("hello world\n")
+    e.run(Change(span(WordForward)))
+    assert e.mode = Mode.Insert and e.buffer.toText() = " world\n"
+    e.typeText("bye")
+    e.leaveInsert()
+    assert e.buffer.toText() = "bye world\n" and e.cursor = Position(line: 0, offset: 2)
+    e.run(Undo)
+    assert e.buffer.toText() = "hello world\n" and e.cursor = Position(line: 0, offset: 0)
+    e.run(Redo)
+    assert e.buffer.toText() = "bye world\n"
+
+test "insert mode: typing, a new line, backspace over clusters and lines"
+    var e := editorOf("ab\n")
+    e.run(Insert(Insertion.LineLast))
+    e.typeText("c\u{4E2D}")
+    e.typeText("\n")
+    e.typeText("e\u{301}")
+    assert e.buffer.toText() = "abc\u{4E2D}\ne\u{301}\n"
+    e.eraseBack()
+    e.eraseBack()
+    assert e.buffer.toText() = "abc\u{4E2D}\n" and e.cursor = Position(line: 0, offset: 6)
+    e.leaveInsert()
+    assert e.cursor = Position(line: 0, offset: 3)
+
+test "quitting with changes asks for !"
+    var e := editorOf("x\n")
+    e.run(Delete(span(Right)))
+    e.run(Quit(force: false))
+    assert e.running and e.message = "No write since last change (add ! to override)"
+    e.run(Quit(force: true))
+    assert not e.running
+    var f := editorOf("x\n")
+    f.run(Write(None))
+    assert f.message = "No file name" and f.running
+
+test "writing a file, and the mark of changes"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let file := dir.resolve("a.txt")
+    var e := open(file, columns: 40, rows: 10).value()
+    assert e.message = "\"{file}\" [New]"
+    e.run(Insert(Insertion.BeforeCursor))
+    e.typeText("hi")
+    e.leaveInsert()
+    assert e.modified()
+    e.run(WriteQuit)
+    assert not e.running and not e.modified()
+    assert e.message = "\"{file}\" 1L, 3B written"
+    assert load(file).value().toText() = "hi\n"
+
+test "the screen follows the cursor, down and sideways"
+    var e := editorOf("{"x".repeated(count: 100)}\n".repeated(count: 30), columns: 20, rows: 5)
+    e.run(Move(Down), count: 10)
+    assert e.top = 7
+    e.run(Move(LineEnd))
+    assert e.left = 80
+    e.run(Move(LineStart))
+    assert e.left = 0
+    e.run(Move(ToLine(1)))
+    assert e.top = 0
+    e.run(Move(ToLine(20)))
+    e.run(Move(LineEnd))
+    e.resize(columns: 50, rows: 3)
+    assert e.top = 18 and e.left = 50
+    e.resize(columns: 120, rows: 40)
+    assert e.top = 18 and e.left = 0
+
+test "a search, n, N, and what isn't there"
+    var e := editorOf("cat\ndog\ncat\n")
+    e.run(Search(pattern: "cat", forward: true))
+    assert e.cursor = Position(line: 2, offset: 0) and e.message = "/cat"
+    e.run(Move(SearchNext))
+    assert e.cursor = Position(line: 0, offset: 0) and e.message = "search hit BOTTOM, continuing at TOP"
+    e.run(Move(SearchPrevious))
+    assert e.cursor = Position(line: 2, offset: 0)
+    e.run(Search(pattern: "cow", forward: true))
+    assert e.message = "Pattern not found: cow" and e.cursor = Position(line: 2, offset: 0)

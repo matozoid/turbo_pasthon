@@ -1,0 +1,101 @@
+unit Sessions
+
+{ Keys given to an editor without a terminal: what `edit --keys` does, and what the tests
+  do. The golden files in `golden/` each hold a file, the keys typed on it, and the screen
+  at the end, with the file as it was written. }
+
+uses Buffers, Editors, Files, KeyMaps, KeyNames, Paths, Screens, Snippets, Strings
+
+{ Gives `keys` to `editor`, one by one, until they end or the editor is left with `:q`.
+  After each key the screen is made, as on a terminal, so that a replay costs what typing
+  does. }
+export procedure replay(var this: Editor, keys: List[String])
+    for key in keys do
+        if not this.running then break
+        this.press(key)
+        _ := screenOf(this)
+
+{ Edits `file` with the keys of the key file `keys`, on a screen of `columns` by `rows`,
+  and gives the screen at the end. }
+export function replayed(file: Path, keys: String, columns: Integer, rows: Integer): Result[String, String]
+    var editor := try open(file, columns: columns, rows: rows)
+    editor.replay(try keysOf(keys))
+    return Ok(screenOf(editor).toText())
+
+{ ------------------------------------------------------------------------ tests }
+
+const
+    { The screen of the golden files. }
+    GoldenColumns = 40
+    GoldenRows = 8
+
+{ Runs a golden file: its input is the text of `file.txt`, and one or more key files,
+  each typed on the file as it was at first. The result is the keys of each, the screen
+  after them, and the file if they changed it. }
+function golden(name: String, input: String): Result[String, String]
+    let parts := input.inputParts()
+    if parts.length() < 2 then return Err("{name}: a file and keys, not {parts.length()} parts")
+    let dir := try tempDirectory()
+    defer _ := dir.removeTree()
+    let home := currentDirectory()
+    try changeDirectory(dir)
+    defer _ := changeDirectory(home)
+    let file := path("file.txt")
+    var shown: List[String] := []
+    for keys in parts.skip(1) do
+        if file.isFile() then try file.removeFile()
+        if parts[0] <> "" then try bufferOf(parts[0]).save(file)
+        let screen := try replayed(file, keys: keys, columns: GoldenColumns, rows: GoldenRows)
+        shown.add("> {keys.trim()}\n{screen}")
+        let now := if file.isFile() then Some((try load(file)).toText()) else None
+        if now is Some(text) and text <> bufferOf(parts[0]).toText() then shown.add("--- file.txt\n{text}")
+    return Ok(shown.join())
+
+test "the golden files"
+    let tally := runSnippets(path("golden"), run: golden).value()
+    assert tally.failed = 0 and tally.passed > 0
+
+{ The editor after `keys`, a key file, on `text`. }
+function edited(text: String, keys: String): Editor
+    var e := editorOf(text)
+    e.replay(keysOf(keys).value())
+    return e
+
+test "every command that changes the text is undone by one u, and done again by <C-r>"
+    let text := "alpha beta gamma\n  delta, epsilon\n\u{4E2D}\u{6587} \u{1F600} e\u{301}t\u{E9}\nlast line\n"
+    { Each starts on line 2, at `delta`. }
+    let commands := [
+        "x", "3x", "X", "dw", "d2w", "de", "db", "d$", "D", "d0", "$d^", "dd", "3dd", "dj", "dk", "dG", "dgg", "d2l",
+        "/ep<Enter>ggjdn", "cwnew<Esc>", "ccnew<Esc>", "Cnew<Esc>", "snew<Esc>", "2s<Esc>", "ifoo<Esc>", "afoo<Esc>",
+        "Ifoo<Esc>", "Afoo<Esc>", "ofoo<Esc>", "Ofoo<Esc>", "i<Enter><Esc>", "I<BS><Esc>", "Abc<BS><BS><BS><BS><Esc>",
+        "yyp", "yyP", "2yy3p", "ywP", "y$p", "jdd", "jx", "jlx", "jllx", "jwwx",
+    ]
+    for keys in commands do
+        var e := edited(text, keys: "j^{keys}")
+        let changed := e.buffer.toText()
+        assert changed <> text, keys
+        e.replay(["u"])
+        assert e.buffer.toText() = text, keys
+        e.replay(["<C-r>"])
+        assert e.buffer.toText() = changed, keys
+
+test "moves and yanks change nothing, and leave nothing to undo"
+    let text := "one two\nthree\n"
+    for keys in [
+        "w", "3l", "j", "G", "gg", "$", "0", "yy", "yw", "/t<Enter>", "n", "N", ":2<Enter>", "<C-f>", "<C-b>",
+    ] do
+        let e := edited(text, keys: "{keys}u")
+        assert e.buffer.toText() = text and e.message = "Already at oldest change", keys
+
+test "the cursor steps over wide characters, emoji and combining marks, a cluster at a time"
+    let text := "\u{4E2D}\u{6587}e\u{301}\u{1F1F3}\u{1F1F1}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\tx\n"
+    var e := editorOf(text)
+    var columns: List[Integer] := []
+    for i := 1 to 7 do
+        columns.add(screenOf(e).cursorColumn)
+        e.replay(["l"])
+    assert columns = [0, 2, 4, 5, 7, 9, 16]
+    e.replay(["0", "2", "x"])
+    assert e.buffer.toText() = "e\u{301}\u{1F1F3}\u{1F1F1}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\tx\n"
+    e.replay(["l", "x"])
+    assert e.buffer.toText() = "e\u{301}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\tx\n"

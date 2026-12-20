@@ -1,0 +1,118 @@
+unit KeyMaps
+
+{ What a key does, in each mode. A mode has a `KeyMap`: the keys that have an action of
+  their own, and a routine for any other key. In normal mode that routine adds the key to
+  those typed so far and parses them (`Commands.parseKeys`); in insert mode and on the
+  command line it types the key.
+
+  A key map is a value with functions in it, so another one can be made without changing
+  the editor: a test, or a user's settings, could bind `<C-s>` to `:w`. }
+
+uses Buffers, Commands, Editors, Strings
+
+type
+    { What a key does to the editor. }
+    export Action = procedure(var Editor)
+
+    export KeyMap = record
+        export bindings: Map[String, Action]
+        { What a key without a binding does. }
+        export otherwise: procedure(var Editor, String)
+
+const
+    export NormalKeys = KeyMap(
+        bindings: ["<Esc>": (var e) => forget(var e), "<C-c>": (var e) => forget(var e)],
+        otherwise: pressNormal,
+    )
+
+    export InsertKeys = KeyMap(
+        bindings: [
+            "<Esc>": (var e) => e.leaveInsert(),
+            "<C-c>": (var e) => e.leaveInsert(),
+            "<Enter>": (var e) => e.typeText("\n"),
+            "<Tab>": (var e) => e.typeText("\t"),
+            "<BS>": (var e) => e.eraseBack(),
+            "<Left>": (var e) => e.moveInInsert(Left),
+            "<Right>": (var e) => e.moveInInsert(Right),
+            "<Up>": (var e) => e.moveInInsert(Up),
+            "<Down>": (var e) => e.moveInInsert(Down),
+            "<Home>": (var e) => e.moveInInsert(LineStart),
+            "<End>": (var e) => e.moveInInsert(LineEnd),
+        ],
+        otherwise: (var e, key) => typeKey(var e, key: key),
+    )
+
+    export CommandLineKeys = KeyMap(
+        bindings: [
+            "<Esc>": (var e) => e.cancelCommandLine(),
+            "<C-c>": (var e) => e.cancelCommandLine(),
+            "<Enter>": (var e) => e.runCommandLine(),
+            "<BS>": (var e) => e.eraseOnCommandLine(),
+        ],
+        otherwise: (var e, key) => typeKey(var e, key: key),
+    )
+
+{ Does what `key` does in the mode the editor is in. }
+export procedure press(var this: Editor, key: String)
+    let map := case this.mode of
+        Normal: NormalKeys
+        Insert: InsertKeys
+        CommandLine: CommandLineKeys
+    if map.bindings.get(key) is Some(action) then
+        action(var this)
+    else
+        map.otherwise(var this, key)
+
+{ Normal mode: `key` goes with those typed before it, and a command that they make is done.
+  Keys that no command starts with are dropped. }
+procedure pressNormal(var e: Editor, key: String)
+    e.pending.add(key)
+    case parseKeys(e.pending) of
+        Counted(c):
+            e.pending := []
+            e.execute(c)
+        Unfinished: pass
+        Unknown: e.pending := []
+
+{ Escape in normal mode: drops what was typed of a command. }
+procedure forget(var e: Editor)
+    e.pending := []
+
+{ Types a key that stands for text: not one with a name in angle brackets, as `<F1>`. }
+procedure typeKey(var e: Editor, key: String)
+    if key.byteLength() > 1 and key.startsWith("<") then return
+    if e.mode = Mode.CommandLine then
+        e.typeOnCommandLine(key)
+    else
+        e.typeText(key)
+
+{ ------------------------------------------------------------------------ tests }
+
+{ The editor after the keys of `keys`, a character a key, from `text`. }
+function after(text: String, keys: List[String]): Editor
+    var e := editorOf(text)
+    for key in keys do
+        e.press(key)
+    return e
+
+test "keys in each mode"
+    let e := after("abc\n", keys: ["2", "x", "i", "z", "<Left>", "y", "<Esc>"])
+    assert e.buffer.toText() = "yzc\n" and e.mode = Mode.Normal
+    let f := after("abc\n", keys: [":", "w", "x", "<BS>", "<BS>", "z", "<Enter>"])
+    assert f.message = "Not an editor command: z" and f.mode = Mode.Normal
+    let g := after("abc\n", keys: [":", "<BS>", "x"])
+    assert g.buffer.toText() = "bc\n" and g.mode = Mode.Normal
+
+test "escape drops an unfinished command, and an unknown one goes"
+    assert after("abc\n", keys: ["d", "<Esc>", "x"]).buffer.toText() = "bc\n"
+    assert after("abc\n", keys: ["Z", "Q", "x"]).buffer.toText() = "bc\n"
+    assert after("abc\n", keys: ["i", "<F1>", "<Esc>"]).buffer.toText() = "abc\n"
+
+test "a key map of one's own"
+    let saving := KeyMap(
+        bindings: ["<C-s>": (var e) => e.execute(Counted(count: 1, command: Write(None)))],
+        otherwise: pressNormal,
+    )
+    var e := editorOf("abc\n")
+    saving.bindings["<C-s>"](var e)
+    assert e.message = "No file name"

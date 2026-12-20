@@ -1,0 +1,144 @@
+unit History
+
+{ Undo and redo. Every change of the text is an `Edit`: at a place, some text taken away
+  and some put in. The edits of one command, `3dd` or all that is typed between `i` and
+  Escape, are one `Step`, which `u` takes back whole, the last edit first, and `<C-r>`
+  does again.
+
+  Typing a character at a time would make an edit for each; one that goes on where the
+  last of its step ended is added to it instead, so a step of typing stays one edit. }
+
+uses Buffers
+
+type
+    { At `at`, `removed` was taken away and `inserted` put in its place. }
+    export Edit = record
+        export at: Position
+        export removed: String
+        export inserted: String
+
+    { The edits of one command, and where the cursor was before it. Each step has a number
+      of its own, so that a buffer knows whether it is as it was saved. }
+    export Step = record
+        export edits: List[Edit]
+        export cursor: Position
+        export number: Integer
+
+    export History = record
+        done: List[Step] := []
+        undone: List[Step] := []
+        { The edits of the command being done, since `begin`. }
+        open: List[Edit] := []
+        openCursor: Position := Position(line: 0, offset: 0)
+        counter: Integer := 0
+
+{ Starts a step: the edits that follow, until `commit`, are taken back together. }
+export procedure begin(var this: History, cursor: Position)
+    this.open := []
+    this.openCursor := cursor
+
+{ Makes `edit` on `buffer`, and keeps it in the open step. }
+export procedure apply(var this: History, var buffer: Buffer, edit: Edit)
+    let stop := edit.at.endAfter(edit.removed)
+    _ := buffer.remove(edit.at, stop: stop)
+    _ := buffer.insert(edit.at, text: edit.inserted)
+    if this.open.last() is Some(last) and last.removed = "" and edit.removed = "" and last.at.endAfter(last.inserted) = edit.at then
+        this.open[this.open.length() - 1] := Edit(at: last.at, removed: "", inserted: "{last.inserted}{edit.inserted}")
+    else
+        this.open.add(edit)
+
+{ Ends the open step. A step without edits is forgotten; one with edits can be undone, and
+  what was undone before can no longer be done again. }
+export procedure commit(var this: History)
+    if this.open.length() = 0 then return
+    inc(var this.counter)
+    this.done.add(Step(edits: this.open, cursor: this.openCursor, number: this.counter))
+    this.undone := []
+    this.open := []
+
+{ Takes back the last step, and gives where the cursor was before it; `None` if there is
+  nothing to undo. }
+export function undo(var this: History, var buffer: Buffer): Option[Position]
+    let step := try this.done.last()
+    this.done.removeLast()
+    for i := step.edits.length() - 1 downto 0 do
+        let e := step.edits[i]
+        _ := buffer.remove(e.at, stop: e.at.endAfter(e.inserted))
+        _ := buffer.insert(e.at, text: e.removed)
+    this.undone.add(step)
+    return Some(step.cursor)
+
+{ Does the last undone step again, and gives where it starts; `None` if there is none. }
+export function redo(var this: History, var buffer: Buffer): Option[Position]
+    let step := try this.undone.last()
+    this.undone.removeLast()
+    for e in step.edits do
+        _ := buffer.remove(e.at, stop: e.at.endAfter(e.removed))
+        _ := buffer.insert(e.at, text: e.inserted)
+    this.done.add(step)
+    return Some(step.edits[0].at)
+
+{ The number of the last step done, 0 for none: equal to the one at a save if the text is
+  what was saved. }
+export function state(this: History): Integer
+    return if this.done.last() is Some(step) then step.number else 0
+
+{ How many steps there are to undo, and to redo. }
+export function undoCount(this: History): Integer
+    return this.done.length()
+
+export function redoCount(this: History): Integer
+    return this.undone.length()
+
+{ ------------------------------------------------------------------------ tests }
+
+function at(line: Integer, offset: Integer): Position
+    return Position(line: line, offset: offset)
+
+test "a step is undone whole, and done again"
+    var b := bufferOf("one\ntwo\n")
+    var h := History()
+    h.begin(at(0, offset: 0))
+    h.apply(var b, edit: Edit(at: at(0, offset: 0), removed: "one\n", inserted: ""))
+    h.apply(var b, edit: Edit(at: at(0, offset: 3), removed: "", inserted: "!"))
+    h.commit()
+    assert b.toText() = "two!\n"
+    assert h.undo(var b) = Some(at(0, offset: 0))
+    assert b.toText() = "one\ntwo\n"
+    assert h.undo(var b) is None
+    assert h.redo(var b) = Some(at(0, offset: 0))
+    assert b.toText() = "two!\n"
+    assert h.redo(var b) is None
+
+test "typing goes into one edit"
+    var b := bufferOf("\n")
+    var h := History()
+    h.begin(at(0, offset: 0))
+    var cursor := at(0, offset: 0)
+    for c in "h\u{E9}\u{4E2D}" do
+        h.apply(var b, edit: Edit(at: cursor, removed: "", inserted: "{c}"))
+        cursor := cursor.endAfter("{c}")
+    h.commit()
+    assert h.done[0].edits.length() = 1
+    assert h.done[0].edits[0].inserted = "h\u{E9}\u{4E2D}"
+    assert h.undo(var b) is Some(_)
+    assert b.toText() = "\n"
+
+test "a new step forgets what was undone, and an empty one is no step"
+    var b := bufferOf("a\n")
+    var h := History()
+    h.begin(at(0, offset: 0))
+    h.apply(var b, edit: Edit(at: at(0, offset: 1), removed: "", inserted: "b"))
+    h.commit()
+    assert h.state() = 1
+    _ := h.undo(var b)
+    assert h.state() = 0 and h.redoCount() = 1
+    h.begin(at(0, offset: 0))
+    h.commit()
+    assert h.redoCount() = 1
+    h.begin(at(0, offset: 0))
+    h.apply(var b, edit: Edit(at: at(0, offset: 0), removed: "a", inserted: "c"))
+    h.commit()
+    assert h.redoCount() = 0 and h.undoCount() = 1
+    assert h.state() = 2
+    assert b.toText() = "c\n"
