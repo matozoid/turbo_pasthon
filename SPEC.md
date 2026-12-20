@@ -4293,8 +4293,13 @@ again.
   so the receiver always has a value of its own.
 - Each worker is a thread of the system. A group of jobs starts as many as it needs, `atOnce` at
   most, and these do one job after the other.
-- `Stopped` of `System` is the error of what ended because its worker was asked to stop. For now
-  only the waits of `Workers` end at a stop: those of `Sources`, `Net` and the others go on.
+- `Stopped` of `System` is the error of what ended because its worker was asked to stop.
+  Where a unit gives errors as text, it is "the job or worker was asked to stop". Once asked, it
+  stays so, and each later wait ends at once too.
+- A stop ends what waits in `Workers`, `wait` of `Sources`, `Net` and `readKey` of `Terminal`, the
+  questions of `Prompts`, `fetch` of `Curl`, and `run` of `Processes`, whose program it ends too. It
+  doesn't end a name lookup, the reading or writing of a file or of standard input, nor what a C
+  library does: the stop is seen after it.
 - A panic in a worker or job ends the program, as any other. Its last line says where that was
   started or added. If more than one panics at once, one is written.
 - `halt` in a worker ends the program too.
@@ -4491,7 +4496,7 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `Workers` | jobs and workers: several things at once |
 
 `PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths`, `WorkerLines`,
-`WorkerRuntime`, `WorkerSystem` and `MainThread` are parts of other units, which programs don't use themselves.
+`WorkerRuntime`, `WorkerSystem`, `WorkerStop` and `MainThread` are parts of other units, which programs don't use themselves.
 
 Where something can fail, the routine gives a `Result[_, String]`, or is a procedure that can
 fail (§6.1) if there is nothing to give. Where nothing else is said,
@@ -4762,8 +4767,7 @@ chooses.
 ```pascal
 let stop := try interceptSignals([Signal.Terminate, Signal.Interrupt])
 var running := true
-while running do
-    let ready := wait([stop.source(), net.source()])
+while running and wait([stop.source(), net.source()]) is Ok(ready) do
     if 0 in ready and stop.poll().length() > 0 then
         running := false
 ```
@@ -4772,8 +4776,8 @@ while running do
   `Terminate` or `WindowChanged`. They act again when the `Signals` goes.
 - `s.source()` is for `wait` (`Sources`), and `s.poll()` gives those that came, each once.
   `raise(signal)` sends one to this program.
-- It has to be called before threads are started, as one that runs already doesn't keep them
-  back.
+- It has to be called in the main code, not in a job or worker (an assertion), and before C libraries
+  start threads, as one that runs already doesn't keep them back.
 - On Windows they are the events of the console. `Interrupt` is Ctrl-C or Ctrl-Break,
   `Terminate` the closing of the console or the end of Windows, `WindowChanged` another size of
   the window. `Hangup` only comes from `raise`.
@@ -4781,8 +4785,7 @@ while running do
 **`Sources`** waits for several things at once: a window, the network, a signal, a moment.
 
 ```pascal
-while running do
-    let ready := wait([ui.source(), net.source(), after(500)])
+while running and wait([ui.source(), net.source(), after(500)]) is Ok(ready) do
     if 0 in ready then
         for e in ui.poll() do
             app.handle(e)
@@ -4790,6 +4793,9 @@ while running do
 
 - `wait(sources)` waits until at least one is ready, and gives the positions of those that are.
   If none of them waits for anything it gives `[]` at once. A signal doesn't end it.
+- In a job or worker that was asked to stop it gives `Err(Stopped)` (§11.2), at once, also if a source
+  is ready. The main code never gets that. A loop in a worker ends with it: one that throws the
+  result away goes round without waiting.
 - What can be waited for gives a `Source`, which is made again for each `wait`: `ui.source()`
   of `Gtk`, `net.source()` of `Curl`, `stop.source()` of `Signals`. The `poll` beside it never
   waits.
@@ -5218,7 +5224,8 @@ if try raw.readKey() is Some(key) and key is Character(c) then
 - A `RawMode` is a resource record, which puts the terminal back when it goes;
   `r.leaveRawMode()` does it sooner. `r.source()` is for `wait` (`Sources`), and is ready at
   once if there are bytes that aren't keys yet.
-- `readKey` gives an `Err` when the input has ended or can't be read, and after `leaveRawMode`.
+- `readKey` gives an `Err` when the input has ended or can't be read, after `leaveRawMode`, and when its
+  job or worker was asked to stop.
 - A `Key` is `Character`, `Control`, `Enter`, `Escape`, `Backspace`, `Tab`, `ArrowUp` and the
   other arrows, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `FunctionKey` or
   `Unknown`.
@@ -5484,8 +5491,7 @@ if r.error = "" then
   ```pascal
   let net := startTransfers("my program")
   let id := net.send(Request(url: url, outputFile: Some(file)))
-  while net.activeCount() > 0 do
-      _ := wait([net.source()])
+  while net.activeCount() > 0 and wait([net.source()]) is Ok(_) do
       for r in net.poll() do
           writeln("{r.id}: {r.status}")
   ```

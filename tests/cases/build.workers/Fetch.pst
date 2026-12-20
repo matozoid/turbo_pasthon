@@ -1,0 +1,36 @@
+program Fetch
+
+{ `fetch` in a job: an answer, an error, and a stop that ends it. }
+
+uses IO, Net, Curl, Sources, Workers
+
+function fetched(url: String): String
+    let r := fetch(Request(url: url))
+    return "{r.code} {r.status} {r.text()} {if r.code = 42 then r.error else ""}"
+
+{ Serves one request with `reply`. }
+procedure serve(l: ref Listener, reply: String)
+    let c := l.accept(timeout: Some(10_000)).value()
+    _ := c.readText(timeout: Some(10_000)).value()
+    _ := c.write(reply).value()
+
+let l := listen(ipv4(127, 0, 0, 1), port: 0).value()
+let url := "http://127.0.0.1:{l.localPort()}/"
+let group := jobs[String]()
+group.add(() => fetched(url))
+serve(l, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+for text in group.awaited() do writeln(text)
+
+{ Nobody answers: it is stopped, once its request is here. }
+let silent := jobs[String]()
+silent.add(() => fetched(url))
+let c := l.accept(timeout: Some(10_000)).value()
+_ := c.readText(timeout: Some(10_000)).value()
+silent.stop()
+for text in silent.awaited() do writeln(text)
+
+let closed := "http://127.0.0.1:{l.localPort()}/"
+_ := l.close().value()
+let refused := jobs[String]()
+refused.add(() => fetched(closed))
+for text in refused.awaited() do writeln(text)

@@ -6,7 +6,7 @@ unit TerminalSystem
   console's own calls. A stream is its file descriptor: 0 standard input, 1 output, 2
   error. }
 
-uses C, LibC, Sources
+uses C, LibC, Sources, WorkerStop
 
 type
     { The size of a terminal in character cells. }
@@ -19,7 +19,6 @@ type
         termios: Termios
 
 const
-    EIntr = 4
     TiocGWinSz = UInt64($5413)
     { `c_lflag` bits. }
     Isig = $1
@@ -36,7 +35,6 @@ const
     Icrnl = $100
     Ixon = $400
     TcsaFlush = CInt(2)
-    PollIn = UInt64(1)
 
 { Whether `stream` is a terminal. }
 export function isTerminal(stream: Integer): Boolean
@@ -93,13 +91,12 @@ export function inputSource(): Source
 
 { Waits up to `timeout` milliseconds (`None`: as long as it takes) for standard input to
   have bytes, and appends those it has to `pending`: whether any came, or an error if the
-  input ended or can't be read. }
+  input ended or can't be read, or this job or worker was asked to stop. }
 export unsafe function readInput(var pending: List[Byte], timeout: Option[Integer]): Result[Boolean, String]
-    var pfd: UInt64 := PollIn shl 32
-    let ready := poll(addr(var pfd), 1, CInt(timeout.getOr(-1)))
-    if ready = 0 or (ready < 0 and Integer(deref(errnoLocation())) = EIntr) then
-        return Ok(false)
-    if ready < 0 then return Err(lastError())
+    case wait([inputSource(), if timeout is Some(t) then after(t) else nothing()]) of
+        Ok(ready):
+            if not (0 in ready) then return Ok(false)
+        Err(_): return Err(StopText)
     let buf := cast[Ptr[Byte]](malloc(64))
     let n := cRead(0, cast[Pointer](buf), 64)
     let message := if n < 0 then lastError() else "the input ended"

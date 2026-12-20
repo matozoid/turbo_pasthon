@@ -1,0 +1,46 @@
+unit WorkerStop
+
+{ Whether the job or worker that this thread does was asked to stop, for each unit that waits: it waits
+  for `stopSignal()` too. Programs use `stopping()` of `Workers`. }
+
+uses C, MainThread, WorkerSystem
+
+external ["linux": "libc.so.6", "windows": "ucrtbase.dll"]
+    type
+        { What the word of a thread points to, for a job or a worker; `WorkerLines` has more after it. }
+        export Stop = record
+            mutex: Array[Int64, 5]
+            { Whether it was asked to stop; under `mutex`, as `signal`. It stays so. }
+            export asked: Int64
+            { A signal that is up once it was asked to stop, or -1. }
+            export signal: Int64
+
+const
+    { The error of a wait that ended at a stop, where errors are texts. }
+    export StopText = "the job or worker was asked to stop"
+
+{ That of this thread; null in the main code, which nobody asks. }
+unsafe function own(): Ptr[Stop]
+    if isMainThread() then return cast[Ptr[Stop]](0)
+    return deref(cast[Ptr[Ptr[Stop]]](ownWord()))
+
+{ Whether this thread was asked to stop. }
+export unsafe function isStopping(): Boolean
+    let stop := own()
+    if isNull(stop) then return false
+    lock(cast[Pointer](stop))
+    let asked := deref(stop).asked <> 0
+    unlock(cast[Pointer](stop))
+    return asked
+
+{ The signal (`WorkerSystem`) that says that this thread was asked to stop, or -1 in the main code. }
+export unsafe function stopSignal(): Integer
+    let stop := own()
+    if isNull(stop) then return -1
+    lock(cast[Pointer](stop))
+    if deref(stop).signal < 0 then
+        deref(stop).signal := newSignal()
+        if deref(stop).asked <> 0 then raiseSignal(deref(stop).signal)
+    let signal := deref(stop).signal
+    unlock(cast[Pointer](stop))
+    return signal

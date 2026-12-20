@@ -7,8 +7,7 @@ unit Signals
 
   ```pascal
   let stop := interceptSignals([Signal.Terminate, Signal.Interrupt]).value()
-  while running do
-      let ready := wait([stop.source(), net.source()])
+  while running and wait([stop.source(), net.source()]) is Ok(ready) do
       if 0 in ready then
           if Signal.Terminate in stop.poll() or ... then
               running := false
@@ -20,7 +19,7 @@ unit Signals
   these signals sent to it still ends the program. When the `Signals` goes, they act
   again, one that came meanwhile included. }
 
-uses C, LibC, Sources
+uses C, LibC, Sources, MainThread
 
 type
     { The signals a program can wait on. }
@@ -71,8 +70,10 @@ unsafe procedure destroy(var this: Signals)
 unsafe function lastError(): String
     return ofCString(strerror(deref(errnoLocation())))
 
-{ Blocks `which` and makes them readable with `poll`, ready in `source`. }
+{ Blocks `which` and makes them readable with `poll`, ready in `source`. For the main thread only, as
+  signals don't come to jobs and workers. }
 export unsafe function interceptSignals(which: List[Signal]): Result[ref Signals, String]
+    assert isMainThread(), "`interceptSignals` in a job or a worker: signals come to the main thread"
     let mask := calloc(1, CSize(SigSetBytes))
     if isNull(mask) then return Err("out of memory")
     _ := sigemptyset(mask)
@@ -116,7 +117,7 @@ test "a blocked signal is read, not acted on"
     let s := interceptSignals([Signal.Terminate, Signal.Hangup]).value()
     assert s.poll().length() = 0
     raise(Signal.Terminate)
-    assert wait([s.source(), after(1000)]) = [0]
+    assert wait([s.source(), after(1000)]) = Ok([0])
     assert s.poll() = [Signal.Terminate]
     assert s.poll().length() = 0
     raise(Signal.Hangup)

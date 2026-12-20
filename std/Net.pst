@@ -8,9 +8,12 @@ unit Net
 
   Timeouts are in milliseconds; `None` waits as long as it takes. A routine that runs out of
   time gives the error "timed out". Sockets are non-blocking underneath, so `fd` can be
-  given to something that waits on several (`poll`). }
+  given to something that waits on several (`poll`).
 
-uses C, LibC, Strings, Clock
+  A routine that waits in a job or a worker that was asked to stop gives the error "the job or
+  worker was asked to stop" (SPEC §11.2). `lookup` is a call of libc that can't be broken off. }
+
+uses C, LibC, Strings, Clock, WorkerStop
 
 type
     { An IPv4 or IPv6 address. Made by `lookup`, `ipv4` or `parseAddress`; written by
@@ -254,16 +257,20 @@ function deadline(timeout: Option[Integer]): Integer
     if timeout is Some(t) then return monotonicMilliseconds() + max(t, 0)
     return -1
 
-{ Waits limit `fd` is ready for `events` (`PollIn`, `PollOut`) or `limit` (a `deadline`)
-  has passed. "" when it is ready (or has an error for the next call to report), else
-  the error. }
+{ Waits until `fd` is ready for `events` (`PollIn`, `PollOut`), `limit` (a `deadline`)
+  has passed or this job or worker was asked to stop. "" when it is ready (or has an error
+  for the next call to report), else the error. }
 unsafe function waitFor(fd: Integer, events: Integer, limit: Integer): String
     while true do
         var timeout := -1
         if limit >= 0 then
             timeout := max(limit - monotonicMilliseconds(), 0)
-        var pfd: UInt64 := UInt64(fd) or (UInt64(events) shl 32)
-        let r := poll(addr(var pfd), 1, CInt(timeout))
+        var fds: Array[UInt64, 2] := [
+            UInt64(stopSignal() and $FFFFFFFF) or (UInt64(PollIn) shl 32),
+            UInt64(fd) or (UInt64(events) shl 32),
+        ]
+        let r := poll(cast[Ptr[UInt64]](addr(var fds)), 2, CInt(timeout))
+        if r > 0 and fds[0] shr 48 <> 0 then return StopText
         if r > 0 then return ""
         if r = 0 then return TimedOut
         if errno() <> EIntr then return lastError()
@@ -343,7 +350,8 @@ export function connect(
         case connectBy(a, port, limit: limit) of
             Ok(c): return Ok(c)
             Err(e): message := e
-        if message = "{Endpoint(address: a, port: port).toString()}: {TimedOut}" then
+        let where := Endpoint(address: a, port: port).toString()
+        if message = "{where}: {TimedOut}" or message = "{where}: {StopText}" then
             break
     return Err(message)
 

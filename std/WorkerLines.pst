@@ -4,19 +4,16 @@ unit WorkerLines
   use `Workers`. A line is a block of C's memory, so that it belongs to no thread. Each has a lock, which
   a routine here holds while it looks at the line or changes it. }
 
-uses C, LibC, IO, Sources, WorkerRuntime, WorkerSystem
+uses C, LibC, IO, Sources, MainThread, WorkerRuntime, WorkerStop, WorkerSystem
 
 external ["linux": "libc.so.6", "windows": "ucrtbase.dll"]
     type
         { A thread that can sleep here. }
         export Sleeper = record
-            mutex: Array[Int64, 5]
+            { With the lock, so at the start. }
+            stop: Stop
             semaphore: Array[Int64, 4]
-            { Whether it was asked to stop; under `mutex`, as `signal`. It stays so. }
-            stops: Int64
-            { A signal that is up once it was asked to stop, or -1. }
-            signal: Int64
-            { The thread, as `thisThread` gives it, once it runs; under `mutex`. }
+            { The thread, as `thisThread` gives it, once it runs; under the lock. }
             thread: Pointer
             { For a worker whose messages only come from itself so far: their line. Once another
               thread may have its `Sender`, and for any other thread, null. }
@@ -70,8 +67,6 @@ external ["linux": "libc.so.6", "windows": "ucrtbase.dll"]
             lines: Ptr[Line]
 
 const
-    { As many as `Sleeper` and `Line` start with. }
-    LockWords = 5
     { The reasons of `sleeps`: for a message to a worker, for what a worker or a job sends, for room
       in a line, and for a job to do. }
     export ForMessage = 1
@@ -97,20 +92,20 @@ unsafe function sizeOf[T](p: Ptr[T]): Integer
 
 { ------------------------------------------------------------------ sleeping }
 
-{ It comes after the lock. }
+{ It comes after the stop. }
 unsafe function semaphoreOf(s: Ptr[Sleeper]): Pointer
-    return cast[Pointer](cast[Ptr[Int64]](s) + LockWords)
+    return cast[Pointer](cast[Ptr[Stop]](s) + 1)
 
 export unsafe function newSleeper(): Ptr[Sleeper]
     let s := cast[Ptr[Sleeper]](zeroed(sizeOf(cast[Ptr[Sleeper]](0))))
     makeSemaphore(semaphoreOf(s))
-    deref(s).signal := -1
+    deref(s).stop.signal := -1
     return s
 
 { Lets go of a sleeper whose thread has ended. }
 export unsafe procedure dropSleeper(s: Ptr[Sleeper])
     dropSemaphore(semaphoreOf(s))
-    if deref(s).signal >= 0 then closeSignal(deref(s).signal)
+    if deref(s).stop.signal >= 0 then closeSignal(deref(s).stop.signal)
     free(cast[Pointer](s))
 
 { Makes `s` this thread's. `out` is the line of a worker that only sends there, or null. }
@@ -128,37 +123,15 @@ unsafe function known(): Ptr[Sleeper]
 { Asks the thread of `s` to stop, and wakes it wherever it sleeps. }
 export unsafe procedure askToStop(s: Ptr[Sleeper])
     lock(cast[Pointer](s))
-    let first := deref(s).stops = 0
-    deref(s).stops := 1
-    if first and deref(s).signal >= 0 then raiseSignal(deref(s).signal)
+    let first := deref(s).stop.asked = 0
+    deref(s).stop.asked := 1
+    if first and deref(s).stop.signal >= 0 then raiseSignal(deref(s).stop.signal)
     let thread := deref(s).thread
     unlock(cast[Pointer](s))
     if not first then return
     { One that doesn't run yet looks before it sleeps. }
     if not isNull(thread) then rouse(thread)
     wake(semaphoreOf(s))
-
-{ Whether this thread was asked to stop. }
-export unsafe function isStopping(): Boolean
-    let me := known()
-    if isNull(me) then return false
-    lock(cast[Pointer](me))
-    let stops := deref(me).stops <> 0
-    unlock(cast[Pointer](me))
-    return stops
-
-{ The signal that says that this thread was asked to stop, or -1 in the main code, which nobody
-  asks. }
-export unsafe function stopSignal(): Integer
-    let me := known()
-    if isNull(me) then return -1
-    lock(cast[Pointer](me))
-    if deref(me).signal < 0 then
-        deref(me).signal := newSignal()
-        if deref(me).stops <> 0 then raiseSignal(deref(me).signal)
-    let signal := deref(me).signal
-    unlock(cast[Pointer](me))
-    return signal
 
 unsafe function firstOf(line: Ptr[Line], writes: Boolean): Ptr[Sleeper]
     return if writes then deref(line).writers else deref(line).readers
@@ -488,4 +461,4 @@ export unsafe function sourceOf(line: Ptr[Line]): Source
         tell(line)
     let signal := deref(line).signal
     unlock(cast[Pointer](line))
-    return if over then nothing() else watched(signal)
+    return if over then nothing() else readable([watched(signal)])

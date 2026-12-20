@@ -7,8 +7,7 @@ unit Signals
 
   ```pascal
   let stop := interceptSignals([Signal.Terminate, Signal.Interrupt]).value()
-  while running do
-      let ready := wait([stop.source(), net.source()])
+  while running and wait([stop.source(), net.source()]) is Ok(ready) do
       if 0 in ready then
           if Signal.Terminate in stop.poll() or ... then
               running := false
@@ -34,7 +33,7 @@ unit Signals
   When the `Signals` goes, they act again, and one that came meanwhile and wasn't polled
   ends the program then, as Windows' own handler would have. }
 
-uses C, Win32, Sources
+uses C, Win32, Sources, MainThread
 
 type
     { The signals a program can wait on. }
@@ -198,8 +197,10 @@ unsafe procedure destroy(var this: Signals)
     for k in came do
         raise(k)
 
-{ Waits on `which` and makes them readable with `poll`, ready in `source`. }
+{ Waits on `which` and makes them readable with `poll`, ready in `source`. For the main thread only, as
+  on Linux. }
 export unsafe function interceptSignals(which: List[Signal]): Result[ref Signals, String]
+    assert isMainThread(), "`interceptSignals` in a job or a worker: signals come to the main thread"
     var events := [0, 0, 0, 0]
     for k in which do
         if events[Integer(k)] = 0 then
@@ -263,7 +264,7 @@ test "a signal waited on is read, not acted on"
     let s := interceptSignals([Signal.Terminate, Signal.Hangup]).value()
     assert s.poll().length() = 0
     raise(Signal.Terminate)
-    assert wait([s.source(), after(1000)]) = [0]
+    assert wait([s.source(), after(1000)]) = Ok([0])
     assert s.poll() = [Signal.Terminate]
     assert s.poll().length() = 0
     raise(Signal.Hangup)

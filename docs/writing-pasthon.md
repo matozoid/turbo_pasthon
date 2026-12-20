@@ -426,8 +426,7 @@ that gets hard to read, write the statement.
 
   ```pascal
   procedure listen(search: Worker[String, Path]): Err[String]
-      while not search.source().isNothing() do
-          let ready := wait([readable([0]), search.source()])
+      while not search.source().isNothing() and wait([readable([0]), search.source()]) is Ok(ready) do
           if 1 in ready then
               for file in search.ready() do writeln(file)
           if 0 in ready then
@@ -437,7 +436,8 @@ that gets hard to read, write the statement.
   ```
 
   `source().isNothing()` says that the worker has ended and all was read. Never take a `ready()`
-  that gives nothing for the end: the last message and the end often come together.
+  that gives nothing for the end: the last message and the end often come together. `wait` gives an
+  `Err` only in a job or worker that was asked to stop.
 - Only values go to a job or a worker and come back: no `ref`, `Weak`, `Ptr` or `Pointer`, nor a
   record with one in it (`E0700`, `E0839`), no function in a value (`E0700`), and no `Receiver`, `Jobs`
   or `Worker`. They share nothing, so a change that a job makes is made to its own copy. What to do
@@ -456,9 +456,11 @@ that gets hard to read, write the statement.
   It is never freed, so it isn't for what is made again and again, as in a loop (`W0816`) or
   for each document that is opened.
 - When the last copy of a `Jobs` or a `Worker` goes, what still runs is asked to stop, and the program
-  waits until it has ended; `stop()` only asks. A `send` then gives `Err(Stopped)`. A job that
+  waits until it has ended; `stop()` only asks. What waits in the job then ends with an `Err`: `send`,
+  `wait`, a read of `Net`, `fetch` of `Curl`, and `run`, whose program is ended too. So pass it on with
+  `try`, and never throw away the result of a `wait` in a loop, which would go round without end. A job that
   computes for long asks `stopping()` now and then, and returns if so. One that is in the middle of
-  `readAll` finishes that first. A program that must end at once, such as for `quit`, calls `halt(0)`,
+  `readAll` or a name lookup finishes that first. A program that must end at once, such as for `quit`, calls `halt(0)`,
   which waits for no one.
 
 ## Building

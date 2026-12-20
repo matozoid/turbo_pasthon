@@ -1,0 +1,84 @@
+program Waits
+
+{ A stop ends what a job waits for in std. Each job is asked to stop when it has most likely begun to
+  wait; one that hasn't yet gives the same. }
+
+uses IO, Env, Strings, Paths, Files, Net, Processes, Sources, Clock, Workers
+
+const
+    { What it would wait, if nothing stopped it, and what it may take at most. }
+    Minute = 60_000
+    Soon = 10_000
+
+procedure show(name: String, start: Integer, text: String)
+    let soon := monotonicMilliseconds() - start < Soon
+    writeln("{name}: {text}{if soon then "" else ", too late"}")
+
+{ What a job has to say that is asked to stop. }
+procedure stopped(name: String, sendable job: function(): String)
+    let group := jobs[String]()
+    group.add(job)
+    _ := wait([after(100)])
+    let start := monotonicMilliseconds()
+    group.stop()
+    for text in group.awaited() do show(name, start, text)
+
+function waited(): String
+    let first := wait([after(Minute)])
+    { It stays so, also if something is ready. }
+    return "{first is Err(_)}, {wait([after(0)]) is Err(_)}, {wait([]) is Err(_)}"
+
+function accepted(): String
+    let l := listen(ipv4(127, 0, 0, 1), port: 0).value()
+    return if l.accept() is Err(e) then e else "one came"
+
+function received(): String
+    let s := openUdp(ipv4(127, 0, 0, 1), port: 0).value()
+    return if s.receive(timeout: Some(Minute)) is Err(e) then e else "one came"
+
+{ Reads from and writes to a connection whose other end does nothing. }
+function moved(writes: Boolean): String
+    let l := listen(ipv4(127, 0, 0, 1), port: 0).value()
+    let c := connect(ipv4(127, 0, 0, 1), port: l.localPort()).value()
+    let other := l.accept().value()
+    if writes then
+        while true do
+            if c.write("x".repeated(1_000_000)) is Err(e) then return e
+    return if other.readText() is Err(e) then e else "some came"
+
+{ The file tells that the program started, and that it came to its end. }
+function ran(file: Path): String
+    case run(programPath(), ["child", file.toString()]) of
+        Ok(status): return "status {status}"
+        Err(e): return if e.endsWith("was asked to stop") then "asked to stop" else e
+
+procedure child(file: Path)
+    _ := create(file)
+    _ := wait([after(Minute)])
+    halt(3)
+
+{ A job that is stopped first starts no program. }
+function ranLate(file: Path): String
+    while not stopping() do
+        _ := pause(10)
+    return "{run(programPath(), ["child", file.toString()]) is Err(_)}, {file.isFile()}"
+
+{ Whatever it is called with, a child never does the rest: that starts children. }
+if args().length() = 2 then child(path(args()[1]))
+if args().length() > 0 then halt(4)
+stopped("wait", waited)
+stopped("accept", accepted)
+stopped("receive", received)
+stopped("read", () => moved(writes: false))
+stopped("write", () => moved(writes: true))
+let file := path("started")
+let runs := jobs[String]()
+runs.add(() => ran(file))
+while not file.isFile() do
+    _ := wait([after(10)])
+let start := monotonicMilliseconds()
+runs.stop()
+for text in runs.awaited() do show("run", start, text)
+stopped("late", () => ranLate(path("never")))
+{ The main code is never stopped. }
+writeln("here: {wait([after(1)]).value()}, {run(programPath(), ["end"])}")

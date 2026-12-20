@@ -316,16 +316,18 @@ our bindings and that test are all there is. Not tried: libsecret and GeoClue, w
 
 | unit | with threads |
 |---|---|
-| `Signals` | New threads start with all signals blocked but those of faults, so a signal goes to the main thread. `interceptSignals` in a worker is an `assert` that fails: it would miss them. |
-| `Processes` | `fork` copies only the thread that calls it, and another may hold the lock on Pasthon's or C's memory. So all that the child needs is made before `fork` (done, with step 12), but for `setenv`, whose memory glibc keeps usable in a child. It ends with `_exit`, and sets the signals free since #370. A stop ends the wait for the child, and the child. |
-| `Sources` | `wait` also watches the stop of its worker. Windows can wait for 64 things, so it keeps one for that. |
-| `Net`, `Terminal` | Their own `poll` also watches the stop. `lookup` can't be broken off. |
+| `Signals` | New threads start with all signals blocked but those of faults, so a signal goes to the main thread. `interceptSignals` in a worker is an `assert` that fails: it would miss them (done). |
+| `Processes` | `fork` copies only the thread that calls it, and another may hold the lock on Pasthon's or C's memory. So all that the child needs is made before `fork` (done, with step 12), but for `setenv`, whose memory glibc keeps usable in a child. It ends with `_exit`, and sets the signals free since #370. A stop ends the child with `SIGTERM` (Windows: `TerminateProcess`), and `run` gives an `Err` once it has ended. A child that ignores `SIGTERM` is waited for. What the child started itself gets no signal. |
+| `Sources` | `wait` also watches the stop of its worker, and gives `Err(Stopped)`. Windows can wait for 64 things, so it keeps one for that. |
+| `Net`, `Terminal` | Their own wait also watches the stop, and gives an `Err` with a text. `lookup` can't be broken off, so nor can that of `connect`. |
+| `Prompts` | A question ends at a stop as if it was given up: `None`. Off a terminal it reads a whole line, which can't be broken off. |
+| `Files`, `IO` | Reading and writing, also `readln`, can't be broken off. |
 | `Env` | `getpwuid` gives memory that all threads share: `getpwuid_r`. `setenv` isn't safe beside threads; std only calls it in a child. |
 | `IO` | Each `writeln` is one `write`, so lines don't mix, but for a partial write to a pipe. |
 | `Gtk`, `Gdk` | Only the main thread, says GDK's documentation. A `Ui` holds `ref`s, so the compiler keeps it from a job. Making one there, and `setRightToLeft`, the only routine that calls GTK without a `Ui`, is an `assert` that fails. `ui` sets C's locale, for all threads, so it comes before the first job. |
 | gdk-pixbuf | Any thread, with each pixbuf in one: it leaves out loaders that aren't marked as safe for that. `decodePixels`. |
 | `Cairo`, `Rsvg` | Any thread, with each surface, image and drawing in one, which the `ref`s see to. |
-| `Curl` | One `Transfers` per thread, which the compiler sees to. It already asks curl for no signals. Its set-up at the first use is safe if it has the feature `threadsafe`, as here. |
+| `Curl` | One `Transfers` per thread, which the compiler sees to. `fetch` in a job ends at a stop, with curl's code 42; its name lookup may be finished first. It already asks curl for no signals. Its set-up at the first use is safe if it has the feature `threadsafe`, as here. |
 | `Sqlite` | A `Database` is a `ref`, so it stays in its thread. Two threads each open one. |
 | `Gexiv2` | `gexiv2_initialize` must have run before a second thread uses it: it is a constant, which is built once for all threads. |
 | `LibXml2` | Its place for errors is per thread. |
@@ -745,7 +747,7 @@ Each can be merged by itself, and the suite passes after each. Sizes are guesses
 | 7 | `Workers` on Linux: done | 700 | high |
 | 8 | Panics with their place, and waiting for each other: done | 200 | middle |
 | 9 | Windows: done, but for a real one | 250 | middle |
-| 10 | A stop ends the waits of std and lib | 300 | middle: ports change |
+| 10 | A stop ends the waits of std and lib: done | 300 | middle: ports change |
 | 11 | `Gtk`, pictures as values, the other libraries: done | 200 | low |
 | 12 | The guide, SPEC, our own code: done; the trial on a fresh AI | text | low |
 
@@ -789,8 +791,9 @@ look stuck.
 programs do it in Wine. tests/windows has the programs of build.workers for the job on a real Windows, which has to pass **before a
 release**.
 
-**10.** After the next release: the compiler itself calls `wait` (`Mcp.pst`) and `Processes.run`, so the seed must
-have the routines that the compiler supplies: else building it is `E0990`. In the ports one place breaks: `Watchers.pst` 68 in deflower.
+**10.** `WorkerStop` has the part of a thread's record that each unit that waits looks at, apart from `WorkerRuntime`,
+which would make every program one with threads. The main code has no such record and pays nothing. `Waits.pst` and
+`Fetch.pst` of case build.workers stop each wait. docs/renames-v0.18.md has what changes. In the ports one place breaks: `Watchers.pst` 68 in deflower.
 The six others (did 3, deflower 2, tweedehands-zoeker 1) throw the result away, and go on as they are. In std and lib
 it is `Curl`, `Prompts`, `Terminal`, `Net` and `OAuth2`.
 
@@ -800,8 +803,7 @@ it is `Curl`, `Prompts`, `Terminal`, `Net` and `OAuth2`.
 jobs. Of our own code `tests/Run.pst` runs its cases as jobs, where it started itself again as worker processes. The
 other tools have nothing to gain: `Reflect` handles a unit or two, `ApplyFixes` runs the compiler once for a whole
 directory, `Rename` and `UnicodeTables` run once per release or less and change one state as they go. Nor have the
-libraries: each is called from a job of the program, which knows what can go at once. The compiler waits for the
-release (step 10). Left: the trial on a fresh AI.
+libraries: each is called from a job of the program, which knows what can go at once. Left: the trial on a fresh AI.
 
 ### What it costs
 

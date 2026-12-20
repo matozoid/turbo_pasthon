@@ -5,8 +5,7 @@ unit Sources
   until at least one of a list of them is ready and says which:
 
   ```pascal
-  while running do
-      let ready := wait([ui.source(), net.source(), after(500)])
+  while wait([ui.source(), net.source(), after(500)]) is Ok(ready) do
       if 0 in ready then
           for e in ui.poll() do
               handle(var app, e)
@@ -17,7 +16,7 @@ unit Sources
   made anew for each wait, as what it waits on changes from one call to the next; its
   `poll` then never blocks. `wait` is one `poll` call of libc's. }
 
-uses C, LibC, Clock
+uses C, LibC, Clock, WorkerStop
 
 type
     { What to wait for: descriptors, each for reading, writing or both, and a time on
@@ -82,15 +81,18 @@ export function isNothing(this: Source): Boolean
 
 { Waits until at least one of `sources` is ready, and gives the positions of those that
   are, in order. A signal that interrupts the wait doesn't end it. Gives [] at once if
-  none of them waits for anything, as nothing could end the wait. }
-export unsafe function wait(sources: List[Source]): List[Integer]
+  none of them waits for anything, as nothing could end the wait. A job or worker that was
+  asked to stop gets `Err(Stopped)`, at once; the main code never does. }
+export unsafe function wait(sources: List[Source]): Result[List[Integer], Stopped]
+    if isStopping() then return Err(Stopped)
     var count := 0
     var waits := false
     for s in sources do
         count := count + s.fds.length()
         waits := waits or not s.isNothing()
-    if not waits then return []
-    let block := malloc(CSize(max(count, 1) * 8))
+    if not waits then return Ok([])
+    { The stop is the last one; `poll` passes over the -1 of the main code. }
+    let block := malloc(CSize((count + 1) * 8))
     assert not isNull(block), "out of memory"
     let fds := cast[Ptr[UInt64]](block)
     var k := 0
@@ -98,6 +100,7 @@ export unsafe function wait(sources: List[Source]): List[Integer]
         for i := 0 to s.fds.length() - 1 do
             deref(fds + k) := UInt64(s.fds[i]) or (UInt64(s.events[i]) shl 32)
             k := k + 1
+    deref(fds + count) := UInt64(stopSignal() and $FFFFFFFF) or (UInt64(PollIn) shl 32)
     var ready: List[Integer] := []
     while ready.length() = 0 do
         var timeout := -1
@@ -107,10 +110,13 @@ export unsafe function wait(sources: List[Source]): List[Integer]
                 let left := max(s.deadline - now, 0)
                 if timeout < 0 or left < timeout then
                     timeout := left
-        let r := poll(fds, CSize(count), CInt(timeout))
+        let r := poll(fds, CSize(count + 1), CInt(timeout))
         if r < 0 and Integer(deref(errnoLocation())) <> EIntr then
             free(block)
             assert false, "poll failed"
+        if r > 0 and deref(fds + count) shr 48 <> 0 then
+            free(block)
+            return Err(Stopped)
         let after := monotonicMilliseconds()
         k := 0
         for j := 0 to sources.length() - 1 do
@@ -124,27 +130,27 @@ export unsafe function wait(sources: List[Source]): List[Integer]
             if on then
                 ready.add(j)
     free(block)
-    return ready
+    return Ok(ready)
 
 test "a time is ready when it has come"
     let start := monotonicMilliseconds()
-    assert wait([after(30)]) = [0]
+    assert wait([after(30)]) = Ok([0])
     assert monotonicMilliseconds() - start >= 30
-    assert wait([after(0)]) = [0] and wait([after(-5)]) = [0]
+    assert wait([after(0)]) = Ok([0]) and wait([after(-5)]) = Ok([0])
 
 test "the earliest time wins, and later ones aren't ready"
     let ready := wait([after(1000), after(10), nothing()])
-    assert ready = [1]
+    assert ready = Ok([1])
 
 test "nothing to wait for gives nothing"
-    assert wait([]) = [] and wait([nothing(), readable([])]) = []
+    assert wait([]) = Ok([]) and wait([nothing(), readable([])]) = Ok([])
     assert nothing().isNothing() and not after(5).isNothing() and not readable([0]).isNothing()
 
 test "within puts a time on a source"
     let s := nothing().within(milliseconds: 5)
-    assert wait([s]) = [0]
+    assert wait([s]) = Ok([0])
     let t := after(10000).within(milliseconds: 5)
-    assert wait([t]) = [0]
+    assert wait([t]) = Ok([0])
     assert nothing().within(milliseconds: -1).isNothing()
 
 { A pipe's reading and writing ends. }
@@ -161,17 +167,17 @@ test "descriptors are ready to read or write"
     let ends := newPipe()
     let r := ends[0]
     let w := ends[1]
-    assert wait([readable([r]), writable([w])]) = [1]
+    assert wait([readable([r]), writable([w])]) = Ok([1])
     poke(w)
-    assert wait([readable([r]), after(1000)]) = [0]
-    assert wait([anyOf([readable([r]), writable([w])])]) = [0]
+    assert wait([readable([r]), after(1000)]) = Ok([0])
+    assert wait([anyOf([readable([r]), writable([w])])]) = Ok([0])
     _ := cClose(CInt(w))
     _ := cClose(CInt(r))
 
 test "a closed end is ready, for the read to see the end"
     let ends := newPipe()
     _ := cClose(CInt(ends[1]))
-    assert wait([readable([ends[0]]), after(1000)]) = [0]
+    assert wait([readable([ends[0]]), after(1000)]) = Ok([0])
     _ := cClose(CInt(ends[0]))
 
 test "anyOf takes the earliest time and every descriptor"

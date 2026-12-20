@@ -12,10 +12,10 @@ unit Curl
   sources:
 
   ```pascal
-  let ready := wait([ui.source(), net.source()])
-  if 1 in ready then
-      for r in net.poll() do
-          arrived(var app, r)
+  while wait([ui.source(), net.source()]) is Ok(ready) do
+      if 1 in ready then
+          for r in net.poll() do
+              arrived(var app, r)
   ```
 
   A body goes to and from memory, a file, or the program in pieces (`take` and `feed`),
@@ -30,10 +30,10 @@ unit Curl
   only.
 
   Threads: each has a `Transfers` of its own, which stays there, with its own connections; `fetch`
-  works in any job. libcurl sets itself up at the first use, which is safe in more threads at once
-  where `features` names `threadsafe`. }
+  works in any job, and ends when that is asked to stop. libcurl sets itself up at the first use,
+  which is safe in more threads at once where `features` names `threadsafe`. }
 
-uses C, LibC, IO, Strings, Sources, Net, Files, Paths, Hashes, Encoding, Streams
+uses C, LibC, IO, Strings, Sources, Net, Files, Paths, Hashes, Encoding, Streams, WorkerStop
 
 external "libcurl.so.4"
     type
@@ -42,6 +42,12 @@ external "libcurl.so.4"
             msg: CInt
             handle: Pointer
             code: CLong
+
+        { `struct curl_waitfd`. }
+        WaitFd = record
+            fd: CInt
+            events: Int16
+            ready: Int16
 
         { `struct curl_slist`. }
         Slist = record
@@ -121,6 +127,14 @@ external "libcurl.so.4"
         running: Ptr[CInt],
     ): CInt
     symbol("curl_multi_info_read") function curlMultiInfoRead(m: Pointer, left: Ptr[CInt]): Ptr[CurlMsg]
+    symbol("curl_multi_perform") function curlMultiPerform(m: Pointer, running: Ptr[CInt]): CInt
+    symbol("curl_multi_poll") function curlMultiPoll(
+        m: Pointer,
+        others: Ptr[WaitFd],
+        count: CUInt,
+        timeout: CInt,
+        ready: Ptr[CInt],
+    ): CInt
     symbol("curl_easy_init") function curlEasyInit(): Pointer
     symbol("curl_easy_perform") function curlEasyPerform(h: Pointer): CInt
     symbol("curl_easy_pause") function curlEasyPause(h: Pointer, bitmask: CInt): CInt
@@ -655,6 +669,7 @@ const
     BadFunctionArgument = 43
     Again = 81
     OutOfMemory = 27
+    AbortedByCallback = 42
     ReadError = 26
     WriteError = 23
 
@@ -1473,8 +1488,9 @@ unsafe function certificates(h: Pointer): List[List[String]]
     return chain
 
 { Sends the request `r` and waits for its response (`curl_easy_perform`), for a
-  script that has nothing else to do meanwhile. Its body has no limit, and it can't
-  be given in pieces: `uploadPieces` gives curl's code 43. }
+  script that has nothing else to do meanwhile, or a job. Its body has no limit, and it can't
+  be given in pieces: `uploadPieces` gives curl's code 43. In a job or worker that is asked to
+  stop it ends with curl's code 42; only a look up of a name is finished first. }
 export unsafe function fetch(r: Request): Response
     if r.uploadPieces then
         return Response(
@@ -1502,13 +1518,46 @@ export unsafe function fetch(r: Request): Response
         return Response(code: OutOfMemory, error: message(OutOfMemory))
     var code := configure(h, r, "", None, received, outgoing, var held, var why)
     if code = 0 then
-        code := Integer(curlEasyPerform(h))
+        code := h.perform(stopSignal())
+        if code = AbortedByCallback and isStopping() then why := StopText
     var response := finished(h, id: 0, code: code, body: received)
     if why <> "" then
         response.error := why
     curlEasyCleanup(h)
     held.release()
     return response
+
+{ Does the transfer of `this`, an easy handle, and gives curl's code. A `stop` that goes up ends it;
+  it is -1 in the main code. }
+unsafe function perform(this: Pointer, stop: Integer): Integer
+    if stop < 0 then return Integer(curlEasyPerform(this))
+    let multi := curlMultiInit()
+    if isNull(multi) then return OutOfMemory
+    _ := curlMultiAddHandle(multi, h: this)
+    var code := AbortedByCallback
+    { 1 is CURL_WAIT_POLLIN. }
+    var watched := WaitFd(fd: CInt(stop), events: 1, ready: 0)
+    var running := CInt(1)
+    while not isStopping() do
+        if curlMultiPerform(multi, running: addr(var running)) <> 0 then
+            code := OutOfMemory
+            break
+        if running = 0 then
+            var left := CInt(0)
+            let m := curlMultiInfoRead(multi, left: addr(var left))
+            code := if isNull(m) then OutOfMemory else Integer(deref(m).code) and $FFFFFFFF
+            break
+        var count := CInt(0)
+        _ := curlMultiPoll(
+            multi,
+            others: addr(var watched),
+            count: 1,
+            timeout: 60_000,
+            ready: addr(var count),
+        )
+    _ := curlMultiRemoveHandle(multi, h: this)
+    _ := curlMultiCleanup(multi)
+    return code
 
 { The cookies the requests of `this` keep, as libcurl's lines in the Netscape cookie
   file's format (`CURLINFO_COOKIELIST`); none unless `this` was made with `cookies`. }
@@ -1586,7 +1635,7 @@ export unsafe procedure saveTo(this: Response, path: Path): Err[String]
 function finish(this: ref Transfers): List[Response]
     var all := this.poll()
     let limit := after(10000)
-    while this.activeCount() > 0 and wait([this.source(), limit]) <> [1] do
+    while this.activeCount() > 0 and wait([this.source(), limit]) <> Ok([1]) do
         for r in this.poll() do
             all.add(r)
     return all
@@ -1628,7 +1677,7 @@ unsafe function serve(
         let reading := current >= 0 and current = answered and current < replies.length()
         if reading then
             sources.add(readable([conns[current].fd()]))
-        let ready := wait(sources)
+        let ready := wait(sources).value()
         if 1 in ready then
             break
         if 2 in ready then
@@ -1668,7 +1717,7 @@ unsafe function serveOne(
 unsafe function connection(this: ref Transfers, l: ref Listener): ref Connection
     let limit := after(10000)
     while true do
-        let ready := wait([this.source(), readable([l.fd()]), limit])
+        let ready := wait([this.source(), readable([l.fd()]), limit]).value()
         assert not (2 in ready), "no connection came"
         if 1 in ready then
             return l.accept().value()
@@ -1975,7 +2024,7 @@ test "a body sent in pieces as the program has them"
     var fed := 0
     let limit := after(10000)
     while not complete(request) do
-        let ready := wait([net.source(), readable([c.fd()]), limit])
+        let ready := wait([net.source(), readable([c.fd()]), limit]).value()
         assert not (2 in ready)
         if 1 in ready then
             request := "{request}{c.readText(timeout: Some(0)).getOr("")}"
@@ -2006,7 +2055,7 @@ test "a body taken in pieces as it comes"
     let c := net.connection(l)
     var request := ""
     while not complete(request) do
-        let ready := wait([net.source(), readable([c.fd()])])
+        let ready := wait([net.source(), readable([c.fd()])]).value()
         if 1 in ready then
             request := "{request}{c.readText(timeout: Some(0)).getOr("")}"
         if 0 in ready then
@@ -2017,7 +2066,7 @@ test "a body taken in pieces as it comes"
     var taken := memoryStream()
     let limit := after(10000)
     while taken.bytes().length() < 3 do
-        assert wait([net.source(), limit]) = [0]
+        assert wait([net.source(), limit]) = Ok([0])
         assert net.poll().length() = 0
         _ := net.take(id, into: var taken).value()
     assert taken.bytes() = "abc".toBytes() and net.progress(id).value().contentLengthDownload = 6
@@ -2090,7 +2139,7 @@ test "a source without requests is never ready, and one that couldn't start is"
     let net := startTransfers("pst-test")
     assert net.source().isNothing()
     _ := net.get("nosuchscheme://example")
-    assert wait([net.source()]) = [0]
+    assert wait([net.source()]) = Ok([0])
     assert net.poll().length() = 1 and net.source().isNothing()
 
 test "a refused connection ends the request with curl's error"
@@ -2119,7 +2168,7 @@ unsafe function readBytes(this: ref Transfers, c: ref Connection, n: Integer): L
     var got: List[Byte] := []
     let limit := after(10000)
     while got.length() < n do
-        let ready := wait([this.source(), readable([c.fd()]), limit])
+        let ready := wait([this.source(), readable([c.fd()]), limit]).value()
         assert not (2 in ready), "the bytes didn't come"
         if 1 in ready then
             var piece: List[Byte] := []

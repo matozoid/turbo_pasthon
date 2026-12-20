@@ -5,8 +5,7 @@ unit Sources
   until at least one of a list of them is ready and says which:
 
   ```pascal
-  while running do
-      let ready := wait([ui.source(), net.source(), after(500)])
+  while wait([ui.source(), net.source(), after(500)]) is Ok(ready) do
       if 0 in ready then
           for e in ui.poll() do
               handle(var app, e)
@@ -38,9 +37,10 @@ unit Sources
     (`Signals` asks for them).
 
   A descriptor that isn't open is ready, for the next read or write to report it, as on
-  Linux. At most 64 handles, events and console inputs together. }
+  Linux. At most 64 handles, events and console inputs together, and in a job or worker 63, as
+  its stop is one. }
 
-uses C, Win32
+uses C, Win32, WorkerStop
 
 type
     { What to wait for: descriptors, each for reading, writing or both, and a time on
@@ -396,12 +396,14 @@ unsafe function isReady(this: Entry, sockets: Sockets): Boolean
 
 { Waits until at least one of `sources` is ready, and gives the positions of those that
   are, in order. Gives [] at once if none of them waits for anything, as nothing could
-  end the wait. }
-export unsafe function wait(sources: List[Source]): List[Integer]
+  end the wait. A job or worker that was asked to stop gets `Err(Stopped)`, at once; the main
+  code never does. }
+export unsafe function wait(sources: List[Source]): Result[List[Integer], Stopped]
+    if isStopping() then return Err(Stopped)
     var waits := false
     for s in sources do
         waits := waits or not s.isNothing()
-    if not waits then return []
+    if not waits then return Ok([])
     var entries: List[Entry] := []
     for s in sources do
         for i := 0 to s.fds.length() - 1 do
@@ -423,11 +425,14 @@ export unsafe function wait(sources: List[Source]): List[Integer]
             else: pass
     for event in sockets.events do
         handles.add(event)
+    let stop := stopSignal()
+    if stop >= 0 then handles.add(stop)
     assert handles.length() <= MaximumWaitObjects, "more than 64 handles to wait on"
     let block := cast[Ptr[Pointer]](malloc(CSize(max(handles.length(), 1) * 8)))
     for i := 0 to handles.length() - 1 do
         deref(block + i) := cast[Pointer](handles[i])
     var ready: List[Integer] := []
+    var stops := false
     while true do
         sockets.pollSockets()
         let now := monotonicMilliseconds()
@@ -455,29 +460,31 @@ export unsafe function wait(sources: List[Source]): List[Integer]
         else
             let r := waitForMultipleObjects(CUInt(handles.length()), handles: block, all: 0, milliseconds: limit)
             assert r <> WaitFailed, "WaitForMultipleObjects failed: {lastErrorMessage()}"
+            stops := isStopping()
+            if stops then break
     free(cast[Pointer](block))
     sockets.unselectSockets()
-    return ready
+    return if stops then Err(Stopped) else Ok(ready)
 
 test "a time is ready when it has come"
     let start := monotonicMilliseconds()
-    assert wait([after(30)]) = [0]
+    assert wait([after(30)]) = Ok([0])
     assert monotonicMilliseconds() - start >= 30
-    assert wait([after(0)]) = [0] and wait([after(-5)]) = [0]
+    assert wait([after(0)]) = Ok([0]) and wait([after(-5)]) = Ok([0])
 
 test "the earliest time wins, and later ones aren't ready"
     let ready := wait([after(1000), after(10), nothing()])
-    assert ready = [1]
+    assert ready = Ok([1])
 
 test "nothing to wait for gives nothing"
-    assert wait([]) = [] and wait([nothing(), readable([])]) = []
+    assert wait([]) = Ok([]) and wait([nothing(), readable([])]) = Ok([])
     assert nothing().isNothing() and not after(5).isNothing() and not readable([0]).isNothing()
 
 test "within puts a time on a source"
     let s := nothing().within(milliseconds: 5)
-    assert wait([s]) = [0]
+    assert wait([s]) = Ok([0])
     let t := after(10000).within(milliseconds: 5)
-    assert wait([t]) = [0]
+    assert wait([t]) = Ok([0])
     assert nothing().within(milliseconds: -1).isNothing()
 
 test "anyOf takes the earliest time and every descriptor"

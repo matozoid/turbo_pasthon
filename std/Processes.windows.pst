@@ -4,7 +4,7 @@ unit Processes
   for it; `openUrl` hands an address to the program Windows opens it with, through
   `ShellExecuteW`. }
 
-uses C, Strings, Win32, Paths
+uses C, Strings, Win32, Paths, WorkerStop
 
 const
     { From `winbase.h`, `winnt.h`, `fileapi.h`, `winerror.h` and `objbase.h`. }
@@ -85,6 +85,12 @@ external "kernel32.dll"
         template: Pointer,
     ): Pointer
     symbol("WaitForSingleObject") function waitForSingleObject(handle: Pointer, milliseconds: CUInt): CUInt
+    symbol("WaitForMultipleObjects") function waitForMultipleObjects(
+        count: CUInt,
+        handles: Ptr[Pointer],
+        all: CInt,
+        milliseconds: CUInt,
+    ): CUInt
     symbol("GetExitCodeProcess") function getExitCodeProcess(process: Pointer, code: Ptr[CUInt]): CInt
     symbol("TerminateProcess") function terminateProcess(process: Pointer, code: CUInt): CInt
     symbol("GetCurrentProcess") function getCurrentProcess(): Pointer
@@ -143,7 +149,10 @@ external "ole32.dll"
   With `timeout`, in milliseconds, the program is ended with `TerminateProcess` if it is
   still running then, and the result is -14, as for a program ended by SIGALRM on Linux.
   The program gets this program's environment variables, with those of `environment` added
-  or in the place of the ones of the same name; Windows' names don't tell case apart. }
+  or in the place of the ones of the same name; Windows' names don't tell case apart.
+
+  In a job or worker that is asked to stop, the program is ended with `TerminateProcess`, and `run`
+  gives an error. One that was asked before starts no program. }
 export function run(
     path: Path,
     args: List[String],
@@ -251,12 +260,20 @@ unsafe function openOwned(var this: List[Pointer], name: String, writing: Boolea
     return h
 
 { Waits for `process` to end, at most `timeout` milliseconds unless it is 0, and gives its
-  exit code, or `TimedOut` after ending it. }
+  exit code, or `TimedOut` after ending it. A stop of this job or worker ends it too. }
 unsafe function waitFor(process: Pointer, timeout: Integer): Result[Integer, String]
     var left := timeout
+    { In the main code nobody asks for a stop. }
+    let stop := stopSignal()
+    var handles: Array[Pointer, 2] := [process, cast[Pointer](stop)]
+    let count := CUInt(if stop < 0 then 1 else 2)
     while true do
         let ms := if timeout = 0 then Infinite else CUInt(min(left, $7FFFFFFF))
-        let r := waitForSingleObject(process, ms)
+        let r := waitForMultipleObjects(count, handles: cast[Ptr[Pointer]](addr(var handles)), all: 0, milliseconds: ms)
+        if r = 1 then
+            _ := terminateProcess(process, code: 1)
+            _ := waitForSingleObject(process, Infinite)
+            return Err(StopText)
         if r = WaitFailed then
             return Err("can't wait for the program (Windows error {getLastError()})")
         if r <> WaitTimeout then break

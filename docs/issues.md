@@ -1332,6 +1332,13 @@ the other side saw the end only after both holds were closed. Not on a real Wind
 write, are turned down: using a half that was given away would only show when the program runs, and a server needs to
 hand over a whole connection anyway.
 
+**Step 10 of the plan, 2026-12-20: a stop ends the waits of std and lib.** `wait` of `Sources` gives a
+`Result[List[Integer], Stopped]`; `Net`, `readKey`, `fetch` and `run` give an error, and `run` ends its program
+(SPEC §11.2, docs/renames-v0.18.md). Not settled by the plan, and now the simplest thing: a program that ignores
+`SIGTERM` is waited for, as long as it takes; what it started itself gets no signal; on Windows it is ended at
+once with `TerminateProcess`, as it has no `SIGTERM`. Not ended by a stop: a name lookup, reading and writing files
+and standard input, and what a C library does.
+
 ### #354 Many tasks on each real thread
 
 runtime · low priority · decided with the user, 2026-12-19, from #353; after #355

@@ -9,9 +9,12 @@ unit Net
   (`WSA_FLAG_NO_HANDLE_INHERIT`). `fd` gives `Win32::socketWait` of the socket, which
   `Sources::readable` and `writable` take; the waits for a timeout are `Sources::wait`
   too, which also sees a failed connection where `WSAPoll` doesn't report one. Errors are
-  Windows' messages for the Winsock error codes (`FormatMessageW`). }
+  Windows' messages for the Winsock error codes (`FormatMessageW`).
 
-uses C, Strings, Win32, Sources, Clock
+  A routine that waits in a job or a worker that was asked to stop gives the error "the job or
+  worker was asked to stop" (SPEC §11.2). `lookup` is a call of Winsock that can't be broken off. }
+
+uses C, Strings, Win32, Sources, Clock, WorkerStop
 
 type
     { An IPv4 or IPv6 address. Made by `lookup`, `ipv4` or `parseAddress`; written by
@@ -347,15 +350,15 @@ function deadline(timeout: Option[Integer]): Integer
     return -1
 
 { Waits until socket `s` is readable (`forWriting` false) or writable, or `limit` (a
-  `deadline`) has passed. "" when it is ready (or has an error for the next call to
-  report), else the error. }
+  `deadline`) has passed, or this job or worker was asked to stop. "" when it is ready (or
+  has an error for the next call to report), else the error. }
 unsafe function waitFor(s: Integer, forWriting: Boolean, limit: Integer): String
     let w := socketWait(UInt64(s))
     var sources := [if forWriting then writable([w]) else readable([w])]
     if limit >= 0 then
         sources.add(after(max(limit - monotonicMilliseconds(), 0)))
-    if 0 in wait(sources) then return ""
-    return TimedOut
+    if wait(sources) is Ok(ready) then return if 0 in ready then "" else TimedOut
+    return StopText
 
 { A non-blocking socket of `family` and `kind` that programs started later don't
   inherit; -1 if there is none. }
@@ -451,7 +454,8 @@ export function connect(
         case connectBy(a, port, limit: limit) of
             Ok(c): return Ok(c)
             Err(e): message := e
-        if message = "{Endpoint(address: a, port: port).toString()}: {TimedOut}" then
+        let where := Endpoint(address: a, port: port).toString()
+        if message = "{where}: {TimedOut}" or message = "{where}: {StopText}" then
             break
     return Err(message)
 
