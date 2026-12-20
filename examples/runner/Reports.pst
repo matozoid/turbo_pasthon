@@ -1,0 +1,126 @@
+unit Reports
+
+{ What a run prints: a block for each task, and a summary at the end. The scheduler decides
+  when; here is only the text, so the tests need no process. }
+
+uses Display, Execution, Freshness, Strings, Tasks
+
+type
+    { A task that ran and how long its command took. }
+    export Timing = record
+        export name: String
+        export milliseconds: Integer
+
+    { What a run did: the names of the tasks, in the order of the plan. }
+    export Summary = record
+        export ran: List[String] := []
+        export upToDate: List[String] := []
+        export failed: List[String] := []
+        { Asked to stop while they ran. }
+        export stopped: List[String] := []
+        { Never started: after a failure, or after Ctrl-C. }
+        export notRun: List[String] := []
+        export interrupted: Boolean := false
+        export timings: List[Timing] := []
+
+{ The lines of a table as one text. }
+export function toReport(this: Table): String
+    return (for line in this.toText() do "{line}\n").join()
+
+{ `this` without the line ends at its end. `Strings` has `trim` for both ends only (#414), which
+  would also take the indentation of a first line. }
+function withoutLastLineEnds(this: String): String
+    while this.endsWith("\n") do this := this.slice(0, this.byteLength() - 1)
+    return this
+
+{ What is printed for `task` once it has ended as `report` says: its command, with `why` the
+  reason that it ran, what the command wrote, and how it failed if it did. A task that was up
+  to date gives nothing, or a line with `why`. No line break at the end. }
+export function block(task: Task, report: Report, why: Boolean): String
+    if report.ending is Fresh then return if why then "[{task.name}] up to date" else ""
+    var lines := ["[{task.name}] {task.command}"]
+    if why and report.reason is Some(reason) then lines.add("[{task.name}] because {reason}")
+    if report.output <> "" then lines.add(report.output.withoutLastLineEnds())
+    if report.ending.isFailure() then lines.add("[{task.name}] failed: {report.ending}")
+    return lines.join(separator: "\n")
+
+{ What `--dry-run` prints for `task`: that it would run and why, or why it can't. Nothing
+  for a task that is up to date, or a line with `why`. }
+export function preview(task: Task, outlook: Result[Option[Reason], String], why: Boolean): String
+    return case outlook of
+        Ok(Some(reason)): "[{task.name}] would run: {task.command}{if why then "\n[{task.name}] because {reason}" else ""}"
+        Ok(None): if why then "[{task.name}] up to date" else ""
+        Err(message): "[{task.name}] can't run: {message}"
+
+{ `count` and what is counted: "1 task", "3 tasks". }
+function tasks(count: Integer): String
+    return if count = 1 then "1 task" else "{count} tasks"
+
+{ The status that the program ends with after a run: 130 if Ctrl-C ended it, as a shell has
+  it (128 and the number of the signal), 1 if a task failed, else 0. }
+export function status(this: Summary): Integer
+    if this.interrupted then return 130
+    return if this.failed.length() > 0 then 1 else 0
+
+{ The last lines of a run. }
+function toString(this: Summary): String
+    var lines: List[String] := []
+    if this.ran.length() = 0 and this.status() = 0 then
+        lines.add("nothing to do: {tasks(this.upToDate.length())} up to date")
+    else
+        lines.add("{tasks(this.ran.length())} ran, {this.upToDate.length()} up to date")
+    if this.failed.length() > 0 then lines.add("failed: {this.failed.join(separator: ", ")}")
+    if this.interrupted then lines.add("interrupted")
+    if this.stopped.length() > 0 then lines.add("stopped: {this.stopped.join(separator: ", ")}")
+    if this.notRun.length() > 0 then lines.add("not run: {this.notRun.join(separator: ", ")}")
+    return lines.join(separator: "\n")
+
+{ A table of the tasks that ran and how long each took, the slowest first: for `--times`. }
+export function timeTable(this: Summary): Table
+    var slowest := this.timings
+    slowest.sort(less: (a, b) => a.milliseconds > b.milliseconds)
+    var shown := table(borders: Borders.Spaces)
+    shown.addColumn("Task")
+    shown.addColumn("Seconds", align: Align.Right)
+    for timing in slowest do shown.addRow([timing.name, "{Real(timing.milliseconds) / 1000.0:0:2}"])
+    return shown
+
+{ ------------------------------------------------------------------------ tests }
+
+function compile(): Task
+    let nowhere := Place(file: "")
+    return Task(name: "compile", command: "cc -c a.c", place: nowhere, needsPlace: nowhere)
+
+test "the block of a task"
+    let missing: Reason := MissingOutput("a.o")
+    let ran := Report(place: 0, reason: Some(missing), ending: Succeeded, output: "a.c: 1 warning\n")
+    assert block(compile(), report: ran, why: false) = "[compile] cc -c a.c\na.c: 1 warning"
+    assert block(compile(), report: ran, why: true) = "[compile] cc -c a.c\n[compile] because a.o is missing\na.c: 1 warning"
+    let failed := Report(place: 0, reason: Some(missing), ending: Exited(2))
+    assert block(compile(), report: failed, why: false) = "[compile] cc -c a.c\n[compile] failed: exit status 2"
+    let fresh := Report(place: 0, reason: None, ending: Fresh)
+    assert block(compile(), report: fresh, why: false) = "" and block(compile(), report: fresh, why: true) = "[compile] up to date"
+    let blind := Report(place: 0, reason: None, ending: Unable("its input a.c is missing"))
+    assert block(compile(), report: blind, why: true) = "[compile] cc -c a.c\n[compile] failed: its input a.c is missing"
+
+test "the preview of a task"
+    assert preview(compile(), outlook: Ok(Some(NoOutputs)), why: false) = "[compile] would run: cc -c a.c"
+    assert preview(compile(), outlook: Ok(Some(NeededRan("generate"))), why: true) = "[compile] would run: cc -c a.c\n[compile] because it needs generate, which runs too"
+    assert preview(compile(), outlook: Ok(None), why: false) = "" and preview(compile(), outlook: Ok(None), why: true) = "[compile] up to date"
+    assert preview(
+        compile(),
+        outlook: Err("its input a.c is missing"),
+        why: false,
+    ) = "[compile] can't run: its input a.c is missing"
+
+test "the summary and the status"
+    assert "{Summary(upToDate: ["a", "b"])}" = "nothing to do: 2 tasks up to date" and Summary().status() = 0
+    assert "{Summary(ran: ["a"], upToDate: ["b", "c"])}" = "1 task ran, 2 up to date"
+    let failed := Summary(ran: ["a", "b"], failed: ["c", "d"], notRun: ["e"])
+    assert "{failed}" = "2 tasks ran, 0 up to date\nfailed: c, d\nnot run: e" and failed.status() = 1
+    let stopped := Summary(upToDate: ["a"], failed: ["x"], stopped: ["b"], notRun: ["c"], interrupted: true)
+    assert "{stopped}" = "0 tasks ran, 1 up to date\nfailed: x\ninterrupted\nstopped: b\nnot run: c" and stopped.status() = 130
+
+test "the table of times"
+    let summary := Summary(timings: [Timing(name: "quick", milliseconds: 40), Timing(name: "slow", milliseconds: 1234)])
+    assert summary.timeTable().toReport() = "Task   Seconds\nslow      1.23\nquick     0.04\n"

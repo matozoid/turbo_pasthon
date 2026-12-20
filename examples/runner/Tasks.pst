@@ -1,0 +1,120 @@
+unit Tasks
+
+{ What a task file says, as values: a `Task` for each `[tasks.NAME]`, and what can be wrong
+  with a file. `TaskFiles` reads them from TOML, `Graphs` puts them in order.
+
+  Everything here is a plain value without a `ref`, so a task can go to a job or a worker. }
+
+uses Paths, Strings
+
+type
+    { Where something is written: the name of the file and the line, from 1. Line 0 is "not
+      known": the text is then the file alone. }
+    export Place = record
+        export file: String
+        export line: Integer := 0
+
+    { One task of the file. }
+    export Task = record
+        export name: String
+        { A sentence for `runner list`. }
+        export about: String := ""
+        { The command line, which `sh -c` runs in the directory of the task file. }
+        export command: String
+        { The names of the tasks that have to be done first. }
+        export needs: List[String] := []
+        { The files it reads and the files it makes, relative to the directory of the task
+          file. An input may be a pattern (`src/*.c`, see `Patterns`). }
+        export inputs: List[String] := []
+        export outputs: List[String] := []
+        { Of the tasks that are ready, the one with the highest priority starts first. }
+        export priority: Integer := 0
+        { Where its header is, and where its `needs` are. }
+        export place: Place
+        export needsPlace: Place
+
+    { A task file that was read. }
+    export TaskFile = record
+        { The directory of the file: where commands run and where their files are. }
+        export directory: Path
+        export tasks: List[Task]
+        { The tasks to run when the command line names none; empty for all of them. }
+        export defaults: List[String] := []
+        export defaultsPlace: Place
+
+    { The file can't be read: the message of `Files`. }
+    export Unreadable = distinct String
+
+    { The file isn't TOML, or a task isn't written as a task is. }
+    export Malformed = record
+        export place: Place
+        export message: String
+
+    { A name that is no task of the file: in the `needs` of `task`, in `default` (`task` is
+      empty then), or on the command line (the place has no file then either). }
+    export UnknownTask = record
+        export place: Place
+        export task: String
+        export unknown: String
+
+    { Tasks that need each other in a circle: `names` goes round once, and its first task
+      needs the second, and so on, and the last the first. `place` is where the `needs` of the first are. }
+    export Circle = record
+        export place: Place
+        export names: List[String]
+
+    { What reading a file can fail with, and what ordering its tasks can fail with. }
+    export FileError = Unreadable | Malformed
+    export GraphError = UnknownTask | Circle
+
+    { Either of them: what loading a task file gives. `try` makes one of a `FileError` or a
+      `GraphError`, and a nested pattern takes it apart: `Err(GraphError(Circle(c)))`. }
+    export LoadError = FileError | GraphError
+
+function toString(this: Place): String
+    if this.file = "" then return "the command line"
+    return if this.line > 0 then "{this.file}:{this.line}" else this.file
+
+function toString(this: UnknownTask): String
+    if this.place.file = "" then return "there is no task '{this.unknown}'"
+    if this.task = "" then return "{this.place}: 'default' names '{this.unknown}', which is no task"
+    return "{this.place}: task '{this.task}' needs '{this.unknown}', which is no task"
+
+function toString(this: Circle): String
+    let round := (for name in this.names.skip(1) do "'{name}', which needs ").join()
+    return "{this.place}: task '{this.names[0]}' needs {round}'{this.names[0]}' again"
+
+function toString(this: FileError): String
+    return case this of
+        Unreadable(message): message
+        Malformed(m): "{m.place}: {m.message}"
+
+function toString(this: GraphError): String
+    return case this of
+        UnknownTask(u): u.toString()
+        Circle(c): c.toString()
+
+{ The message for the person at the command line, which starts with the place. }
+function toString(this: LoadError): String
+    return case this of
+        FileError(e): e.toString()
+        GraphError(e): e.toString()
+
+{ A `GraphError` as what loading gives: a variant goes into its union by itself, but not
+  two unions up at once. }
+function loading(error: GraphError): LoadError
+    return error
+
+test "errors say where"
+    let needs := Place(file: "runner.toml", line: 7)
+    assert "{needs}" = "runner.toml:7" and "{Place(file: "runner.toml")}" = "runner.toml"
+    let unknown := loading(UnknownTask(place: needs, task: "link", unknown: "compile"))
+    assert "{unknown}" = "runner.toml:7: task 'link' needs 'compile', which is no task"
+    let circle: GraphError := Circle(place: needs, names: ["a", "b", "c"])
+    assert "{circle}" = "runner.toml:7: task 'a' needs 'b', which needs 'c', which needs 'a' again"
+    let alone: GraphError := Circle(place: needs, names: ["a"])
+    assert "{alone}" = "runner.toml:7: task 'a' needs 'a' again"
+    let typed := loading(UnknownTask(place: Place(file: ""), task: "", unknown: "x"))
+    assert "{typed}" = "there is no task 'x'"
+    let broken: FileError := Malformed(place: Place(file: "r.toml", line: 2), message: "no '='")
+    assert "{broken}" = "r.toml:2: no '='"

@@ -1,0 +1,91 @@
+unit Patterns
+
+{ The files that a pattern names. A pattern is a path with `/` between its parts, in which
+  `*` stands for any characters of one name, `?` for one character and `[a-z]` for one of
+  some (`globMatch` of `Strings`), and a part `**` for any directories, also none:
+
+      src/*.c          the C files of src
+      src/**/*.h       the headers in src and in every directory below it
+      assets/**        every file below assets
+
+  A name that starts with a dot is found only by a part that starts with one, as in a
+  shell. }
+
+uses Files, Paths, Sandbox, Strings
+
+{ Whether `pattern` is one, and not the name of one file. }
+export function hasWildcard(pattern: String): Boolean
+    return pattern.find("*") is Some(_) or pattern.find("?") is Some(_) or pattern.find("[") is Some(_)
+
+{ The names in `directory` that a part can find, in the order of their text; none if it isn't
+  a directory. `listDirectory` gives them in no order, and a run should do the same each time. }
+function namesIn(directory: Path): Result[List[String], String]
+    if not directory.isDirectory() then return Ok([])
+    var names := try directory.listDirectory()
+    names.sort()
+    return Ok(names)
+
+{ Adds to `found` what the parts of a pattern from `at` on name in `directory`. `prefix` is
+  the path so far, with its `/`. }
+procedure gather(
+    directory: Path,
+    parts: List[String],
+    at: Integer,
+    prefix: String,
+    var found: List[String],
+): Err[String]
+    let part := parts[at]
+    let last := at = parts.length() - 1
+    if part = "**" then
+        { no directory here, so the rest of the pattern in this one }
+        if not last then try gather(directory, parts: parts, at: at + 1, prefix: prefix, found: var found)
+        for name in try namesIn(directory) do
+            if name.startsWith(".") then continue
+            let below := directory.resolve(name)
+            if below.isDirectory() then
+                try gather(below, parts: parts, at: at, prefix: "{prefix}{name}/", found: var found)
+            else if last then
+                found.add("{prefix}{name}")
+        return
+    for name in try namesIn(directory) do
+        if not name.globMatch(part) or (name.startsWith(".") and not part.startsWith(".")) then continue
+        if last then
+            found.add("{prefix}{name}")
+        else
+            try gather(directory.resolve(name), parts: parts, at: at + 1, prefix: "{prefix}{name}/", found: var found)
+
+{ What `pattern` names below `directory`, as paths relative to it with `/`, in the order of
+  their text and each once. A pattern without `*`, `?` or `[` names itself, whether it is
+  there or not: who asked for `notes.txt` wants to hear that it is missing. }
+export function expand(directory: Path, pattern: String): Result[List[String], String]
+    if not hasWildcard(pattern) then return Ok([pattern])
+    var found: List[String] := []
+    try gather(directory, parts: pattern.split("/"), at: 0, prefix: "", found: var found)
+    var names := found.toSet().toList()
+    names.sort()
+    return Ok(names)
+
+{ ------------------------------------------------------------------------ tests }
+
+test "patterns name files"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    for name in [
+        "src/main.c",
+        "src/util.c",
+        "src/util.h",
+        "src/.hidden.c",
+        "src/gen/table.c",
+        "src/gen/deep/x.h",
+        "README",
+    ] do
+        assert put(dir, name: name) is Ok(_)
+    assert expand(dir, pattern: "src/*.c") = Ok(["src/main.c", "src/util.c"])
+    assert expand(dir, pattern: "src/.*.c") = Ok(["src/.hidden.c"])
+    assert expand(dir, pattern: "src/**/*.c") = Ok(["src/gen/table.c", "src/main.c", "src/util.c"])
+    assert expand(dir, pattern: "src/**/*.h") = Ok(["src/gen/deep/x.h", "src/util.h"])
+    assert expand(dir, pattern: "src/gen/**") = Ok(["src/gen/deep/x.h", "src/gen/table.c"])
+    assert expand(dir, pattern: "*/ut?l.[ch]") = Ok(["src/util.c", "src/util.h"])
+    assert expand(dir, pattern: "*") = Ok(["README", "src"])
+    assert expand(dir, pattern: "nowhere/*.c") = Ok([]) and expand(dir, pattern: "README/*") = Ok([])
+    assert expand(dir, pattern: "missing.txt") = Ok(["missing.txt"])

@@ -1592,6 +1592,10 @@ signal and damages a pack. It has every feature of its row but one in part: on W
 `icu.dll` and makes no symbolic links. It found #406 to #410, and more of #393, #395, #399 and #401. A tree of 300 MB
 takes 33 s with one job (#408). Left: samples 4 to 8.
 
+2026-12-20: Runner is built, in examples/runner with its README and `bench.sh`; the case examples.runner runs it on a
+small project and stops it with a signal. It has every feature of its row. It found #411 to #414, and more of #393 and
+#410. A task that does nothing costs 1.5 ms where `make` takes 0.8 ms (#411). Left: samples 5 to 8.
+
 ### #389 The order of two texts or numbers as an `Order`: an own `compare` has nothing to pass on to
 
 library · request · filed 2026-12-20, from the sample Ledger (#388)
@@ -1717,6 +1721,9 @@ made of its fields as `=` is, would let the panic show any two values.
 10 and deref(seen) = first.byteCount`, where the two numbers differed by 2 and the panic showed neither, and a list of
 16 lines of a tar archive compared with its first line, shown by adding `, lines.join(separator: "\n")` to the
 `assert` and taking it out again.
+
+2026-12-20, from Runner: twice more, for the text that a run printed against a text block of twelve lines
+(examples/runner/Scheduler.pst), seen by adding the text as the message of the `assert` and taking it out again.
 
 ### #394 Messages that don't name the repair, met while writing Ledger
 
@@ -2173,6 +2180,125 @@ language · library · diagnostics · filed 2026-12-20, from the sample Vault (#
 - `pst test A.pst B.pst` is a usage error: one path a call, where a file or a directory is all there is to choose.
 - A new golden file for `Snippets` must have no `^^^` line. With one and nothing under it the message is "The
   expectations don't end with a line 'vvv'", which doesn't say that leaving the line out gets them written.
+
+2026-12-20, from Runner: the arm that does something and leaves, once more. `graph` in examples/runner/Graphs.pst has
+to let the nodes of a circle go of each other before it returns the error, so it keeps the `Result`, asks `is Err(_)`,
+and writes `try plan` further on.
+
+### #411 `Processes`: a program that runs beside this one, its output as text, and stopping all that it started
+
+library · request · filed 2026-12-20, from the sample Runner (#388)
+
+`run` starts a program, waits for it and gives its status. That is all there is, and a task runner, a test runner (as
+`tests/Run.pst`), an editor that calls a compiler and a server that starts helpers each need a little more:
+
+- **Stopping reaches one process.** A worker that is asked to stop ends the program that its `run` waits for, with
+  SIGTERM. For `run(path("/bin/sh"), args: ["-c", "sleep 20; echo done"])` that is the shell: the `sleep` goes on for
+  its 20 seconds, with the output file open. The tests of examples/runner left four of them behind before their commands
+  became `exec sleep 20`, and the README of the sample says that a stopped task may leave what its shell started. Asked:
+  the child in a process group of its own (`setpgid` between `fork` and `exec`), and the signal to the group, as an
+  option of `run` or always. The same goes for `timeout`.
+- **The output only goes to a file.** Runner wants what a command wrote as a text, to print it whole. It names a file
+  in a temporary directory for each task, reads it back and removes it (`carryOut` and `caught` in
+  examples/runner/Execution.pst), and so does `tests/Run.pst`. Asked: a `run` that gives the output with the status,
+  through a pipe, perhaps with a limit on its size.
+- **No program that runs on while the caller does something else.** A child is waited for in a job or a worker, which
+  is fine for Runner, as it wants several at once anyway. A handle for a started child, with a `source()` for its end,
+  `stop()` and its status, would let one `wait` watch a child beside a window or a socket without a thread for it.
+  To weigh: with jobs and workers there it may not be needed.
+- **`path` is a file, not a name.** `run` calls `execv`, so `run(path("touch"), ...)` fails with status 127 unless the
+  program is in the current directory. Runner writes `/bin/sh` and its tests `/usr/bin/touch`, which is `/bin/touch` on
+  another system. Asked: a name without a `/` looked for in `PATH` (`execvp`), or a `findProgram(name): Option[Path]`.
+
+Measured with it, `examples/runner/bench.sh`: 300 tasks that each run `true`, in 10 layers of 30, release build, i5-6500,
+best of five, against `make` on a Makefile of the same graph:
+
+| | runner | `make` |
+|---|---|---|
+| one at a time | 465 ms | 252 ms |
+| 4 at once | 116 ms | 65 ms |
+| `runner --dry-run` (reads the file, makes the graph, a job for each task that asks its files) | 5 ms | |
+
+1.5 ms a task against 0.8 ms. `strace -c -f` of the run with one worker: 300 `clone` and 300 `execve` (0.07 ms each),
+600 `wait4`, 600 `poll` of which 300 are broken off by the end of the child and started again, 300 `pidfd_open`, and 1,500 `openat`; 0.15 s in the program and its
+children, 0.21 s in the kernel. `make` starts its children with `vfork` or `posix_spawn`; `run` forks a program with
+threads, and waits with `poll` on a pidfd and two `wait4`. Low priority: it is half a millisecond for each program
+started, which no task that does anything notices.
+
+### #412 `Toml`: a value doesn't know where it was written
+
+library · request · filed 2026-12-20, from the sample Runner (#388)
+
+`parse` gives a tree of values, and an error of the syntax says its line and column. A program that reads settings
+finds most mistakes later: a task that needs a task that doesn't exist, a number where a text belongs, two entries that
+contradict each other. Then it has the value and not its place, and "runner.toml: task 'link' needs 'compile', which
+is no task" sends the reader to search a file of some hundred lines. Runner was asked to name the place, so
+examples/runner/TaskFiles.pst reads the text a second time, line by line, for `[tasks.NAME]` and `key =` (`linesOf`,
+20 lines). That knows one way of writing a file: `tasks.a.run = "x"`, an inline table and the items of a list that goes
+over several lines have no line, and a `needs` on three lines is named by its first.
+
+Asked: the place of each value and each key, a line and a column, kept while reading. Either in the tree (a
+`Member` with `line` and `column`, and the same for the items of an array), or beside it: `parseWithPlaces(text)` that
+gives the tree and a routine `placeOf("tasks.link.needs[1]")`. `Json` and `Xml` have the same gap, and whoever reads
+them into records with `Reflect` gets an error without a place for a value of the wrong kind.
+
+Small, met with it: `items` takes an `Option[TomlValue]`, so `t.field("tasks").items()` reads without an `if`;
+`members` and `keys` don't, and a table is what a settings file has most.
+
+### #413 `Args`: a command has subcommands or arguments, not both
+
+library · request · filed 2026-12-20, from the sample Runner (#388)
+
+#388 asked for `runner [TASK...]`, `runner list` and `runner graph`: a program that does its main thing with any
+number of names, and has a few words that do something else. `make`-like tools, `git stash` (`git stash`, `git stash
+list`) and `npm run` have this form. `Args` says "a command with subcommands takes the subcommand as its first
+positional argument and has no arguments of its own", so `Command(arguments: [arguments("task")], commands: [list,
+graph])` reads `runner compile` as an unknown command.
+
+Runner has three `Command`s and looks at the first word itself (`execute` in examples/runner/Commands.pst). What is lost:
+the usage of `runner --help` doesn't list `list` and `graph` (the sample names them in `about`), an option before the
+word (`runner --file x list`) isn't seen as a subcommand, and the options that all three share are written in each.
+
+Asked: a command with both. The first positional argument is a subcommand if it names one, else it is the first
+argument; `--` before it makes it an argument (`runner -- list` runs the task `list`).
+
+### #414 Small things of the language, std and their messages, met while writing Runner
+
+language · library · diagnostics · filed 2026-12-20, from the sample Runner (#388); see #394, #395, #399, #401 and #410
+
+- A type with the name of one of `System`: examples/runner had `Order = record` for what a worker is told to do. Its
+  own unit compiles without a word, as its own name goes first. Every unit that uses it gets `E0110`, "'Order' is
+  ambiguous: declared in units Execution, System; qualify it", also in `Worker[Order, Report]`, and the same would
+  happen with `Entry`, `Done`, `Stopped`, `Hasher` or `Range`. `System` is in every unit, so such a name is never
+  usable bare outside its unit. A warning at the declaration, "'Order' is also a type of System: other units will have
+  to write Execution::Order", would say it where the choice is made. Runner's type is now `Request`.
+- A variant doesn't go two unions up. With `GraphError = UnknownTask | Circle` and `LoadError = FileError |
+  GraphError`, `let e: LoadError := UnknownTask(...)` is `E0300`, "expected LoadError, found UnknownTask". `try` does
+  each step for an error, so only tests met it (`loading` in examples/runner/Tasks.pst, a function that does nothing
+  but give the type). #391 decided a union to a wider union; this is the same thought for a variant, to build with it.
+- `is` can't name what it finds in an `assert`: `assert made is Err(Circle(c)) and c.names = ["a", "b"]` is `E0809`,
+  "only as the condition of an 'if' or a 'while'". A test of what is in an `Err` is then an `if` around the `assert`
+  with an `else` that fails, or a function that makes a text of the result to compare (`failure` in Graphs.pst and
+  TaskFiles.pst). After an `assert` that passed, the name could stay known in the lines that follow, as it does
+  inside the `if`.
+- A test that wants a procedure with `Err` to have worked: `put(dir, name: "a").value()` is `E0502`, as `value()`
+  gives a `Done`, so it is `_ := put(...).value()` or `assert put(...) is Ok(_)`, which doesn't show the error when it
+  fails. `value()` of a `Result[Done, E]` could be a call that needs no `_ :=`, or a routine `expect()` could be.
+- `for _ in w.awaited() do pass` is `E0049`: `pass` isn't among what may stand on the line of `do`. Reading a worker to
+  its end, to know that it has ended before its files go, is three lines (`runTasks` in Scheduler.pst). A `w.join()`
+  or `w.finished()` that waits for the end would say what is meant.
+- `Strings` has `trim` for both ends and nothing for one. `Display` has a private `trimEnd`; Reports.pst writes
+  `withoutLastLineEnds` to print what a command wrote without its last line end and with the indentation of its first
+  line. Asked: `trimStart` and `trimEnd`.
+- A `Progress` bar always has a count, a rate and a time left. For a run of tasks the line reads
+  `compile, link ━━━━ 2/7 2.5/s 0:01`, where the rate and the time say nothing. Asked: a task without them
+  (`addTask(..., rate: false)`), or a plain status line that `Progress` keeps at the bottom.
+- A `Progress` can't be read by a test: what `printLine` writes goes to the stream. So a routine that prints through
+  it takes a second parameter for the tests (`show` beside `bars` in `runTasks` of Scheduler.pst and `execute` of
+  Commands.pst), and the program passes `text => bars.printLine(text)`. A `Progress` that keeps its lines, as its own
+  tests have with `capturing`, would take that away.
+- A keyword as a name again (#401, #410): `let test := file.tasks[1]` is `E0040`, "expected variable name, found
+  'test'".
 
 ## Closed
 

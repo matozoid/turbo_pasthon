@@ -1,0 +1,208 @@
+unit TaskFiles
+
+{ Reads a task file. It is TOML (`Toml` of lib), with a table for each task:
+
+      default = ["test"]
+
+      [tasks.compile]
+      about = "Compiles the program"
+      run = "cc -o out/hello src/*.c"
+      inputs = ["src/*.c", "src/*.h"]
+      outputs = ["out/hello"]
+
+      [tasks.test]
+      run = "out/hello --self-test"
+      needs = ["compile"]
+      priority = 5
+
+  Only `run` has to be there. A key that isn't one of these is an error, so that a slip of
+  the hand (`need`) doesn't make a task that needs nothing. }
+
+uses Files, Paths, Strings, Tasks, Toml
+
+type
+    { The lines on which the tasks and their keys are written. `Toml` gives values without
+      their places (#412), so `linesOf` looks for them in the text. }
+    Lines = record
+        { By the name of a task: the line of its `[tasks.NAME]`. }
+        headers: Map[String, Integer]
+        { By the name of a task, a dot and a key: the line of `key = ...` under its header.
+          A key of the file itself, such as `default`, has nothing before the dot. }
+        keys: Map[String, Integer]
+
+const
+    { The task file that is read when the command line names none. }
+    export DefaultFile = "runner.toml"
+    TaskKeys = ["about", "run", "needs", "inputs", "outputs", "priority"]
+
+{ The name in a header `[tasks.NAME]`, without its quotes if it has them. `None` for the
+  header of another table. }
+function headerName(line: String): Option[String]
+    if not line.startsWith("[tasks.") then return None
+    let close := try line.find("]")
+    return Some(line.slice(7, close).trim().replace("\"", replacement: "").replace("'", replacement: ""))
+
+{ Where the headers and the keys of `text` are. It knows the usual way of writing a task
+  file, a header for each task and a key a line: what is written otherwise (a dotted key
+  `tasks.a.run`, an inline table) is read by `Toml` all the same and has no line here. }
+function linesOf(text: String): Lines
+    var found := Lines(headers: [:], keys: [:])
+    { the task whose keys follow; empty for the keys of the file; `None` in another table }
+    var owner: Option[String] := Some("")
+    for i, line in text.toLines().indexed() do
+        let written := line.trim()
+        if written.startsWith("[") then
+            owner := headerName(written)
+            if owner is Some(name) then found.headers[name] := i + 1
+        else if owner is Some(name) and written.find("=") is Some(equals) then
+            found.keys.putIfAbsent("{name}.{written.slice(0, equals).trim()}", i + 1)
+    return found
+
+{ The texts of the list at `key`; none if the key isn't there. }
+function texts(this: TomlValue, key: String): Result[List[String], String]
+    let entries := case this.field(key) of
+        Some(TomlArray(entries)): entries
+        Some(_): return Err("'{key}' is a list of texts, such as [\"a\", \"b\"]")
+        None: return Ok([])
+    let found := for entry in entries do if entry is TomlString(text) then text
+    if found.length() < entries.length() then return Err("'{key}' is a list of texts, such as [\"a\", \"b\"]")
+    return Ok(found)
+
+{ What is wrong with the value of `key` in the task `name`, with its place. }
+function wrong(this: Lines, file: String, name: String, key: String, message: String): Malformed
+    let line := this.keys.getOr("{name}.{key}", this.headers.getOr(name, 0))
+    return Malformed(place: Place(file: file, line: line), message: "task '{name}': {message}")
+
+{ The task `name` from its table. }
+function taskOf(name: String, table: TomlValue, file: String, lines: Lines): Result[Task, Malformed]
+    let place := Place(file: file, line: lines.headers.getOr(name, 0))
+    if not (table is TomlTable(_)) then
+        return Err(Malformed(place: place, message: "'tasks.{name}' is a table, written as [tasks.{name}]"))
+    for key in table.keys() do
+        if not (key in TaskKeys) then
+            return Err(lines.wrong(
+                file,
+                name: name,
+                key: key,
+                message: "'{key}' is no setting of a task (those are {TaskKeys.join(separator: ", ")})",
+            ))
+    let command := case table.field("run") of
+        Some(TomlString(text)): text
+        Some(_): return Err(lines.wrong(file, name: name, key: "run", message: "'run' is a text, the command line"))
+        None: return Err(lines.wrong(file, name: name, key: "run", message: "it has no 'run', the command line"))
+    let about := case table.field("about") of
+        Some(TomlString(text)): text
+        Some(_): return Err(lines.wrong(file, name: name, key: "about", message: "'about' is a text"))
+        None: ""
+    let priority := case table.field("priority") of
+        Some(TomlInteger(n)): n
+        Some(_): return Err(lines.wrong(file, name: name, key: "priority", message: "'priority' is a whole number"))
+        None: 0
+    var lists: List[List[String]] := []
+    for key in ["needs", "inputs", "outputs"] do
+        let list := case table.texts(key) of
+            Ok(found): found
+            Err(message): return Err(lines.wrong(file, name: name, key: key, message: message))
+        lists.add(list)
+    return Ok(Task(
+        name: name,
+        about: about,
+        command: command,
+        needs: lists[0],
+        inputs: lists[1],
+        outputs: lists[2],
+        priority: priority,
+        place: place,
+        needsPlace: Place(file: file, line: lines.keys.getOr("{name}.needs", place.line)),
+    ))
+
+{ The task file whose text is `text`. `file` is where it was read: its name is in the
+  places, and its directory is where the tasks run. }
+export function parseTaskFile(text: String, file: Path): Result[TaskFile, FileError]
+    let name := file.toString()
+    let whole := Place(file: name)
+    let document := case parse(text) of
+        Ok(value): value
+        Err(message): return Err(Malformed(place: whole, message: message))
+    let lines := linesOf(text)
+    for key in document.keys() do
+        if key <> "tasks" and key <> "default" then
+            return Err(Malformed(
+                place: Place(file: name, line: lines.keys.getOr(".{key}", 0)),
+                message: "'{key}' is no setting of a task file (those are default and tasks)",
+            ))
+    let defaultsPlace := Place(file: name, line: lines.keys.getOr(".default", 0))
+    let defaults := case document.texts("default") of
+        Ok(found): found
+        Err(message): return Err(Malformed(place: defaultsPlace, message: message))
+    var tasks: List[Task] := []
+    { `members` takes no value that may be missing, as `items` does (#412) }
+    let tables := if document.field("tasks") is Some(table) then table.members() else []
+    for member in tables do
+        tasks.add(try taskOf(member.key, table: member.value, file: name, lines: lines))
+    if tasks.length() = 0 then
+        return Err(Malformed(place: whole, message: "it has no tasks: write a [tasks.NAME] with a 'run'"))
+    return Ok(TaskFile(directory: file.parent(), tasks: tasks, defaults: defaults, defaultsPlace: defaultsPlace))
+
+{ Reads the task file `file`. }
+export function readTaskFile(file: Path): Result[TaskFile, FileError]
+    let source := case open(file) of
+        Ok(opened): opened
+        Err(message): return Err(Unreadable(message))
+    return case source.readAll() of
+        Ok(text): parseTaskFile(text, file: file)
+        Err(message): Err(Unreadable(message))
+
+{ ------------------------------------------------------------------------ tests }
+
+const
+    Sample = """
+        # what the README shows
+        default = ["test"]
+
+        [tasks.compile]
+        about = "Compiles the program"
+        run = "cc -o out/hello src/*.c"
+        inputs = ["src/*.c", "src/*.h"]
+        outputs = ["out/hello"]
+
+        [tasks."test"]   # in quotes
+        run = "out/hello --self-test"
+        needs = ["compile"]
+        priority = 5
+        """
+
+{ What reading `text` as `dir/runner.toml` fails with. }
+function failure(text: String): String
+    return case parseTaskFile(text, file: path("dir/runner.toml")) of
+        Ok(_): "read"
+        Err(Malformed(m)): "{m.place}: {m.message}"
+        Err(Unreadable(message)): message
+
+test "a task file is read, with the lines of its tasks"
+    let file := parseTaskFile(Sample, file: path("dir/runner.toml")).value()
+    assert file.directory = path("dir") and file.defaults = ["test"] and file.defaultsPlace.line = 2
+    assert (for task in file.tasks do task.name) = ["compile", "test"]
+    let compile := file.tasks[0]
+    assert compile.command = "cc -o out/hello src/*.c" and compile.about = "Compiles the program"
+    assert compile.inputs = ["src/*.c", "src/*.h"] and compile.outputs = ["out/hello"] and compile.needs = []
+    assert compile.place.line = 4 and compile.needsPlace.line = 4 and compile.priority = 0
+    let last := file.tasks[1]
+    assert last.needs = ["compile"] and last.priority = 5
+    assert "{last.place}" = "dir/runner.toml:10" and "{last.needsPlace}" = "dir/runner.toml:12"
+
+test "what is wrong with a task file, and where"
+    assert failure("{Sample}\n[other]\nneeds = 3\n") = "dir/runner.toml: 'other' is no setting of a task file (those are default and tasks)"
+    assert failure("[tasks.a]\nrun = \"true\"\nneed = [\"b\"]\n") = "dir/runner.toml:3: task 'a': 'need' is no setting of a task (those are about, run, needs, inputs, outputs, priority)"
+    assert failure("[tasks.a]\nabout = \"nothing\"\n") = "dir/runner.toml:1: task 'a': it has no 'run', the command line"
+    assert failure("[tasks.a]\nrun = [\"true\"]\n") = "dir/runner.toml:2: task 'a': 'run' is a text, the command line"
+    assert failure("[tasks.a]\nrun = \"true\"\n\nneeds = \"b\"\n") = "dir/runner.toml:4: task 'a': 'needs' is a list of texts, such as [\"a\", \"b\"]"
+    assert failure("[tasks.a]\nrun = \"true\"\ninputs = [1]\n") = "dir/runner.toml:3: task 'a': 'inputs' is a list of texts, such as [\"a\", \"b\"]"
+    assert failure("[tasks.a]\nrun = \"true\"\npriority = \"high\"\n") = "dir/runner.toml:3: task 'a': 'priority' is a whole number"
+    assert failure("default = \"a\"\n") = "dir/runner.toml:1: 'default' is a list of texts, such as [\"a\", \"b\"]"
+    assert failure("tasks.a = 3\n") = "dir/runner.toml: 'tasks.a' is a table, written as [tasks.a]"
+    assert failure("default = []\n") = "dir/runner.toml: it has no tasks: write a [tasks.NAME] with a 'run'"
+    assert failure("[tasks.a\n") = "dir/runner.toml: expected ']' at line 1, column 9"
+
+test "a file that isn't there"
+    assert readTaskFile(path("nowhere/runner.toml")) is Err(Unreadable(_))

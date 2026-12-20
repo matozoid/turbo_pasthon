@@ -1,0 +1,350 @@
+unit Scheduler
+
+{ Runs the tasks of a plan, several at once. The main code here owns the graph and decides;
+  the workers of `Execution` each do one task at a time and report.
+
+  - A task is *ready* when all that it needs is done. The ready tasks wait in a
+    `PriorityQueue`, the highest priority first, for a worker that has nothing to do.
+  - The main code waits for several things with one `wait`: a report of any worker, the
+    moment that the status line wants to be drawn again, and `stop`, which the program makes
+    of Ctrl-C (`Signals`) and a test of a timer.
+  - A report is shown as a block (`Reports`). The blocks come in the order of the plan, also
+    when the tasks end in another order: one that ended early waits for those before it. So
+    two runs of the same tasks print the same.
+  - After a failure nothing new starts, unless `keepGoing`; what runs then ends as it would.
+    A task that needs a failed one never runs.
+  - When `stop` is ready the workers are asked to stop, which ends their commands. }
+
+uses Clock, Collections, Display, Execution, Files, Graphs, Paths, Reports, Sources, Strings, Tasks, Workers
+
+type
+    export Options = record
+        { How many tasks run at once. }
+        export atOnce: Integer := 1
+        { Go on with what can still run after a failure. }
+        export keepGoing: Boolean := false
+        { Say why each task ran, and which were up to date. }
+        export why: Boolean := false
+
+    { A run that is under way. }
+    Run = record
+        graph: Graph
+        directory: Path
+        options: Options
+        workers: List[Worker[Request, Report]]
+        { The workers without a task, by their places in `workers`. }
+        idle: List[Integer]
+        { The node that each of the other workers does. }
+        running: Map[Integer, ref Node]
+        ready: PriorityQueue[ref Node]
+        { The reports that aren't shown yet, by the place of their node in the plan. }
+        reports: Map[Integer, Report]
+        { How many nodes of the plan were shown, from its start. }
+        shown: Integer
+        { A task failed, and nothing new starts. }
+        halted: Boolean
+        { What the status line says. }
+        status: String
+        { The directory for the files that catch the output of the commands. }
+        catches: Path
+        summary: Summary
+
+{ Gives the ready tasks to the idle workers, as far as both go. }
+procedure start(var this: Run)
+    while not this.halted and this.idle.last() is Some(worker) and this.ready.pop() is Some(node) do
+        this.idle.removeLast()
+        node.state := State.Running
+        this.running[worker] := node
+        let ran := node.needs.find(needed => needed.state = State.Ran)
+        this.workers[worker].send(Request(
+            place: node.place,
+            task: node.task,
+            directory: this.directory,
+            catch: this.catches.resolve("{node.place}.txt"),
+            after: if ran is Some(needed) then needed.task.name,
+        ))
+
+{ Notes what worker `worker` reports: its node is done, and what waited for it alone is
+  ready. }
+procedure take(var this: Run, report: Report, worker: Integer)
+    let node := this.graph.plan[report.place]
+    this.running.remove(worker)
+    this.idle.add(worker)
+    this.reports[report.place] := report
+    if report.ending.isFailure() then
+        node.state := State.Failed
+        this.halted := not this.options.keepGoing
+        return
+    node.state := if report.ending is Fresh then State.UpToDate else State.Ran
+    if node.state = State.Ran then
+        this.summary.timings.add(Timing(name: node.task.name, milliseconds: report.milliseconds))
+    for other in node.dependents() do
+        other.pending := other.pending - 1
+        if other.pending = 0 then this.ready.push(other)
+
+{ Shows the blocks of the nodes that are done and have nothing before them in the plan that
+  isn't. With `all`, at the end of a run, those of all nodes that are done. }
+procedure showDone(var this: Run, show: procedure(String), all: Boolean := false)
+    while this.shown < this.graph.plan.length() do
+        let node := this.graph.plan[this.shown]
+        if this.reports.get(this.shown) is Some(report) then
+            let text := block(node.task, report: report, why: this.options.why)
+            if text <> "" then show(text)
+            this.reports.remove(this.shown)
+        else if not all then
+            return
+        inc(var this.shown)
+
+{ What the run waits for: `stop`, the status line, and each worker, in this order. }
+function sources(this: Run, stop: Source, bars: ref Progress): List[Source]
+    var all := [stop, bars.source()]
+    for w in this.workers do all.add(w.source())
+    return all
+
+{ Writes the names of the tasks that run now in the status line `bar` of `bars`, if they
+  changed: a line that is set is drawn again, and that many times a second for nothing. }
+procedure tell(var this: Run, bars: ref Progress, bar: Integer)
+    var names := for node in this.running.values() do node.task.name
+    names.sort()
+    let status := names.join(separator: ", ")
+    if status = this.status then return
+    this.status := status
+    bars.setDescription(bar, description: status)
+
+{ Fills the lists of the summary from the states of the nodes. }
+procedure count(var this: Run)
+    for node in this.graph.plan do
+        case node.state of
+            Ran: this.summary.ran.add(node.task.name)
+            UpToDate: this.summary.upToDate.add(node.task.name)
+            Failed: this.summary.failed.add(node.task.name)
+            Stopped: this.summary.stopped.add(node.task.name)
+            else: this.summary.notRun.add(node.task.name)
+
+{ Runs the tasks of `graph` that aren't up to date, with their files in `directory`, and
+  gives what was done. `show` gets the block of each task when it is its turn. `bars` gets a
+  line that says how far the run is and what runs now; it is drawn on a terminal only. When
+  `stop` gets ready the commands that run are ended, and the summary says `interrupted`.
+
+  An `Err` only when no temporary directory can be made for the output of the commands. }
+export function runTasks(
+    graph: Graph,
+    directory: Path,
+    options: Options,
+    bars: ref Progress,
+    show: procedure(String),
+    stop: Source := nothing(),
+): Result[Summary, String]
+    requires options.atOnce >= 1
+    let catches := try tempDirectory()
+    defer _ := catches.removeTree()
+    graph.rewind()
+    let count := min(options.atOnce, graph.plan.length())
+    var run := Run(
+        graph: graph,
+        directory: directory,
+        options: options,
+        workers: for i := 1 to count do worker[Request, Report](serve),
+        idle: for i := 1 to count do count - i,
+        running: [:],
+        ready: readyQueue(),
+        reports: [:],
+        shown: 0,
+        halted: false,
+        status: "",
+        catches: catches,
+        summary: Summary(),
+    )
+    for node in graph.plan do
+        if node.pending = 0 then run.ready.push(node)
+    let bar := bars.addTask("", total: Some(graph.plan.length()), bytes: false)
+    run.start()
+    run.tell(bars, bar: bar)
+    while run.running.length() > 0 and wait(run.sources(stop, bars: bars)) is Ok(ready) do
+        if 0 in ready then
+            run.summary.interrupted := true
+            break
+        if 1 in ready then bars.refresh()
+        for i, w in run.workers.indexed() do
+            if (i + 2) in ready then
+                for report in w.ready() do
+                    run.take(report, worker: i)
+                    bars.advance(bar, amount: 1)
+        run.showDone(show)
+        run.start()
+        run.tell(bars, bar: bar)
+    if run.summary.interrupted then
+        for node in run.running.values() do node.state := State.Stopped
+        for w in run.workers do w.stop()
+    else
+        for w in run.workers do w.close()
+    { the workers have ended when their last message was read: only then can the files go.
+      A worker has no routine that waits for its end (#414). }
+    for w in run.workers do
+        for _ in w.awaited() do
+            pass
+    bars.removeTask(bar)
+    run.showDone(show, all: true)
+    run.count()
+    return Ok(run.summary)
+
+{ ------------------------------------------------------------------------ tests }
+
+type
+    { What a run showed, kept by the test. }
+    Shown = record
+        blocks: List[String]
+
+procedure keep(var this: Shown, text: String)
+    this.blocks.add(text)
+
+function task(
+    name: String,
+    command: String,
+    needs: List[String] := [],
+    outputs: List[String] := [],
+    priority: Integer := 0,
+): Task
+    let nowhere := Place(file: "")
+    return Task(
+        name: name,
+        command: command,
+        needs: needs,
+        outputs: outputs,
+        priority: priority,
+        place: nowhere,
+        needsPlace: nowhere,
+    )
+
+{ Runs `tasks` in `dir`, and gives what was shown and the summary as one text. }
+function outcome(dir: Path, tasks: List[Task], options: Options, stop: Source := nothing()): String
+    let shown := new(Shown(blocks: []))
+    let summary := runTasks(
+        graph(tasks).value(),
+        directory: dir,
+        options: options,
+        bars: progress(),
+        show: text => shown.keep(text),
+        stop: stop,
+    ).value()
+    return "{(for text in shown.blocks do "{text}\n").join()}{summary}"
+
+{ Four tasks: `b` and `c` need `a`, and `d` needs them. `c` takes longest, and comes before
+  `d` in the plan all the same. }
+function diamond(): List[Task]
+    return [
+        task("a", command: "echo A > a.txt; echo made a", outputs: ["a.txt"]),
+        task("b", command: "cat a.txt", needs: ["a"]),
+        task("c", command: "sleep 0.3; echo slept", needs: ["a"], priority: 1),
+        task("d", command: "echo last", needs: ["b", "c"]),
+    ]
+
+const
+    DiamondShown = """
+        [a] echo A > a.txt; echo made a
+        [a] because a.txt is missing
+        made a
+        [c] sleep 0.3; echo slept
+        [c] because it has no outputs, so it always runs
+        slept
+        [b] cat a.txt
+        [b] because it has no outputs, so it always runs
+        A
+        [d] echo last
+        [d] because it has no outputs, so it always runs
+        last
+        4 tasks ran, 0 up to date
+        """
+
+test "the blocks come in the order of the plan, with one worker and with four"
+    for atOnce in [1, 4] do
+        let dir := tempDirectory().value()
+        defer _ := dir.removeTree()
+        assert outcome(dir, tasks: diamond(), options: Options(atOnce: atOnce, why: true)) = DiamondShown, "{atOnce}"
+
+test "a second run does what has no outputs, and says what is up to date"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let tasks := [
+        task("a", command: "echo A > a.txt", outputs: ["a.txt"]),
+        task("b", command: "cp a.txt b.txt", needs: ["a"], outputs: ["b.txt"]),
+    ]
+    assert outcome(dir, tasks: tasks, options: Options()) = "[a] echo A > a.txt\n[b] cp a.txt b.txt\n2 tasks ran, 0 up to date"
+    assert outcome(dir, tasks: tasks, options: Options()) = "nothing to do: 2 tasks up to date"
+    assert outcome(dir, tasks: tasks, options: Options(why: true)) = "[a] up to date\n[b] up to date\nnothing to do: 2 tasks up to date"
+    assert dir.resolve("a.txt").removeFile() is Ok(_)
+    assert outcome(dir, tasks: tasks, options: Options(why: true)) = """
+        [a] echo A > a.txt
+        [a] because a.txt is missing
+        [b] cp a.txt b.txt
+        [b] because it needs a, which runs too
+        2 tasks ran, 0 up to date
+        """
+
+test "tasks run at once"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let tasks := for name in ["a", "b", "c", "d"] do task(name, command: "sleep 0.4")
+    let started := monotonicMilliseconds()
+    assert outcome(dir, tasks: tasks, options: Options(atOnce: 4)).endsWith("4 tasks ran, 0 up to date")
+    let took := monotonicMilliseconds() - started
+    assert took >= 400 and took < 1500, "{took} ms"
+
+{ `fail` fails at once while `slow` runs; `next` waits for a worker, and `last` for `fail`. }
+function failing(): List[Task]
+    return [
+        task("fail", command: "echo no >&2; exit 3", priority: 9),
+        task("slow", command: "sleep 0.3; echo slept", priority: 8),
+        task("next", command: "echo next"),
+        task("last", command: "echo last", needs: ["fail"]),
+    ]
+
+test "a failure stops what hasn't started, and lets what runs finish"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    assert outcome(dir, tasks: failing(), options: Options(atOnce: 2)) = """
+        [fail] echo no >&2; exit 3
+        no
+        [fail] failed: exit status 3
+        [slow] sleep 0.3; echo slept
+        slept
+        1 task ran, 0 up to date
+        failed: fail
+        not run: last, next
+        """
+
+test "with keepGoing all runs that doesn't need what failed"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    assert outcome(dir, tasks: failing(), options: Options(atOnce: 2, keepGoing: true)) = """
+        [fail] echo no >&2; exit 3
+        no
+        [fail] failed: exit status 3
+        [slow] sleep 0.3; echo slept
+        slept
+        [next] echo next
+        next
+        2 tasks ran, 0 up to date
+        failed: fail
+        not run: last
+        """
+
+test "a stop ends the commands that run"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let tasks := [
+        task("quick", command: "echo quick", priority: 5),
+        task("slow", command: "exec sleep 20"),
+        task("slower", command: "exec sleep 30"),
+        task("after", command: "echo after", needs: ["slow"]),
+    ]
+    let started := monotonicMilliseconds()
+    assert outcome(dir, tasks: tasks, options: Options(atOnce: 2), stop: after(600)) = """
+        [quick] echo quick
+        quick
+        1 task ran, 0 up to date
+        interrupted
+        stopped: slow, slower
+        not run: after
+        """
+    assert monotonicMilliseconds() - started < 5000

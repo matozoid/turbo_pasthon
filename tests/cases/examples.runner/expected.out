@@ -1,0 +1,229 @@
+$ cd $ROOT/examples/runner && $PST test .
+exit 0
+--- stdout
+ok   Commands.pst:214: the golden files
+ok   Commands.pst:218: the usage, and what the command line gets wrong
+ok   Commands.pst:227: a run that is stopped ends with status 130
+ok   Execution.pst:146: a command runs, and its output and its end come back
+ok   Execution.pst:157: a task that is up to date doesn't run, and one that runs makes its outputs
+ok   Execution.pst:175: a worker does requests until it is closed
+ok   Execution.pst:183: a worker that is asked to stop ends its command
+ok   Forecasts.pst:75: what would run, and why
+ok   Freshness.pst:91: a task runs if an output is missing or older than an input
+ok   Graphs.pst:186: the plan: a task after what it needs, then by priority and name
+ok   Graphs.pst:195: a part of the graph
+ok   Graphs.pst:203: a node goes with its graph, though others know it
+ok   Graphs.pst:217: unknown names and circles
+ok   Graphs.pst:230: the tree
+ok   Patterns.pst:70: patterns name files
+ok   Reports.pst:94: the block of a task
+ok   Reports.pst:106: the preview of a task
+ok   Reports.pst:116: the summary and the status
+ok   Reports.pst:124: the table of times
+ok   Sandbox.pst:34: a file is put with its time, and a command runs in the directory
+ok   Scheduler.pst:259: the blocks come in the order of the plan, with one worker and with four
+ok   Scheduler.pst:265: a second run does what has no outputs, and says what is up to date
+ok   Scheduler.pst:284: tasks run at once
+ok   Scheduler.pst:302: a failure stops what hasn't started, and lets what runs finish
+ok   Scheduler.pst:316: with keepGoing all runs that doesn't need what failed
+ok   Scheduler.pst:332: a stop ends the commands that run
+ok   TaskFiles.pst:182: a task file is read, with the lines of its tasks
+ok   TaskFiles.pst:194: what is wrong with a task file, and where
+ok   TaskFiles.pst:207: a file that isn't there
+ok   Tasks.pst:108: errors say where
+30 passed, 0 failed
+--- stderr
+$ cd $ROOT/examples/runner && $PST test --release . | tail -n 1
+exit 0
+--- stdout
+30 passed, 0 failed
+--- stderr
+$ $PST build $ROOT/examples/runner/Runner.pst -o runner-debug 2>/dev/null && ./runner-debug list
+exit 0
+--- stdout
+Task     Needs        Now                                         About
+count                 runs: out/count.txt is missing              Counts the files of src and their lines
+check                 runs: it has no outputs, so it always runs  Fails if the notes hold a tab
+sort                  runs: out/sorted.txt is missing             Sorts the words
+pack     sort, count  runs: it needs sort, which runs too         Puts the results in one file
+show     pack         runs: it has no outputs, so it always runs  Prints the packed file
+publish  check, show  runs: it has no outputs, so it always runs  Needs the check, so it never runs here
+--- stderr
+$ ./runner-debug graph
+exit 0
+--- stdout
+publish
+├── check
+└── show
+    └── pack
+        ├── sort
+        └── count
+--- stderr
+$ ./runner-debug --dry-run --why
+exit 0
+--- stdout
+[count] would run: mkdir -p out && wc -l src/*.txt > out/count.txt && echo counted
+[count] because out/count.txt is missing
+[sort] would run: mkdir -p out && sort src/words.txt > out/sorted.txt
+[sort] because out/sorted.txt is missing
+[pack] would run: cat out/sorted.txt out/count.txt > out/all.txt
+[pack] because it needs sort, which runs too
+3 of 3 tasks would run
+--- stderr
+$ ./runner-debug --why
+exit 0
+--- stdout
+[count] mkdir -p out && wc -l src/*.txt > out/count.txt && echo counted
+[count] because out/count.txt is missing
+counted
+[sort] mkdir -p out && sort src/words.txt > out/sorted.txt
+[sort] because out/sorted.txt is missing
+[pack] cat out/sorted.txt out/count.txt > out/all.txt
+[pack] because out/all.txt is missing
+3 tasks ran, 0 up to date
+--- stderr
+$ ./runner-debug
+exit 0
+--- stdout
+nothing to do: 3 tasks up to date
+--- stderr
+$ echo kiwi >> src/words.txt && ./runner-debug show --why --jobs 1
+exit 0
+--- stdout
+[count] mkdir -p out && wc -l src/*.txt > out/count.txt && echo counted
+[count] because out/count.txt is older than src/words.txt
+counted
+[sort] mkdir -p out && sort src/words.txt > out/sorted.txt
+[sort] because out/sorted.txt is older than src/words.txt
+[pack] cat out/sorted.txt out/count.txt > out/all.txt
+[pack] because out/all.txt is older than out/sorted.txt
+[show] cat out/all.txt
+[show] because it has no outputs, so it always runs
+apple
+fig
+kiwi
+pear
+ 1 src/notes.txt
+ 4 src/words.txt
+ 5 total
+4 tasks ran, 0 up to date
+--- stderr
+$ echo plum >> src/words.txt && ./runner-debug show --jobs 3
+exit 0
+--- stdout
+[count] mkdir -p out && wc -l src/*.txt > out/count.txt && echo counted
+counted
+[sort] mkdir -p out && sort src/words.txt > out/sorted.txt
+[pack] cat out/sorted.txt out/count.txt > out/all.txt
+[show] cat out/all.txt
+apple
+fig
+kiwi
+pear
+plum
+ 1 src/notes.txt
+ 5 src/words.txt
+ 6 total
+4 tasks ran, 0 up to date
+--- stderr
+$ ./runner-debug publish --jobs 1; echo "status $?"
+exit 0
+--- stdout
+[check] ! grep -n "$(printf '\t')" src/notes.txt
+1:a tab	here
+[check] failed: exit status 1
+0 tasks ran, 1 up to date
+failed: check
+not run: sort, pack, show, publish
+status 1
+--- stderr
+$ ./runner-debug publish --jobs 1 --keep-going; echo "status $?"
+exit 0
+--- stdout
+[check] ! grep -n "$(printf '\t')" src/notes.txt
+1:a tab	here
+[check] failed: exit status 1
+[show] cat out/all.txt
+apple
+fig
+kiwi
+pear
+plum
+ 1 src/notes.txt
+ 5 src/words.txt
+ 6 total
+1 task ran, 3 up to date
+failed: check
+not run: publish
+status 1
+--- stderr
+$ ./runner-debug --file slow.toml nap --times | sed 's/[0-9][0-9]*\.[0-9][0-9]$/N.NN/'
+exit 0
+--- stdout
+[nap] sleep 0.2; echo rested
+rested
+1 task ran, 0 up to date
+Task  Seconds
+nap      N.NN
+--- stderr
+$ timeout --preserve-status -s INT 1 ./runner-debug --file slow.toml --jobs 2 > stopped.txt; echo "status $?"; cat stopped.txt
+exit 0
+--- stdout
+status 130
+[nap] sleep 0.2; echo rested
+rested
+1 task ran, 0 up to date
+interrupted
+stopped: wait
+not run: after
+--- stderr
+$ $PST release $ROOT/examples/runner/Runner.pst -o runner && rm -r out && ./runner --jobs 2
+exit 0
+--- stdout
+[count] mkdir -p out && wc -l src/*.txt > out/count.txt && echo counted
+counted
+[sort] mkdir -p out && sort src/words.txt > out/sorted.txt
+[pack] cat out/sorted.txt out/count.txt > out/all.txt
+3 tasks ran, 0 up to date
+--- stderr
+$ mkdir away && cd away && ../runner --file ../runner.toml show
+exit 0
+--- stdout
+[show] cat out/all.txt
+apple
+fig
+kiwi
+pear
+plum
+ 1 src/notes.txt
+ 5 src/words.txt
+ 6 total
+1 task ran, 3 up to date
+--- stderr
+$ ./runner nothing
+exit 2
+--- stdout
+--- stderr
+runner: there is no task 'nothing' ('runner list' shows the tasks)
+$ ./runner --file missing.toml
+exit 2
+--- stdout
+--- stderr
+runner: missing.toml: No such file or directory (--file names the task file)
+$ ./runner --jobs 0
+exit 2
+--- stdout
+--- stderr
+runner: --jobs: 0 is less than 1
+$ printf '[tasks.a]\nrun = "true"\nneeds = ["b"]\n\n[tasks.b]\nrun = "true"\nneeds = ["a"]\n' > round.toml && ./runner --file round.toml
+exit 2
+--- stdout
+--- stderr
+runner: round.toml:3: task 'a' needs 'b', which needs 'a' again
+$ ./runner --help | head -n 3
+exit 0
+--- stdout
+Usage: runner [options] [<task>...]
+
+Runs the tasks of a task file that are out of date, and what they need first.
+--- stderr

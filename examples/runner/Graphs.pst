@@ -1,0 +1,240 @@
+unit Graphs
+
+{ The tasks of a file as a graph: each task is a `Node` that refers to the nodes it needs, and
+  knows which nodes need it. The first are `ref`s, which keep the needed node; the second are
+  `Weak`, as two nodes that kept each other would never go (the leak report of a debug build
+  names such a circle). So a graph is kept by its `plan` alone, and goes with it.
+
+  The plan is the order in which the tasks run when they run one at a time: a task after the
+  tasks it needs, and of those that could be next, the one with the highest priority, then by
+  name. A `PriorityQueue` of the tasks that are ready gives that order here, and the scheduler
+  has the same queue for the tasks that wait for a free worker. }
+
+uses Collections, Strings, Tasks
+
+type
+    { How far a task is in a run. `Blocked` is the start: it wasn't given to a worker (yet). }
+    export State = (Blocked, Running, UpToDate, Ran, Failed, Stopped)
+
+    { A task in the graph. The scheduler keeps its notes in it, `state` and `pending`: it is a
+      `ref`, so a change is seen by whoever comes to the node, from the plan or from a
+      neighbour. }
+    export Node = record
+        export task: Task
+        { Where it is in the plan, from 0. }
+        export place: Integer
+        export needs: List[ref Node]
+        export neededBy: List[Weak[Node]]
+        { How many of `needs` aren't done yet. }
+        export pending: Integer
+        export state: State
+
+    { The nodes in the order of the plan. }
+    export Graph = record
+        export plan: List[ref Node]
+        byName: Map[String, ref Node]
+
+{ Whether `a` goes before `b` when both are ready: the higher priority, then the name. }
+function before(a, b: ref Node): Boolean
+    if a.task.priority <> b.task.priority then return a.task.priority > b.task.priority
+    return a.task.name < b.task.name
+
+{ An empty queue of nodes that are ready, which gives the one to start first. }
+export function readyQueue(): PriorityQueue[ref Node]
+    return priorityQueue(less: before)
+
+{ The nodes that need `this` and are still there. }
+export function dependents(this: Node): List[ref Node]
+    return for other in this.neededBy do if other.get() is Some(node) then node
+
+{ Every node is `Blocked` again and waits for all that it needs: the start of a run. }
+export procedure rewind(this: Graph)
+    for node in this.plan do
+        node.state := State.Blocked
+        node.pending := node.needs.length()
+
+{ A circle among the nodes that got no place in the plan: from one of them, the first of its
+  needs that has no place either, and so on until a node comes again. }
+function circleAmong(nodes: List[ref Node]): Circle
+    var trail: List[ref Node] := []
+    var at := nodes.find(node => node.place < 0).value()
+    while trail.indexOf(at) is None do
+        trail.add(at)
+        at := at.needs.find(node => node.place < 0).value()
+    let start := trail.indexOf(at).value()
+    return Circle(place: at.task.needsPlace, names: for node in trail.skip(start) do node.task.name)
+
+{ Ties each of `nodes` to the nodes it needs, and gives them in the order of the plan. }
+function planned(nodes: List[ref Node], byName: Map[String, ref Node]): Result[List[ref Node], GraphError]
+    for node in nodes do
+        for name in node.task.needs.toSet() do
+            let needed := case byName.get(name) of
+                Some(found): found
+                None: return Err(UnknownTask(place: node.task.needsPlace, task: node.task.name, unknown: name))
+            node.needs.add(needed)
+            needed.neededBy.add(weak(node))
+        node.pending := node.needs.length()
+    var ready := readyQueue()
+    for node in nodes do
+        if node.pending = 0 then ready.push(node)
+    var plan: List[ref Node] := []
+    while ready.pop() is Some(node) do
+        node.place := plan.length()
+        plan.add(node)
+        for other in node.dependents() do
+            other.pending := other.pending - 1
+            if other.pending = 0 then ready.push(other)
+    if plan.length() < nodes.length() then return Err(circleAmong(nodes))
+    return Ok(plan)
+
+{ The graph of `tasks`. A need that names no task of them is an error, and so are tasks that
+  need each other in a circle. }
+export function graph(tasks: List[Task]): Result[Graph, GraphError]
+    var byName: Map[String, ref Node] := [:]
+    let nodes := for task in tasks do new(Node(
+        task: task,
+        place: -1,
+        needs: [],
+        neededBy: [],
+        pending: 0,
+        state: State.Blocked,
+    ))
+    for node in nodes do byName[node.task.name] := node
+    let plan := planned(nodes, byName: byName)
+    if plan is Err(_) then
+        { nodes in a circle keep each other through `needs`: they let go, or they stay for ever }
+        for node in nodes do node.needs := []
+    let made := Graph(plan: try plan, byName: byName)
+    made.rewind()
+    return Ok(made)
+
+{ The node of the task `name`. }
+export function node(this: Graph, name: String): Option[ref Node]
+    return this.byName.get(name)
+
+{ The part of `this` that running `names` takes: those tasks and all that they need, as a
+  graph of its own. A name that is no task is an error at `asked`, the place where the names
+  are written. }
+export function chosen(this: Graph, names: List[String], asked: Place): Result[Graph, GraphError]
+    var wanted: Set[String] := []
+    var todo: List[ref Node] := []
+    for name in names do
+        case this.byName.get(name) of
+            Some(found): todo.add(found)
+            None: return Err(UnknownTask(place: asked, task: "", unknown: name))
+    while todo.last() is Some(next) do
+        todo.removeLast()
+        if next.task.name in wanted then continue
+        wanted.add(next.task.name)
+        todo.append(next.needs)
+    return graph(for node in this.plan do if node.task.name in wanted then node.task)
+
+{ The tasks that no other task needs: what a person would ask for. }
+export function tops(this: Graph): List[ref Node]
+    return for node in this.plan do if node.dependents().length() = 0 then node
+
+{ Adds the lines for `node` and what it needs to `lines`. `lead` is what stands before the
+  lines under it. A task that was drawn before is named again without what it needs, with
+  `(above)` if it needs anything. }
+procedure draw(node: ref Node, lead: String, var drawn: Set[String], var lines: List[String])
+    for i, needed in node.needs.indexed() do
+        let last := i = node.needs.length() - 1
+        let branch := if last then "└── " else "├── "
+        let again := needed.task.name in drawn and needed.needs.length() > 0
+        lines.add("{lead}{branch}{needed.task.name}{if again then " (above)" else ""}")
+        if again then continue
+        drawn.add(needed.task.name)
+        draw(needed, lead: "{lead}{if last then "    " else "│   "}", drawn: var drawn, lines: var lines)
+
+{ The graph as a tree for each of `tops`, with what a task needs under it:
+
+      test
+      ├── compile
+      │   └── generate
+      └── lint }
+export function toTree(tops: List[ref Node]): List[String]
+    var lines: List[String] := []
+    var drawn: Set[String] := []
+    for top in tops do
+        lines.add(top.task.name)
+        drawn.add(top.task.name)
+        draw(top, lead: "", drawn: var drawn, lines: var lines)
+    return lines
+
+{ ------------------------------------------------------------------------ tests }
+
+{ A task `name` that needs `needs`, written on line `line` of `r.toml`. }
+function task(name: String, needs: List[String], priority: Integer := 0, line: Integer := 0): Task
+    let place := Place(file: "r.toml", line: line)
+    return Task(name: name, command: "true", needs: needs, priority: priority, place: place, needsPlace: place)
+
+{ The tasks of a small program: `test` needs `compile` and `lint`, `compile` needs `generate`,
+  and `package` needs `compile` and `docs`. }
+function sample(): List[Task]
+    return [
+        task("test", needs: ["compile", "lint"]),
+        task("package", needs: ["compile", "docs"]),
+        task("lint", needs: []),
+        task("docs", needs: [], priority: 5),
+        task("compile", needs: ["generate"]),
+        task("generate", needs: []),
+    ]
+
+function names(this: List[ref Node]): String
+    return (for node in this do node.task.name).join(separator: " ")
+
+test "the plan: a task after what it needs, then by priority and name"
+    let g := graph(sample()).value()
+    assert g.plan.names() = "docs generate compile lint package test"
+    assert (for i, node in g.plan.indexed() do if node.place = i then node).length() = 6
+    let compile := g.node("compile").value()
+    assert compile.needs.names() = "generate" and compile.dependents().names() = "test package"
+    assert compile.pending = 1 and compile.state = State.Blocked and g.node("nothing") is None
+    assert g.tops().names() = "package test"
+
+test "a part of the graph"
+    let g := graph(sample()).value()
+    let asked := Place(file: "")
+    assert g.chosen(["test"], asked: asked).value().plan.names() = "generate compile lint test"
+    assert g.chosen(["lint", "generate", "lint"], asked: asked).value().plan.names() = "generate lint"
+    assert g.chosen(["compile"], asked: asked).value().tops().names() = "compile"
+    assert g.chosen(["test", "tset"], asked: asked) is Err(UnknownTask(_))
+
+test "a node goes with its graph, though others know it"
+    var known: List[Weak[Node]] := []
+    if graph(sample()) is Ok(g) then
+        known := g.node("generate").value().neededBy
+        assert known.length() = 1 and known[0].get() is Some(_)
+    assert known[0].get() is None
+
+{ What making a graph of `tasks` fails with. An `assert` can't name what is in an `Err` and
+  then ask things of it, so the tests compare the message. }
+function failure(tasks: List[Task]): String
+    return case graph(tasks) of
+        Ok(_): "a graph"
+        Err(error): "{error}"
+
+test "unknown names and circles"
+    let unknown := failure([task("a", needs: ["b"], line: 3), task("b", needs: ["c"], line: 7)])
+    assert unknown = "r.toml:7: task 'b' needs 'c', which is no task"
+    let round := failure([
+        task("start", needs: ["a"], line: 1),
+        task("a", needs: ["free", "b"], line: 2),
+        task("b", needs: ["c"], line: 3),
+        task("c", needs: ["a"], line: 4),
+        task("free", needs: [], line: 5),
+    ])
+    assert round = "r.toml:2: task 'a' needs 'b', which needs 'c', which needs 'a' again"
+    assert failure([task("self", needs: ["self"], line: 9)]) = "r.toml:9: task 'self' needs 'self' again"
+
+test "the tree"
+    let g := graph(sample()).value()
+    assert toTree(g.tops()).join(separator: "\n") = """
+        package
+        ├── compile
+        │   └── generate
+        └── docs
+        test
+        ├── compile (above)
+        └── lint
+        """

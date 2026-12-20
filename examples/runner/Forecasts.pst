@@ -1,0 +1,94 @@
+unit Forecasts
+
+{ What a run would do, without doing it: for `--dry-run` and `runner list`. Every task of the
+  plan is examined as it is now, each in a job (`Workers`), as asking after many files is
+  waiting for the disk. Then the plan is gone through once, as a task also runs when one that
+  it needs would.
+
+  A job gives one answer and is gone, which is all that is asked here. The workers of
+  `Execution` stay for a whole run and take one order after another. }
+
+uses Files, Freshness, Graphs, Paths, Sandbox, Tasks, Workers
+
+type
+    { What would become of a task: `Ok(Some(reason))` if it would run, `Ok(None)` if it is up to
+      date, and an `Err` if it can't run. }
+    export Outlook = Result[Option[Reason], String]
+
+    { The answer of a job: the place of a task in the plan, and what its files say. }
+    Examined = record
+        place: Integer
+        found: Outlook
+
+{ The outlook for each task of the plan of `graph`, in its order, with its files in
+  `directory`. A task that is up to date itself would run if one that it needs would, and
+  can't run if one that it needs can't. The files are as they are now: what the tasks before
+  it would change isn't known. }
+export function forecast(graph: Graph, directory: Path, atOnce: Integer := 4): List[Outlook]
+    let checks := jobs[Examined](atOnce: atOnce)
+    for node in graph.plan do
+        { a job takes values only: the task and the place, not the node }
+        let task := node.task
+        let place := node.place
+        checks.add(() => Examined(place: place, found: examine(task, directory: directory)))
+    { the answers come in any order, and each says which task it is about }
+    var found: Map[Integer, Outlook] := [:]
+    for answer in checks.awaited() do found[answer.place] := answer.found
+    var outlooks: List[Outlook] := []
+    for node in graph.plan do
+        var runs: Option[String] := None
+        var unable: Option[String] := None
+        for needed in node.needs do
+            case outlooks[needed.place] of
+                Ok(Some(_)): if runs is None then runs := Some(needed.task.name)
+                Ok(None): pass
+                Err(_): unable := Some(needed.task.name)
+        var outlook := found[node.place]
+        if unable is Some(name) then
+            outlook := Err("it needs {name}, which can't run")
+        else if runs is Some(name) and not (outlook is Ok(Some(_))) then
+            { also for an input that is missing now: the needed task may be the one that makes it }
+            outlook := Ok(Some(NeededRan(name)))
+        outlooks.add(outlook)
+    return outlooks
+
+{ ------------------------------------------------------------------------ tests }
+
+function task(name: String, needs: List[String], inputs: List[String], outputs: List[String]): Task
+    let nowhere := Place(file: "")
+    return Task(
+        name: name,
+        command: "true",
+        needs: needs,
+        inputs: inputs,
+        outputs: outputs,
+        place: nowhere,
+        needsPlace: nowhere,
+    )
+
+function toText(this: Outlook): String
+    return case this of
+        Ok(Some(reason)): "{reason}"
+        Ok(None): "up to date"
+        Err(message): message
+
+test "what would run, and why"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    for name, seconds in ["a.c": 10, "a.o": 20, "b.c": 30, "b.o": 20, "app": 40] do
+        assert put(dir, name: name, seconds: seconds) is Ok(_)
+    let g := graph([
+        task("a", needs: [], inputs: ["a.c"], outputs: ["a.o"]),
+        task("b", needs: [], inputs: ["b.c"], outputs: ["b.o"]),
+        task("link", needs: ["a", "b"], inputs: ["*.o"], outputs: ["app"]),
+        task("docs", needs: [], inputs: ["manual.txt"], outputs: ["manual.html"]),
+        task("site", needs: ["docs", "link"], inputs: [], outputs: []),
+    ]).value()
+    let texts := for i, outlook in forecast(g, directory: dir).indexed() do "{g.plan[i].task.name}: {outlook.toText()}"
+    assert texts = [
+        "a: up to date",
+        "b: b.o is older than b.c",
+        "docs: its input manual.txt is missing",
+        "link: it needs b, which runs too",
+        "site: it needs docs, which can't run",
+    ]

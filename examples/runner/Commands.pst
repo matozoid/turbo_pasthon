@@ -1,0 +1,231 @@
+unit Commands
+
+{ The commands of `runner`: what the command line is, and what each command does with it.
+
+      runner [TASK...] [--jobs N] [--file runner.toml] [--dry-run] [--keep-going] [--why] [--times]
+      runner list [--file runner.toml]
+      runner graph [TASK...] [--file runner.toml]
+
+  `execute` takes the arguments and a procedure that shows a text, and gives the status to
+  end with. The program shows on the terminal, and the tests keep what is shown: the files in
+  `golden/` each hold a task file, some command lines and what they print. }
+
+uses (
+    Args, Display, Files, Forecasts, Graphs, Paths, Reports, Sandbox, Scheduler, Signals, Snippets, Sources, Strings,
+    TaskFiles, Tasks, Workers
+)
+
+type
+    { A task file that was read, and the part of its graph that the command line asks for. }
+    Loaded = record
+        file: TaskFile
+        graph: Graph
+
+const
+    { The status of a program that was called wrongly, or whose task file is. }
+    export Misuse = 2
+
+function fileOption(): OptionSpec
+    return option("file", short: "f", value: "FILE", default: DefaultFile, help: "The task file")
+
+{ `runner [TASK...]`: the command line of a run. }
+function runCli(): Command
+    return Command(
+        name: "runner",
+        about: "Runs the tasks of a task file that are out of date, and what they need first.\n'runner list' shows the tasks, and 'runner graph' what needs what.",
+        options: [
+            fileOption(),
+            integerOption("jobs", short: "j", help: "How many tasks run at once; without it, one for each core"),
+            flag("dry-run", short: "n", help: "Say what would run, and run nothing"),
+            flag("keep-going", short: "k", help: "After a failure, still run what doesn't need the failed task"),
+            flag("why", help: "Say why each task runs, and which are up to date"),
+            flag("times", help: "Show how long each task took, the slowest first"),
+        ],
+        arguments: [arguments("task", help: "The tasks to run; without one, 'default' of the task file, or all")],
+    )
+
+function listCli(): Command
+    return Command(
+        name: "runner list",
+        about: "Shows the tasks of a task file, and which of them would run now.",
+        options: [fileOption()],
+    )
+
+function graphCli(): Command
+    return Command(
+        name: "runner graph",
+        about: "Shows what each task needs, as a tree.",
+        options: [fileOption()],
+        arguments: [arguments("task", help: "The tasks to show; without one, those that no other needs")],
+    )
+
+{ ---------------------------------------------------------------------- loading }
+
+{ Reads the task file that `p` names, and takes the part of its graph for `names`; without
+  names, for the `default` of the file if `useDefault`, else all of it. Each step fails with
+  an error of its own kind, and `try` makes a `LoadError` of either. }
+function load(p: Parsed, names: List[String], useDefault: Boolean): Result[Loaded, LoadError]
+    let file := try readTaskFile(path(p.text("file").getOr(DefaultFile)))
+    let whole := try graph(file.tasks)
+    if names.length() > 0 then
+        return Ok(Loaded(file: file, graph: try whole.chosen(names, asked: Place(file: ""))))
+    if useDefault and file.defaults.length() > 0 then
+        return Ok(Loaded(file: file, graph: try whole.chosen(file.defaults, asked: file.defaultsPlace)))
+    return Ok(Loaded(file: file, graph: whole))
+
+{ The same, with the error as the text for the person at the command line. A pattern in a
+  pattern picks the two errors that have something to add. }
+function loaded(p: Parsed, names: List[String] := [], useDefault: Boolean := false): Result[Loaded, String]
+    return case load(p, names: names, useDefault: useDefault) of
+        Ok(found): Ok(found)
+        Err(FileError(Unreadable(message))): Err("{message} (--file names the task file)")
+        Err(GraphError(UnknownTask(unknown))): Err(
+            if unknown.place.file = "" then "{unknown} ('runner list' shows the tasks)" else "{unknown}",
+        )
+        Err(other): Err("{other}")
+
+{ ---------------------------------------------------------------------- commands }
+
+function list(p: Parsed, show: procedure(String)): Result[Integer, String]
+    let all := try loaded(p)
+    var shown := table(borders: Borders.Spaces)
+    for header in ["Task", "Needs", "Now", "About"] do shown.addColumn(header)
+    for node, outlook in zip(all.graph.plan, b: forecast(all.graph, directory: all.file.directory)) do
+        let now := case outlook of
+            Ok(Some(reason)): "runs: {reason}"
+            Ok(None): "up to date"
+            Err(message): "can't run: {message}"
+        shown.addRow([node.task.name, node.task.needs.join(separator: ", "), now, node.task.about])
+    show(shown.toText().join(separator: "\n"))
+    return Ok(0)
+
+function drawGraph(p: Parsed, show: procedure(String)): Result[Integer, String]
+    let all := try loaded(p, names: p.texts("task"))
+    show(toTree(all.graph.tops()).join(separator: "\n"))
+    return Ok(0)
+
+{ What a run would do: nothing is run. }
+function dryRun(all: Loaded, why: Boolean, show: procedure(String)): Integer
+    var count := 0
+    var unable := false
+    for node, outlook in zip(all.graph.plan, b: forecast(all.graph, directory: all.file.directory)) do
+        let text := preview(node.task, outlook: outlook, why: why)
+        if text <> "" then show(text)
+        if outlook is Ok(Some(_)) then inc(var count)
+        if outlook is Err(_) then unable := true
+    show(if count = 0 and not unable then "nothing to do" else "{count} of {all.graph.plan.length()} tasks would run")
+    return if unable then 1 else 0
+
+{ Runs the tasks. `stop` ends the run early, beside Ctrl-C and SIGTERM. }
+function runChosen(p: Parsed, bars: ref Progress, show: procedure(String), stop: Source): Result[Integer, String]
+    let atOnce := p.integer("jobs").getOr(coreCount())
+    if atOnce < 1 then return Err("--jobs: {atOnce} is less than 1")
+    let all := try loaded(p, names: p.texts("task"), useDefault: true)
+    if p.flag("dry-run") then return Ok(dryRun(all, why: p.flag("why"), show: show))
+    { before the workers start their threads, which is what `interceptSignals` asks }
+    let signals := try interceptSignals([Signal.Interrupt, Signal.Terminate])
+    let summary := try runTasks(
+        all.graph,
+        directory: all.file.directory,
+        options: Options(atOnce: atOnce, keepGoing: p.flag("keep-going"), why: p.flag("why")),
+        bars: bars,
+        show: show,
+        stop: anyOf([signals.source(), stop]),
+    )
+    { The signal is read: one that still waits when `signals` goes would end the program before
+      it could say what it did. }
+    _ := signals.poll()
+    show("{summary}")
+    if p.flag("times") and summary.timings.length() > 0 then show(summary.timeTable().toText().join(separator: "\n"))
+    return Ok(summary.status())
+
+{ Does what `arguments` ask, and gives the status for the program to end with. All that is
+  printed goes through `show`, a text of one or more lines at a time, without a line end.
+  `bars` gets the status line of a run. An `Err` is a mistake in the command line or the task
+  file: nothing was run. }
+export function execute(
+    arguments: List[String],
+    bars: ref Progress,
+    show: procedure(String),
+    stop: Source := nothing(),
+): Result[Integer, String]
+    { `Args` knows a command with subcommands or one with arguments, not both (#413): so the
+      first word chooses here. A task named `list` runs with `runner -- list`. }
+    let word := arguments.first().getOr("")
+    let cli := case word of
+        "list": listCli()
+        "graph": graphCli()
+        else: runCli()
+    let p := try cli.parse(if word = "list" or word = "graph" then arguments.skip(1).collect() else arguments)
+    if p.help then
+        show(cli.usage().trim())
+        return Ok(0)
+    return case word of
+        "list": list(p, show: show)
+        "graph": drawGraph(p, show: show)
+        else: runChosen(p, bars: bars, show: show, stop: stop)
+
+{ ------------------------------------------------------------------------ tests }
+
+type
+    { What a command showed, kept by a test. }
+    Shown = record
+        texts: List[String]
+
+procedure keep(var this: Shown, text: String)
+    this.texts.add(text)
+
+{ Does the command line `line` as `runner` would, and gives all that it shows, with its status
+  if that isn't 0. `stop` ends a run early. }
+function shownBy(line: String, stop: Source := nothing()): String
+    let shown := new(Shown(texts: []))
+    let words := for word in line.split(" ") do if word <> "" then word
+    let status := execute(words, bars: progress(), show: text => shown.keep(text), stop: stop)
+    let printed := (for text in shown.texts do "{text}\n").join()
+    return case status of
+        Ok(code): if code = 0 then printed else "{printed}status {code}\n"
+        Err(message): "{printed}runner: {message}\nstatus {Misuse}\n"
+
+{ Runs a golden file. Its input is one or more pairs of parts: a task file, and the command
+  lines for it. They run in a new directory, with the task file as `runner.toml` in it; each
+  line gets `--file` for that. `TMP` in what is printed stands for the directory. A line that
+  starts with `!` isn't for runner: `sh -c` runs it in the directory, as a person who changes
+  a source file, and what it writes is printed too. }
+function golden(name: String, input: String): Result[String, String]
+    let parts := input.inputParts()
+    if parts.length() mod 2 <> 0 then return Err("{name}: a task file without command lines")
+    var printed := ""
+    for i := 0 to parts.length() div 2 - 1 do
+        let dir := try tempDirectory()
+        defer _ := dir.removeTree()
+        try put(dir, name: DefaultFile, text: parts[2 * i])
+        for line in parts[2 * i + 1].toLines() do
+            if line.trim() = "" then continue
+            printed := "{printed}$ {line}\n"
+            if line.startsWith("!") then
+                let status := try shell(dir, command: line.slice(1, line.byteLength()), output: dir.resolve(".written"))
+                printed := "{printed}{try textOf(dir, name: ".written")}"
+                if status <> 0 then printed := "{printed}status {status}\n"
+            else
+                let shown := shownBy("{line} --file {dir.resolve(DefaultFile)}")
+                printed := "{printed}{shown.replace(dir.toString(), replacement: "TMP")}"
+    return Ok(printed)
+
+test "the golden files"
+    let tally := runSnippets(path("golden"), run: golden).value()
+    assert tally.failed = 0 and tally.passed > 0
+
+test "the usage, and what the command line gets wrong"
+    assert shownBy("--help").startsWith("Usage: runner [options] [<task>...]")
+    assert shownBy("list --help").startsWith("Usage: runner list [options]")
+    assert shownBy("graph -h").startsWith("Usage: runner graph [options] [<task>...]")
+    assert shownBy("--jobs 0") = "runner: --jobs: 0 is less than 1\nstatus 2\n"
+    assert shownBy("--jobs many") = "runner: option '--jobs' needs an integer, not 'many'\nstatus 2\n"
+    assert shownBy("list extra") = "runner: unexpected argument 'extra'\nstatus 2\n"
+    assert shownBy("--file nowhere/runner.toml").endsWith("(--file names the task file)\nstatus 2\n")
+
+test "a run that is stopped ends with status 130"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    assert put(dir, name: DefaultFile, text: "[tasks.slow]\nrun = \"exec sleep 20\"\n") is Ok(_)
+    assert shownBy("--file {dir.resolve(DefaultFile)}", stop: after(300)) = "0 tasks ran, 0 up to date\ninterrupted\nstopped: slow\nstatus 130\n"

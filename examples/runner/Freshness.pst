@@ -1,0 +1,110 @@
+unit Freshness
+
+{ Whether a task has to run, and why. It has to if
+
+  - it has no outputs: nothing can show that it was done;
+  - one of its outputs is missing;
+  - one of its outputs is older than one of its inputs;
+  - a task that it needs ran.
+
+  `examine` asks the files, which is what a job or a worker does for each task. The last
+  reason is the scheduler's to give: it knows what ran. }
+
+uses Files, Paths, Patterns, Sandbox, Tasks, Time
+
+type
+    { The output that is missing. }
+    export MissingOutput = distinct String
+
+    { An output and an input that was changed after it. }
+    export OlderOutput = record
+        export output: String
+        export input: String
+
+    { The needed task that runs. }
+    export NeededRan = distinct String
+
+    export NoOutputs = record
+
+    { Why a task has to run. }
+    export Reason = NoOutputs | MissingOutput | OlderOutput | NeededRan
+
+    { A file and when it was last changed. }
+    Stamp = record
+        name: String
+        at: Instant
+
+function toString(this: Reason): String
+    return case this of
+        NoOutputs: "it has no outputs, so it always runs"
+        MissingOutput(output): "{output} is missing"
+        OlderOutput(older): "{older.output} is older than {older.input}"
+        NeededRan(name): "it needs {name}, which runs too"
+
+{ The input of `task` that was changed last, if it has inputs. An input that isn't there is an
+  error; a pattern that finds nothing isn't. }
+function newestInput(task: Task, directory: Path): Result[Option[Stamp], String]
+    var newest: Option[Stamp] := None
+    for pattern in task.inputs do
+        for name in try expand(directory, pattern: pattern) do
+            let at := case directory.resolve(name).fileInfo() of
+                Ok(info): info.modified
+                Err(_): return Err("its input {name} is missing")
+            if newest is Some(known) and at <= known.at then continue
+            newest := Some(Stamp(name: name, at: at))
+    return Ok(newest)
+
+{ Why `task` has to run, as far as its files in `directory` say: `Ok(None)` if they are up to
+  date. An `Err` says why it can't run at all. An output that is as old as an input is up to
+  date, as for `make`. }
+export function examine(task: Task, directory: Path): Result[Option[Reason], String]
+    let newest := try newestInput(task, directory: directory)
+    if task.outputs.length() = 0 then return Ok(Some(NoOutputs))
+    var oldest: Option[Stamp] := None
+    for name in task.outputs do
+        let at := case directory.resolve(name).fileInfo() of
+            Ok(info): info.modified
+            Err(_): return Ok(Some(MissingOutput(name)))
+        if oldest is Some(known) and at >= known.at then continue
+        oldest := Some(Stamp(name: name, at: at))
+    if newest is Some(input) and oldest is Some(output) and output.at < input.at then
+        return Ok(Some(OlderOutput(output: output.name, input: input.name)))
+    return Ok(None)
+
+{ ------------------------------------------------------------------------ tests }
+
+{ What `examine` says of a task with these inputs and outputs, as a text. }
+function verdict(dir: Path, inputs: List[String], outputs: List[String]): String
+    let task := Task(
+        name: "t",
+        command: "true",
+        inputs: inputs,
+        outputs: outputs,
+        place: Place(file: ""),
+        needsPlace: Place(file: ""),
+    )
+    return case examine(task, directory: dir) of
+        Ok(Some(reason)): reason.toString()
+        Ok(None): "up to date"
+        Err(message): message
+
+test "a task runs if an output is missing or older than an input"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    for name, seconds in ["src/a.c": 10, "src/b.c": 30, "src/a.h": 20, "out/a.o": 40, "out/b.o": 25, "out/same": 30] do
+        assert put(dir, name: name, seconds: seconds) is Ok(_)
+    assert verdict(dir, inputs: ["src/*.c"], outputs: []) = "it has no outputs, so it always runs"
+    assert verdict(dir, inputs: ["src/*.c"], outputs: ["out/a.o"]) = "up to date"
+    assert verdict(dir, inputs: ["src/*.c"], outputs: ["out/same"]) = "up to date"
+    assert verdict(
+        dir,
+        inputs: ["src/*.c", "src/a.h"],
+        outputs: ["out/a.o", "out/b.o"],
+    ) = "out/b.o is older than src/b.c"
+    assert verdict(dir, inputs: ["src/a.*"], outputs: ["out/b.o", "out/a.o"]) = "up to date"
+    assert verdict(dir, inputs: ["src/a.c"], outputs: ["out/a.o", "out/c.o"]) = "out/c.o is missing"
+    assert verdict(dir, inputs: [], outputs: ["out/a.o"]) = "up to date"
+    assert verdict(dir, inputs: ["src/*.pas"], outputs: ["out/a.o"]) = "up to date"
+    assert verdict(dir, inputs: ["src/c.c"], outputs: ["out/c.o"]) = "its input src/c.c is missing"
+    let ran: Reason := NeededRan("compile")
+    assert "{ran}" = "it needs compile, which runs too"

@@ -1,0 +1,192 @@
+unit Execution
+
+{ What a worker does with a task: it looks whether the task has to run (`Freshness`), runs its
+  command as a child process (`Processes`) and says how that ended.
+
+  A worker lives as long as the run: it takes `Request`s and sends a `Report` for each, one at
+  a time. `--jobs 4` is four of them. Requests and reports are plain values, as nothing else
+  goes to another thread: the worker never sees the graph, only the task of one node and the
+  place of that node in the plan, which comes back in the report.
+
+  The command's output, standard error too, goes to a file that the request names, and comes
+  back whole in the report: so the lines of two tasks that run at once never mix. `run` has no
+  other place for output than a file, and it ends the one process that it started: of
+  `sh -c "sleep 20; echo done"` the shell, not the `sleep` (#411). So the tests here stop
+  `exec sleep 20`, where the shell becomes the program. }
+
+uses Clock, Files, Freshness, Paths, Processes, Sandbox, Tasks, Workers
+
+type
+    { A task to do. }
+    export Request = record
+        { Where its node is in the plan. }
+        export place: Integer
+        export task: Task
+        { Where the command runs. }
+        export directory: Path
+        { The file that gets the command's output. }
+        export catch: Path
+        { A task that it needs and that ran, if any: it has to run then. }
+        export after: Option[String]
+
+    { The task was up to date, and nothing was run. }
+    export Fresh = record
+
+    { The command ended with status 0, and the outputs are there. }
+    export Succeeded = record
+
+    { The command ended with this status, which isn't 0. }
+    export Exited = distinct Integer
+
+    { The signal that ended the command. }
+    export Killed = distinct Integer
+
+    { Why the task counts as failed without a status: an input is missing, the command
+      couldn't be started, or it ran and an output isn't there. }
+    export Unable = distinct String
+
+    { How a task ended. }
+    export Ending = Fresh | Succeeded | Exited | Killed | Unable
+
+    { What a worker sends back for a request. }
+    export Report = record
+        export place: Integer
+        { Why it had to run; `None` for a task that was up to date or couldn't run. }
+        export reason: Option[Reason]
+        export ending: Ending
+        { What the command wrote. }
+        export output: String := ""
+        { How long the command took. }
+        export milliseconds: Integer := 0
+
+{ Whether `this` is a failure. }
+export function isFailure(this: Ending): Boolean
+    return case this of
+        Fresh: false
+        Succeeded: false
+        else: true
+
+function toString(this: Ending): String
+    return case this of
+        Fresh: "up to date"
+        Succeeded: "done"
+        Exited(status): "exit status {status}"
+        Killed(signal): "ended by signal {signal}"
+        Unable(message): message
+
+{ Why the task of `request` has to run: what its files say, or else the needed task that ran. }
+export function reasonOf(request: Request): Result[Option[Reason], String]
+    let found := try examine(request.task, directory: request.directory)
+    if found is Some(_) then return Ok(found)
+    if request.after is Some(name) then return Ok(Some(NeededRan(name)))
+    return Ok(None)
+
+{ What the command of `request` wrote, from the file that caught it, which goes. }
+function caught(request: Request): String
+    defer _ := request.catch.removeFile()
+    return case open(request.catch) of
+        Ok(file): file.readAll().getOr("")
+        Err(_): ""
+
+{ How a command that gave `status` ended: that of `run` is the exit status, or minus the
+  signal. One that says it succeeded has to have made its outputs. }
+function endingOf(request: Request, status: Integer): Ending
+    if status < 0 then return Killed(-status)
+    if status > 0 then return Exited(status)
+    for name in request.task.outputs do
+        if request.directory.resolve(name).fileInfo() is Err(_) then return Unable("it didn't make {name}")
+    return Succeeded
+
+{ Does `request`: runs its command with `sh -c`, if the task isn't up to date. The command reads
+  nothing: several run at once, and can't share the keyboard. }
+export function carryOut(request: Request): Report
+    let reason := case reasonOf(request) of
+        Ok(Some(found)): found
+        Ok(None): return Report(place: request.place, reason: None, ending: Fresh)
+        Err(message): return Report(place: request.place, reason: None, ending: Unable(message))
+    let started := monotonicMilliseconds()
+    let status := run(
+        path("/bin/sh"),
+        args: ["-c", request.task.command],
+        output: Some(request.catch),
+        input: Some(path("/dev/null")),
+        directory: Some(request.directory),
+    )
+    let ending := case status of
+        Ok(code): endingOf(request, status: code)
+        Err(message): Unable(message)
+    return Report(
+        place: request.place,
+        reason: Some(reason),
+        ending: ending,
+        output: caught(request),
+        milliseconds: monotonicMilliseconds() - started,
+    )
+
+{ A worker: does the requests that come, and sends a report for each. It ends when no more
+  requests come, or when it is asked to stop: then `run` ends the command that runs, and `send`
+  gives the `Err` that ends this procedure. }
+export procedure serve(requests: Receiver[Request], reports: Sender[Report]): Err[Stopped]
+    for request in requests do
+        try reports.send(carryOut(request))
+
+{ ------------------------------------------------------------------------ tests }
+
+{ A request for a task with this command and these files in `dir`. }
+function request(dir: Path, command: String, inputs: List[String] := [], outputs: List[String] := []): Request
+    let nowhere := Place(file: "")
+    return Request(
+        place: 7,
+        task: Task(name: "t", command: command, inputs: inputs, outputs: outputs, place: nowhere, needsPlace: nowhere),
+        directory: dir,
+        catch: dir.resolve("caught"),
+        after: None,
+    )
+
+test "a command runs, and its output and its end come back"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let hello := carryOut(request(dir, command: "echo hello; echo oops >&2"))
+    assert hello.ending is Succeeded and hello.output = "hello\noops\n" and hello.place = 7
+    assert hello.reason is Some(NoOutputs) and not dir.resolve("caught").isFile()
+    assert carryOut(request(dir, command: "echo no; exit 3")).ending is Exited(_)
+    assert "{carryOut(request(dir, command: "exit 3")).ending}" = "exit status 3"
+    assert "{carryOut(request(dir, command: "kill -9 $$")).ending}" = "ended by signal 9"
+    assert "{carryOut(request(dir, command: "cat")).ending}" = "done"
+
+test "a task that is up to date doesn't run, and one that runs makes its outputs"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    assert put(dir, name: "in.txt", text: "text\n") is Ok(_)
+    let copy := request(dir, command: "cp in.txt out.txt; echo copied", inputs: ["in.txt"], outputs: ["out.txt"])
+    let first := carryOut(copy)
+    assert first.ending is Succeeded and first.reason is Some(MissingOutput(_)) and first.output = "copied\n"
+    assert textOf(dir, name: "out.txt") = Ok("text\n")
+    let second := carryOut(copy)
+    assert second.ending is Fresh and second.reason is None and second.output = ""
+    var forced := copy
+    forced.after := Some("generate")
+    assert carryOut(forced).reason is Some(NeededRan(_))
+    let lazy := carryOut(request(dir, command: "true", outputs: ["never.txt"]))
+    assert "{lazy.ending}" = "it didn't make never.txt" and lazy.ending.isFailure()
+    let blind := carryOut(request(dir, command: "true", inputs: ["gone.txt"], outputs: ["out.txt"]))
+    assert "{blind.ending}" = "its input gone.txt is missing" and blind.reason is None
+
+test "a worker does requests until it is closed"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let w := worker[Request, Report](serve)
+    for word in ["one", "two", "three"] do w.send(request(dir, command: "echo {word}"))
+    w.close()
+    assert (for report in w.awaited() do report.output) = ["one\n", "two\n", "three\n"]
+
+test "a worker that is asked to stop ends its command"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let started := monotonicMilliseconds()
+    let w := worker[Request, Report](serve)
+    w.send(request(dir, command: "exec sleep 20"))
+    assert pause(200) is Ok(_)
+    w.stop()
+    assert (for report in w.awaited() do report).length() <= 1
+    assert monotonicMilliseconds() - started < 5000
