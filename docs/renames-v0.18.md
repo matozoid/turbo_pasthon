@@ -167,24 +167,3 @@ program's own directory. A program on an older release first goes to v0.17
 
   Nothing points at it: a name that was meant as a file in the current directory now runs what `PATH`
   has of that name, or is the `Err`.
-- **A program that `run` and `runForOutput` start has a process group of its own** (SPEC §14), on Windows a
-  job object. Nothing has to change. A timeout and a stop now end what the program started too, so a
-  shell command that was written `exec sleep 20` for that can be `sleep 20; echo late` again. At a
-  terminal, a program that reads it (no `input`) gets it while it runs: Ctrl-C ends that program and what
-  it started, and no longer this one, which goes on with the status -2. A program that should end at
-  Ctrl-C while one of its children runs gives the child an `input`, as `Some(path("/dev/null"))`, or
-  looks at the status.
-- **`C` has `NullPointer`, `sizeOf[T]()` and `lend`** (SPEC §4.13). Nothing has to change. `cast[Pointer](0)`
-  can be `NullPointer`, which fits a `Pointer`, a `Ptr[T]` and a `CString` and needs no `unsafe`, so a routine that
-  was `unsafe` only for it no longer needs to be; outside `unsafe` the `E0902` of the cast names it, with a fix for
-  a `Pointer`. A size made from a pointer, `cast[Integer](cast[Ptr[T]](0) + 1)`, is `sizeOf[T]()`. A list of numbers
-  that was copied into memory of `malloc` for a call of C, and back, can be lent: `xs.lend(p => f(p))`. A routine of
-  the program's own of one of these names goes first, as for any imported one.
-
-## The tools
-
-- **`pst fmt` breaks a chain of calls in parentheses before its dots** (SPEC §15.3), one call to a line, and keeps a
-  chain that is written so; it no longer joins it. A list of more than ten items written one to a line stays so, and
-  a `for` expression over a list literal that doesn't fit gets parentheses and a line for its `do`. Nothing has to
-  change: `NEW fmt` on the program, once, gives the new layout. A chain that was split into `let`s only so that it
-  could be broken can now be one expression, in parentheses.
