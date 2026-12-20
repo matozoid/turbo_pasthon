@@ -1333,6 +1333,69 @@ the guide lacked is in it now. Left, each to decide:
   comment says so.
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
+### #376 One generic instance for places that see different routines
+
+compiler · bug · high · filed 2026-12-20, from the review of name resolution
+
+The routine that a bound asks for is looked up where the trait is checked (SPEC §8.2). But `labelOf` in
+compiler/Layout.pst compiles an instance once per routine and type arguments (`instKey`), with the routines of the
+first place that asks. `Outer` has its own unexported `size` and `toString` for `Things::Thing` and calls the generic
+`deep(x)` of `Inner`; program `P` has others for the same type. With `P`, `own()` of `Outer` gives
+`size 111 text P's text`; a program without them gets `size 222 text Outer's text` from the same call. So what a program
+declares changes what another unit does, without a message. SPEC decides it: each place gets its own routines, so the
+instance has to be told apart by the routines that were chosen too, where they differ.
+
+### #377 A bare constant in a `case` label is looked up in another way than elsewhere
+
+compiler · bug · high · filed 2026-12-20, from the review of name resolution
+
+- In `function pick[N: Integer](xs: Array[Integer, N], n: Integer)` with a constant `N = 5` in the file, the label `N:` is
+  5 and not the type parameter: SPEC §3.5 looks at type parameters first. It is silent. Without the constant it is `E0100`,
+  "unknown name 'N'".
+- A label that two units in `uses` export is `E0100`, "unknown name", and should be `E0110`.
+
+`constLabel` in compiler/Typecheck.pst uses `visible`, which only knows the level of the unit; the fallback of
+`bareVariant` does the same.
+
+### #378 A routine of one's own for what the compiler does itself: `toString` of an `Integer`, `iter` of a `List`
+
+language · question · high · filed 2026-12-20, from the review of name resolution
+
+The text of numbers, strings and enums without a `toString`, and a loop over a `List`, are built in. Another routine for them
+can be declared, and is then used in some places and not in others, without a message:
+
+- an imported enum `Color` and an own `toString(this: Color)`: `c.toString()` gives the own text, `"{c}"` gives `Red`;
+- an own `iter(this: List[Integer])`: `for x in xs` doesn't use it, `for x in xs.iter()` and `xs.sum()` do;
+- an own `toString(this: Integer)`: the same. `n.toString()` was `E0510` until #374, and now takes the own one. In
+  `show[T: Printable](x: T)`, `x.toString()` for an `Integer` is then `E0990` from the code generator, which is a bug.
+
+Proposal: such a declaration is an error, as a `destroy` outside the unit of its record is: `toString`, `iter` and
+`entries` can't be declared for a type whose text or loop the compiler makes, which holds for an enum outside its own unit.
+To decide with the user. A related thing to settle with it: an own `toString(this: List[String])` changes `"{names}"` in the
+units that see it and not in the others, as it is less general than that of `System`.
+
+### #379 An own `equals` with a bound doesn't see the routines of the place that compares
+
+compiler · bug · filed 2026-12-20, from the review of name resolution
+
+`Boxes` exports `equals[T: Sized](a, b: Box[T])`, and a program has a type `Thing` with a `size`. `equals(a, b: b)` works,
+and `a = b` is `E0305`, "'=' doesn't work on Box[Thing]: it isn't Equatable". `opHolds` in compiler/Typecheck.pst checks the
+bounds from the unit of the record, and not from where the comparison stands. The same for `compare` and `hash`.
+
+### #380 Smaller differences in how names are found
+
+compiler · tools · filed 2026-12-20, from the review of name resolution
+
+- `a + b` takes the same way as a call by name, so since #374 the own routine also goes first there. An operator is
+  not a call by name: two that fit equally well should be `E0510` wherever it stands.
+- Completion after `x.` for an `x: T` gives nothing: neither the routines that the bounds of `T` ask for, nor the fields.
+- An unexported directive is `E0100`, "unknown directive", also as `D1::name`; other names get `E0109`.
+- `i.quiet()` for an unexported routine only says that no function `quiet` is visible, not that it isn't exported.
+- `Item.read("x")` without the unit of `Item` in `uses` says that `read` is in unit `IO`.
+- In the unit `Ways`, `Ways::way(...)` is `E0100` with the advice "write 'way' alone", also where a parameter `way` hides it.
+  The advice there has to be another name for the parameter.
+- `E0836`, a field and a routine that are called alike, is only given if one unit has both.
+
 ## Closed
 
 ### #374 A unit can't name its own routine where an imported one is like it
