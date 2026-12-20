@@ -1532,6 +1532,9 @@ Messages that don't lead to the repair:
 Questions for the user:
 - How a lambda drops the result of a function where a procedure is expected: allow `x => _ := f(x)`, or let such a lambda
   drop it. The AI declared C's `printf` as a procedure to get on.
+  Decided with the user 2026-12-20: `x => _ := f(x)` is allowed as the body of a lambda where a procedure is expected, and
+  nothing else of statements; the message for a body that gives a value there names it. To build after #348, which changes
+  the parser too.
 - `pst query symbols` as text (#372): both AIs wrote a script to read its JSON.
 - A debug build that finds no leak says nothing, so one can't see that it looked.
 
