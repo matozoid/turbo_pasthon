@@ -1327,34 +1327,6 @@ the guide lacked is in it now. Left, each to decide:
   comment says so.
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
-### #380 Smaller differences in how names are found
-
-compiler · tools · filed 2026-12-20, from the review of name resolution
-
-- `a + b` takes the same way as a call by name, so since #374 the own routine also goes first there. An operator is
-  not a call by name: two that fit equally well should be `E0510` wherever it stands.
-- Completion after `x.` for an `x: T` gives nothing: neither the routines that the bounds of `T` ask for, nor the fields.
-- An unexported directive is `E0100`, "unknown directive", also as `D1::name`; other names get `E0109`.
-- `i.quiet()` for an unexported routine only says that no function `quiet` is visible, not that it isn't exported.
-- `Item.read("x")` without the unit of `Item` in `uses` says that `read` is in unit `IO`.
-- In the unit `Ways`, `Ways::way(...)` is `E0100` with the advice "write 'way' alone", also where a parameter `way` hides it.
-  The advice there has to be another name for the parameter.
-- `E0836`, a field and a routine that are called alike, is only given if one unit has both.
-
-2026-12-20: done, but for the last point. An operator that two routines fit equally well is `E0510` again (case
-build.own-routine). Completion after `x.` gives what the bounds ask for (case query.bound-members). `D1::name` of an
-unexported directive is `E0109`; without its unit it stays `E0100`, as for any other name. A call with the dot says that
-the routine isn't exported, or which unit has it, `Item.read` which unit has the type, and `Ways::way` in `Ways` what
-hides the name (case check.out-of-sight).
-
-Left: `E0836`. SPEC §6.6 has it on purpose only where the field and the routine are in one unit (decided 2026-12-18). If
-the field is of another unit, `b.onClick(1)` calls it and never the own routine, without a message. An error there too
-would mean that a new field in a library can break a program that has a routine of that name. To decide with the user.
-
-**Decided with the user, 2026-12-20:** a warning, at the routine, where the field is of another unit: the call with the dot
-is the field's, and the routine is reached only as `onClick(b, 1)`. Not an error, so that a library's new field doesn't stop
-a program. To build.
-
 ### #381 `x in xs` doesn't ask that the items are `Equatable`
 
 compiler · bug · high · filed 2026-12-20, found with #379
@@ -2483,6 +2455,35 @@ Opening: `Files.readAll` is 61% of the 152 ms, most of it checking that the 10 M
 of ASCII several bytes at once would take most of it away, here and in `join` (#423).
 
 ## Closed
+
+### #380 Smaller differences in how names are found
+
+compiler · tools · filed 2026-12-20, from the review of name resolution
+
+- `a + b` takes the same way as a call by name, so since #374 the own routine also goes first there. An operator is
+  not a call by name: two that fit equally well should be `E0510` wherever it stands.
+- Completion after `x.` for an `x: T` gives nothing: neither the routines that the bounds of `T` ask for, nor the fields.
+- An unexported directive is `E0100`, "unknown directive", also as `D1::name`; other names get `E0109`.
+- `i.quiet()` for an unexported routine only says that no function `quiet` is visible, not that it isn't exported.
+- `Item.read("x")` without the unit of `Item` in `uses` says that `read` is in unit `IO`.
+- In the unit `Ways`, `Ways::way(...)` is `E0100` with the advice "write 'way' alone", also where a parameter `way` hides it.
+  The advice there has to be another name for the parameter.
+- `E0836`, a field and a routine that are called alike, is only given if one unit has both.
+
+2026-12-20: done, but for the last point. An operator that two routines fit equally well is `E0510` again (case
+build.own-routine). Completion after `x.` gives what the bounds ask for (case query.bound-members). `D1::name` of an
+unexported directive is `E0109`; without its unit it stays `E0100`, as for any other name. A call with the dot says that
+the routine isn't exported, or which unit has it, `Item.read` which unit has the type, and `Ways::way` in `Ways` what
+hides the name (case check.out-of-sight).
+
+Left: `E0836`. SPEC §6.6 has it on purpose only where the field and the routine are in one unit (decided 2026-12-18). If
+the field is of another unit, `b.onClick(1)` calls it and never the own routine, without a message. An error there too
+would mean that a new field in a library can break a program that has a routine of that name. To decide with the user.
+
+**Decided with the user, 2026-12-20:** a warning, at the routine, where the field is of another unit: the call with the dot
+is the field's, and the routine is reached only as `onClick(b, 1)`. Not an error, so that a library's new field doesn't stop
+a program. To build.
+Done 2026-12-20 (the day it is): warning `W0818` at a routine of `this` whose name is that of a field holding a function of a record of another unit; `E0836` stays for one unit (SPEC §6.6, §16.8, case build.field-and-routine). Checked with `pst lsp`, `pst mcp` and `pst query`: completion after the dot offers only the field, and the warning comes with the others; nothing else had to change.
 
 ### #421 `PasthonSource` drops the directives of a parameter
 

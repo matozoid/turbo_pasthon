@@ -2841,6 +2841,9 @@ A field and a routine with one name:
 - A routine can't have the name of a field that holds a function, if it takes the record with
   that field as `this` and both are in one unit (`E0836`, at the routine). The call with the dot
   would never mean the routine.
+- Where the field is of another unit, the routine gets warning `W0818` instead: `b.onClick(1)`
+  calls the field, and the routine is reached only as `onClick(b, 1)`. It is no error, so that a
+  new field of a library doesn't stop a program that has a routine of its name.
 - It is the same for a field that a trait promises (§8.2), where the value has the type of a type
   parameter, and for the `value` of a distinct type (§4.4).
 
@@ -7229,6 +7232,7 @@ run` or `pst test`.
 | `W0815` | a `this: ref T` of a routine that needs only what it refers to (§6.6); fix: `this: T`, or `var this: T` if it changes it |
 | `W0816` | a `frozen let` in a loop, which takes new memory each time (§11.2); fix: load it before the loop |
 | `W0817` | a `case` label over a union that is never reached, as the labels before it, with patterns in them, take every value that it fits (§7.6) |
+| `W0818` | a routine of `this` with the name of a field that holds a function, of a record of another unit (§6.6): the call with the dot is the field's, and the routine is only reached as `name(b, ...)` |
 
 ---
 

@@ -262,7 +262,8 @@ that gets hard to read, write the statement.
   `parseCircle(text)`, and from two points `circle(a, b)`.
 - `b.size` is the field and `b.size()` the routine, also if a record has both. Only a field
   that holds a function is called by `b.onClick(3)`, and then its unit can't have a routine
-  of that name for the record too (`E0836`).
+  of that name for the record too (`E0836`). A routine of that name in another unit is reached
+  only as `onClick(b, 3)` (`W0818`): give it a name of its own.
 - An argument needs its name (`E0530`) if a parameter before it in the parentheses, declared
   separately, has the same type: `s.replace("o", replacement: "0")`. What is before the dot
   doesn't count: `s.find("x")`, `p.copyFile(q)`. A name may always be written, where it
