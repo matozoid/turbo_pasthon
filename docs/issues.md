@@ -1345,6 +1345,10 @@ Left: `E0836`. SPEC §6.6 has it on purpose only where the field and the routine
 the field is of another unit, `b.onClick(1)` calls it and never the own routine, without a message. An error there too
 would mean that a new field in a library can break a program that has a routine of that name. To decide with the user.
 
+**Decided with the user, 2026-12-20:** a warning, at the routine, where the field is of another unit: the call with the dot
+is the field's, and the routine is reached only as `onClick(b, 1)`. Not an error, so that a library's new field doesn't stop
+a program. To build.
+
 ### #381 `x in xs` doesn't ask that the items are `Equatable`
 
 compiler · bug · high · filed 2026-12-20, found with #379
