@@ -1608,6 +1608,13 @@ serves all connections, as a connection can't go to another yet (#355). It repai
 more of #355, #398, #399 and #419. A rendered page is served about 4,500 times a second over one connection. Left:
 samples 7 and 8 (Edit, Photos).
 
+2026-12-20: Edit is built, in examples/edit with its README and `bench.sh`; the case examples.edit tests it, types key
+files with the debug and the release build, and runs it on a terminal that `script` makes, made smaller in the middle
+(SIGWINCH through `Signals`). Its text is a list of lines, and the screen moves sideways for a long line. It has every
+feature of its row, and `Signals`, typed constants, `compare`, `Files`, `Args` and `Snippets` beside them. It found #424
+and #425, and more of #414. A key costs about 0.25 ms on a file of 10 MB, nearly all of it making the screen, and opening
+that file 152 ms. Left: sample 8 (Photos).
+
 ### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
 
 library · shortcoming · filed 2026-12-20, from the sample Ledger (#388)
@@ -2207,6 +2214,13 @@ language · library · diagnostics · filed 2026-12-20, from the sample Runner (
 - A keyword as a name again (#401, #410): `let test := file.tasks[1]` is `E0040`, "expected variable name, found
   'test'".
 
+2026-12-20, from Edit: the first two points again. An enum `Entry` for where `i`, `a` and `o` start to insert compiled
+in examples/edit/Commands.pst and was `E0110` in each unit that used it (now `Insertion`). And `Span = Motion |
+WholeLines`, the span of an operator, with `Delete = distinct Span`: `Delete(Right)` is `E0300`, "expected Span, found
+Right". Commands.pst has `span(m: Motion): Span`, which only gives the type, and writes `Delete(span(Right))` and the
+like twenty times, in the table of keys and in tests. The patterns go down the three levels without help:
+`Change(Motion(WordForward)):`. And `trimEnd` once more: Screens.pst has `withoutTrailingBlanks`.
+
 ### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
 
 compiler · bug · filed 2026-12-20, found while building #391
@@ -2417,6 +2431,56 @@ joined at each level (inlines, blocks, the page around it), so each byte is chec
 
 Asked: `join` (and `ofBytes` of what is known to be UTF-8, such as a text block's parts) without the second copy and
 the check; `Json.quote` that copies the runs of characters that need no escape as they are.
+
+### #424 Small things of the language, std and their messages, met while writing Edit
+
+language · library · diagnostics · filed 2026-12-20, from the sample Edit (#388); see #394, #401, #410, #414, #419 and #422
+
+- `Terminal` has no alternate screen. A program that takes the whole terminal (an editor, a pager, `top`) writes
+  `\e[?1049h` when it starts and `\e[?1049l` at its end, so that the lines of the shell come back.
+  examples/edit/Terminals.pst writes both by hand. Asked: two routines beside `clearScreen`, or an option of
+  `enterRawMode`; which is the user's.
+- The first character of a text: `String` has no `first`, and `text.iter().next()` is `E0341`, "'next' changes what
+  is before the dot, which can't be 'this.text.iter()', which isn't a variable". `first` in examples/edit/Cells.pst is
+  `for c in this.text do return c`. Asked: `first()` of a `String`, an `Option[Char]`, as a `List` has.
+- `E0520` names a repair that isn't the one meant. For `procedure replay(var editor: Editor, keys: List[String])`
+  called as `e.replay(keys)` it says "'replay' changes its first argument, so it can't be called with a dot; write
+  'replay(var e, keys)'". What was meant, and what the guide teaches (*Calls*), is a first parameter named `this`. Met
+  twice (`press` in KeyMaps.pst, `replay` in Sessions.pst); the message could offer the rename first.
+- A field copied out, changed and put back: `var buffer := this.buffer`, `this.history.apply(var buffer, ...)`,
+  `this.buffer := buffer`, written in the belief that `var this.buffer` can't go to a routine called on
+  `this.history`. It can. While `apply` changed it, the list of 184,000 lines had two holders, so each character typed
+  copied it: 6.5 ms a character on a file of 10 MB, where it costs nothing now. Nothing said so. A warning as `W0803`
+  for a `var` that only copies a field and is assigned back to it, with a fix that passes `var this.buffer`, would have.
+- A keyword as a name once more (#401, #410, #414, #419, #422): `let to := case span of`, the place that a motion
+  reaches, is "expected variable name, found 'to'".
+
+### #425 Edit takes 0.25 ms a key, nearly all of it making the screen: `Unicode` gives clusters as texts and measures each again
+
+library · speed · filed 2026-12-20, from the sample Edit (#388); see #400 and #423
+
+`examples/edit/bench.sh` types key files with `edit --keys` on a file of 10 MB (184,000 lines of words, some of them
+CJK, accented or emoji, and tabs), a release build, i5-6500, best of three; the screen, 80x24, is made after each key
+as on a terminal:
+
+| Keys | ms |
+|---|---|
+| open and `:q` | 152 |
+| `j` 10,000 times | 2,605 |
+| `w` 10,000 times | 2,719 |
+| 1,000 characters typed in the middle | 696 |
+| `vim.tiny -es`, open and quit | 45 |
+
+Where the time of 2,000 times `k` goes (`pst release --profile`, `perf`): making the screen 74%, of which the rows
+(`Screens.rowOf`) 70%. In those: `Cells.clustersOf` 33%, which is `toGraphemes`, a string for each cluster;
+`Unicode.displayWidth` 21%, which runs the rules of clusters again on the text of each cluster to measure it; and
+`rt_release` 18% for those strings. `Unicode` has what such a loop needs, a cluster as its byte offsets and its width
+(`Cluster` and `clusters`, both private), and its own `fit` uses it. Asked: an iterator of those clusters over a text,
+exported, for editors, tables and anything that lays text out in columns.
+
+Opening: `Files.readAll` is 61% of the 152 ms, most of it checking that the 10 MB are UTF-8 (`rt_utf8_len` 38% of all,
+`rt_from_bytes` 16%), about 170 MB a second; `toLines` is the rest, a string for each line. A check that goes over a run
+of ASCII several bytes at once would take most of it away, here and in `join` (#423).
 
 ## Closed
 
