@@ -4353,10 +4353,17 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
         this.lambdaVars(x, expected, wrong)
     let outer := this.succeeding
     let elseless := this.elseless
-    this.succeeding := x.mayOnlyDo(result)
-    this.elseless := x.lacksElse(result)
+    this.succeeding := if x.drops then [] else x.mayOnlyDo(result)
+    this.elseless := if x.drops then [] else x.lacksElse(result)
     this.open.add(x)
-    if not ok then
+    if x.drops and ok and not result.hasError() and not (result = voidT()) and result.failure() is None then
+        this.fail(
+            x.body.exprSpan(),
+            "E0300",
+            "expected {result.show()}, and '_ := ...' gives nothing: it is the body of a lambda for a procedure; write only the value",
+        )
+        _ := this.lambdaBody(x, errorT(), expected: noType())
+    else if not ok then
         _ := this.lambdaBody(x, errorT(), expected: noType())
     else if result.hasError() then
         _ := this.lambdaGives(x)
@@ -4424,13 +4431,21 @@ procedure addElseless(var this: Set[Integer], body: Expr)
 
 { Checks `e`, the body of a lambda for a procedure that can't fail, or a branch of it: a call
   that gives nothing, or a conditional with such branches (SPEC §4.11). }
-procedure does(this: ref TC, e: Expr)
+procedure does(this: ref TC, e: Expr, whole: Boolean := false)
     let t := this.expr(e, if e.isConditional() then voidT() else noType())
     if not (t = voidT()) and not t.hasError() then
+        { The whole body may drop what its call gives (SPEC §4.11); a branch can't. }
+        let drops := whole and e.unparen() is Call(_)
+        let at := e.exprSpan().start
         this.fail(
             e.exprSpan(),
             "E0300",
-            "expected no value (the lambda is a procedure), found {t.show()}{this.elseAdvice(e)}",
+            "expected no value (the lambda is a procedure), found {t.show()}{this.elseAdvice(e)}{if drops then "; to drop it, write '_ := ...'" else ""}",
+            fixes: (
+                if drops
+                then [Fix(description: "drop the value", edits: [Edit(span: this.src.span(at, end: at), text: "_ := ")])]
+                else []
+            ),
         )
 
 const
@@ -4457,8 +4472,12 @@ function lambdaBody(this: ref TC, x: Lambda, result: Type, expected: Type): Type
     this.inDefer := false
     this.lambdas := this.lambdas + 1
     var t := result
-    if result = voidT() then
-        this.does(x.body)
+    if x.drops then
+        _ := this.value(x.body, noType())
+        if result.hasError() then
+            t := voidT()
+    else if result = voidT() then
+        this.does(x.body, whole: true)
     else
         t := if expected.known() then this.check(x.body, expected) else this.expr(x.body, noType())
     this.lambdas := this.lambdas - 1

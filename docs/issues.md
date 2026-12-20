@@ -1524,6 +1524,16 @@ Questions for the user:
 
 2026-12-20: done, but for the questions above, which are left for the user, and the lambda that calls a function, which
 waits for the first of them.
+2026-12-20, the lambda: `x => _ := f(x)` is the body of a lambda where a procedure is expected, also one that can fail
+(SPEC §4.11); the value is dropped as by the statement. `_ :=` stands only before the whole body: in a branch, or anywhere
+else in an expression, it is `E0040`, which says so, where it was `E0104` with a second error. For a function type it is
+`E0300`. The `E0300` "expected no value (the lambda is a procedure)" names `_ := ...` and has the fix, if the body is a
+call; a branch gets neither, as `_ :=` can't stand there. The guide has the rule, `pst ast` shows `drops=true`, `pst fmt`
+keeps it, and tests/RandomPrograms.pst writes such lambdas for the seeds that end in 4 or 9, with `var` parameters and
+values that are counted. No routine of std, lib, tools or examples only dropped a value for a lambda. The language server
+and the MCP tools (rule 6): the fix is a code action as any other, and hover, definition, references and completion in such
+a body work as in any expression; nothing in `Lsp` or `Mcp` had to change. Cases build.dropping-lambdas and
+check.dropping-lambdas. Still to do: the trial on a new AI session.
 - The guide has a section *JSON* with both ways and when (`JsonCodec` with `tools/Reflect.pst` for a known form, `Json` and
   `parse` for an unknown one), an `external` block with `...` and `toCString()` and when to write one, the program that
   ends on an error, and the small things. Its example record is `Purchase` of a unit `Orders`, as in examples/reflect,

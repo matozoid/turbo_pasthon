@@ -504,7 +504,7 @@ export function loweredLambda(this: ref Lay, lm: Lam): ref Fun
         let n := memoryAt(Memory.Block, disp: Fields + 8 * (i + 1))
         w.declare(sym.id, w.put(Op.Load, this.borrowedTy(t), x: block, n: n), this.borrowedTy(t))
     w.keepStrings([lm.node.body])
-    let v := w.bodyValue(lm.node.body, result)
+    let v := w.bodyValue(lm.node.body, result, drops: lm.node.drops)
     if w.at >= 0 then
         w.returns(v)
     this.at := outer
@@ -533,7 +533,15 @@ procedure fromHome(this: ref Lowering, id, address: Integer, t: Type)
 
 { The value of the body `e` of a lambda that gives one of type `result`; -1 for none. In one
   that can fail, a call of a procedure that can't counts as success. }
-function bodyValue(this: ref Lowering, e: Expr, result: Type): Integer
+function bodyValue(this: ref Lowering, e: Expr, result: Type, drops: Boolean): Integer
+    if drops then  { `x => _ := f(x)` }
+        if this.at >= 0 then
+            this.discard(e)
+        return (
+            if result = voidT() then -1
+            else if this.at < 0 then this.f.constant(0, Ty.Owned)
+            else this.success(result)
+        )
     if result <> voidT() and this.l.typeOfExpr(e) <> voidT() then return this.coerce(e, result)
     this.effect(e)
     return if result = voidT() then -1 else this.success(result)
@@ -4771,11 +4779,11 @@ function lambdaHere(this: ref Lowering, c: Call, k: ref Known, ends: Option[List
         this.exit := exit
     var v := -1
     var done := false
-    if ends is Some(to_) and not owns and not body.binds() then
+    if ends is Some(to_) and not owns and not body.binds() and not k.node.drops then
         this.condition(body, to_[0], to_[1])
         done := true
     else
-        v := this.bodyValue(body, result)
+        v := this.bodyValue(body, result, drops: k.node.drops)
         if leaves then
             this.returns(v)
         else

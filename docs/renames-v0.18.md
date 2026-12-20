@@ -61,6 +61,9 @@ program's own directory. A program on an older release first goes to v0.17
   | `Digits = bytes([48..57])` with `function bytes(set: BitSet[Byte]): BitSet[Byte]` | `Digits: BitSet[Byte] = [48..57]` |
   | `Missing = none()` with a function that gives an `Option[Integer]` | `Missing: Option[Integer] = None` |
 
+- **A lambda for a procedure can drop a value** (SPEC §4.11): `each(lines, line => _ := puts(line.toCString()))`.
+  Nothing has to change. A procedure that only called a function and dropped what it gave, for such a lambda, can go.
+
 ## The libraries
 
 - **Routines of std and lib with the name of one that the language calls** have another one:

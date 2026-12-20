@@ -393,6 +393,10 @@ that gets hard to read, write the statement.
   `procedure(T): Err[E]` is expected, the calls may be of procedures that can fail and of ones
   that can't: `each(xs, x => if x = "" then writeln("empty") else save(x))`. Not the name of one
   that can't: for `show` write `x => show(x)`.
+- Does the call in such a lambda give something that isn't needed, as C's `puts` gives a number?
+  Then drop it as in a statement: `each(lines, line => _ := puts(line.toCString()))`. Only before
+  the whole body, not in a branch. Is the value needed? Then the lambda is for a function, without
+  `_ :=`.
 - An iterator that can fail (its `next` gives `Result[Option[T], E]`: LibArchive's
   `entries`, Csv's `reader`) is looped over with `try for e in r.entries() do`; `e` is the
   item, and an `Err` is returned. `let names := try for e in r.entries() do e.path` gives

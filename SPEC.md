@@ -1874,6 +1874,11 @@ updateAll(var xs, (var n) => inc(var n))
   - The `if` needs its `else`. Without one it gives an `Option` here too (§9.3), so it is `E0306`
     with a call that gives nothing in it, and otherwise `E0300`.
   - Where the procedure can't fail, a call that gives something is `E0300`, also as a branch.
+  - A value that isn't needed is dropped as in a statement (§7.9), with `_ :=` before the whole
+    body: `each(lines, line => _ := puts(line.toCString()))`. That is the only statement a lambda can be.
+    It gives nothing, so it stands for a procedure type only (`E0300` for a function type), also
+    for one that can fail, where it is success. In a branch, or anywhere else in an expression,
+    `_ := ...` is `E0040`. The `E0300` for a body that gives a value names it, with a fix.
   - This holds for lambdas only. The name of a procedure that can't fail has another type than
     that of one that can, and is `E0300` there.
 - The types of the parameters come from the function type that is expected, so a lambda can
@@ -3207,6 +3212,8 @@ for _ in items do
 **Details**
 
 - `_` can't be read (`E0104`).
+- `_ := f()` is a statement. The one place where it stands for an expression is the whole body of
+  a lambda for a procedure, `x => _ := f(x)` (§4.11).
 
 ### 7.10 assert
 
@@ -6838,7 +6845,7 @@ list         = "[" [item { "," item }] "]" ;
 item         = expr [".." expr] ;                              (* a range: in a BitSet, §4.5 *)
 map          = "[" ":" "]" | "[" expr ":" expr { "," expr ":" expr } "]" ;
 
-lambda       = lambdaHead expr ;                                                    (* §4.11 *)
+lambda       = lambdaHead ["_" ":="] expr ;          (* `_ :=`: for a procedure type, §4.11 *)
 lambdaHead   = (loopName | "(" [lambdaParam { "," lambdaParam }] ")") "=>" ;
 lambdaParam  = ["var"] loopName ;
 ifExpr       = "if" expr "then" branch { "else" "if" expr "then" branch } ["else" branch] ;
