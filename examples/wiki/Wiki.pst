@@ -1,0 +1,106 @@
+program Wiki
+
+{ A small wiki: Markdown pages in a directory, served over HTTP with a JSON API, exported as
+  static HTML, or checked for links to pages that don't exist.
+
+      wiki serve DIR [--port 8080] [--quiet]
+      wiki export DIR OUT
+      wiki check DIR
+
+  README.md says where what is. }
+
+uses Args, Env, Export, IO, Paths, Server, Signals, Sources, Strings, Workers
+
+const
+    { The status of a program that was called wrongly. }
+    Misuse = 2
+
+function cli(): Command
+    return Command(
+        name: "wiki",
+        about: "A wiki of Markdown pages in a directory.",
+        commands: [
+            Command(
+                name: "serve",
+                about: "Serves the wiki on a port of this machine, until Ctrl-C.",
+                options: [
+                    integerOption("port", short: "p", default: "8080", help: "The port; 0 lets the system choose one"),
+                    flag("quiet", short: "q", help: "Don't print each request"),
+                ],
+                arguments: [argument("dir", help: "The directory of the pages")],
+            ),
+            Command(
+                name: "export",
+                about: "Writes every page as an HTML file, with relative links between them.",
+                arguments: [
+                    argument("dir", help: "The directory of the pages"),
+                    argument("out", help: "Where the HTML goes"),
+                ],
+            ),
+            Command(
+                name: "check",
+                about: "Says each link to a page that doesn't exist; the status is 1 if there is one.",
+                arguments: [argument("dir", help: "The directory of the pages")],
+            ),
+        ],
+    )
+
+{ Serves the wiki until Ctrl-C or a `kill`, and gives the status to end with. The signals are
+  taken before the worker starts, so that they come to this thread and not to it. }
+function serveUntilStopped(p: Parsed): Result[Integer, String]
+    let signals := try interceptSignals([Signal.Interrupt, Signal.Terminate])
+    let options := Options(
+        root: path(p.text("dir").value()),
+        port: p.integer("port").getOr(8080),
+        log: not p.flag("quiet"),
+    )
+    let server := worker[Event](out => serve(options, out: out))
+    var status := 0
+    while not server.source().isNothing() and wait([signals.source(), server.source()]) is Ok(ready) do
+        if 0 in ready then
+            for s in signals.poll() do writeln("Stopping on {s}.")
+            server.stop()
+        for e in server.ready() do
+            if e is Failed(_) then
+                writelnError("wiki: {e}")
+                status := 1
+            else
+                writeln(e)
+    return Ok(status)
+
+{ Runs the command of `p`, and gives the status to end with. }
+function execute(p: Parsed): Result[Integer, String]
+    let dir := path(p.text("dir").value())
+    case p.command of
+        "serve":
+            return serveUntilStopped(p)
+        "export":
+            let count := try exportSite(dir, out: path(p.text("out").value()))
+            writeln("Wrote {count} pages to {p.text("out").value()}.")
+            return Ok(0)
+        else:
+            let broken := try brokenLinks(dir)
+            for b in broken do writeln(b)
+            let summary := case broken.length() of
+                0: "No broken links."
+                1: "1 broken link."
+                else: "{broken.length()} broken links."
+            writeln(summary)
+            return Ok(if broken.length() = 0 then 0 else 1)
+
+let command := cli()
+case command.parse(args()) of
+    Ok(p):
+        if p.help or p.command = "" then
+            write(command.usage(p.command))
+            if not p.help then halt(Misuse)
+        else
+            case execute(p) of
+                Ok(status):
+                    if status <> 0 then halt(status)
+                Err(message):
+                    writelnError("wiki: {message}")
+                    halt(1)
+    Err(message):
+        writelnError("wiki: {message}")
+        halt(Misuse)

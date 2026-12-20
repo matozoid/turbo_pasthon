@@ -1268,6 +1268,12 @@ hand over a whole connection anyway.
 once with `TerminateProcess`, as it has no `SIGTERM`. Not ended by a stop: a name lookup, reading and writing files
 and standard input, and what a C library does.
 
+2026-12-20, from the sample Wiki (examples/wiki): its HTTP server would give each connection to a job or a worker of
+its own, and can't until the second hold is built. It serves all connections in one worker instead, with one `wait` on
+the listener, each connection and a timer (`loop` in examples/wiki/Server.pst). That works and is small, but a page
+that takes long to make, or a client that doesn't read what it is sent, holds up all the others (a write waits up to
+10 s there). With a hold that can go to another thread, the worker that accepts would hand each connection to a job.
+
 ### #354 Many tasks on each real thread
 
 runtime · low priority · decided with the user, 2026-12-19, from #353; after #355
@@ -1592,6 +1598,16 @@ case examples.synth renders with it, and CI installs `libsndfile1-dev`. It has e
 C side worked at once; it found #416 to #419, and more of #400, #410 and #413. A minute of music with about nine
 voices takes 2.4 s. Left: samples 5, 7 and 8 (Wiki, Edit, Photos).
 
+2026-12-20: Wiki is built, in examples/wiki with its README and `bench.sh`; the case examples.wiki tests it, checks
+its two generated units, and serves the sample pages to `curl`. Its routes are a directive of its own, `route("GET",
+"/wiki/\{name}")`, with `query` and `form` on parameters, which its `tools/RouteTable.pst` reads to write the dispatch.
+It has every feature of its row but `Reflect`'s `invoke`, which doesn't fit: the routines need the wiki's state, which no
+`ReflectValue` holds. Its generator has the sample's `Routes` by `uses ... from ".."`, and the pages are found by
+`Files`' `walk` (#406). One worker
+serves all connections, as a connection can't go to another yet (#355). It repaired #421, and found #422 and #423 and
+more of #355, #398, #399 and #419. A rendered page is served about 4,500 times a second over one connection. Left:
+samples 7 and 8 (Edit, Photos).
+
 ### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
 
 library · shortcoming · filed 2026-12-20, from the sample Ledger (#388)
@@ -1724,6 +1740,12 @@ So a reflected record can only hold types of its own unit and those that `Reflec
 examples/ledger/Camt.pst), where it reads as a choice. Asked: the generated unit gets the `uses` of the unit it is made
 from, and a type that the unit doesn't declare is left to the compiler, which says so if it has no `decode`.
 
+2026-12-20, from the sample Wiki: its own generator meets the same, the other way round. `tools/RouteTable.pst`
+writes `dispatch(var site: Site, request: Request)` for the routines of `Handlers.pst`, and `Site` is of another unit,
+`Sites`. Neither `pst index` nor `PasthonSource` says what a unit has in `uses`, so the tool reads the `uses` clause
+from the text of the file and copies it (`usesOf` there). Asked as well: the `uses` of a unit in what `pst index` gives,
+and in `UnitDeclarations`.
+
 ### #399 Small things that std lacks, met while writing Lumen
 
 library · requests · filed 2026-12-20, from the sample Lumen (#388); see #395 for Ledger's
@@ -1739,6 +1761,9 @@ library · requests · filed 2026-12-20, from the sample Lumen (#388); see #395 
 
 2026-12-20, from Vault: a part of a list again, `whole.take(5000).collect()` in examples/vault/Verify.pst, and the
 bytes of a chunk moved one by one in `Chunking.next` (#408).
+
+2026-12-20, from Wiki: the part of a list again, `part` in examples/wiki/Requests.pst, which copies a request's head
+and body out of the bytes that came, byte by byte.
 
 ### #400 Lumen takes 1.8 times as long as its C twin at `gcc -O1`: 39% of it is counting and freeing small records
 
@@ -2327,6 +2352,11 @@ language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #
   a message that doesn't fit the line. examples/synth/Parsing.pst has a function `expected(what, found)` for it, which
   is well; without it each such `case` would be an `if x is None then` before it.
 
+2026-12-20, from Wiki: the hint about a comment came four more times, each time for a comment whose braces are in
+pairs and an error far from it: an arm of two statements, `Ok(0):` as a pattern, and `directive` as a name. Once it was
+right that a comment didn't end, but it named another one: a comment that said "with `\"`, `\\` and `\{`" (whose `\{`
+is a brace, as a comment has no escapes) was the one, and the hint pointed to the comment at the top of the file.
+
 ### #420 `Processes` on Windows: a child inherits the handles that another `run` opened at the same time
 
 library · shortcoming · filed 2026-12-20, found while building `runForOutput` (#411)
@@ -2338,6 +2368,55 @@ worker that starts a program at the same moment as another gets the other's hand
 program that another job started at that moment to end. Linux has no such gap (`O_CLOEXEC`, `dup2` in the
 child). Asked: `STARTUPINFOEXW` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, so that a child inherits only the
 handles meant for it. Not seen on Windows itself; under wine the tests start one program at a time.
+
+### #422 Small things of the language, std, lib and their messages, met while writing Wiki
+
+language · library · diagnostics · filed 2026-12-20, from the sample Wiki (#388); see #394, #401, #410, #414 and #419
+
+- `Md4c` doesn't offer md4c's links between pages: with `MD_FLAG_WIKILINKS` md4c reads `[[Page Name]]` and
+  `[[Page Name|label]]` itself, as a span `MD_SPAN_WIKILINK` with its target. Without it `[[...]]` stays in the text, and
+  examples/wiki/Render.pst finds the brackets there (`wikiParts`), after joining the pieces of text that md4c may give.
+  Asked: a `WikiLink` inline (target and children) and a flag or a flavor for it. And `Md4c` has no HTML writer, as #388
+  said: Render.pst is one, 200 lines, which others would want too, as `toHtml(blocks)`.
+- A character's length in UTF-8: a loop `for c in text do` that keeps the byte offset, to `slice` the text later, wrote
+  `"{c}".byteLength()`, which makes and frees a string for each character of a page (`escaped` in Render.pst; with it
+  gone, a page came nearly twice as fast in one run). The sample has `utf8Size(this: Char)`. Asked: that in `Strings`, or a loop over a text that gives
+  each character with its offset.
+- A keyword as a name again: `Some(to)` (`to` is a keyword) is "expected a name for the variant's value, '_', or a
+  variant of it", which doesn't say why `to` isn't a name; `function directive(...)` is "expected function name, found
+  'directive'". The message for a keyword where a name is expected could say that it is a keyword, and offer `to_`.
+- `Ok(0):` as a pattern, which #414 has, met twice more (examples/wiki/Server.pst and tools/Load.pst): reading from a
+  connection is `Ok(0)` for the end, `Ok(n)` for bytes and `Err` for a failure, which is three arms by nature.
+- A union written where a type is, `List[WikiLink | String]`, is "expected ']', found '|'". It has to be declared, as
+  `Piece = WikiLink | String`; the message could say so.
+- In a procedure that can fail, a `case` arm can't pass on what another such procedure gave: `Err(e): return
+  out.send(Failed(e))` is `E0503`, and `try out.send(...)` and `return` are two statements, which an arm of a `case`
+  expression can't hold (#410). examples/wiki/Server.pst has a function `start` that gives a `Result` instead, and
+  `serve` takes it apart.
+
+### #423 The wiki serves a page 4,500 times a second over one connection: `join` checks the UTF-8 it made, `Json.quote` makes a string of each character
+
+library · speed · filed 2026-12-20, from the sample Wiki (#388); see #346 and #400
+
+examples/wiki/bench.sh asks the server for a page over and over with keep-alive (`tools/Load.pst`, on the same machine,
+i5-6500, a release build). Requests a second, best of three, while other builds ran (a load of 4 to 10):
+
+| | 1 connection | 4 | 16 |
+|---|---|---|---|
+| `/wiki/Home`, Markdown rendered at each request | 4,500 | 5,800 | 10,400 |
+| `/style.css`, only written | 12,500 | 21,000 | 27,700 |
+| `/api/pages/Home`, JSON | 3,100 | 4,900 | 5,300 |
+
+Where the time of `/wiki/Home` goes (`pst release --profile`, `perf`): rendering the HTML 39%, reading the page's file
+18% (nothing is cached), md4c 11%, sending 14%, reading the request 6%, `wait` 5%. Of all of it, `rt_utf8_len` is 17%
+and `rt_from_bytes` 7%, nearly all under `Strings.join`: it copies the parts into a block of its own, and then
+`ofCBytes` copies that again and checks that it is UTF-8, which parts that are strings always are. The HTML of a page is
+joined at each level (inlines, blocks, the page around it), so each byte is checked several times. Of `/api/pages/Home`,
+`JsonCodec`'s `encode` is 29%, most of it `Json.quote`, whose `quoteInto` makes a string of each character
+(`rt_char_to_str`, `rt_str_from`).
+
+Asked: `join` (and `ofBytes` of what is known to be UTF-8, such as a text block's parts) without the second copy and
+the check; `Json.quote` that copies the runs of characters that need no escape as they are.
 
 ## Closed
 

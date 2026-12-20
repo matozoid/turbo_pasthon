@@ -1,0 +1,276 @@
+unit Requests
+
+{ HTTP/1.1 requests as they come over a connection (RFC 9112): a request line, header lines,
+  an empty line, and a body of `Content-Length` bytes.
+
+      var buffer: List[Byte] := []
+      ...                          { the bytes that came are added to `buffer` }
+      case takeRequest(var buffer, limits: Limits()) of
+          Request(r): ...          { a whole request, which is taken out of `buffer` }
+          Partial: ...             { not yet: read more }
+          Refusal(r): ...          { no request: answer `r.status`, then close }
+
+  A body in chunks (`Transfer-Encoding`) isn't taken, and neither is a line folded onto the
+  next: both are refused, as RFC 9112 allows a server. }
+
+uses Encoding, Responses, Strings, Url
+
+type
+    { A request as it came. `url` is the target read as a URL, `/wiki/Home?x=1`; its path is
+      still percent-encoded, which `segments` undoes. }
+    export Request = record
+        export method: String
+        export target: String
+        export url: Url
+        export version: String
+        export headers: List[Header]
+        export body: String
+
+    { How much a request may hold. Larger ones are refused. }
+    export Limits = record
+        { the request line and the headers, with their line ends }
+        export headBytes: Integer := 16384
+        export bodyBytes: Integer := 1048576
+
+    { Not all of the request has come yet. }
+    export Partial = record
+
+    { What came is no request that the server takes: the status to answer, and why. The
+      connection is closed after the answer, as where the next request starts is unknown. }
+    export Refusal = record
+        export status: Status
+        export reason: String
+
+    { What `takeRequest` found. }
+    export Taken = Request | Partial | Refusal
+
+const
+    { What a token may hold besides letters and digits. }
+    TokenMarks: Set[Char] = ['!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~']
+
+    { The empty line after the headers. }
+    HeadEnd: List[Byte] = [13, 10, 13, 10]
+
+{ ------------------------------------------------------------------ reading }
+
+{ The place of the first `HeadEnd` in `bytes`. }
+function headEnd(bytes: List[Byte]): Option[Integer]
+    for i := 0 to bytes.length() - HeadEnd.length() do
+        if bytes[i] = 13 and bytes[i + 1] = 10 and bytes[i + 2] = 13 and bytes[i + 3] = 10 then return Some(i)
+    return None
+
+{ The bytes of `this` from `start` up to `stop`: a `List` has no `slice` (#399). }
+function part(this: List[Byte], start: Integer, stop: Integer): List[Byte]
+    return for i := start to stop - 1 do this[i]
+
+function refused(status: Status, reason: String): Taken
+    return Refusal(status: status, reason: reason)
+
+function tooLarge(limits: Limits): Taken
+    return refused(Status.BadRequest, reason: "the head has more than {limits.headBytes} bytes")
+
+{ A token of RFC 9110 §5.6.2, as a method or a header's name is: letters, digits and some
+  marks, nothing else. }
+function isToken(this: String): Boolean
+    if this = "" then return false
+    for c in this do
+        if not (c.isAsciiLetter() or c.isDigit() or c in TokenMarks) then return false
+    return true
+
+{ The request line, `GET /wiki/Home HTTP/1.1`, into a request without headers. }
+function requestLine(line: String): Result[Request, Refusal]
+    let parts := line.split(" ")
+    if parts.length() <> 3 then return Err(Refusal(status: Status.BadRequest, reason: "a request line has three parts"))
+    let method := parts[0]
+    let target := parts[1]
+    let version := parts[2]
+    if not method.isToken() then return Err(Refusal(status: Status.BadRequest, reason: "'{method}' isn't a method"))
+    if not version.startsWith("HTTP/") then
+        return Err(Refusal(status: Status.BadRequest, reason: "'{version}' isn't an HTTP version"))
+    if version <> "HTTP/1.1" and version <> "HTTP/1.0" then
+        return Err(Refusal(status: Status.VersionNotSupported, reason: "{version} isn't spoken here"))
+    if not target.startsWith("/") then
+        return Err(Refusal(status: Status.BadRequest, reason: "the target must be a path, not '{target}'"))
+    let url := case parse(target) of
+        Ok(u): u
+        Err(e): return Err(Refusal(status: Status.BadRequest, reason: "the target: {e}"))
+    return Ok(Request(method: method, target: target, url: url, version: version, headers: [], body: ""))
+
+{ A header line, `Host: example.org`. }
+function headerLine(line: String): Result[Header, Refusal]
+    if line.startsWith(" ") or line.startsWith("\t") then
+        return Err(Refusal(status: Status.BadRequest, reason: "a header line can't be folded onto the next"))
+    let colon := case line.find(":") of
+        Some(at): at
+        None: return Err(Refusal(status: Status.BadRequest, reason: "a header line without ':'"))
+    let name := line.slice(0, colon)
+    if not name.isToken() then return Err(Refusal(status: Status.BadRequest, reason: "'{name}' isn't a header's name"))
+    return Ok(Header(name: name, value: line.slice(colon + 1, line.byteLength()).trim()))
+
+{ The number of bytes of the body: `Content-Length`, or 0 without it. }
+function bodyLength(this: Request, limits: Limits): Result[Integer, Refusal]
+    if headerValue(this.headers, name: "Transfer-Encoding") is Some(_) then
+        return Err(Refusal(status: Status.NotImplemented, reason: "a body in chunks isn't taken: send Content-Length"))
+    var length: Option[Integer] := None
+    for h in this.headers do
+        if h.name.toLowerCase() = "content-length" then
+            if h.value = "" or not h.value.all(c => c.isDigit()) or h.value.byteLength() > 15 then
+                return Err(Refusal(status: Status.BadRequest, reason: "'{h.value}' isn't a length"))
+            let n := parseInteger(h.value).getOr(0)
+            if length is Some(before) and before <> n then
+                return Err(Refusal(status: Status.BadRequest, reason: "two lengths for one body"))
+            length := Some(n)
+    let n := length.getOr(0)
+    if n > limits.bodyBytes then
+        return Err(Refusal(
+            status: Status.ContentTooLarge,
+            reason: "the body has {n} bytes, of {limits.bodyBytes} at most",
+        ))
+    return Ok(n)
+
+{ The head, all before the empty line, into a request without its body. }
+function head(text: String): Result[Request, Refusal]
+    let lines := text.split("\r\n")
+    var r := try requestLine(lines[0])
+    for k := 1 to lines.length() - 1 do
+        r.headers.add(try headerLine(lines[k]))
+    if r.version = "HTTP/1.1" and headerValue(r.headers, name: "Host") is None then
+        return Err(Refusal(status: Status.BadRequest, reason: "a request of HTTP/1.1 names its Host"))
+    return Ok(r)
+
+{ The first request in `buffer`, which is then taken out of it; `Partial` if it hasn't come
+  whole yet, and a `Refusal` if the bytes are no request, or one larger than `limits`. }
+export function takeRequest(var buffer: List[Byte], limits: Limits := Limits()): Taken
+    let ends := case headEnd(buffer) of
+        Some(at): at
+        None: return if buffer.length() > limits.headBytes then tooLarge(limits) else Partial
+    if ends + HeadEnd.length() > limits.headBytes then return tooLarge(limits)
+    let text := case ofUtf8(buffer.part(0, stop: ends)) of
+        Ok(t): t
+        Err(_): return refused(Status.BadRequest, reason: "the head isn't UTF-8")
+    var r := case head(text) of
+        Ok(found): found
+        Err(refusal): return refusal
+    let length := case r.bodyLength(limits) of
+        Ok(n): n
+        Err(refusal): return refusal
+    let start := ends + HeadEnd.length()
+    if buffer.length() < start + length then return Partial
+    r.body := case ofUtf8(buffer.part(start, stop: start + length)) of
+        Ok(t): t
+        Err(_): return refused(Status.BadRequest, reason: "the body isn't UTF-8")
+    buffer := buffer.part(start + length, stop: buffer.length())
+    return r
+
+{ ------------------------------------------------------------------ asking it }
+
+{ The value of the header `name`, without regard to case. }
+export function header(this: Request, name: String): Option[String]
+    return headerValue(this.headers, name: name)
+
+{ Whether the connection stays open after the answer: in HTTP/1.1 unless the client says
+  `Connection: close`, in HTTP/1.0 only if it says `keep-alive`. }
+export function keepsAlive(this: Request): Boolean
+    let said := this.header("Connection").getOr("").toLowerCase()
+    return if this.version = "HTTP/1.1" then said <> "close" else said = "keep-alive"
+
+{ The parts of the path between its slashes, percent-decoded: `/wiki/A%20B/C` gives
+  `["wiki", "A B", "C"]`. A slash at the end gives an empty last part. }
+export function segments(this: Request): Result[List[String], String]
+    if this.url.path.byteLength() <= 1 then return Ok([])
+    let path := this.url.path.slice(1, this.url.path.byteLength())
+    return Ok(for s in path.split("/") do try s.percentDecode())
+
+{ The value of `key` in a body sent by an HTML form (`application/x-www-form-urlencoded`). }
+export function formField(this: Request, key: String): Option[String]
+    for p in parseQuery(this.body) do
+        if p.key = key then return Some(p.value)
+    return None
+
+{ ----------------------------------------------------------------------- tests }
+
+{ `text` taken from a buffer that holds it, in one go, with the limits given. }
+function taken(text: String, limits: Limits := Limits()): Taken
+    var buffer := text.toBytes()
+    return takeRequest(var buffer, limits: limits)
+
+{ What was taken, as a short text for a test to compare. }
+function said(this: Taken): String
+    return case this of
+        Request(r): "{r.method} {r.url.path} {r.headers.length()} [{r.body}]"
+        Partial: "partial"
+        Refusal(r): "{r.status.code}: {r.reason}"
+
+test "a request with headers and a body"
+    let text := "PUT /api/pages/Home?x=1 HTTP/1.1\r\nHost: here\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello"
+    assert taken(text).said() = "PUT /api/pages/Home 3 [hello]"
+    if taken(text) is Request(r) then
+        assert r.header("content-type") = Some("text/plain") and r.url.queryValue("x") = Some("1")
+        assert r.keepsAlive()
+    else
+        assert false, "no request"
+
+test "a request is taken out of the buffer, and what follows stays"
+    var buffer := "GET /a HTTP/1.1\r\nHost: h\r\n\r\nGET /b HTTP/1.1\r\nHost: h\r\n\r\nGET /c".toBytes()
+    assert takeRequest(var buffer).said() = "GET /a 1 []"
+    assert takeRequest(var buffer).said() = "GET /b 1 []"
+    assert takeRequest(var buffer).said() = "partial"
+    assert ofBytes(buffer) = "GET /c"
+
+test "a request that hasn't come whole is partial"
+    assert taken("").said() = "partial"
+    assert taken("GET / HTTP/1.1\r\nHost: h\r\n").said() = "partial"
+    assert taken("POST /edit/A HTTP/1.1\r\nHost: h\r\nContent-Length: 10\r\n\r\nabc").said() = "partial"
+
+test "bad requests are refused with what is wrong"
+    assert taken("GET /\r\n\r\n").said() = "400: a request line has three parts"
+    assert taken("G(T / HTTP/1.1\r\nHost: h\r\n\r\n").said() = "400: 'G(T' isn't a method"
+    assert taken("GET / HTTP/2.0\r\nHost: h\r\n\r\n").said() = "505: HTTP/2.0 isn't spoken here"
+    assert taken("GET / FTP\r\n\r\n").said() = "400: 'FTP' isn't an HTTP version"
+    assert taken("GET http://x/ HTTP/1.1\r\nHost: h\r\n\r\n").said() = "400: the target must be a path, not 'http://x/'"
+    assert taken("GET / HTTP/1.1\r\n\r\n").said() = "400: a request of HTTP/1.1 names its Host"
+    assert taken("GET / HTTP/1.1\r\nHost h\r\n\r\n").said() = "400: a header line without ':'"
+    assert taken("GET / HTTP/1.1\r\nHost : h\r\n\r\n").said() = "400: 'Host ' isn't a header's name"
+    assert taken("GET / HTTP/1.1\r\nHost: h\r\n folded\r\n\r\n").said() = "400: a header line can't be folded onto the next"
+    assert taken("GET /a b HTTP/1.1\r\nHost: h\r\n\r\n").said() = "400: a request line has three parts"
+    assert taken("GET /% HTTP/1.1\r\nHost: h\r\n\r\n").said().startsWith("400: the target: ")
+
+test "lengths that aren't one number are refused, and chunks aren't taken"
+    assert taken("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: -1\r\n\r\n").said() = "400: '-1' isn't a length"
+    assert taken(
+        "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+    ).said() = "400: two lengths for one body"
+    assert taken("POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n").said().startsWith("501: ")
+
+test "a head or a body that is too large is refused"
+    let small := Limits(headBytes: 64, bodyBytes: 4)
+    assert taken(
+        "GET / HTTP/1.1\r\nHost: h\r\nCookie: {"x".repeated(80)}",
+        limits: small,
+    ).said() = "400: the head has more than 64 bytes"
+    assert taken(
+        "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\n",
+        limits: small,
+    ).said() = "413: the body has 5 bytes, of 4 at most"
+    assert taken(
+        "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\nabcd",
+        limits: small,
+    ).said() = "POST / 2 [abcd]"
+
+function keptAlive(this: Taken): Boolean
+    return if this is Request(r) then r.keepsAlive() else false
+
+test "a connection stays open unless the client says otherwise"
+    let close := taken("GET / HTTP/1.1\r\nHost: h\r\nConnection: Close\r\n\r\n")
+    let old := taken("GET / HTTP/1.0\r\n\r\n")
+    let oldKept := taken("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+    assert not close.keptAlive() and not old.keptAlive() and oldKept.keptAlive()
+
+test "the path's parts are decoded, and so is a form"
+    let r := case taken(
+        "POST /wiki/Page%20Name/Sub HTTP/1.1\r\nHost: h\r\nContent-Length: 19\r\n\r\ntext=a+b%21&other=1",
+    ) of
+        Request(found): found
+        else: Request(method: "", target: "", url: Url(), version: "", headers: [], body: "")
+    assert r.segments() = Ok(["wiki", "Page Name", "Sub"])
+    assert r.formField("text") = Some("a b!") and r.formField("none") is None

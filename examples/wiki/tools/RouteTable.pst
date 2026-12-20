@@ -1,0 +1,252 @@
+program RouteTable
+
+{ Writes the dispatch of a server's routes. For a unit `Handlers.pst` whose routines are marked
+  with the directives of unit `Routes` (`route`, `query`, `form`), it writes `HandlersRoutes.pst`
+  beside it, with
+
+      export function dispatch(var site: Site, request: Request): Response
+
+  which calls the routine whose route the request's method and path fit, with its parameters
+  filled from the request, and answers 404 or 405 if none does:
+
+      pst run tools/RouteTable.pst -- [--check] [--pst PATH] Handlers.pst
+
+  What a unit declares, its routines and their directives, comes from `pst index`, read by
+  `PasthonSource`, which also writes the generated unit through `pst fmt`. With `--check`
+  nothing is written: if the generated file differs, it is named and the exit status is 1.
+
+  A routine's parameters are filled so:
+  - `this`, of the server's state (the same type for all routines): the state, `site`;
+  - one named as a `\{part}` of the pattern: that part of the path;
+  - one with `query(key)` or `form(key)`: that value of the URL's query or of the form in the
+    body; a `String` needs it (else 400), an `Option[String]` takes it if it is there;
+  - one of type `Request`: the request itself.
+  A routine gives a `Response`, or a `Result[Response, String]` whose `Err` becomes 500. }
+
+uses Env, Files, IO, Paths, PasthonSource, Strings, Routes from ".."
+
+type
+    { A routine with a route, as the directives say. }
+    Route = record
+        method: String
+        pattern: String
+        parts: List[String]
+        routine: RoutineDeclaration
+
+    { What was read of a unit, and what is wrong with it. }
+    Table = record
+        unitName: String
+        { the `uses` of the unit, which the generated unit copies, as the types of the
+          routines' parameters come from them }
+        uses: List[String]
+        routes: List[Route]
+        { the type of the state that the routines take as `this`, "" for none }
+        state: String
+        errors: List[String]
+
+const
+    Methods = ["GET", "POST", "PUT", "DELETE", "PATCH"]
+    { The units that the generated code calls itself. }
+    Needed = ["Requests", "Responses", "Routes", "Url"]
+
+{ ---------------------------------------------------------------- reading the unit }
+
+{ The value of the string literal `text`, as `pst index` gives a directive's argument: without
+  its quotes, and with a backslash before a character taken as that character. }
+function literalValue(text: String): String
+    var out: List[String] := []
+    var escaping := false
+    for c in text.slice(1, text.byteLength() - 1) do
+        if escaping or c <> '\\' then
+            out.add("{c}")
+            escaping := false
+        else
+            escaping := true
+    return out.join()
+
+{ The units that the source names in its `uses`, from the text of the file: `pst index` doesn't
+  say them (#398). A `uses X from "..."` is kept whole. }
+function usesOf(source: String): List[String]
+    var clause: List[String] := []
+    var inside := false
+    for line in source.toLines() do
+        if line.startsWith("uses ") then
+            inside := true
+            clause.add(line.slice(5, line.byteLength()))
+        else if inside and line.startsWith(" ") then
+            clause.add(line)
+        else if inside then
+            break
+    let text := clause.join(separator: " ").replace("(", replacement: "").replace(")", replacement: "")
+    return for part in text.split(",") do if part.trim() <> "" then part.trim()
+
+{ The value of directive `name` of the routine or parameter with `directives`, if it has it. }
+function directiveValues(directives: List[DirectiveUse], name: String): Option[List[String]]
+    for d in directives do
+        if d.name = name and d.unitName = "Routes" then return Some(for a in d.arguments do literalValue(a))
+    return None
+
+unsafe function read(compiler: Path, file: Path): Result[Table, String]
+    let declared := try readDeclarations(file, compiler: compiler)
+    let source := try (try open(file)).readAll()
+    var table := Table(unitName: declared.name, uses: usesOf(source), routes: [], state: "", errors: [])
+    for r in declared.routines do
+        if directiveValues(r.directives, name: "route") is Some(arguments) then
+            table.routes.add(Route(
+                method: arguments[0],
+                pattern: arguments[1],
+                parts: patternParts(arguments[1]),
+                routine: r,
+            ))
+    for route in table.routes do table.check(route)
+    return Ok(table)
+
+{ The name in a part of a pattern that is a `\{name}`. The parts are split as the server splits
+  them, by `patternParts` of the sample's unit `Routes`. }
+function captureName(part: String): Option[String]
+    return if part.isCapture() then part.slice(1, part.byteLength() - 1)
+
+{ Adds an error for each thing of `route` that the generated code can't do. }
+procedure check(var this: Table, route: Route)
+    let r := route.routine
+    let where := "{r.name} ({route.method} {route.pattern})"
+    if not (route.method in Methods) then this.errors.add("{where}: '{route.method}' isn't a method")
+    if not route.pattern.startsWith("/") then this.errors.add("{where}: a pattern starts with '/'")
+    if not r.exported then this.errors.add("{where}: the routine isn't exported, so the generated unit can't call it")
+    if r.result <> "Response" and r.result <> "Result[Response, String]" then
+        this.errors.add(
+            "{where}: a routine with a route gives a Response or a Result[Response, String], not '{r.result}'",
+        )
+    let captured := for part in route.parts do if captureName(part) is Some(n) then n
+    for n in captured do
+        if not r.parameters.any(p => p.name = n) then
+            this.errors.add("{where}: no parameter '{n}' for the part of the path")
+    for p in r.parameters do
+        if p.isThis then
+            if this.state = "" then
+                this.state := p.typeText
+            else if this.state <> p.typeText then
+                this.errors.add("{where}: 'this' is a {p.typeText}, and of other routines a {this.state}")
+        else if p.isVar then
+            this.errors.add("{where}: '{p.name}' is a var parameter, which a request can't fill")
+        else if p.name in captured then
+            if p.typeText <> "String" then this.errors.add("{where}: '{p.name}', a part of the path, is a String")
+        else if directiveValues(p.directives, name: "query") is Some(_) or directiveValues(p.directives, name: "form") is Some(_) then
+            if p.typeText <> "String" and p.typeText <> "Option[String]" then
+                this.errors.add("{where}: '{p.name}' is a String or an Option[String], not {p.typeText}")
+        else if p.typeText <> "Request" then
+            this.errors.add("{where}: nothing fills '{p.name}': name it in the pattern, mark it with query(...) or form(...), or make it the Request")
+
+{ ---------------------------------------------------------------- writing code }
+
+{ The expression that gives the value of a `query` or `form` parameter, as an `Option`. }
+function lookup(p: ParameterDeclaration): String
+    if directiveValues(p.directives, name: "query") is Some(arguments) then
+        return "request.url.queryValue({literal(arguments[0])})"
+    let key := directiveValues(p.directives, name: "form").value()[0]
+    return "request.formField({literal(key)})"
+
+{ The lines that call the routine of `route`, after its path fitted. `captured` holds the
+  parts of the path that the pattern took. }
+function call(route: Route): List[String]
+    let r := route.routine
+    var lines: List[String] := []
+    var arguments: List[String] := []
+    let captured := for part in route.parts do if captureName(part) is Some(n) then n
+    var self := ""
+    for k, p in r.parameters.indexed() do
+        if p.isThis then
+            self := "site."
+        else if captured.indexOf(p.name) is Some(at) then
+            arguments.add("{p.name}: captured[{at}]")
+        else if p.typeText = "Request" then
+            arguments.add("{p.name}: request")
+        else if p.typeText = "Option[String]" then
+            arguments.add("{p.name}: {lookup(p)}")
+        else
+            let key := (directiveValues(p.directives, name: "query").getOr(directiveValues(p.directives, name: "form").getOr([""])))[0]
+            lines.add("let a{k} := case {lookup(p)} of")
+            lines.add("    Some(given): given")
+            lines.add("    None: return failure(Status.BadRequest, message: \"no '{key}' was given\")")
+            arguments.add("{p.name}: a{k}")
+    let text := "{self}{r.name}({arguments.join(separator: ", ")})"
+    lines.add(if r.result = "Response" then "return {text}" else "return {text}.answered()")
+    return lines
+
+{ How many parts of `route`'s pattern are fixed: a route with more of them is tried first. }
+function fixedParts(this: Route): Integer
+    return this.parts.count(part => captureName(part) is None)
+
+{ The generated unit, as text. }
+function generate(this: Table, source: Path): String
+    var out := [generatedHeader(
+        "{this.unitName}Routes",
+        tool: "examples/wiki/tools/RouteTable.pst",
+        sources: [source.name()],
+        doc: "The dispatch of requests to the routes of `{this.unitName}`.",
+    )]
+    var units: List[String] := [this.unitName]
+    for u in concat(this.uses, Needed) do
+        if not (u in units) then units.add(u)
+    units.sort()
+    out.add("uses {units.join(separator: ", ")}\n")
+    { the patterns, each once, the one with the most fixed parts first }
+    var patterns: List[Route] := []
+    for route in this.routes do
+        if not patterns.any(p => p.pattern = route.pattern) then patterns.add(route)
+    patterns.sort(less: (a, b) => a.fixedParts() > b.fixedParts() or (
+        a.fixedParts() = b.fixedParts()
+        and a.parts.length() > b.parts.length()
+    ))
+    out.add("const")
+    for k, p in patterns.indexed() do
+        out.add("    \{ {p.pattern} }")
+        out.add("    Pattern{k}: List[String] = [{(for part in p.parts do literal(part)).join(separator: ", ")}]")
+    let state := if this.state = "" then "" else "var site: {this.state}, "
+    out.add("")
+    out.add("\{ The answer to `request`, from the routine whose route its method and path fit. A path that")
+    out.add("  fits no route is 404, and one whose routes take other methods 405. A route for GET")
+    out.add("  answers HEAD too. }")
+    out.add("export function dispatch({state}request: Request): Response")
+    out.add("    let segments := case request.segments() of")
+    out.add("        Ok(found): found")
+    out.add("        Err(e): return failure(Status.BadRequest, message: e)")
+    out.add("    let method := if request.method = \"HEAD\" then \"GET\" else request.method")
+    out.add("    var allowed: List[String] := []")
+    for k, p in patterns.indexed() do
+        let routes := for r in this.routes do if r.pattern = p.pattern then r
+        let anyCaptured := p.parts.any(part => captureName(part) is Some(_))
+        out.add("    if captures(segments, parts: Pattern{k}) is Some({if anyCaptured then "captured" else "_"}) then")
+        for route in routes do
+            out.add("        if method = {literal(route.method)} then")
+            for line in call(route) do out.add("            {line}")
+        out.add("        allowed.append([{(for r in routes do literal(r.method)).join(separator: ", ")}])")
+    out.add("    if allowed.length() > 0 then return notAllowed(allowed)")
+    out.add("    return failure(Status.NotFound, message: \"nothing is at \{request.url.path}\")")
+    return "{out.join(separator: "\n")}\n"
+
+{ ---------------------------------------------------------------- the program }
+
+unsafe procedure main()
+    let options := generatorOptions(args())
+    if options.arguments.length() <> 1 then
+        writelnError("usage: pst run tools/RouteTable.pst -- [--check] [--pst PATH] UNIT.pst")
+        halt(2)
+    let file := path(options.arguments[0])
+    let table := case read(options.compiler, file: file) of
+        Ok(t): t
+        Err(e): Table(unitName: "", uses: [], routes: [], state: "", errors: [e])
+    if table.errors.length() > 0 then
+        for e in table.errors do writelnError("{file}: {e}")
+        halt(1)
+    let target := file.parent().resolve("{table.unitName}Routes.pst")
+    case writeSource(target, text: table.generate(file), compiler: options.compiler, check: options.check) of
+        Ok(changed):
+            if changed and options.check then
+                writeln("{target} is out of date: run tools/RouteTable.pst on {file}")
+                halt(1)
+        Err(e):
+            writelnError("{target}: {e}")
+            halt(1)
+
+main()

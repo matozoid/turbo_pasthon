@@ -1,0 +1,79 @@
+unit Export
+
+{ The commands that read a wiki without serving it: `export` writes every page as a static HTML
+  file, for a server of plain files, and `check` finds the links to pages that don't exist.
+
+  An export has a file for each page, `Guide/Install.html` for `Guide/Install`, with links
+  between them that are relative, so that the directory works wherever it is put, also opened
+  from the disk; `index.html` lists all pages, and `style.css` is beside it. }
+
+uses Files, Layout, Pages, Paths, Render, Strings, Workers
+
+type
+    { A link to a page that doesn't exist: on which page, and to what. }
+    export BrokenLink = record
+        export page: String
+        export target: String
+
+{ ---------------------------------------------------------------------- export }
+
+{ `../` once for each directory that page `name` is in: the way from its file to the top. }
+function upward(name: String): String
+    return "../".repeated(name.split("/").length() - 1)
+
+{ The frame of an exported page, whose way to the top is `up`. }
+function exportFrame(title: String, up: String): Frame
+    return Frame(title: title, stylesheet: "{up}style.css", home: "{up}index.html", searchable: false)
+
+{ Writes the HTML of page `name` of `store` into `out`: the work of one job. }
+function exportPage(store: Store, name: String, known: Set[String], out: Path): Result[String, String]
+    let text := (try store.read(name)).getOr("")
+    let up := upward(name)
+    let linker := Linker(known: known, pagePrefix: up, pageSuffix: ".html")
+    let html := exportFrame(name, up: up).document(toHtml(text, linker: linker))
+    let file := out.resolve("{name}.html")
+    try makeDirectories(file.parent())
+    try writeText(file, text: html)
+    return Ok(name)
+
+procedure writeText(file: Path, text: String): Err[String]
+    let f := try create(file)
+    try f.writeAll(text)
+    try f.close()
+
+{ Writes the pages of the wiki in `root` as HTML into directory `out`, `atOnce` at a time, and
+  gives how many there were. }
+export function exportSite(root: Path, out: Path, atOnce: Integer := 4): Result[Integer, String]
+    let store := try store(root)
+    let names := try store.names()
+    try makeDirectories(out)
+    frozen let known := names.toSet()
+    let writes := jobs[Result[String, String]](atOnce: atOnce)
+    for name in names do writes.add(() => exportPage(store, name: name, known: known, out: out))
+    for written in writes.awaited() do _ := try written
+    let items := for name in names do "<li><a href=\"{escaped(nameInUrl(name))}.html\">{escaped(name)}</a></li>\n"
+    try writeText(
+        out.resolve("index.html"),
+        text: exportFrame("All pages", up: "").document("<h1>All pages</h1>\n<ul>\n{items.join()}</ul>\n"),
+    )
+    try writeText(out.resolve("style.css"), text: Style)
+    return Ok(names.length())
+
+{ ---------------------------------------------------------------------- check }
+
+{ The links of the wiki in `root` to pages that don't exist, by page and in the order of the
+  links. }
+export function brokenLinks(root: Path): Result[List[BrokenLink], String]
+    let store := try store(root)
+    let names := try store.names()
+    let known := names.toSet()
+    var broken: List[BrokenLink] := []
+    for name in names do
+        for target in linksOf((try store.read(name)).getOr("")) do
+            if not (target in known) then broken.add(BrokenLink(page: name, target: target))
+    return Ok(broken)
+
+{ How `check` says a broken link. }
+export function toString(this: BrokenLink): String
+    let why := if checkName(this.target) is Err(e) then e else "no such page"
+    return "{this.page}: [[{this.target}]]: {why}"

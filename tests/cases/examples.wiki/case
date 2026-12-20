@@ -1,0 +1,31 @@
+# Wiki, a sample project of #388: the tests of its units, which serve the pages of
+# examples/wiki/pages on free ports and compare an export with examples/wiki/golden, in a
+# debug and in a release build.
+cd $ROOT/examples/wiki && $PST test .
+cd $ROOT/examples/wiki && $PST test --release . | tail -n 1
+# The generated units are up to date: the dispatch of the routes, and the codecs of the API.
+cd $ROOT/examples/wiki && $PST run tools/RouteTable.pst -- --check --pst $PST Handlers.pst && echo "HandlersRoutes.pst is up to date"
+cd $ROOT/examples/wiki && $PST run $ROOT/tools/Reflect.pst -- --check --pst $PST Api.pst && echo "ApiReflect.pst is up to date"
+# It is for Linux only: Md4c names no library for Windows.
+$PST check --target windows $ROOT/examples/wiki/Wiki.pst 2>&1 | grep -c "warning W0805: 'Md4c' has no C library for windows"
+# The debug build: the broken links of the sample pages (status 1), and an export that is the
+# golden one. It ends without a leak report.
+cp -r $ROOT/examples/wiki/pages . && $PST build $ROOT/examples/wiki/Wiki.pst -o wiki-debug 2>/dev/null && ./wiki-debug check pages; echo "status $?"
+./wiki-debug export pages out && diff -r out $ROOT/examples/wiki/golden/export && echo "the same files"
+# The release build serves the pages on a free port, until Ctrl-C: a page, the API, a save, a
+# search and two mistakes, with curl as the client. How long each took differs. The server writes
+# nothing to this shell, which would wait for it otherwise.
+$PST release $ROOT/examples/wiki/Wiki.pst -o wiki && (./wiki serve pages --port 0 > served.txt 2>&1 & echo $! > pid); for i in $(seq 50); do grep -q Serving served.txt 2>/dev/null && break; sleep 0.2; done; sed -n 's/.*127.0.0.1:\([0-9]*\).*/\1/p' served.txt > port; echo "listening"
+curl -s -o /dev/null -w '%{http_code} %{content_type}\n' http://127.0.0.1:$(cat port)/wiki/Home
+curl -s http://127.0.0.1:$(cat port)/api/pages
+curl -s -X PUT --data-binary '{"text": "# Roadmap\nMore pages.\n"}' http://127.0.0.1:$(cat port)/api/pages/Roadmap
+curl -s "http://127.0.0.1:$(cat port)/api/search?q=pages"
+curl -s -i -X DELETE http://127.0.0.1:$(cat port)/api/pages/Home | tr -d '\r'
+curl -s -i http://127.0.0.1:$(cat port)/api/pages/..%2Fsecret | tr -d '\r'
+kill -INT $(cat pid); sleep 0.5; sed 's/^\(Serving [0-9]* pages on http:\/\/127.0.0.1:\)[0-9]*/\1PORT/; s/ [0-9][0-9]* µs$/ N µs/' served.txt
+cat pages/.history/Roadmap/1.md && ./wiki check pages
+# Errors go to standard error, with status 2 for a wrong command line.
+./wiki serve nothing --port 0 --quiet; echo "status $?"
+./wiki export nothing out2
+./wiki frobnicate
+./wiki --help | head -n 3

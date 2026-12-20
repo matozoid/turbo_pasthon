@@ -1,0 +1,130 @@
+unit Responses
+
+{ What the server answers: a status, a type, headers and a body, and how that is written on
+  the connection (RFC 9112 §4 and §6). The routines that answer requests give a `Response`;
+  the server writes it with `toText`. }
+
+uses Strings
+
+type
+    { The statuses that the wiki gives (RFC 9110 §15), each with its code and its reason
+      phrase. }
+    export Status = enum
+        export code: Integer
+        export reason: String
+    of
+        Ok(code: 200, reason: "OK")
+        Created(code: 201, reason: "Created")
+        Found(code: 302, reason: "Found")
+        SeeOther(code: 303, reason: "See Other")
+        BadRequest(code: 400, reason: "Bad Request")
+        NotFound(code: 404, reason: "Not Found")
+        MethodNotAllowed(code: 405, reason: "Method Not Allowed")
+        Conflict(code: 409, reason: "Conflict")
+        ContentTooLarge(code: 413, reason: "Content Too Large")
+        InternalServerError(code: 500, reason: "Internal Server Error")
+        NotImplemented(code: 501, reason: "Not Implemented")
+        VersionNotSupported(code: 505, reason: "HTTP Version Not Supported")
+
+    { A header of a request or a response. Its name is compared without case, as HTTP's
+      names are. }
+    export Header = record
+        export name: String
+        export value: String
+
+    { An answer. `Content-Length` and `Connection` are added when it is written. }
+    export Response = record
+        export status: Status := Status.Ok
+        export contentType: String := "text/html; charset=utf-8"
+        export headers: List[Header] := []
+        export body: String := ""
+
+const
+    HtmlType = "text/html; charset=utf-8"
+    JsonType = "application/json"
+    PlainType = "text/plain; charset=utf-8"
+
+{ ------------------------------------------------------------------ making them }
+
+{ A page of HTML. }
+export function html(body: String, status: Status := Status.Ok): Response
+    return Response(status: status, contentType: HtmlType, body: body)
+
+{ JSON, as `JsonCodec::encode` wrote it. }
+export function json(body: String, status: Status := Status.Ok): Response
+    return Response(status: status, contentType: JsonType, body: "{body}\n")
+
+{ A stylesheet. }
+export function css(body: String): Response
+    return Response(contentType: "text/css; charset=utf-8", body: body)
+
+{ To another place: `SeeOther` after a form was sent, so that the browser loads the page
+  with `GET`. }
+export function redirect(location: String, status: Status := Status.SeeOther): Response
+    return Response(status: status, headers: [Header(name: "Location", value: location)], body: "")
+
+{ A plain answer to what went wrong, for a browser and for a program alike: the status and
+  `message`. }
+export function failure(status: Status, message: String): Response
+    return Response(
+        status: status,
+        contentType: PlainType,
+        body: "{status.code} {status.reason}: {message}\n",
+    )
+
+{ `MethodNotAllowed`, with the methods that the path has in `Allow` (RFC 9110 §15.5.6). }
+export function notAllowed(methods: List[String]): Response
+    var r := failure(Status.MethodNotAllowed, "the path takes {methods.join(separator: ", ")}")
+    r.headers.add(Header(name: "Allow", value: methods.join(separator: ", ")))
+    return r
+
+{ What a routine gave that can fail: its response, or for its error a `500` that says it. }
+export function answered(this: Result[Response, String]): Response
+    return case this of
+        Ok(r): r
+        Err(e): failure(Status.InternalServerError, e)
+
+{ ------------------------------------------------------------------ writing them }
+
+{ The value of the first header of `headers` named `name`, without regard to case. }
+export function headerValue(headers: List[Header], name: String): Option[String]
+    let wanted := name.toLowerCase()
+    for h in headers do
+        if h.name.toLowerCase() = wanted then return Some(h.value)
+    return None
+
+{ `this` as it goes over the connection: the status line, the headers, an empty line and the
+  body. `keepAlive` says whether the connection stays open after it; `withBody` is false for
+  an answer to `HEAD`, which has the headers of the body but not the body. }
+export function toText(this: Response, keepAlive: Boolean, withBody: Boolean := true): String
+    var lines := [
+        "HTTP/1.1 {this.status.code} {this.status.reason}",
+        "Server: wiki",
+        "Content-Length: {this.body.byteLength()}",
+        "Connection: {if keepAlive then "keep-alive" else "close"}",
+    ]
+    if this.body <> "" then lines.add("Content-Type: {this.contentType}")
+    for h in this.headers do lines.add("{h.name}: {h.value}")
+    let head := lines.join(separator: "\r\n")
+    return if withBody then "{head}\r\n\r\n{this.body}" else "{head}\r\n\r\n"
+
+{ ----------------------------------------------------------------------- tests }
+
+test "a response is written with its length and whether the connection stays"
+    let r := html("<p>é</p>")
+    assert r.toText(keepAlive: true) = "HTTP/1.1 200 OK\r\nServer: wiki\r\nContent-Length: 9\r\nConnection: keep-alive\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>é</p>"
+    assert r.toText(keepAlive: false, withBody: false).endsWith(
+        "Connection: close\r\nContent-Type: text/html; charset=utf-8\r\n\r\n",
+    )
+
+test "a redirect has a location and no body"
+    let text := redirect("/wiki/Home").toText(keepAlive: true)
+    assert text.startsWith("HTTP/1.1 303 See Other\r\n")
+    assert text.endsWith("Connection: keep-alive\r\nLocation: /wiki/Home\r\n\r\n")
+
+test "a failure says its status, and a 405 the methods that the path takes"
+    assert failure(Status.NotFound, "no page 'X'").body = "404 Not Found: no page 'X'\n"
+    let r := notAllowed(["GET", "PUT"])
+    assert r.status = Status.MethodNotAllowed and headerValue(r.headers, name: "allow") = Some("GET, PUT")
+    let broken: Result[Response, String] := Err("disk full")
+    assert broken.answered().status.code = 500

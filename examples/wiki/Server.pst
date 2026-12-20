@@ -1,0 +1,170 @@
+unit Server
+
+{ The HTTP server: a worker that takes connections on a port of this machine, reads requests
+  from them (`Requests`), has `dispatch` answer each (`HandlersRoutes`) and writes the answers
+  (`Responses`). It tells the program that started it where it listens and what it served.
+
+      let server := worker[Event](out => serve(Options(root: dir, port: 8080), out: out))
+
+  One thread serves all connections: it waits until one of them has bytes or a new one comes,
+  and then reads what is there. A connection of `Net` can't go to another worker (#355), so
+  the server can't give each its own. A connection stays open after an answer, unless the
+  client asks otherwise; one that says nothing for `idleMillis` is closed. When the worker is
+  asked to stop, its `wait` ends, and the listener and the connections close as they go. }
+
+uses Clock, HandlersRoutes, Net, Paths, Requests, Responses, Sites, Sources, Workers
+
+type
+    { The server listens on `port` and has read the pages. }
+    export Listening = record
+        export port: Integer
+        export pages: Integer
+
+    { A request was answered: what was asked, the status, and how long it took. }
+    export Served = record
+        export method: String
+        export target: String
+        export status: Integer
+        export microseconds: Integer
+
+    { The server couldn't start. }
+    export Failed = distinct String
+
+    { What the server tells the program that started it. }
+    export Event = Listening | Served | Failed
+
+    export Options = record
+        { the directory of the pages }
+        export root: Path
+        { 0 lets the system choose a free port, which `Listening` tells }
+        export port: Integer := 8080
+        export limits: Limits := Limits()
+        { how long a connection may say nothing before it is closed }
+        export idleMillis: Integer := 15000
+        { whether each answer is told as `Served` }
+        export log: Boolean := true
+        { how many connections are kept open at once }
+        export connections: Integer := 256
+        { how many jobs read the pages at the start }
+        export readers: Integer := 4
+
+    { What the server works with once it has started. }
+    Started = record
+        site: Site
+        listener: ref Listener
+
+    { An open connection and the bytes that came over it that aren't a whole request yet. }
+    Client = record
+        connection: ref Connection
+        buffer: List[Byte]
+        { when it last sent something, `monotonicMilliseconds` }
+        lastActive: Integer
+
+const
+    { How many bytes are read at once. }
+    ReadBytes = 65536
+    { How long an answer may take to write before the connection is given up. }
+    WriteMillis = 10000
+
+{ An event as a line of the log. }
+export function toString(this: Event): String
+    return case this of
+        Listening(l): "Serving {l.pages} pages on http://127.0.0.1:{l.port}/"
+        Served(s): "{s.method} {s.target} {s.status} {s.microseconds} µs"
+        Failed(message): message
+
+{ ---------------------------------------------------------------------- answering }
+
+{ Writes `response` to `client`, for a request with `method` and `target`, and tells it if
+  `options` say so. Gives whether it was written. }
+function send(
+    this: Client,
+    response: Response,
+    method: String,
+    target: String,
+    keepAlive: Boolean,
+    started: Integer,
+    options: Options,
+    out: Sender[Event],
+): Result[Boolean, Stopped]
+    let text := response.toText(keepAlive: keepAlive, withBody: method <> "HEAD")
+    let written := this.connection.write(text, timeout: Some(WriteMillis))
+    if options.log then
+        let micros := (monotonicNanoseconds() - started) div 1000
+        try out.send(Served(method: method, target: target, status: response.status.code, microseconds: micros))
+    return Ok(written is Ok(_))
+
+{ Reads what came over `client`'s connection, and answers each whole request in it. Gives
+  whether the connection stays open. }
+function answer(var site: Site, var client: Client, options: Options, out: Sender[Event]): Result[Boolean, Stopped]
+    var chunk: List[Byte] := []
+    let count := client.connection.read(var chunk, max: ReadBytes).getOr(0)
+    if count = 0 then return Ok(false)
+    client.buffer.append(chunk)
+    client.lastActive := monotonicMilliseconds()
+    while true do
+        let started := monotonicNanoseconds()
+        case takeRequest(var client.buffer, limits: options.limits) of
+            Request(r):
+                let keep := r.keepsAlive()
+                let response := dispatch(var site, request: r)
+                if not try client.send(
+                    response,
+                    method: r.method,
+                    target: r.target,
+                    keepAlive: keep,
+                    started: started,
+                    options: options,
+                    out: out,
+                ) then
+                    return Ok(false)
+                if not keep then return Ok(false)
+            Partial:
+                return Ok(true)
+            Refusal(refusal):
+                let response := failure(refusal.status, message: refusal.reason)
+                _ := try client.send(
+                    response,
+                    method: "-",
+                    target: "-",
+                    keepAlive: false,
+                    started: started,
+                    options: options,
+                    out: out,
+                )
+                return Ok(false)
+    return Ok(false)
+
+{ ---------------------------------------------------------------------- the loop }
+
+{ The site of `options.root`, and the listener on its port. }
+function start(options: Options): Result[Started, String]
+    let site := try openSite(options.root, atOnce: options.readers)
+    let listener := case listen(ipv4(127, 0, 0, 1), port: options.port) of
+        Ok(l): l
+        Err(e): return Err("port {options.port}: {e}")
+    return Ok(Started(site: site, listener: listener))
+
+{ Serves the wiki in `options.root` until the worker is asked to stop. }
+export procedure serve(options: Options, out: Sender[Event]): Err[Stopped]
+    case start(options) of
+        Ok(started): try loop(started, options: options, out: out)
+        Err(e): try out.send(Failed(e))
+
+{ Takes connections and answers what comes over them. }
+procedure loop(started: Started, options: Options, out: Sender[Event]): Err[Stopped]
+    var site := started.site
+    let listener := started.listener
+    try out.send(Listening(port: listener.localPort(), pages: site.names.length()))
+    var clients: List[Client] := []
+    while true do
+        var sources := [readable([listener.fd()]), after(options.idleMillis)]
+        for c in clients do sources.add(readable([c.connection.fd()]))
+        let ready := try wait(sources)
+        var open: List[Boolean] := for _ in clients do true
+        for k := 0 to clients.length() - 1 do
+            if k + 2 in ready then open[k] := try answer(var site, client: var clients[k], options: options, out: out)
+        let now := monotonicMilliseconds()
+        clients := for k, c in clients.indexed() do if open[k] and now - c.lastActive < options.idleMillis then c
+        if 0 in ready and listener.accept(timeout: Some(0)) is Ok(c) and clients.length() < options.connections then
+            clients.add(Client(connection: c, buffer: [], lastActive: now))

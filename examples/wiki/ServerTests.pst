@@ -1,0 +1,183 @@
+unit ServerTests
+
+{ The tests of the server as a whole, which need what the program itself doesn't: `Gumbo` to
+  read the HTML back, and `Curl` and `Net` as clients. The router is tested by calling
+  `dispatch` with requests made from their text; the server through real connections, to a
+  worker on a free port. }
+
+uses (
+    Api, ApiReflect, Curl, Files, Fixtures, Gumbo, HandlersRoutes, JsonCodec, Net, Pages, Paths, Requests, Responses,
+    Server, Sites, Sources, Strings, Workers
+)
+
+{ ---------------------------------------------------------------------- the router }
+
+{ The answer of `site` to the request with request line `line` and `more` after its Host. }
+function asked(var site: Site, line: String, more: String := ""): Responses::Response
+    return dispatch(var site, request: request("{line}\r\nHost: test\r\n{more}\r\n"))
+
+{ What `r` says: its code, and its `Location` or its body's first line. }
+function said(this: Responses::Response): String
+    if headerValue(this.headers, name: "Location") is Some(location) then return "{this.status.code} -> {location}"
+    return "{this.status.code} {this.body.toLines().first().getOr("")}"
+
+test "the router: each kind of route, and 404, 405 and 400"
+    let root := copyOfPages()
+    var site := openSite(root).value()
+    assert asked(var site, line: "GET / HTTP/1.1").said() = "302 -> /wiki/Home"
+    assert asked(var site, line: "GET /wiki/Home HTTP/1.1").status = Status.Ok
+    assert asked(var site, line: "GET /wiki/Guide/Install HTTP/1.1").status = Status.Ok
+    assert asked(var site, line: "GET /wiki/Roadmap HTTP/1.1").status = Status.NotFound
+    assert asked(var site, line: "GET /style.css HTTP/1.1").contentType = "text/css; charset=utf-8"
+    assert asked(var site, line: "HEAD /wiki/Home HTTP/1.1").status = Status.Ok
+    assert asked(var site, line: "GET /nothing/here HTTP/1.1").said() = "404 404 Not Found: nothing is at /nothing/here"
+    assert asked(var site, line: "GET /wiki HTTP/1.1").said() = "404 404 Not Found: nothing is at /wiki"
+    let deleted := asked(var site, line: "DELETE /wiki/Home HTTP/1.1")
+    assert deleted.said() = "405 405 Method Not Allowed: the path takes GET"
+    assert headerValue(deleted.headers, name: "Allow") = Some("GET")
+    assert asked(var site, line: "PUT /edit/Home HTTP/1.1").said() = "405 405 Method Not Allowed: the path takes GET, POST"
+    assert asked(var site, line: "GET /api/search HTTP/1.1").said() = "400 400 Bad Request: no 'q' was given"
+    assert asked(var site, line: "GET /wiki/a%00b HTTP/1.1").status = Status.BadRequest
+    assert asked(var site, line: "GET /api/pages/..%2Fsecret HTTP/1.1").status = Status.BadRequest
+    assert asked(
+        var site,
+        line: "POST /edit/Home HTTP/1.1",
+        more: "Content-Length: 0\r\n",
+    ).said() = "400 400 Bad Request: no 'text' was given"
+    assert root.removeTree() is Ok(_)
+
+test "a page as HTML: its title, its links, and the missing one marked"
+    let root := copyOfPages()
+    var site := openSite(root).value()
+    let html := asked(var site, line: "GET /wiki/Home HTTP/1.1").body
+    assert textOf(elements(Gumbo::parse(html), tag: "title")[0].children) = "Home"
+    let links := (
+        for a in elementsOf(html, tag: "a")
+        do "{a.attribute("class")}|{a.attribute("href")}|{textOf(a.children)}"
+    )
+    assert links = [
+        "home|/|Wiki",
+        "|/edit/Home|Edit",
+        "|/history/Home|History",
+        "|/wiki/Guide/Install|how to install it",
+        "|/wiki/Guide/Editing|Guide/Editing",
+        "|/wiki/Markdown|Markdown",
+        "missing|/edit/Roadmap|Roadmap",
+    ]
+    assert elementsOf(html, tag: "li").length() = 2
+    let missing := asked(var site, line: "GET /wiki/Roadmap HTTP/1.1").body
+    assert elementsOf(missing, tag: "a").any(
+        a => a.attribute("href") = "/edit/Roadmap" and textOf(a.children) = "Write it",
+    )
+    assert root.removeTree() is Ok(_)
+
+test "editing through the form: a revision, a redirect, the history, and a conflict"
+    let root := copyOfPages()
+    var site := openSite(root).value()
+    let form := "text=%23+Home%0D%0ANow+with+zebras.&base=0"
+    let saved := asked(
+        var site,
+        line: "POST /edit/Home HTTP/1.1",
+        more: "Content-Length: {form.byteLength()}\r\n\r\n{form}",
+    )
+    assert saved.said() = "303 -> /wiki/Home"
+    assert site.store.read("Home") = Ok(Some("# Home\nNow with zebras."))
+    let history := asked(var site, line: "GET /history/Home HTTP/1.1").body
+    assert (for a in elementsOf(history, tag: "a") do a.attribute("href")).skip(3).collect() = ["/history/Home?revision=1", "/history/Home?revision=2"]
+    let first := asked(var site, line: "GET /history/Home?revision=1 HTTP/1.1").body
+    assert textOf(elementsOf(first, tag: "h1")[1].children) = "Welcome"
+    assert asked(var site, line: "GET /history/Home?revision=7 HTTP/1.1").status = Status.NotFound
+    assert textOf(
+        elementsOf(asked(var site, line: "GET /search?q=zebras HTTP/1.1").body, tag: "li")[0].children,
+    ) = "Home"
+    let stale := asked(
+        var site,
+        line: "POST /edit/Home HTTP/1.1",
+        more: "Content-Length: {form.byteLength()}\r\n\r\n{form}",
+    )
+    assert stale.status = Status.Conflict
+    let areas := elementsOf(stale.body, tag: "textarea")
+    assert textOf(areas[0].children) = "# Home\nNow with zebras."
+    assert elementsOf(stale.body, tag: "input")[1].attribute("value") = "2"
+    assert root.removeTree() is Ok(_)
+
+{ ---------------------------------------------------------------------- real connections }
+
+{ The port that `server` listens on, once it says so; 0 if it failed. }
+function portOf(server: Worker[NoMessages, Event]): Integer
+    while wait([server.source()]) is Ok(_) do
+        for e in server.ready() do
+            case e of
+                Listening(l): return l.port
+                else: return 0
+    return 0
+
+{ A server of the pages in `root` on a free port, which stops when it goes. }
+function started(root: Path): Worker[NoMessages, Event]
+    return worker[Event](out => serve(Options(root: root, port: 0, log: false, readers: 2), out: out))
+
+function fetched(method: String, url: String, body: String := ""): Curl::Response
+    return fetch(Curl::Request(method: method, url: url, postFields: body.toBytes(), timeoutMs: Some(5000)))
+
+test "the JSON API through a real connection"
+    let root := copyOfPages()
+    let server := started(root)
+    let base := "http://127.0.0.1:{portOf(server)}/api"
+    let home := fetched("GET", url: "{base}/pages/Home")
+    assert home.status = 200 and home.contentType = "application/json"
+    let page := decode[PageDocument](home.text()).value()
+    assert page.name = "Home" and page.revision = 0 and page.missing = ["Roadmap"]
+    assert page.links = ["Guide/Install", "Guide/Editing", "Markdown", "Roadmap"]
+    let created := fetched("PUT", url: "{base}/pages/Roadmap", body: encode(PageUpdate(text: "# Roadmap\nFlying cars.\n", base: None)))
+    assert created.status = 201 and decode[Saved](created.text()).value().revision = 1
+    assert decode[PageDocument](fetched("GET", url: "{base}/pages/Home").text()).value().missing = []
+    let again := fetched("PUT", url: "{base}/pages/Roadmap", body: encode(PageUpdate(text: "# Roadmap\nBoats.\n", base: Some(1))))
+    assert again.status = 200 and decode[Saved](again.text()).value().revision = 2
+    let stale := fetched("PUT", url: "{base}/pages/Roadmap", body: encode(PageUpdate(text: "lost", base: Some(1))))
+    assert stale.status = 409 and decode[Problem](stale.text()).value().error = "the page is at revision 2, not 1"
+    assert fetched("PUT", url: "{base}/pages/Roadmap", body: "\{not json").status = 400
+    assert fetched("GET", url: "{base}/pages/Nothing").status = 404
+    let found := decode[SearchResults](fetched("GET", url: "{base}/search?q=boats").text()).value()
+    assert found.query = "boats" and found.hits.length() = 1 and found.hits[0].name = "Roadmap"
+    let all := decode[PageList](fetched("GET", url: "{base}/pages").text()).value()
+    assert all.pages = ["Guide/Editing", "Guide/Install", "Home", "Markdown", "Roadmap"]
+    server.stop()
+    assert root.removeTree() is Ok(_)
+
+{ What the server sends back for `text`, sent over a connection of `Net`, until it closes it. }
+function exchanged(port: Integer, text: String): String
+    let c := connect(ipv4(127, 0, 0, 1), port: port, timeout: Some(5000)).value()
+    assert c.write(text) is Ok(_)
+    return c.readAll(timeout: Some(5000)).value()
+
+{ The status lines in `text`. }
+function statusLines(this: String): List[String]
+    return for line in this.toLines() do if line.startsWith("HTTP/1.1 ") then line.trim()
+
+test "a connection is kept for the next request, and bad ones are refused and closed"
+    let root := copyOfPages()
+    let server := started(root)
+    let port := portOf(server)
+    let two := exchanged(
+        port,
+        text: "GET /api/pages HTTP/1.1\r\nHost: h\r\n\r\nHEAD /wiki/Home HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    )
+    assert two.statusLines() = ["HTTP/1.1 200 OK", "HTTP/1.1 200 OK"]
+    assert two.find("Connection: keep-alive") is Some(_) and two.endsWith("Connection: close\r\nContent-Type: text/html; charset=utf-8\r\n\r\n")
+    let bad := exchanged(
+        port,
+        text: "GET /api/pages HTTP/1.1\r\nHost: h\r\n\r\nNONSENSE\r\n\r\nGET / HTTP/1.1\r\nHost: h\r\n\r\n",
+    )
+    assert bad.statusLines() = ["HTTP/1.1 200 OK", "HTTP/1.1 400 Bad Request"]
+    assert bad.endsWith("400 Bad Request: a request line has three parts\n")
+    let large := exchanged(port, text: "PUT /api/pages/X HTTP/1.1\r\nHost: h\r\nContent-Length: 2000000\r\n\r\n")
+    assert large.statusLines() = ["HTTP/1.1 413 Content Too Large"]
+    let old := exchanged(port, text: "GET /style.css HTTP/1.0\r\n\r\n")
+    assert old.statusLines() = ["HTTP/1.1 200 OK"] and old.find("Connection: close") is Some(_)
+    server.stop()
+    assert root.removeTree() is Ok(_)
+
+test "a server that can't read its pages says so"
+    let server := worker[Event](out => serve(Options(root: path("no/such/dir"), port: 0), out: out))
+    let said := for e in server.awaited() do "{e}"
+    assert said = ["no/such/dir isn't a directory"]

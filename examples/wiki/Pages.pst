@@ -1,0 +1,170 @@
+unit Pages
+
+{ The pages of a wiki, as files: each page is a Markdown file in a directory tree, `Home.md`
+  for the page `Home` and `Guide/Install.md` for `Guide/Install`. Each save keeps the text as
+  a numbered revision under `.history`, `.history/Guide/Install/1.md`, `2.md` and so on, so
+  that the files stay what a person edits and `git` shows, and the history is beside them.
+
+  A name is the path of its file without `.md`, with `/` between directories. Directories
+  and files whose names start with a dot aren't pages. }
+
+uses Files, Paths, Strings
+
+type
+    { The pages under `root`. }
+    export Store = record
+        export root: Path
+
+const
+    History = ".history"
+    Extension = ".md"
+    { The longest name, in bytes. }
+    LongestName = 200
+
+{ The store of the pages under the directory `root`. }
+export function store(root: Path): Result[Store, String]
+    if not root.isDirectory() then return Err("{root} isn't a directory")
+    return Ok(Store(root: root))
+
+{ ---------------------------------------------------------------------- names }
+
+{ Whether `name` can name a page: parts between slashes that aren't empty, don't start with
+  a dot and hold no backslash or control character, at most `LongestName` bytes in all. }
+export function checkName(name: String): Result[String, String]
+    if name = "" then return Err("a page needs a name")
+    if name.byteLength() > LongestName then return Err("a name has at most {LongestName} bytes")
+    for part in name.split("/") do
+        if part.trim() = "" then return Err("'{name}' has an empty part")
+        if part.startsWith(".") then return Err("a part of a name can't start with '.': '{name}'")
+        if part.trim() <> part then return Err("a part of a name can't start or end with a space: '{name}'")
+    for c in name do
+        if c = '\\' or Integer(c) < 32 or Integer(c) = 127 then
+            return Err("'{name}' has a character that a name can't have")
+    return Ok(name)
+
+{ The file of page `name`. }
+function fileOf(this: Store, name: String): Path
+    return this.root.resolve("{name}{Extension}")
+
+{ The directory of the revisions of page `name`. }
+function historyOf(this: Store, name: String): Path
+    return this.root.resolve(History).resolve(name)
+
+{ The names of all pages, in the order of their text. }
+export function names(this: Store): Result[List[String], String]
+    var found: List[String] := []
+    var walk := this.root.walk()
+    while try walk.next() is Some(entry) do
+        let file := entry.relative.name()
+        if file.startsWith(".") then
+            walk.skip()
+        else if entry.info.kind = FileKind.RegularFile and file.endsWith(Extension) then
+            let relative := entry.relative.toString()
+            found.add(relative.slice(0, relative.byteLength() - Extension.byteLength()))
+    found.sort()
+    return Ok(found)
+
+{ ---------------------------------------------------------------------- reading }
+
+{ The text of page `name`, `None` if there is no such page. }
+export function read(this: Store, name: String): Result[Option[String], String]
+    let file := this.fileOf(name)
+    if not file.isFile() then return Ok(None)
+    let f := try open(file)
+    return Ok(Some(try f.readAll()))
+
+{ The numbers of the revisions of page `name` that were kept, from the first. }
+export function revisions(this: Store, name: String): Result[List[Integer], String]
+    let dir := this.historyOf(name)
+    if not dir.isDirectory() then return Ok([])
+    var numbers: List[Integer] := []
+    for file in try dir.listDirectory() do
+        if file.endsWith(Extension) and parseInteger(file.slice(0, file.byteLength() - Extension.byteLength())) is Ok(n) then
+            numbers.add(n)
+    numbers.sort()
+    return Ok(numbers)
+
+{ The number of the last revision of page `name`, 0 if none was kept. }
+export function lastRevision(this: Store, name: String): Result[Integer, String]
+    return Ok((try this.revisions(name)).last().getOr(0))
+
+{ The text of revision `number` of page `name`, `None` if there is no such revision. }
+export function revision(this: Store, name: String, number: Integer): Result[Option[String], String]
+    let file := this.historyOf(name).resolve("{number}{Extension}")
+    if not file.isFile() then return Ok(None)
+    let f := try open(file)
+    return Ok(Some(try f.readAll()))
+
+{ ---------------------------------------------------------------------- writing }
+
+{ Writes `text` to `file` through a file beside it, which then takes its name: a reader sees
+  the old text or the new, never half of it. }
+procedure replace(file: Path, text: String): Err[String]
+    try makeDirectories(file.parent())
+    let temporary := file.withName(".{file.name()}.new")
+    let f := try create(temporary)
+    try f.writeAll(text)
+    try f.close()
+    try temporary.rename(file)
+
+{ Saves `text` as page `name` and as its next revision, and gives the revision's number. A
+  page that was written by hand first gets the text it had as revision 1. A text that is the
+  page's already makes no revision: the number is the last one, 0 if none was kept. }
+export function save(this: Store, name: String, text: String): Result[Integer, String]
+    var last := try this.lastRevision(name)
+    let before := try this.read(name)
+    if before = Some(text) then return Ok(last)
+    if last = 0 and before is Some(handWritten) then
+        try replace(this.historyOf(name).resolve("1{Extension}"), text: handWritten)
+        last := 1
+    let number := last + 1
+    try replace(this.historyOf(name).resolve("{number}{Extension}"), text: text)
+    try replace(this.fileOf(name), text: text)
+    return Ok(number)
+
+{ ----------------------------------------------------------------------- tests }
+
+{ A store in a new directory with the files `pages`, name and text, written as they are. }
+function scratch(pages: List[Pair[String, String]]): Store
+    let root := tempDirectory().value()
+    for p in pages do
+        assert replace(root.resolve(p.first), text: p.second) is Ok(_)
+    return store(root).value()
+
+test "names: the Markdown files of the tree, without what starts with a dot"
+    let s := scratch([
+        Pair(first: "Home.md", second: "# Home"),
+        Pair(first: "Guide/Install.md", second: "x"),
+        Pair(first: "Guide/notes.txt", second: "not a page"),
+        Pair(first: ".history/Home/1.md", second: "old"),
+        Pair(first: ".hidden.md", second: "no"),
+    ])
+    assert s.names() = Ok(["Guide/Install", "Home"])
+    assert s.root.removeTree() is Ok(_)
+
+test "a name's parts"
+    assert checkName("Guide/Install") = Ok("Guide/Install")
+    assert checkName("Page Name") = Ok("Page Name")
+    assert checkName("") is Err(_)
+    assert checkName("a//b") is Err(_)
+    assert checkName("../etc/passwd") is Err(_)
+    assert checkName("a/.git") is Err(_)
+    assert checkName(" a") is Err(_)
+    assert checkName("a\\b") is Err(_)
+    assert checkName("x".repeated(201)) is Err(_)
+
+test "each save is a revision, and a page written by hand keeps its text as the first"
+    let s := scratch([Pair(first: "Home.md", second: "by hand")])
+    assert s.revisions("Home") = Ok([])
+    assert s.save("Home", text: "first edit") = Ok(2)
+    assert s.save("Home", text: "second edit") = Ok(3)
+    assert s.save("Home", text: "second edit") = Ok(3)
+    assert s.revisions("Home") = Ok([1, 2, 3])
+    assert s.revision("Home", number: 1) = Ok(Some("by hand"))
+    assert s.revision("Home", number: 3) = Ok(Some("second edit"))
+    assert s.revision("Home", number: 9) = Ok(None)
+    assert s.read("Home") = Ok(Some("second edit"))
+    assert s.save("New/Page", text: "new") = Ok(1)
+    assert s.read("New/Page") = Ok(Some("new")) and s.read("Nothing") = Ok(None)
+    assert s.names() = Ok(["Home", "New/Page"])
+    assert s.root.removeTree() is Ok(_)

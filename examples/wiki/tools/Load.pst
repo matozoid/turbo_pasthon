@@ -1,0 +1,71 @@
+program Load
+
+{ Measures how many requests a second a server answers: `connections` connections at once,
+  each a job that sends `requests` requests for `target` one after the other over one
+  connection that it keeps open, and reads each answer whole before it sends the next.
+
+      pst release tools/Load.pst -o load
+      ./load PORT TARGET [CONNECTIONS] [REQUESTS]      { ./load 8080 /wiki/Home 4 5000 }
+
+  The server runs on this machine. }
+
+uses Clock, Env, IO, Net, Strings, Workers
+
+type
+    { What one connection did. }
+    Done = record
+        answered: Integer
+        failure: String
+
+{ The length of the body that the answer's head in `text` announces. }
+function bodyLength(head: String): Integer
+    for line in head.split("\r\n") do
+        if line.toLowerCase().startsWith("content-length:") then
+            return parseInteger(line.slice(15, line.byteLength()).trim()).getOr(0)
+    return 0
+
+{ Sends `count` requests for `target` over one connection to `port`, each after the answer to
+  the one before. }
+function hammer(port: Integer, target: String, count: Integer): Done
+    let c := case connect(ipv4(127, 0, 0, 1), port: port, timeout: Some(5000)) of
+        Ok(found): found
+        Err(e): return Done(answered: 0, failure: e)
+    let request := "GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n".toBytes()
+    var pending := ""
+    var chunk: List[Byte] := []
+    for n := 1 to count do
+        if c.write(request) is Err(e) then return Done(answered: n - 1, failure: e)
+        var whole := false
+        while not whole do
+            let headEnd := pending.find("\r\n\r\n")
+            if headEnd is Some(at) and pending.byteLength() >= at + 4 + bodyLength(pending.slice(0, at)) then
+                pending := pending.slice(at + 4 + bodyLength(pending.slice(0, at)), pending.byteLength())
+                whole := true
+            else
+                case c.read(var chunk, max: 65536, timeout: 5000) of
+                    Ok(got):
+                        if got = 0 then return Done(answered: n - 1, failure: "the server closed the connection")
+                        pending := "{pending}{ofBytes(chunk)}"
+                    Err(e): return Done(answered: n - 1, failure: e)
+    return Done(answered: count, failure: "")
+
+procedure main()
+    let a := args()
+    if a.length() < 2 then
+        writelnError("usage: load PORT TARGET [CONNECTIONS] [REQUESTS]")
+        halt(2)
+    let port := parseInteger(a[0]).getOr(8080)
+    let target := a[1]
+    let connections := if a.length() > 2 then parseInteger(a[2]).getOr(1) else 1
+    let requests := if a.length() > 3 then parseInteger(a[3]).getOr(1000) else 1000
+    let started := monotonicNanoseconds()
+    let all := jobs[Done](atOnce: connections)
+    for k := 1 to connections do all.add(() => hammer(port, target: target, count: requests))
+    var answered := 0
+    for d in all.awaited() do
+        answered := answered + d.answered
+        if d.failure <> "" then writelnError("load: {d.failure}")
+    let seconds := Real(monotonicNanoseconds() - started) / 1.0e9
+    writeln("{answered} answers over {connections} connections in {seconds:0:3} s: {round(Real(answered) / seconds)} a second")
+
+main()

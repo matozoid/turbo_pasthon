@@ -1,0 +1,154 @@
+unit Handlers
+
+{ What the server answers: one routine for each route, marked with `route` (unit `Routes`).
+  `tools/RouteTable.pst` reads the marks and writes `HandlersRoutes.pst`, whose `dispatch`
+  calls these routines; run it again after a change of a route or of a routine's parameters:
+
+      pst run tools/RouteTable.pst -- --pst PST Handlers.pst
+
+  The pages for a browser are HTML: a page, the form that edits it, its history and a search.
+  The API under `/api/` takes and gives JSON (unit `Api`). }
+
+uses Api, ApiReflect, JsonCodec, Layout, Pages, Render, Requests, Responses, Routes, Search, Sites, Strings
+
+{ ---------------------------------------------------------------------- around the pages }
+
+{ The frame of the page `name`, with its actions. }
+function frameOf(name: String, title: String := ""): Frame
+    let inUrl := nameInUrl(name)
+    return Frame(
+        title: if title = "" then name else title,
+        stylesheet: "/style.css",
+        home: "/",
+        actions: [Action(label: "Edit", href: "/edit/{inUrl}"), Action(label: "History", href: "/history/{inUrl}")],
+    )
+
+{ A page for the browser that says what is wrong with the request. }
+function problemPage(status: Status, message: String): Response
+    let frame := Frame(title: status.reason, stylesheet: "/style.css", home: "/")
+    return html(frame.document("<h1>{status.reason}</h1>\n<p>{escaped(message)}</p>\n"), status: status)
+
+{ An answer of the API that says what is wrong. }
+function problem(status: Status, message: String): Response
+    return json(encode(Problem(error: message)), status: status)
+
+{ A browser sends a text area's lines with CR LF; pages keep LF. }
+function plainLines(text: String): String
+    return text.replace("\r\n", replacement: "\n")
+
+{ ---------------------------------------------------------------------- pages for a browser }
+
+route("GET", "/")
+export function home(): Response
+    return redirect("/wiki/Home", status: Status.Found)
+
+route("GET", "/style.css")
+export function style(): Response
+    return css(Style)
+
+route("GET", "/wiki/\{name}")
+export function view(this: Site, name: String): Result[Response, String]
+    if checkName(name) is Err(e) then return Ok(problemPage(Status.BadRequest, message: e))
+    case try this.store.read(name) of
+        Some(text):
+            return Ok(html(frameOf(name).document(toHtml(text, linker: this.linker()))))
+        None:
+            let body := "<h1>{escaped(name)}</h1>\n<p class=\"note\">There is no such page yet. <a href=\"/edit/{nameInUrl(name)}\">Write it</a>.</p>\n"
+            return Ok(html(frameOf(name).document(body), status: Status.NotFound))
+
+{ The form that edits page `name`, with `text` in it, made from revision `base`. }
+function editPage(name: String, text: String, base: Integer, note: String := ""): String
+    let shown := if note = "" then "" else "<p class=\"note\">{escaped(note)}</p>\n"
+    return frameOf(name, title: "Editing {name}").document("""
+        <h1>Editing {escaped(name)}</h1>
+        {shown}<form method="post" action="/edit/{escaped(nameInUrl(name))}">
+        <input type="hidden" name="base" value="{base}">
+        <textarea name="text">{escaped(text)}</textarea>
+        <p><button>Save</button></p>
+        </form>
+
+        """)
+
+route("GET", "/edit/\{name}")
+export function editForm(this: Site, name: String): Result[Response, String]
+    if checkName(name) is Err(e) then return Ok(problemPage(Status.BadRequest, message: e))
+    let text := (try this.store.read(name)).getOr("# {name}\n")
+    return Ok(html(editPage(name, text: text, base: try this.store.lastRevision(name))))
+
+route("POST", "/edit/\{name}")
+export function edit(
+    var this: Site,
+    name: String,
+    form("text") text: String,
+    form("base") base: Option[String],
+): Result[Response, String]
+    if checkName(name) is Err(e) then return Ok(problemPage(Status.BadRequest, message: e))
+    let last := try this.store.lastRevision(name)
+    if base is Some(b) and b <> "{last}" then
+        let note := "Someone saved this page while you edited it: this is your text, and revision {last} is theirs. Save again to keep yours."
+        return Ok(html(editPage(name, text: plainLines(text), base: last, note: note), status: Status.Conflict))
+    _ := try this.save(name, text: plainLines(text))
+    return Ok(redirect("/wiki/{nameInUrl(name)}"))
+
+route("GET", "/history/\{name}")
+export function history(this: Site, name: String, query("revision") revision: Option[String]): Result[Response, String]
+    if checkName(name) is Err(e) then return Ok(problemPage(Status.BadRequest, message: e))
+    if revision is Some(chosen) then
+        let number := parseInteger(chosen).getOr(0)
+        return case try this.store.revision(name, number: number) of
+            Some(text): Ok(html(frameOf(name, title: "{name}, revision {number}").document(
+                "<h1>{escaped(name)}, revision {number}</h1>\n{toHtml(text, linker: this.linker())}",
+            )))
+            None: Ok(problemPage(Status.NotFound, message: "{name} has no revision '{chosen}'"))
+    let numbers := try this.store.revisions(name)
+    let items := (
+        for n in numbers
+        do "<li><a href=\"/history/{escaped(nameInUrl(name))}?revision={n}\">revision {n}</a></li>\n"
+    )
+    let list := (
+        if numbers.length() = 0 then "<p class=\"note\">No revisions were kept.</p>\n"
+        else "<ul>\n{items.join()}</ul>\n"
+    )
+    return Ok(html(frameOf(name, title: "History of {name}").document("<h1>History of {escaped(name)}</h1>\n{list}")))
+
+route("GET", "/search")
+export function searchPage(this: Site, query("q") words: Option[String]): Response
+    let asked := words.getOr("")
+    let hits := this.index.search(asked)
+    let items := for h in hits do "<li><a href=\"/wiki/{escaped(nameInUrl(h.name))}\">{escaped(h.name)}</a></li>\n"
+    let found := if hits.length() = 0 then "<p class=\"note\">Nothing found.</p>\n" else "<ul>\n{items.join()}</ul>\n"
+    let frame := Frame(title: "Search", stylesheet: "/style.css", home: "/")
+    return html(frame.document("<h1>Search: {escaped(asked)}</h1>\n{found}"))
+
+{ ---------------------------------------------------------------------- the API }
+
+route("GET", "/api/pages")
+export function apiPages(this: Site): Response
+    var names := this.names.toList()
+    names.sort()
+    return json(encode(PageList(pages: names)))
+
+route("GET", "/api/pages/\{name}")
+export function apiPage(this: Site, name: String): Result[Response, String]
+    if checkName(name) is Err(e) then return Ok(problem(Status.BadRequest, message: e))
+    return case try this.store.read(name) of
+        Some(text): Ok(json(encode(try this.document(name, text: text))))
+        None: Ok(problem(Status.NotFound, message: "no page '{name}'"))
+
+route("PUT", "/api/pages/\{name}")
+export function apiPut(var this: Site, name: String, request: Request): Result[Response, String]
+    if checkName(name) is Err(e) then return Ok(problem(Status.BadRequest, message: e))
+    let update := case decode[PageUpdate](request.body) of
+        Ok(u): u
+        Err(e): return Ok(problem(Status.BadRequest, message: e))
+    let last := try this.store.lastRevision(name)
+    if update.base is Some(b) and b <> last then
+        return Ok(problem(Status.Conflict, message: "the page is at revision {last}, not {b}"))
+    let isNew := not (name in this.names)
+    let revision := try this.save(name, text: update.text)
+    return Ok(json(encode(Saved(name: name, revision: revision)), status: if isNew then Status.Created else Status.Ok))
+
+route("GET", "/api/search")
+export function apiSearch(this: Site, query("q") words: String): Response
+    let hits := for h in this.index.search(words) do SearchHit(name: h.name, score: h.score)
+    return json(encode(SearchResults(query: words, hits: hits)))

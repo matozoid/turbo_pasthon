@@ -1,0 +1,65 @@
+unit ExportTests
+
+{ The tests of `export` and `check` on the sample pages in `pages/`. What an export writes is
+  compared with the files in `golden/export/`; with `REGENERATE_EXPECTATIONS=1` the test
+  writes them again. Each page is also read back by `Gumbo`, and its links followed. }
+
+uses Env, Export, Files, Fixtures, Paths, Strings
+
+{ The files under `root`, by their path from it, with their text. }
+function filesOf(root: Path): Map[String, String]
+    var found: Map[String, String] := [:]
+    var walk := root.walk()
+    while walk.next() is Ok(Some(entry)) do
+        if entry.info.kind = FileKind.RegularFile then
+            found[entry.relative.toString()] := open(entry.path).value().readAll().value()
+    return found
+
+{ Whether the expectations are to be written again. }
+function regenerating(): Boolean
+    return env("REGENERATE_EXPECTATIONS").getOr("") = "1"
+
+test "an export is what golden/export holds"
+    let out := tempDirectory().value()
+    assert exportSite(path("pages"), out: out, atOnce: 2) = Ok(4)
+    let written := filesOf(out)
+    let golden := path("golden").resolve("export")
+    if regenerating() then
+        _ := golden.removeTree()
+        for name, text in written do
+            assert makeDirectories(golden.resolve(name).parent()) is Ok(_)
+            assert create(golden.resolve(name)).value().writeAll(text) is Ok(_)
+    let expected := filesOf(golden)
+    assert written.keys() = expected.keys(), "{written.keys()}"
+    for name, text in written do
+        assert text = expected[name], "{name} differs from golden/export/{name}"
+    assert out.removeTree() is Ok(_)
+
+test "each link of an export goes to a file of it, and a missing page has none"
+    let out := tempDirectory().value()
+    assert exportSite(path("pages"), out: out) is Ok(_)
+    var checked := 0
+    for name, text in filesOf(out) do
+        if name.endsWith(".html") then
+            let file := out.resolve(name)
+            for a in elementsOf(text, tag: "a") do
+                let href := a.attribute("href")
+                if href.find("://") is None then
+                    assert file.parent().resolve(href).normalize().isFile(), "{name}: {href}"
+                    inc(var checked)
+            for link in elementsOf(text, tag: "link") do
+                assert file.parent().resolve(link.attribute("href")).normalize().isFile()
+            assert elementsOf(text, tag: "form").length() = 0
+    assert checked = 15
+    let editing := filesOf(out)["Guide/Editing.html"]
+    let missing := (
+        for s in elementsOf(editing, tag: "span")
+        do if s.attribute("class") = "missing" then textOf(s.children)
+    )
+    assert missing = ["Guide/Conflicts"]
+    assert out.removeTree() is Ok(_)
+
+test "check finds the links to pages that don't exist"
+    let broken := for b in brokenLinks(path("pages")).value() do b.toString()
+    assert broken = ["Guide/Editing: [[Guide/Conflicts]]: no such page", "Home: [[Roadmap]]: no such page"]
+    assert brokenLinks(path("nothing")) is Err(_)

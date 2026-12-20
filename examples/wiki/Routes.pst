@@ -1,0 +1,84 @@
+unit Routes
+
+{ Routes are declared on the routines that answer them, by the directives of this unit:
+
+      route("GET", "/api/pages/\{name}")
+      function apiPage(this: Site, name: String): Response
+
+      route("GET", "/api/search")
+      function apiSearch(this: Site, query("q") words: String): Response
+
+  The program itself doesn't see directives. `tools/RouteTable.pst` reads them from a unit, with
+  `pst index`, and writes the unit that dispatches a request to them: `Handlers.pst` gets
+  `HandlersRoutes.pst`, with `dispatch(var site, request)`. The routines here are what that
+  code calls to match a path. }
+
+uses Strings
+
+{ The route that the routine answers: requests with `method` (`"GET"`, `"POST"`, `"PUT"`) whose
+  path fits `pattern`. A pattern is a path whose parts may be `\{name}`: such a part takes
+  any one part of the path, and the routine's parameter `name` gets it. The last part of a
+  pattern takes the rest of the path, slashes and all, so that `/wiki/\{name}` takes
+  `/wiki/Guide/Install`. A route for `GET` answers `HEAD` too. Read by tools/RouteTable.pst. }
+export directive[routine] route(method: String, pattern: String)
+
+{ The parameter gets the value of `key` in the query of the request's URL. A `String`
+  parameter needs it (without it the answer is 400); an `Option[String]` takes it if it is
+  there. Read by tools/RouteTable.pst. }
+export directive[parameter] query(key: String)
+
+{ The parameter gets the value of field `key` of the HTML form in the request's body; like
+  `query` otherwise. Read by tools/RouteTable.pst. }
+export directive[parameter] form(key: String)
+
+{ The parts of `pattern`: `"/api/pages/\{name}"` gives `["api", "pages", "\{name}"]`. }
+export function patternParts(pattern: String): List[String]
+    let trimmed := pattern.slice(1, pattern.byteLength())
+    return if trimmed = "" then [] else trimmed.split("/")
+
+{ Whether the part of a pattern is a `\{name}`. }
+export function isCapture(this: String): Boolean
+    return this.startsWith("\{") and this.endsWith("}")
+
+{ The parts of `segments` (a path's, as `Requests::segments` gives them) that the captures
+  of the pattern `parts` take, in their order; `None` if the path doesn't fit. }
+export function captures(segments: List[String], parts: List[String]): Option[List[String]]
+    if parts.length() = 0 then return if segments.length() = 0 then Some([]) else None
+    if segments.length() < parts.length() then return None
+    let last := parts.length() - 1
+    if not parts[last].isCapture() and segments.length() > parts.length() then return None
+    var taken: List[String] := []
+    for k := 0 to last - 1 do
+        if parts[k].isCapture() then
+            taken.add(segments[k])
+        else if parts[k] <> segments[k] then
+            return None
+    let rest := segments.skip(last).collect()
+    if parts[last].isCapture() then
+        if rest.any(s => s = "") then return None
+        taken.add(rest.join(separator: "/"))
+    else if rest[0] <> parts[last] then
+        return None
+    return Some(taken)
+
+{ ----------------------------------------------------------------------- tests }
+
+test "a pattern's parts"
+    assert patternParts("/") = []
+    assert patternParts("/api/pages/\{name}") = ["api", "pages", "\{name}"]
+    assert "\{name}".isCapture() and not "name".isCapture()
+
+test "a path fits a pattern, and its captures are taken"
+    let page := patternParts("/wiki/\{name}")
+    assert captures(["wiki", "Home"], parts: page) = Some(["Home"])
+    assert captures(["wiki", "Guide", "Install"], parts: page) = Some(["Guide/Install"])
+    assert captures(["wiki"], parts: page) is None
+    assert captures(["wiki", "Guide", ""], parts: page) is None
+    assert captures(["edit", "Home"], parts: page) is None
+    assert captures([], parts: []) = Some([]) and captures(["x"], parts: []) is None
+    let search := patternParts("/api/search")
+    assert captures(["api", "search"], parts: search) = Some([])
+    assert captures(["api", "search", "x"], parts: search) is None
+    assert captures(["api", "pages"], parts: search) is None
+    let two := patternParts("/\{a}/to/\{b}")
+    assert captures(["x", "to", "y", "z"], parts: two) = Some(["x", "y/z"])

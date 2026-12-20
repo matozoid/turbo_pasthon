@@ -1,0 +1,117 @@
+unit Search
+
+{ A full-text index of the pages: for each word, the pages that have it and how often. It is
+  built when the wiki starts, and a page that is saved is put in again. A search finds the
+  pages that have every word asked for, the most often first.
+
+  A word is a run of letters and digits, compared in lower case; words of one character are
+  left out. The words of a page's name count too, three times. }
+
+uses Strings
+
+type
+    { The words of one page, as `wordsOf` counts them: what a job gives when the index is built. }
+    export PageWords = record
+        export name: String
+        export counts: Map[String, Integer]
+
+    export Index = record
+        { per word, the pages that have it and how often }
+        pages: Map[String, Map[String, Integer]]
+        { per page, the words it has, to take them out when it changes }
+        words: Map[String, List[String]]
+
+    { A page that a search found, and how often it has the words. }
+    export Hit = record
+        export name: String
+        export score: Integer
+
+const
+    { How much more a word counts in a page's name than in its text. }
+    NameWeight = 3
+
+{ An index of nothing. }
+export function emptyIndex(): Index
+    return Index(pages: [:], words: [:])
+
+{ The words of `text`, in lower case, as the index takes them. }
+export function words(text: String): List[String]
+    var out: List[String] := []
+    var word: List[String] := []
+    for c in "{text} " do
+        if c.isLetterOrDigit() then
+            word.add("{c.toLowerCase()}")
+        else if word.length() > 0 then
+            if word.length() > 1 then out.add(word.join())
+            word := []
+    return out
+
+{ The words of page `name` with text `text`, and how often each comes. }
+export function wordsOf(name: String, text: String): PageWords
+    var counts: Map[String, Integer] := [:]
+    for w in words(text) do counts[w] := counts.getOr(w, 0) + 1
+    for w in words(name) do counts[w] := counts.getOr(w, 0) + NameWeight
+    return PageWords(name: name, counts: counts)
+
+{ Puts the words of a page in the index, instead of those it had. }
+export procedure put(var this: Index, page: PageWords)
+    this.remove(page.name)
+    for word, count in page.counts do
+        this.pages.putIfAbsent(word, [:])
+        this.pages[word][page.name] := count
+    this.words[page.name] := page.counts.keys()
+
+{ Takes page `name` out of the index. }
+export procedure remove(var this: Index, name: String)
+    for word in this.words.getOr(name, []) do
+        this.pages[word].remove(name)
+        if this.pages[word].length() = 0 then this.pages.remove(word)
+    this.words.remove(name)
+
+{ The pages that have every word of `query`, the highest score first, then by name. }
+export function search(this: Index, query: String): List[Hit]
+    let wanted := words(query).toSet().toList()
+    if wanted.length() = 0 then return []
+    var scores := this.pages.getOr(wanted[0], [:])
+    for k := 1 to wanted.length() - 1 do
+        let also := this.pages.getOr(wanted[k], [:])
+        var both: Map[String, Integer] := [:]
+        for name, score in scores do
+            if also.get(name) is Some(more) then both[name] := score + more
+        scores := both
+    var hits := for name, score in scores do Hit(name: name, score: score)
+    hits.sort(less: (a, b) => a.score > b.score or (a.score = b.score and a.name < b.name))
+    return hits
+
+{ How many pages and words the index holds. }
+export function toString(this: Index): String
+    return "{this.words.length()} pages, {this.pages.length()} words"
+
+{ ----------------------------------------------------------------------- tests }
+
+function found(this: Index, query: String): String
+    return (for h in this.search(query) do "{h.name}:{h.score}").join(separator: " ")
+
+test "words: runs of letters and digits, in lower case, longer than one"
+    assert words("Hello, wörld! A b2 x-ray 2026") = ["hello", "wörld", "b2", "ray", "2026"]
+    assert words("") = [] and words("a") = []
+
+test "a search finds the pages with every word, the most often first"
+    var index := emptyIndex()
+    index.put(wordsOf("Home", text: "Welcome to the wiki. The wiki has pages."))
+    index.put(wordsOf("Guide/Install", text: "Install the wiki: copy the files."))
+    index.put(wordsOf("Cats", text: "Nothing about it."))
+    assert index.found("wiki") = "Home:2 Guide/Install:1"
+    assert index.found("the WIKI") = "Home:4 Guide/Install:3"
+    assert index.found("install") = "Guide/Install:4"
+    assert index.found("wiki cats") = ""
+    assert index.found("") = "" and index.found("zebra") = ""
+    assert index.toString() = "3 pages, 15 words"
+
+test "a page that changes is found by its new words only"
+    var index := emptyIndex()
+    index.put(wordsOf("Home", text: "old words"))
+    index.put(wordsOf("Home", text: "new text"))
+    assert index.found("old") = "" and index.found("new") = "Home:1"
+    index.remove("Home")
+    assert index.found("home") = "" and index.toString() = "0 pages, 0 words"

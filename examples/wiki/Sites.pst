@@ -1,0 +1,51 @@
+unit Sites
+
+{ A wiki as the server holds it: its pages on disk, the names of the pages, and the index of
+  their words. `openSite` reads every page once, each in a job; after that the site is kept up
+  to date by `saved`, which the routines that save a page call. }
+
+uses Api, Pages, Paths, Render, Search, Workers
+
+type
+    export Site = record
+        export store: Store
+        export names: Set[String]
+        export index: Index
+
+{ The words of page `name`, read from `store`: the work of one job. }
+function readWords(store: Store, name: String): Result[PageWords, String]
+    let text := (try store.read(name)).getOr("")
+    return Ok(wordsOf(name, text: text))
+
+{ The wiki in directory `root`, with its index built by `atOnce` jobs. }
+export function openSite(root: Path, atOnce: Integer := 4): Result[Site, String]
+    let store := try store(root)
+    let names := try store.names()
+    let reads := jobs[Result[PageWords, String]](atOnce: atOnce)
+    for name in names do reads.add(() => readWords(store, name: name))
+    var index := emptyIndex()
+    for words in reads.awaited() do index.put(try words)
+    return Ok(Site(store: store, names: names.toSet(), index: index))
+
+{ How links between pages are written by the server: to `/wiki/NAME`, and a missing page to
+  where it is made. }
+export function linker(this: Site): Linker
+    return Linker(known: this.names, pagePrefix: "/wiki/", editPrefix: "/edit/")
+
+{ Saves `text` as page `name`, and puts it in the names and the index. Gives the revision. }
+export function save(var this: Site, name: String, text: String): Result[Integer, String]
+    let revision := try this.store.save(name, text: text)
+    this.names.add(name)
+    this.index.put(wordsOf(name, text: text))
+    return Ok(revision)
+
+{ Page `name` with text `text`, as the API gives it. }
+export function document(this: Site, name: String, text: String): Result[PageDocument, String]
+    let links := linksOf(text)
+    return Ok(PageDocument(
+        name: name,
+        revision: try this.store.lastRevision(name),
+        text: text,
+        links: links,
+        missing: for l in links do if not (l in this.names) then l,
+    ))
