@@ -3254,7 +3254,8 @@ generic routine is as fast as one that is written for the type, and calls in it 
 - The copy isn't checked again, as the check of the body against its bounds goes for all of
   them.
 - An *instance* is a generic declaration with a list of type and constant arguments. It is made
-  once in a program, and all units use the same one.
+  once in a program, and all units use the same one. Only where units see different routines for what
+  the bounds ask for (§8.2) does each have its own.
 - Instances are made when they are needed, from a queue, after a look at those that are there.
   So routines that call themselves or each other come to an end.
 - Instances in instances can go 64 deep (`E0720`, when the program is built):
@@ -3346,6 +3347,9 @@ Where they are found:
 - The routine that the type has, or the field, is looked up where the trait is checked, with
   what is in sight there, and in the units of the type and of the trait (§4.10). In the example
   that is the program, where `area` of `Circle` is.
+- That also holds in what the generic routine calls: if `totalArea` passes its list on to another
+  generic routine, the `area` is still that of the program. Two units that each have an `area` for the
+  same type each get their own, whatever else is in the program.
 - Everything else is looked up in the unit of the generic routine.
 
 ---

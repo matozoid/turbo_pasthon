@@ -1333,18 +1333,6 @@ the guide lacked is in it now. Left, each to decide:
   comment says so.
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
-### #376 One generic instance for places that see different routines
-
-compiler · bug · high · filed 2026-12-20, from the review of name resolution
-
-The routine that a bound asks for is looked up where the trait is checked (SPEC §8.2). But `labelOf` in
-compiler/Layout.pst compiles an instance once per routine and type arguments (`instKey`), with the routines of the
-first place that asks. `Outer` has its own unexported `size` and `toString` for `Things::Thing` and calls the generic
-`deep(x)` of `Inner`; program `P` has others for the same type. With `P`, `own()` of `Outer` gives
-`size 111 text P's text`; a program without them gets `size 222 text Outer's text` from the same call. So what a program
-declares changes what another unit does, without a message. SPEC decides it: each place gets its own routines, so the
-instance has to be told apart by the routines that were chosen too, where they differ.
-
 ### #378 A routine of one's own for what the compiler does itself: `toString` of an `Integer`, `iter` of a `List`
 
 language · question · high · filed 2026-12-20, from the review of name resolution
@@ -1377,6 +1365,19 @@ compiler · tools · filed 2026-12-20, from the review of name resolution
 - `E0836`, a field and a routine that are called alike, is only given if one unit has both.
 
 ## Closed
+
+### #376 One generic instance for places that see different routines
+
+compiler · bug · high · filed 2026-12-20, from the review of name resolution
+
+The routine that a bound asks for is looked up where the trait is checked (SPEC §8.2). But `labelOf` in
+compiler/Layout.pst compiles an instance once per routine and type arguments (`instKey`), with the routines of the
+first place that asks. `Outer` has its own unexported `size` and `toString` for `Things::Thing` and calls the generic
+`deep(x)` of `Inner`; program `P` has others for the same type. With `P`, `own()` of `Outer` gives
+`size 111 text P's text`; a program without them gets `size 222 text Outer's text` from the same call. So what a program
+declares changes what another unit does, without a message. SPEC decides it: each place gets its own routines, so the
+instance has to be told apart by the routines that were chosen too, where they differ.
+Done 2026-12-20: places that see different routines for what the bounds ask for get instances of their own, also of the generic routines that those call (SPEC §8.1, §8.2); all others go on sharing one. The key of an instance (`instKey` in compiler/Layout.pst) has, for the file that each type argument comes from, the routines in sight there that a trait could choose and that not every unit sees (`ownAnswers`), without those that nothing in the instance can ask for (`seenFrom`). For most programs that is nothing: the compiler and did have no more instances than before. Case build.sites.
 
 ### #379 An own `equals` with a bound doesn't see the routines of the place that compares
 

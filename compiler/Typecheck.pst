@@ -425,6 +425,8 @@ type
         export operatorOf: Map[Integer, String] := [:]
         { A variable for "the element type", when asking whether a type is an iterator. }
         elemVar: ref Symbol
+        { The routines that the traits of all units ask for, by name; empty until `asked`. }
+        traitRoutines: Map[String, List[ref Symbol]] := [:]
         errorVar: ref Symbol
         { The types of locals, by symbol id. }
         export symTypes: Map[Integer, Type]
@@ -560,6 +562,12 @@ type
         { How general it is, for a choice between two (`generality`). }
         general: Integer
 
+    { A routine that a trait may find for types like `about` (None: for any) in one file and
+      not in another (`ownAnswers`). }
+    export Answer = record
+        export sym: ref Symbol
+        export about: Option[Type]
+
     export Checked = record
         export resolved: Resolved
         { None if the main file couldn't be read. }
@@ -627,7 +635,7 @@ function firstSpan(this: TypeName): Span
     if this.partSpans.length() = 0 then return this.span
     return this.partSpans[0]
 
-function isSignatureNode(this: Symbol): Boolean
+export function isSignatureNode(this: Symbol): Boolean
     case this.node of
         Signature(_):
             return true
@@ -2088,6 +2096,65 @@ export function typeRoutines(this: ref TC, t: Type, name: String, asking: String
                 if s.kind.isRoutine() and not out.containsSym(s) then
                     out.add(s)
     return out
+
+{ The routines that the traits of the program's units ask for, by name. }
+function asked(this: ref Env): Map[String, List[ref Symbol]]
+    if this.traitRoutines.length() = 0 then
+        for _, u in this.byFile do
+            for _, syms in u.top do
+                for s in syms do
+                    if s.node is TypeDecl(d) and d.body is TraitType(_) then
+                        for m in this.decl(s).routines do
+                            this.traitRoutines.putIfAbsent(m.name, [])
+                            this.traitRoutines[m.name].add(m)
+    return this.traitRoutines
+
+{ The routines in sight here that `provider` may choose for some type, and that it wouldn't see
+  from each other unit: what isn't exported, or isn't in the unit of the type or the trait, which
+  are brought along everywhere (`typeRoutines`). With those called `entries`, which a loop asks for. }
+export function ownAnswers(this: ref TC): List[Answer]
+    var out: List[Answer] := []
+    for name, ms in this.env.asked() do
+        for f in this.visibleRoutines(name) do
+            for m in ms do
+                if this.env.answersHere(f, m) is Some(a) then
+                    out.add(a)
+                    break
+    for f in this.visibleRoutines("entries") do
+        let params := this.env.sig(f).params
+        if params.length() = 1 and not this.env.isBrought(f, params[0].ty) then
+            out.add(Answer(sym: f, about: Some(params[0].ty)))
+    return out
+
+{ Whether `f`, a routine for a `t`, is seen from every unit that has a `t`. }
+function isBrought(this: Env, f: ref Symbol, t: Type): Boolean
+    if not f.exported then return false
+    return f.unitName = "System" or (if this.typeUnit(t) is Some(u) then u.name = f.unitName else false)
+
+{ What `f` would be for, if it can be what the trait's routine `m` asks for and not every unit
+  sees it. }
+function answersHere(this: ref Env, f, m: ref Symbol): Option[Answer]
+    if f.isSignatureNode() then return None
+    let fs := this.sig(f)
+    let ms := this.sig(m)
+    if fs.params.length() <> ms.params.length() or fs.isFunction <> ms.isFunction then return None
+    if f.exported and f.unitName = m.unitName then return None
+    { What isn't known of `m`: `This`, and the type parameters of the trait and of its own. }
+    var ids: List[Integer] := [this.elemVar.id]
+    for p in ms.params do
+        p.ty.paramsIn(var ids)
+    ms.result.paramsIn(var ids)
+    let vars := ids.toSet()
+    var at: Subst := [:]
+    let open: Subst := [ThisId: this.elemVar.param()]
+    let generic := fs.tparams.length() > 0
+    if not unify(ms.result.subst(open), fs.result, var at, vars) and not generic then return None
+    if not generic then
+        for i, p in ms.params.indexed() do
+            if not unify(p.ty.subst(open), fs.params[i].ty, var at, vars) then return None
+    let about := if m.isMaker() then at.get(this.elemVar.id) else Some(fs.params[0].ty)  { what it has for `This` }
+    if about is Some(t) and this.isBrought(f, t) then return None
+    return Some(Answer(sym: f, about: about))
 
 { How general the routine `this` is, when a choice is made between two that fit equally
   well (SPEC §6.7): 0 without type parameters, 1 if it is generic, as `iter(this: Deque[T])`,

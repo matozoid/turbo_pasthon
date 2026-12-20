@@ -242,8 +242,14 @@ type
         export callSites: List[CallSite] := []
         export used: Set[String]
         export panics: List[PanicStub]
-        { Routine and type arguments -> label. }
+        { `instKey`s, and what `thunkOf` and `lookupFor` make -> label. }
         export labels: Map[String, String]
+        { What `seenFrom` gave, and what it goes by: `answersIn` and `reachedFrom` a file, and what
+          the routine with a symbol id `asks`. }
+        seen: Map[String, String] := [:]
+        answers: Map[String, List[Answer]] := [:]
+        reaches: Map[String, Set[String]] := [:]
+        asking: Map[Integer, Set[String]] := [:]
         export queue: List[Inst]
         export lams: List[Lam]
         { Type keys -> whether a loop can go over a record of the type with its `next`. }
@@ -892,7 +898,8 @@ export function isRoutineNode(this: Symbol): Boolean
 { ------------------------------------------------------------------ instances }
 
 { The label of a routine, or of a generic routine's instance for `targs`. An instance is
-  compiled once, however many places use it (SPEC §8.1). }
+  compiled once, however many places use it (SPEC §8.1), unless what its bounds ask for isn't
+  the same in those (`seenFrom`). }
 export function labelOf(
     var this: Lay,
     span: Span,
@@ -901,7 +908,7 @@ export function labelOf(
     sites: Map[Integer, String],
     giving: Giving := Giving.Whole,
 ): String
-    let k := sym.instKey(targs, giving)
+    let k := this.instKey(sym, targs, sites, giving)
     if not (k in this.labels) then
         var depth := this.at.depth
         if targs.length() > 0 then
@@ -923,10 +930,148 @@ export function labelOf(
         this.queue.add(Inst(sym: sym, targs: targs, sites: sites, depth: depth, giving: giving))
     return this.labels[k]
 
-{ The key of a routine instance in `Em.labels`. }
-export function instKey(this: Symbol, targs: List[Type], giving: Giving): String
-    let k := "{this.id}|{typesKey(targs)}"
+{ The key of a routine instance in `Lay.labels`. }
+export function instKey(
+    var this: Lay,
+    sym: ref Symbol,
+    targs: List[Type],
+    sites: Map[Integer, String],
+    giving: Giving,
+): String
+    let k := "{sym.id}|{typesKey(targs)}{this.seenFrom(sym, targs, sites)}"
     return if giving = Giving.Whole then k else "{k}|{giving}"
+
+{ What the instance of `sym` for `targs` may find, for what bounds ask for, in the files `sites`
+  and not in each other file: "" for nothing, as nearly always. Places with the same share one
+  instance. It is what those files see (`ownAnswers`), without what surely isn't asked for in the
+  instance or in those that it calls: routines with a name that no bound there has (`asks`), and for
+  types that can't come up there, as they are in none of `targs` and no unit on the way uses theirs. }
+function seenFrom(var this: Lay, sym: ref Symbol, targs: List[Type], sites: Map[Integer, String]): String
+    var files: List[String] := []
+    var some := false
+    for _, file in sites do
+        files.add(file)
+        some := some or this.answersIn(file).length() > 0
+    if not some then return ""
+    let k := "{sym.id}|{typesKey(targs)}|{files.join(separator: "|")}"
+    if this.seen.get(k) is Some(known) then return known
+    var named: List[ref Symbol] := []
+    for t in targs do
+        t.namedIn(var named)
+    var reached := this.reachedFrom(sym.file)
+    for n in named do
+        reached := reached + this.reachedFrom(n.file)
+    let names := this.asks(sym)
+    var out := ""
+    var found := false
+    for file in files do
+        out := "{out}|"
+        for a in this.answersIn(file) do
+            if not (a.sym.name in names) then continue
+            var about: List[ref Symbol] := []
+            if a.about is Some(t) then
+                t.namedIn(var about)
+            if about.all(n => named.containsSym(n) or n.file in reached) then
+                out := "{out} {a.sym.id}"
+                found := true
+    if not found then
+        out := ""
+    this.seen[k] := out
+    return out
+
+{ The `ownAnswers` of `file`. }
+function answersIn(var this: Lay, file: String): List[Answer]
+    if this.answers.get(file) is Some(known) then return known
+    let found := if this.env.checkers.get(file) is Some(chk) then chk.ownAnswers() else []
+    this.answers[file] := found
+    return found
+
+{ The files of the unit in `file` and of all that it uses, directly or not. }
+function reachedFrom(var this: Lay, file: String): Set[String]
+    if this.reaches.get(file) is Some(known) then return known
+    var out: Set[String] := [file]
+    var todo := [file]
+    var next := 0
+    while next < todo.length() do
+        if this.units.get(todo[next]) is Some(u) then
+            for v in u.usedUnits() do
+                if not (v.path in out) then
+                    out.add(v.path)
+                    todo.add(v.path)
+        inc(var next)
+    this.reaches[file] := out
+    return out
+
+{ The names of the routines that the bounds in the generic routine `sym` ask for, and those in what
+  it calls, whichever routine a bound finds: names that aren't here are never looked up for an
+  instance of it. }
+function asks(var this: Lay, sym: ref Symbol): Set[String]
+    if this.asking.get(sym.id) is Some(known) then return known
+    var names: Set[String] := []
+    var visited: Set[Integer] := [sym.id]
+    var todo := [sym]
+    var next := 0
+    while next < todo.length() do
+        let r := todo[next]
+        inc(var next)
+        var called: List[ref Symbol] := []
+        var asked: List[String] := []
+        for tp in this.env.sig(r).tparams do
+            for b in this.env.bounds(tp) do
+                if b is TraitT(tr) and tr.sym.kind <> Kind.BuiltinTrait then
+                    for m in this.env.decl(tr.sym).routines do
+                        asked.add(m.name)
+        if r.node is Routine(node) then
+            for p in node.sig.params do
+                if p.default is Some(e) then
+                    this.calledIn(e, r.file, var called, var asked)
+            for e in concat(node.pre, node.body.bodyExprs()) do
+                this.calledIn(e, r.file, var called, var asked)
+            this.loopsIn(node.body.stmts, r.file, var asked)
+        for name in asked do
+            if name in names then continue
+            names.add(name)
+            for _, u in this.units do
+                for s in u.top.getOr(name, default: []) do
+                    if s.kind.isRoutine() then
+                        called.add(s)
+        for s in called do
+            if not (s.id in visited) and this.env.sig(s).tparams.length() > 0 then
+                visited.add(s.id)
+                todo.add(s)
+    this.asking[sym.id] := names
+    return names
+
+{ Adds the routines that `e`, in `file`, calls to `called`, and the names of those of bounds to
+  `asked`. }
+procedure calledIn(this: Lay, e: Expr, file: String, var called: List[ref Symbol], var asked: List[String])
+    if e is InterpString(_) then
+        asked.add("toString")
+    if this.calls.get(file) is Some(calls) and calls.get(e.exprId()) is Some(m) and m.sig.sym is Some(s) then
+        if s.isSignatureNode() then
+            asked.add(s.name)
+        else if s.kind.isRoutine() then
+            called.add(s)
+    if e is Lambda(x) then
+        this.calledIn(x.body, file, var called, var asked)
+    if e is ForExpr(x) then
+        this.loopsIn([x.loop], file, var asked)
+    for k in e.exprKids() do
+        this.calledIn(k, file, var called, var asked)
+
+{ Adds to `asked` what the loops in `stmts`, in `file`, ask for (`loopPlan`). }
+procedure loopsIn(this: Lay, stmts: List[Stmt], file: String, var asked: List[String])
+    var loops: List[ForIn] := []
+    loops.addLoops(stmts)
+    for x in loops do
+        if x.vars.length() > 1 then
+            asked.add("entries")
+        let known := (
+            if this.types.get(file) is Some(types) then types.getOr(x.iterable.exprId(), default: noneT())
+            else noneT()
+        )
+        if x.vars.length() > 1 or not known.isList() then
+            asked.append(["iter", "next"])
 
 { Whether `c` calls the routine `name` of unit C. }
 export function isC(this: Lay, c: Call, name: String): Boolean
@@ -1916,7 +2061,7 @@ export function staysApart(this: ref Lay, m: Match): Boolean
   nothing that a `ref` refers to, and neither does what it calls, or a destroy hook of what it
   lets go. Then it makes no difference to it whether it gets a place in a box or a copy. }
 export function keepsApart(this: ref Lay, callee: Callee): Boolean
-    let k := callee.sym.instKey(callee.targs, Giving.Whole)
+    let k := this.instKey(callee.sym, callee.targs, callee.sites, Giving.Whole)
     if this.apartCache.get(k) is Some(known) then return known
     this.apartCache[k] := false  { for one that calls itself }
     if callee.sym.node is Routine(node) then
