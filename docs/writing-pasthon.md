@@ -26,7 +26,9 @@ reference; `pst query explain CODE` explains an error code.
   `listDirectory` gives names, not paths, of one directory. Every file below a directory, however
   deep? Then `try for entry in dir.walk() do`, with `entry.path` and `entry.info.kind`, not a
   routine that calls itself for each directory. The optional files of `Processes::run` are
-  `Option[Path]`: `output: Some(path("out"))`. A parameter or variable named `path` hides
+  `Option[Path]`: `output: Some(path("out"))`. Is what the program writes wanted as a text? Then
+  `let r := try runForOutput(path("git"), ["status"])`, with `r.status`, `r.output` and `r.errors`,
+  not a file to read back. A parameter or variable named `path` hides
   the function `path`: name it otherwise, or write `Paths::path(...)`.
 - A name can be written after its unit and `::`: `Paths::path("x")`, `Net::Address`,
   `Terminal::Stream.Output`. It has to be where two units in `uses` have the name (`E0110`)

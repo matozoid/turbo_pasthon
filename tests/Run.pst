@@ -59,22 +59,15 @@ function newTempDir(): Path
             fatal(e)
     return path(".")
 
-{ Runs `command` with the shell in `dir` (the current directory if `None`), with its output in the file `output` and its
-  errors in the file `errors`. The result is its exit status. }
-function sh(command: String, dir: Option[Path], output: Path, errors: Path): Integer
-    case run(
-        path("/bin/sh"),
-        ["-c", command],
-        output: Some(output),
-        errors: Some(errors),
-        input: Some(path("/dev/null")),
-        directory: dir,
-    ) of
-        Ok(c):
-            return c
+{ Runs `command` with the shell in `dir` (the current directory if `None`), and gives its exit
+  status and what it wrote. }
+function sh(command: String, dir: Option[Path]): ProgramOutput
+    case runForOutput(path("/bin/sh"), ["-c", command], input: Some(path("/dev/null")), directory: dir) of
+        Ok(r):
+            return r
         Err(e):
             fatal(e)
-    return 0
+    return ProgramOutput(status: 0, output: "", errors: "")
 
 function section(name: String, text: String): String
     if text <> "" and not text.endsWith("\n") then
@@ -84,25 +77,19 @@ function section(name: String, text: String): String
 { The transcript of running the case `name`, in the directory `tmp`. The compiler's
   standard units, in `units`, show as `units/`, wherever the compiler is. }
 function runCase(name: String, tmp: Path, real: Path, setup: String, units: Path): String
-    let out := tmp.resolve("stdout")
-    let err := tmp.resolve("stderr")
-    if sh(
-        "cp -R {"tests/cases/{name}".quote()} {tmp.toString().quote()}",
-        dir: None,
-        output: out,
-        errors: err,
-    ) <> 0 then
-        fatal(readText(err))
+    let copied := sh("cp -R {"tests/cases/{name}".quote()} {tmp.toString().quote()}", dir: None)
+    if copied.status <> 0 then
+        fatal(copied.errors)
     let work := tmp.resolve(name)
     var transcript: List[String] := []
     for line in readText(work.resolve("case")).split("\n") do
         if line.trim() = "" or line.startsWith("#") then
             continue
-        let code := sh("{setup}{line}", dir: Some(work), output: out, errors: err)
-        transcript.add("$ {line}\nexit {code}\n")
-        transcript.add(section("stdout", text: readText(out)))
-        transcript.add(section("stderr", text: readText(err)))
-    _ := sh("rm -rf {work.toString().quote()}", dir: None, output: out, errors: err)
+        let ran := sh("{setup}{line}", dir: Some(work))
+        transcript.add("$ {line}\nexit {ran.status}\n")
+        transcript.add(section("stdout", text: ran.output))
+        transcript.add(section("stderr", text: ran.errors))
+    _ := sh("rm -rf {work.toString().quote()}", dir: None)
     var text := transcript.join().replace("{units}/", replacement: "units/")
     for dir in [real, tmp] do
         let copy := dir.resolve(name)
@@ -152,9 +139,7 @@ function selected(name: String, only: List[String]): Boolean
 
 { The directory of `dir` with symbolic links resolved: how a case's shell sees it. }
 function physical(dir: Path): Path
-    let out := dir.resolve("stdout")
-    _ := sh("cd -P {dir.toString().quote()} && pwd", dir: None, output: out, errors: path("/dev/null"))
-    return path(readText(out).trim())
+    return path(sh("cd -P {dir.toString().quote()} && pwd", dir: None).output.trim())
 
 { The cases to run, in order: those with a `case` file that `only` selects. }
 function caseNames(only: List[String]): List[String]
@@ -173,9 +158,8 @@ function caseNames(only: List[String]): List[String]
 
 { The shell lines that set a case's environment, with the dump programs in `tools`. }
 function setupLines(root: Path, pst: Path, tools: Path): String
-    let null := path("/dev/null")
     var valgrind := ""
-    if sh("command -v valgrind", dir: None, output: null, errors: null) = 0 then
+    if sh("command -v valgrind", dir: None).status = 0 then
         valgrind := "valgrind -q --leak-check=full --error-exitcode=9"
     { `PST_IR=check`: release builds check what they make of each routine
       (docs/compiler-notes.md). `LC_ALL=C`: tools such as `sort` order and match by bytes,
@@ -184,10 +168,8 @@ function setupLines(root: Path, pst: Path, tools: Path): String
     return "export LC_ALL=C PST_IR={env("PST_IR").getOr("check").quote()} PST={pst.toString().quote()} VALGRIND={valgrind.quote()} ROOT={root.toString().quote()} STD={std.toString().quote()} TOOLS={tools.toString().quote()}\n"
 
 { Where the compiler `pst` finds the standard units: `units` next to its executable. }
-function unitsOf(pst: Path, tmp: Path): Path
-    let out := tmp.resolve("stdout")
-    _ := sh("dirname \"$(readlink -f {pst.toString().quote()})\"", dir: None, output: out, errors: path("/dev/null"))
-    return path(readText(out).trim()).resolve("units")
+function unitsOf(pst: Path): Path
+    return path(sh("dirname \"$(readlink -f {pst.toString().quote()})\"", dir: None).output.trim()).resolve("units")
 
 type
     Outcome = record
@@ -218,21 +200,18 @@ if not pst.isFile() then
     fatal("no compiler at {pst}: run scripts/bootstrap.sh")
 
 let tmp := newTempDir()
-let out := tmp.resolve("stdout")
-let err := tmp.resolve("stderr")
 let tools := tmp.resolve("tools")
 _ := makeDirectory(tools)
 for tool in ["ResolveDump", "CheckDump", "AsmDump", "ExplainCheck"] do
-    if sh(
+    let built := sh(
         "{pst.toString().quote()} build compiler/{tool}.pst -o {tools.resolve(tool).toString().quote()}",
         dir: None,
-        output: out,
-        errors: err,
-    ) <> 0 then
-        fatal("building {tool}:\n{readText(out)}{readText(err)}")
+    )
+    if built.status <> 0 then
+        fatal("building {tool}:\n{built.output}{built.errors}")
 let names := caseNames(only)
 let setup := setupLines(root, pst: pst, tools: tools)
-let units := unitsOf(pst, tmp: tmp)
+let units := unitsOf(pst)
 let cases := jobs[Outcome](atOnce: max(parseInteger(env("JOBS").getOr("")).getOr(coreCount()), 1))
 for name in names do
     cases.add(() => outcome(name, setup: setup, units: units))
@@ -260,7 +239,7 @@ for name in names do
         writeln(changedLines(actual, expected: expected))
         writeText(path("tests/cases/{name}/actual.out"), text: actual)
         failed := failed + 1
-_ := sh("rm -rf {tmp.toString().quote()}", dir: None, output: path("/dev/null"), errors: path("/dev/null"))
+_ := sh("rm -rf {tmp.toString().quote()}", dir: None)
 if update then
     writeln("{passed} written")
 else

@@ -3,7 +3,7 @@ unit Processes
 { Running other programs, on libc: `run` starts one and waits for it; `openUrl` hands an
   address to the desktop's browser. }
 
-uses C, Files, LibC, Paths, Strings, WorkerStop
+uses C, Encoding, Files, LibC, Paths, Strings, WorkerStop
 
 const
     { From <bits/sigaction.h>, SIG_SETMASK, and the size of a `sigset_t`. }
@@ -16,8 +16,13 @@ const
     PollIn = 1
     { How often a child is asked after on a Linux before 5.3, in milliseconds. }
     PidSlice = 20
-    { From <unistd.h>: "may be run". }
+    { From <unistd.h>, <asm-generic/errno-base.h> and <fcntl.h>: "may be run", "interrupted", and
+      "not in a program that is started". }
     XOk = 1
+    EIntr = 4
+    CloseOnExec = $80000
+    { How much `runForOutput` reads at a time. }
+    PipeSize = 65536
 
 external "libc.so.6"
     function syscall(number: CLong, ...): CLong
@@ -25,6 +30,14 @@ external "libc.so.6"
 { The message for C's `errno`. }
 unsafe function lastError(): String
     return ofCString(strerror(deref(errnoLocation())))
+
+type
+    { What `runForOutput` gives: the exit status, as `run` gives it, and what the program
+      wrote to its standard output and its standard error. }
+    export ProgramOutput = record
+        export status: Integer
+        export output: String
+        export errors: String
 
 { Runs the program `path` with arguments `args` and waits for it to finish. The result is
   its exit status, or minus the signal that ended it. A `path` with a `/` is the file at that
@@ -58,7 +71,48 @@ export function run(
     if environmentError(environment) is Some(e) then return Err("{path}: {e}")
     let file := try path.programFor()
     let files := for f in [output, errors, input, directory] do if f is Some(p) then p.toString() else ""
-    return launch(file, args, files: files, timeout: timeout.getOr(0), environment: environment)
+    var captured: List[List[Byte]] := []
+    return launch(
+        file,
+        args,
+        files: files,
+        timeout: timeout.getOr(0),
+        environment: environment,
+        captured: var captured,
+    )
+
+{ Runs the program `path` as `run` does, and gives what it wrote to its standard output and
+  its standard error as texts, with its exit status. They come through pipes, read as the
+  program writes, so a program that writes much to both doesn't wait for this one. Output
+  that isn't UTF-8 is an `Err`. }
+export function runForOutput(
+    path: Path,
+    args: List[String],
+    input: Option[Path] := None,
+    directory: Option[Path] := None,
+    timeout: Option[Integer] := None,
+    environment: Map[String, String] := [:],
+): Result[ProgramOutput, String]
+    assert timeout.getOr(1) > 0, "runForOutput: timeout is {timeout.getOr(0)}"
+    if environmentError(environment) is Some(e) then return Err("{path}: {e}")
+    let file := try path.programFor()
+    let files := for f in [None, None, input, directory] do if f is Some(p) then p.toString() else ""
+    var captured: List[List[Byte]] := [[], []]
+    let status := try launch(
+        file,
+        args,
+        files: files,
+        timeout: timeout.getOr(0),
+        environment: environment,
+        captured: var captured,
+    )
+    let output := case ofUtf8(captured[0]) of
+        Ok(text): text
+        Err(e): return Err("{path}: its output isn't UTF-8: {e}")
+    let errors := case ofUtf8(captured[1]) of
+        Ok(text): text
+        Err(e): return Err("{path}: its error output isn't UTF-8: {e}")
+    return Ok(ProgramOutput(status: status, output: output, errors: errors))
 
 { The file that `run` starts for `this`: the path as it is if it has a `/`, else the first
   file of that name in the directories of `PATH` that may be run, made absolute. }
@@ -88,13 +142,15 @@ function environmentError(environment: Map[String, String]): Option[String]
     return None
 
 { `run`, with its `output`, `errors`, `input` and `directory` in `files`, and the alarm after
-  `timeout` milliseconds unless it is 0. }
+  `timeout` milliseconds unless it is 0. With two lists in `captured`, the standard output and
+  the standard error come through pipes into them, in the place of `output` and `errors`. }
 unsafe function launch(
     path: String,
     args: List[String],
     files: List[String],
     timeout: Integer,
     environment: Map[String, String],
+    var captured: List[List[Byte]],
 ): Result[Integer, String]
     if isStopping() then return Err("{path}: {StopText}")
     { All that the child needs is made before it is there. Of the threads it has only the one that
@@ -107,19 +163,41 @@ unsafe function launch(
     let names := environment.keys().cStrings()
     let values := environment.values().cStrings()
     let noSignals := calloc(1, CSize(SigSetBytes))  { an empty set is all zeros }
-    let pid := fork()
+    { the pipes for the output and for the errors, -1 where there are none }
+    var outPipe := PipeEnds(ends: [-1, -1])
+    var errPipe := PipeEnds(ends: [-1, -1])
+    var message := ""
+    if captured.length() = 2 then
+        let made := pipe2(addr(var outPipe.ends), flags: CInt(CloseOnExec)) = 0
+        if not made or pipe2(addr(var errPipe.ends), flags: CInt(CloseOnExec)) <> 0 then
+            message := lastError()
+    let pid := if message = "" then fork() else CInt(-1)
     if pid = 0 then
-        become(argv, files: paths, timeout: timeout, names: names, values: values, blocked: noSignals)
+        become(
+            argv,
+            files: paths,
+            outPipe: outPipe.ends[1],
+            errPipe: errPipe.ends[1],
+            timeout: timeout,
+            names: names,
+            values: values,
+            blocked: noSignals,
+        )
         argv.letGo()
         paths.letGo()
         names.letGo()
         values.letGo()
         free(noSignals)
         cExit(CInt(127))
-    var message := ""
-    if pid < 0 then
+    if pid < 0 and message = "" then
         message := lastError()
+    for fd in [outPipe.ends[1], errPipe.ends[1]] do
+        if fd >= 0 then _ := cClose(fd)
     var status := CInt(0)
+    if pid > 0 and captured.length() = 2 then
+        gather(pid, output: outPipe.ends[0], errors: errPipe.ends[0], into: var captured)
+    for fd in [outPipe.ends[0], errPipe.ends[0]] do
+        if fd >= 0 then _ := cClose(fd)
     if pid > 0 and not ended(pid, var status, var message) then
         message := StopText
     argv.letGo()
@@ -131,6 +209,32 @@ unsafe function launch(
     let s := Integer(status)
     if (s and $7F) = 0 then return Ok((s shr 8) and $FF)
     return Ok(-(s and $7F))
+
+{ Reads what the child `pid` writes to the pipes `output` and `errors` into the two lists of `into`,
+  both at once, until it has closed both. A stop of this job or worker ends the child with
+  SIGTERM, and the reading. }
+unsafe procedure gather(pid: CInt, output: CInt, errors: CInt, var into: List[List[Byte]])
+    let stop := stopSignal()
+    var fds: Array[UInt64, 3] := [watching(Integer(output)), watching(Integer(errors)), watching(stop)]
+    var left := 2
+    let buffer := malloc(CSize(PipeSize))
+    defer free(buffer)
+    while left > 0 do
+        if isStopping() then
+            _ := kill(pid, signal: CInt(SigTerm))
+            return
+        if poll(cast[Ptr[UInt64]](addr(var fds)), count: 3, timeout: CInt(-1)) < 0 then
+            if Integer(deref(errnoLocation())) <> EIntr then return
+            continue
+        for i := 0 to 1 do
+            let fd := Integer(fds[i] and $FFFFFFFF)
+            if fd = $FFFFFFFF or (fds[i] shr 48) = 0 then continue
+            let n := cRead(CInt(fd), buffer, count: CSize(PipeSize))
+            if n > 0 then
+                into[i].append(buffer.toBytes(Integer(n)))
+            else if n = 0 or Integer(deref(errnoLocation())) <> EIntr then
+                fds[i] := watching(-1)
+                dec(var left)
 
 { Waits until the child `pid` has ended, and gives its `status`, or a `message` if that fails. A stop
   of this job or worker ends the child: then it is false. }
@@ -161,13 +265,16 @@ unsafe function ended(pid: CInt, var status: CInt, var message: String): Boolean
 function watching(fd: Integer): UInt64
     return UInt64(fd and $FFFFFFFF) or (UInt64(PollIn) shl 32)
 
-{ The child process becomes the program of `argv`, as `launch` says, with the variables `names`
+{ The child process becomes the program of `argv`, as `launch` says, with its standard output
+  and error to the pipes `outPipe` and `errPipe` unless they are -1, the variables `names`
   set to `values` and the signals of `blocked` blocked: a program keeps that set when it starts
   another. Returns only if it can't. It takes no memory but for what `setenv` asks of C, whose
   memory works in a child too. }
 unsafe procedure become(
     argv: Ptr[CString],
     files: Ptr[CString],
+    outPipe: CInt,
+    errPipe: CInt,
     timeout: Integer,
     names: Ptr[CString],
     values: Ptr[CString],
@@ -191,6 +298,8 @@ unsafe procedure become(
         let fd := cOpen(errors, CInt(1 + $40 + $200), CInt($1A4))
         if fd < 0 or dup2(fd, fd2: CInt(2)) < 0 then
             return
+    if outPipe >= 0 and (dup2(outPipe, fd2: CInt(1)) < 0 or dup2(errPipe, fd2: CInt(2)) < 0) then
+        return
     if dir.isGiven() and chdir(dir) <> 0 then
         return
     var i := 0
@@ -262,3 +371,19 @@ test "a name without a / is looked for in PATH"
     assert run(path("sh"), ["-c", "exit 5"]) = Ok(5)
     assert run(path("no-such-program-here"), []) = Err("no-such-program-here: no such program in PATH")
     assert run(path("sh"), ["-c", "exit 6"], environment: ["PATH": "/nowhere"]) = Ok(6)
+
+test "the output of a program, as text"
+    let sh := path("/bin/sh")
+    assert runForOutput(sh, ["-c", "echo out; echo err >&2; exit 2"]) = Ok(ProgramOutput(status: 2, output: "out\n", errors: "err\n"))
+    { more than a pipe holds, on both at once }
+    let both := "i=0; while [ $i -lt 20000 ]; do echo 0123456789; echo abcdefghij >&2; i=$((i+1)); done"
+    let r := runForOutput(sh, ["-c", both]).value()
+    assert r.status = 0 and r.output.byteLength() = 220_000 and r.errors.byteLength() = 220_000
+    assert runForOutput(sh, ["-c", "printf '\\377'"]) is Err(_)
+    assert runForOutput(sh, ["-c", "read x; echo $x"], input: Some(path("/etc/passwd"))) is Ok(_)
+    assert runForOutput(
+        sh,
+        ["-c", "echo a; while true; do :; done"],
+        timeout: Some(200),
+    ) = Ok(ProgramOutput(status: -14, output: "a\n", errors: ""))
+    assert runForOutput(path("no-such-program-here"), []) is Err(_)

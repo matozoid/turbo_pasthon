@@ -4,7 +4,7 @@ unit Processes
   for it; `openUrl` hands an address to the program Windows opens it with, through
   `ShellExecuteW`. }
 
-uses C, Files, Strings, Win32, Paths, WorkerStop
+uses C, Encoding, Files, Strings, Win32, Paths, WorkerStop
 
 const
     { From `winbase.h`, `winnt.h`, `fileapi.h`, `winerror.h` and `objbase.h`. }
@@ -29,6 +29,20 @@ const
     SwShowNormal = CInt(1)
     { What `run` gives for a program it ended at its timeout: minus SIGALRM, as on Linux. }
     TimedOut = -14
+    { `HANDLE_FLAG_INHERIT` (`winbase.h`) and `ERROR_BROKEN_PIPE` (`winerror.h`). }
+    HandleFlagInherit = CUInt(1)
+    { How much `runForOutput` reads at a time, and how long it waits, in milliseconds, before it
+      asks its pipes again when they had nothing. }
+    PipeSize = 65536
+    PipeSlice = 15
+
+type
+    { What `runForOutput` gives: the exit code, as `run` gives it, and what the program wrote
+      to its standard output and its standard error. }
+    export ProgramOutput = record
+        export status: Integer
+        export output: String
+        export errors: String
 
 external "kernel32.dll"
     type
@@ -104,6 +118,32 @@ external "kernel32.dll"
         options: CUInt,
     ): CInt
 
+    { `namedpipeapi.h`. }
+    symbol("CreatePipe") function createPipe(
+        reading: Ptr[Pointer],
+        writing: Ptr[Pointer],
+        security: Ptr[SecurityAttributes],
+        size: CUInt,
+    ): CInt
+    symbol("PeekNamedPipe") function peekNamedPipe(
+        pipe: Pointer,
+        buffer: Pointer,
+        size: CUInt,
+        read: Pointer,
+        available: Ptr[CUInt],
+        left: Pointer,
+    ): CInt
+    { `handleapi.h`, `fileapi.h`, `sysinfoapi.h` and `synchapi.h`. }
+    symbol("SetHandleInformation") function setHandleInformation(handle: Pointer, mask: CUInt, flags: CUInt): CInt
+    symbol("ReadFile") function readFile(
+        handle: Pointer,
+        buf: Pointer,
+        count: CUInt,
+        done: Ptr[CUInt],
+        overlapped: Pointer,
+    ): CInt
+    symbol("GetTickCount64") function getTickCount64(): UInt64
+    symbol("Sleep") procedure sleep(milliseconds: CUInt)
     symbol("GetEnvironmentStringsW") function getEnvironmentStringsW(): Ptr[UInt16]
     symbol("FreeEnvironmentStringsW") function freeEnvironmentStringsW(block: Ptr[UInt16]): CInt
     { Gives 1, 2 or 3 for less, equal and greater. }
@@ -170,7 +210,42 @@ export function run(
     if environmentError(environment) is Some(e) then return Err("{path}: {e}")
     let file := try path.programFor()
     let files := for f in [output, errors, input, directory] do f.fileName()
-    return launch(file, args, files: files, timeout: timeout.getOr(0), environment: environment)
+    var captured: List[List[Byte]] := []
+    return launch(file, args, files: files, timeout: timeout.getOr(0), environment: environment, captured: var captured)
+
+{ Runs the program `path` as `run` does, and gives what it wrote to its standard output and
+  its standard error as texts, with its exit code. They come through pipes, read as the
+  program writes, so a program that writes much to both doesn't wait for this one. Output
+  that isn't UTF-8 is an `Err`. }
+export function runForOutput(
+    path: Path,
+    args: List[String],
+    input: Option[Path] := None,
+    directory: Option[Path] := None,
+    timeout: Option[Integer] := None,
+    environment: Map[String, String] := [:],
+): Result[ProgramOutput, String]
+    assert timeout.getOr(1) > 0, "runForOutput: timeout is {timeout.getOr(0)}"
+    if environmentError(environment) is Some(e) then return Err("{path}: {e}")
+    let file := try path.programFor()
+    let none: Option[Path] := None
+    let files := for f in [none, none, input, directory] do f.fileName()
+    var captured: List[List[Byte]] := [[], []]
+    let status := try launch(
+        file,
+        args,
+        files: files,
+        timeout: timeout.getOr(0),
+        environment: environment,
+        captured: var captured,
+    )
+    let output := case ofUtf8(captured[0]) of
+        Ok(text): text
+        Err(e): return Err("{path}: its output isn't UTF-8: {e}")
+    let errors := case ofUtf8(captured[1]) of
+        Ok(text): text
+        Err(e): return Err("{path}: its error output isn't UTF-8: {e}")
+    return Ok(ProgramOutput(status: status, output: output, errors: errors))
 
 { The directories of `this`, a `%PATH%`: between semicolons, where double quotes around a
   directory or a part of it keep a semicolon in it. Empty ones are left out. }
@@ -399,20 +474,23 @@ unsafe function wideLength(p: Ptr[UInt16]): Integer
     return n
 
 { `run`, with its `output`, `errors`, `input` and `directory` in `files`, ended after `timeout`
-  milliseconds unless it is 0. }
+  milliseconds unless it is 0. With two lists in `captured`, the standard output and the
+  standard error come through pipes into them, in the place of `output` and `errors`. }
 unsafe function launch(
     path: String,
     args: List[String],
     files: List[String],
     timeout: Integer,
     environment: Map[String, String],
+    var captured: List[List[Byte]],
 ): Result[Integer, String]
     let output := files[0]
     let errors := files[1]
     let input := files[2]
     let dir := files[3]
     let none := cast[Pointer](0)
-    let redirected := output <> "" or errors <> "" or input <> ""
+    let capturing := captured.length() = 2
+    let redirected := output <> "" or errors <> "" or input <> "" or capturing
     var info := StartupInfo(
         cb: 104,
         reserved: none,
@@ -435,18 +513,30 @@ unsafe function launch(
     )
     { The handles opened here, closed once the child has its own. }
     var owned: List[Pointer] := []
+    { The reading ends of the pipes for the output and the errors, kept by this program. }
+    var reading: List[Pointer] := []
+    if capturing then
+        for _ in [1, 2] do
+            let writing := owned.pipeInto(var reading)
+            if info.stdOutput = none then
+                info.stdOutput := writing
+            else
+                info.stdError := writing
     if redirected then
         info.flags := StartfUseStdHandles
         info.stdInput := if input <> "" then owned.openOwned(input, writing: false) else owned.inheritedStd(StdInputHandle)
-        info.stdOutput := if output <> "" then owned.openOwned(output, writing: true) else owned.inheritedStd(StdOutputHandle)
-        if errors <> "" then
-            info.stdError := owned.openOwned(errors, writing: true)
-        else if output <> "" then
-            info.stdError := info.stdOutput
-        else
-            info.stdError := owned.inheritedStd(StdErrorHandle)
+        if not capturing then
+            info.stdOutput := if output <> "" then owned.openOwned(output, writing: true) else owned.inheritedStd(StdOutputHandle)
+            if errors <> "" then
+                info.stdError := owned.openOwned(errors, writing: true)
+            else if output <> "" then
+                info.stdError := info.stdOutput
+            else
+                info.stdError := owned.inheritedStd(StdErrorHandle)
     var failed := input <> "" and isNull(info.stdInput)
     if output <> "" and isNull(info.stdOutput) or errors <> "" and isNull(info.stdError) then
+        failed := true
+    if capturing and (isNull(info.stdOutput) or isNull(info.stdError)) then
         failed := true
     var pi := ProcessInformation(process: none, thread: none, processId: 0, threadId: 0)
     var started := false
@@ -472,11 +562,117 @@ unsafe function launch(
             freeWide(cwd)
     for h in owned do
         _ := closeHandle(h)
-    if not started then return Ok(127)
+    if not started then
+        for h in reading do
+            _ := closeHandle(h)
+        return Ok(127)
     _ := closeHandle(pi.thread)
-    let result := waitFor(pi.process, timeout: timeout)
+    var left := timeout
+    if capturing then
+        let gathered := gather(pi.process, pipes: reading, timeout: timeout, into: var captured)
+        for h in reading do
+            _ := closeHandle(h)
+        case gathered of
+            Ok(rest):
+                left := rest
+            Err(e):
+                _ := closeHandle(pi.process)
+                return Err(e)
+    let result := if left < 0 then waitFor(pi.process, timeout: 0) else waitFor(pi.process, timeout: left)
     _ := closeHandle(pi.process)
+    if left < 0 and result is Ok(_) then return Ok(TimedOut)
     return result
+
+{ A pipe for the output of a child: its reading end added to `reading`, its writing end,
+  which the child inherits, to `this` and given; null if it can't be made. }
+unsafe function pipeInto(var this: List[Pointer], var reading: List[Pointer]): Pointer
+    var security := SecurityAttributes(length: 24, descriptor: cast[Pointer](0), inheritHandle: 1)
+    var r := cast[Pointer](0)
+    var w := cast[Pointer](0)
+    if createPipe(addr(var r), writing: addr(var w), security: addr(var security), size: 0) = 0 then
+        return cast[Pointer](0)
+    _ := setHandleInformation(r, mask: HandleFlagInherit, flags: 0)
+    reading.add(r)
+    this.add(w)
+    return w
+
+{ Reads what `process` writes to the two `pipes` into the two lists of `into`, until both are
+  closed. Windows' anonymous pipes can't be waited for, so they are asked how much they hold
+  (`PeekNamedPipe`), and while they hold nothing the process is waited for, a moment at a
+  time. Gives the milliseconds that are left of `timeout` (0: none was given), -1 if the
+  process was ended at its timeout, or an error after ending it if this job or worker was
+  asked to stop. }
+unsafe function gather(
+    process: Pointer,
+    pipes: List[Pointer],
+    timeout: Integer,
+    var into: List[List[Byte]],
+): Result[Integer, String]
+    let stop := stopSignal()
+    var handles: Array[Pointer, 2] := [process, cast[Pointer](stop)]
+    let count := CUInt(if stop < 0 then 1 else 2)
+    let start := Integer(getTickCount64())
+    var open := [true, true]
+    var running := true
+    var timedOut := false
+    let buffer := malloc(CSize(PipeSize))
+    defer free(buffer)
+    while open[0] or open[1] do
+        var got := false
+        for i := 0 to 1 do
+            if not open[i] then continue
+            var available := CUInt(0)
+            let none := cast[Pointer](0)
+            if peekNamedPipe(
+                pipes[i],
+                buffer: none,
+                size: 0,
+                read: none,
+                available: addr(var available),
+                left: none,
+            ) = 0 then
+                open[i] := false
+            else if available > 0 then
+                var n := CUInt(0)
+                if readFile(
+                    pipes[i],
+                    buf: buffer,
+                    count: CUInt(min(Integer(available), PipeSize)),
+                    done: addr(var n),
+                    overlapped: none,
+                ) = 0 then
+                    open[i] := false
+                else
+                    into[i].append(buffer.toBytes(Integer(n)))
+                    got := true
+        if got or not (open[0] or open[1]) then continue
+        if running then
+            var wait := PipeSlice
+            if timeout > 0 then
+                wait := max(0, min(wait, start + timeout - Integer(getTickCount64())))
+            let r := waitForMultipleObjects(
+                count,
+                handles: cast[Ptr[Pointer]](addr(var handles)),
+                all: 0,
+                milliseconds: CUInt(wait),
+            )
+            if r = 0 then
+                running := false
+            else if r = 1 then
+                _ := terminateProcess(process, code: 1)
+                _ := waitForSingleObject(process, Infinite)
+                return Err(StopText)
+            else if timeout > 0 and Integer(getTickCount64()) - start >= timeout then
+                _ := terminateProcess(process, code: 1)
+                running := false
+                timedOut := true
+        else if stop >= 0 then
+            if waitForSingleObject(cast[Pointer](stop), CUInt(PipeSlice)) = 0 then return Err(StopText)
+        else
+            sleep(CUInt(PipeSlice))
+    if timedOut then return Ok(-1)
+    if timeout = 0 then return Ok(0)
+    return Ok(max(1, start + timeout - Integer(getTickCount64())))
 
 { Opens `url` with the program Windows has for it (the default web browser for an
   `http` or `https` address), through `ShellExecuteW` with "open", without waiting for

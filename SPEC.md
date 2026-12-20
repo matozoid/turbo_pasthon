@@ -4929,6 +4929,10 @@ let status := try run(path("sort"), ["-u"], input: Some(words), output: Some(sor
   and one that isn't there is an `Err`.
 - With `output`, `errors` and `input` its standard output, error and input are files. Standard
   error goes with `output` if `errors` isn't given.
+- `runForOutput(path, args)` takes what `run` takes but `output` and `errors`, and gives a
+  `ProgramOutput`: the `status`, and what the program wrote to its standard output and error as
+  the texts `output` and `errors`, read through pipes as it writes them. Output that isn't UTF-8
+  is an `Err`.
 - `directory` is where it runs; the paths of the files are still seen from here. `environment`
   adds variables to those of this program, or replaces them.
 - After `timeout` milliseconds it is ended with SIGALRM (14).

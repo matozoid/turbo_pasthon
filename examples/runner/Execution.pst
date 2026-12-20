@@ -8,11 +8,10 @@ unit Execution
   goes to another thread: the worker never sees the graph, only the task of one node and the
   place of that node in the plan, which comes back in the report.
 
-  The command's output, standard error too, goes to a file that the request names, and comes
-  back whole in the report: so the lines of two tasks that run at once never mix. `run` has no
-  other place for output than a file, and it ends the one process that it started: of
-  `sh -c "sleep 20; echo done"` the shell, not the `sleep` (#411). So the tests here stop
-  `exec sleep 20`, where the shell becomes the program. }
+  The command's output, and then what it wrote to its standard error, come back whole in the
+  report (`runForOutput`): so the lines of two tasks that run at once never mix. A stop ends the
+  one process that `run` started: of `sh -c "sleep 20; echo done"` the shell, not the `sleep`
+  (#411). So the tests here stop `exec sleep 20`, where the shell becomes the program. }
 
 uses Clock, Files, Freshness, Paths, Processes, Sandbox, Tasks, Workers
 
@@ -24,8 +23,6 @@ type
         export task: Task
         { Where the command runs. }
         export directory: Path
-        { The file that gets the command's output. }
-        export catch: Path
         { A task that it needs and that ran, if any: it has to run then. }
         export after: Option[String]
 
@@ -54,7 +51,7 @@ type
         { Why it had to run; `None` for a task that was up to date or couldn't run. }
         export reason: Option[Reason]
         export ending: Ending
-        { What the command wrote. }
+        { What the command wrote: its output, then its error output. }
         export output: String := ""
         { How long the command took. }
         export milliseconds: Integer := 0
@@ -81,13 +78,6 @@ export function reasonOf(request: Request): Result[Option[Reason], String]
     if request.after is Some(name) then return Ok(Some(NeededRan(name)))
     return Ok(None)
 
-{ What the command of `request` wrote, from the file that caught it, which goes. }
-function caught(request: Request): String
-    defer _ := request.catch.removeFile()
-    return case open(request.catch) of
-        Ok(file): file.readAll().getOr("")
-        Err(_): ""
-
 { How a command that gave `status` ended: that of `run` is the exit status, or minus the
   signal. One that says it succeeded has to have made its outputs. }
 function endingOf(request: Request, status: Integer): Ending
@@ -105,22 +95,23 @@ export function carryOut(request: Request): Report
         Ok(None): return Report(place: request.place, reason: None, ending: Fresh)
         Err(message): return Report(place: request.place, reason: None, ending: Unable(message))
     let started := monotonicMilliseconds()
-    let status := run(
+    let ran := runForOutput(
         path("/bin/sh"),
         args: ["-c", request.task.command],
-        output: Some(request.catch),
         input: Some(path("/dev/null")),
         directory: Some(request.directory),
     )
-    let ending := case status of
-        Ok(code): endingOf(request, status: code)
+    let milliseconds := monotonicMilliseconds() - started
+    let ending := case ran of
+        Ok(r): endingOf(request, status: r.status)
         Err(message): Unable(message)
+    let output := if ran is Ok(r) then "{r.output}{r.errors}" else ""
     return Report(
         place: request.place,
         reason: Some(reason),
         ending: ending,
-        output: caught(request),
-        milliseconds: monotonicMilliseconds() - started,
+        output: output,
+        milliseconds: milliseconds,
     )
 
 { A worker: does the requests that come, and sends a report for each. It ends when no more
@@ -139,7 +130,6 @@ function request(dir: Path, command: String, inputs: List[String] := [], outputs
         place: 7,
         task: Task(name: "t", command: command, inputs: inputs, outputs: outputs, place: nowhere, needsPlace: nowhere),
         directory: dir,
-        catch: dir.resolve("caught"),
         after: None,
     )
 
@@ -148,7 +138,7 @@ test "a command runs, and its output and its end come back"
     defer _ := dir.removeTree()
     let hello := carryOut(request(dir, command: "echo hello; echo oops >&2"))
     assert hello.ending is Succeeded and hello.output = "hello\noops\n" and hello.place = 7
-    assert hello.reason is Some(NoOutputs) and not dir.resolve("caught").isFile()
+    assert hello.reason is Some(NoOutputs)
     assert carryOut(request(dir, command: "echo no; exit 3")).ending is Exited(_)
     assert "{carryOut(request(dir, command: "exit 3")).ending}" = "exit status 3"
     assert "{carryOut(request(dir, command: "kill -9 $$")).ending}" = "ended by signal 9"
