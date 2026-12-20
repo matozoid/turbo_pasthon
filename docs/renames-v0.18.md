@@ -64,6 +64,18 @@ program's own directory. A program on an older release first goes to v0.17
 - **A lambda for a procedure can drop a value** (SPEC §4.11): `each(lines, line => _ := puts(line.toCString()))`.
   Nothing has to change. A procedure that only called a function and dropped what it gave, for such a lambda, can go.
 
+- **A union converts to a wider union that has all its variants** (SPEC §4.7): as the error of a `try`, in a `return`
+  and an assignment, as an argument. Nothing has to change. Where a layer's error union held the union below it as
+  one variant, it can name the variants themselves, and what reads it needs one `case`:
+
+  | v0.17 | v0.18 |
+  |---|---|
+  | `LoadError = Unreadable | JournalError` | `LoadError = Unreadable | SyntaxError | Rejected` |
+  | an arm for each variant that builds the wider error again | `Err(e): return Err(e)`, or `try` |
+
+  Two calls that were told apart only by a union and a wider one, `show(e: ReadError)` and `show(e: LoadError)`,
+  stay as they were: the one that takes the argument as it is goes first.
+
 ## The libraries
 
 - **Routines of std and lib with the name of one that the language calls** have another one:

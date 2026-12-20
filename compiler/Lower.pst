@@ -2334,6 +2334,41 @@ function wrapped(this: ref Lowering, v: Integer, have, want: Type): Integer
     if l.bare(have) then return v
     return this.newBlock(l.variantDesc(want, l.env.variants(want).indexOf(have).value(), v: have), [v])
 
+{ The owned value `v` of type `have` as one of the union `want`: a variant of it, or a value of
+  a union all of whose variants `want` has too, which is taken out and put into `want` as the
+  variant that it holds (SPEC §4.7). }
+function inUnion(this: ref Lowering, v: Integer, have, want: Type, span: Span): Integer
+    let l := this.l
+    if l.env.variants(want).indexOf(have) is Some(_) then return this.wrapped(v, have, want)
+    if not l.env.widens(have, want) then
+        this.missing(span, "{have.show()} as {want.show()}")
+        return v
+    if this.at < 0 then return this.f.constant(0, l.ownedTy(want))
+    let vs := l.env.variants(have)
+    { A variant that is a block of its own is the same value in both. }
+    if not l.nullable(have) and not l.nullable(want) and not vs.any(variant => not l.bare(variant)) then return v
+    let ty := l.ownedTy(want)
+    let r := this.variable(-1, ty, flags: l.dropFlags(want))
+    let fin := this.join()
+    for i := 0 to vs.length() - 1 do
+        let next := this.join()
+        if i < vs.length() - 1 then
+            let here := this.join()
+            this.branch(this.holding(v, have, i: i), here, next)
+            this.land(here)
+        if l.fieldCount(vs[i]) = 0 then
+            this.drop(v, l.dropFlags(have))
+            let empty := this.copied(this.data(l.staticRecord(vs[i], noSpan())), 0)
+            this.now[r] := Int32(this.wrapped(empty, vs[i], want))
+        else
+            let held := this.takenOut(this.variantIn(v, have, i: i), vs[i], v: v, t: have)
+            this.now[r] := Int32(this.wrapped(held, vs[i], want))
+        this.jump(fin)
+        if i < vs.length() - 1 then
+            this.land(next)
+    this.land(fin)
+    return this.lastVariable(ty)
+
 { `None` as an `Option` of type `t`. }
 function noneIn(this: ref Lowering, t: Type): Integer
     let l := this.l
@@ -2400,7 +2435,7 @@ procedure fails(this: ref Lowering, v: Integer, t: Type)
         w := this.wrapped(v, t, result)
     else
         let have := t.arg0()
-        let error := this.wrapped(this.takenOut(this.fieldIn(v, t), have, v: v, t: t), have, ends[1].arg0())
+        let error := this.inUnion(this.takenOut(this.fieldIn(v, t), have, v: v, t: t), have, ends[1].arg0(), noSpan())
         w := this.wrapped(this.oneField(ends[1], error), ends[1], result)
     if this.exit.sink is Some(d) then
         this.give(d, d.other, w)
@@ -2429,7 +2464,7 @@ function branchValue(this: ref Lowering, e: Expr, want: Type): Integer
                 this.drop(v, l.dropFlags(t))
             this.fails(v, t)
             return this.f.constant(0, l.ownedTy(want))
-    return if t.arg0() <> want and l.kind(want) = "union" then this.wrapped(v, t.arg0(), want) else v
+    return if t.arg0() <> want and l.kind(want) = "union" then this.inUnion(v, t.arg0(), want, e.exprSpan()) else v
 
 { -------------------------------------- an `Option` taken apart as it is made }
 
@@ -3791,10 +3826,8 @@ function coerce(this: ref Lowering, e: Expr, want: Type): Integer
         return if this.at < 0 then this.f.constant(0, Ty.Owned) else this.success(want)
     if have = want or want = noneT() or e.leaves() or l.kind(want) <> "union" then return this.value(e)
     if l.nullable(want) and l.fieldCount(have) = 0 and e.unparen() is Name(_) then return this.nothing()
-    if l.env.variants(want).indexOf(have) is None then
-        this.missing(e.exprSpan(), "{have.show()} as {want.show()}")
     let v := this.value(e)
-    return if this.at < 0 then v else this.wrapped(v, have, want)
+    return if this.at < 0 then v else this.inUnion(v, have, want, e.exprSpan())
 
 { The empty variant of a nullable union. }
 function nothing(this: ref Lowering): Integer

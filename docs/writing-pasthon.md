@@ -366,6 +366,12 @@ that gets hard to read, write the statement.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.
+- Does a layer above add errors of its own? Then its union names them all, flat:
+  `StartError = NotFound | Broken | NoConfig`, and `try load(n)` passes a `LoadError` on as the
+  variant that it holds. So does `return e` and an argument, wherever the wider union is expected.
+  Not `StartError = LoadError | NoConfig`, which takes a `case` in a `case` to read. The other
+  way, from the wide union to the small one, takes a `case`. A whole `Result` isn't converted:
+  write `return Ok(try load(n))`, not `return load(n)`.
 - Values that must have one type, the items of `[...]` or the branches of an `if`, get the
   union that they are variants of: `[Circle(r: 1.0), Rect(w: 1.0, h: 2.0)]` is a
   `List[Shape]` and `if n > 0 then Some(n) else None` an `Option[Integer]`. With more than

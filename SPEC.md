@@ -35,7 +35,7 @@ else
    can't be configured. Whether a routine is called `xs.add(3)` or `max(a, b)` is in its
    declaration (§6.6).
 2. **Nothing hidden.** There are no exceptions, no null and no macros, and an error is a
-   value. Nothing is converted unless it is written, except a variant to its union (§4.7). The
+   value. Nothing is converted unless it is written, except to a union that has a place for it (§4.7). The
    operators are a fixed set; on a record some of them stand for routines with a fixed name in
    its unit, so that `a + b` is `plus(a, b)` (§4.4).
 3. **Contracts can be seen.** The signature of a routine has all its types, and `var` before
@@ -1437,9 +1437,25 @@ function area(this: Shape): Real
 let shapes: List[Shape] := [Circle(r: 1.0), Rect(w: 1.0, h: 2.0)]
 ```
 
-A `Circle` is converted to a `Shape` wherever a `Shape` is expected. This is the only
-conversion that isn't written. It comes out again with `case` (§7.6), which has to treat every
-variant, or with `is` for one of them (§9.1): `if x is Circle(c) then`.
+A `Circle` is converted to a `Shape` wherever a `Shape` is expected. It comes out again with
+`case` (§7.6), which has to treat every variant, or with `is` for one of them (§9.1):
+`if x is Circle(c) then`.
+
+**A union in a wider one.** A value of a union is converted in the same way to a union that
+has all its variants, and holds there the variant that it held:
+
+```pascal
+type
+    ReadError = NotFound | Broken
+    LoadError = NotFound | Broken | Denied
+
+function widen(e: ReadError): LoadError
+    return e                        { a NotFound stays a NotFound }
+```
+
+So the errors of one layer pass on to the next, whose union has those and its own (§9.2).
+These two, to a union from a variant and from a union with fewer variants, are the only
+conversions that aren't written.
 
 **Several values that must have one type** get the union, if they are different variants of it
 and nothing else says their type:
@@ -1482,6 +1498,22 @@ Where a union is expected:
 - A number in the source is converted to a union that has `Integer` or `Real` as a variant.
 - Type arguments are never converted: `[Some(1), Some("a")]` is `E0300`.
 - Where a type is expected, that is the type, and each value must fit it.
+
+A union in a wider one:
+
+- It is converted where a variant is: as an argument, in an assignment and a declaration with a
+  type, in a `return`, as an item, a field or a branch for which the wide union is expected,
+  and as the error of a `try` (§9.2).
+- The variants count as the declarations name them. A union that is a variant of its own in
+  the small one has to be a variant of the wide one too.
+- Where the small union is itself a variant of the wide one, it becomes that variant.
+- Nothing is converted from the wide union to the small one (`E0300`, which names the variants
+  that the small one lacks): that takes a `case`.
+- A `Result` or an `Option` of the small union isn't one of the wide union, as type arguments
+  are never converted. A `Result` passes its error on with `try`: `return Ok(try read(n))`.
+- A `var` argument isn't converted, nor is one that has to tell a type parameter of the wide
+  union, and `=` doesn't compare a value of one with a value of the other (`E0305`).
+- Two unions that name the same variants convert to each other.
 
 Several values without an expected type:
 
@@ -2812,7 +2844,7 @@ writeln(5.describe())                 { the number 5 }
 If more than one fits, the first of these goes before the others:
 
 1. one that takes the arguments as they are;
-2. one for which a variant is converted to its union (§4.7);
+2. one for which a variant is converted to its union, or a union to a wider one (§4.7);
 3. one for which a number in the source gets another type than `Integer` or `Real` (§4.1).
 
 Within each of them, the least general one goes first:
@@ -3589,9 +3621,9 @@ Deferred statements (§7.8) run before the function returns.
 So a function with a `try` of a `Result` gives a `Result` itself, or is a procedure that can
 fail (§6.1), and one with a `try` of an `Option` gives an `Option`.
 
-**Different errors.** The error must be one that the function can return: of the same type, or
-a variant of the function's error type, to which it then converts (§4.7). So a function that
-calls others with different errors declares a union of them:
+**Different errors.** The error must be one that the function can return: of the same type, a
+variant of the function's error type, or a union whose variants that type all has; it then
+converts (§4.7). So a function that calls others with different errors declares a union of them:
 
 ```pascal
 type
@@ -3600,6 +3632,17 @@ type
 function load(n: Integer): Result[String, LoadError]
     let at := try find(n)       { Result[Integer, NotFound] }
     return Ok(try open(at))     { Result[String, Broken] }
+```
+
+A layer above adds its own to those, and `try` passes a `LoadError` on as what it holds:
+
+```pascal
+type
+    StartError = NotFound | Broken | NoConfig
+
+function start(n: Integer): Result[String, StartError]
+    if n < 0 then return Err(NoConfig)
+    return Ok(try load(n))      { Result[String, LoadError] }
 ```
 
 **Before `if` and `case`.** When every branch of an `if` or `case` expression (§9.3) can fail,
@@ -3645,8 +3688,9 @@ a value is expected, it is the `try` of a whole `for` expression (§9.4).
 What fits:
 
 - A `try` in a function or lambda that gives no `Option` or no `Result` to match, or whose
-  error is another and no variant of the function's, is `E0508`, and so is one in a procedure
-  that can't fail. No union is made for it.
+  error is another that doesn't convert to the function's, is `E0508`, and so is one in a
+  procedure that can't fail. No union is made for it. For a union the message names the
+  variants that the function's error type lacks.
 - `try` on something that can't fail is `E0505`.
 
 Before `if` and `case`:
@@ -3741,8 +3785,9 @@ Branches and types:
   value.
 - A `case` expression covers every case, or has an `else`, by the rules of the statement
   (`E0602`).
-- Branches of different types are `E0802`. Nothing is converted, except a variant to a union:
-  the one expected, or the one that the branches share (§4.7).
+- Branches of different types are `E0802`. Nothing is converted, except to a union: a variant to
+  the one expected or the one that the branches share, and a union to a wider one that is
+  expected (§4.7).
 - The type expected from a branch is that of the place where the whole expression stands, also
   if that is an argument, an item or the body of a lambda. So in a function that gives a
   `Result[Option[String], String]`, this is right: `return Ok(if n < 5 then Some("a") else

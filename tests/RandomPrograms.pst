@@ -46,7 +46,9 @@ program RandomPrograms
   If the seed ends in 4 or 9, the program has constants that state their type (SPEC §5.1), with a
   value that only that type makes what it is: a number of another width, a variant for a union, a
   list of bytes. The routines read them. Some of its lambdas for a procedure drop a value,
-  `(var x) => _ := f(var x)` (SPEC §4.11). The reference doesn't know those.
+  `(var x) => _ := f(var x)` (SPEC §4.11). With an odd seed, a `Fault` becomes a `Shape`, the
+  union that has its variants and more (SPEC §4.7): as an argument, in a `return`, in an
+  assignment and as the error that a `try` passes on. The reference doesn't know those.
 
   If the seed ends in 3 or 7, labels of `case` and the variants after `is` have patterns in them
   for a union in a union, `Ok(Some(b))`, as deep as three, also with a label after them that takes
@@ -138,7 +140,8 @@ type
         jobs: Boolean := false
         { Whether its labels have patterns in them. }
         nests: Boolean := false
-        { Whether it has constants that state their type, and lambdas that drop a value. }
+        { Whether it has constants that state their type, lambdas that drop a value, and a union
+          that becomes a wider one. }
         newer: Boolean := false
         lines: List[String] := []
         { What can be read here. }
@@ -796,6 +799,14 @@ function made(var this: Maker, ty: String, depth: Integer): String
             return if this.roll(3) = 0 then "noDuo()" else "someDuo({this.expr("Duo", d)})"
         "Option[ref Node]": return if this.roll(3) = 0 then "noNode()" else "someNode({this.expr("ref Node", d)})"
         "Shape", "Fault":
+            if ty = "Shape" and this.newer and this.roll(3) = 0 then
+                let x := this.expr("Fault", d)
+                case this.roll(5) of
+                    0: return "wider({x})"
+                    1: return "widerLater({x}, {this.expr("Shape", d)})"
+                    2: return "taken({x})"
+                    3: return "shapeOf(passedOn(if {this.expr("Boolean", d)} then Ok({this.expr("Integer", d)}) else Err({x})))"
+                    else: return "widerEach([{x}, {this.expr("Fault", d)}])[{this.roll(3)}]"
             let name := if ty = "Shape" then "shape" else "fault"
             case this.roll(if ty = "Shape" then 5 else 2) of
                 0: return "{name}({this.expr("Small", d)})"
@@ -2395,6 +2406,34 @@ const
             return h
 
         """
+    { For an odd seed that ends in 9: a `Fault` where a `Shape` is expected, which has its
+      variants and two more (SPEC §4.7). }
+    Wider = """
+        function wider(x: Fault): Shape
+            return x
+
+        function widerLater(x: Fault, start: Shape): Shape
+            var s := start
+            s := x
+            return s
+
+        function taken(x: Shape): Shape
+            return x
+
+        function passedOn(x: Result[Integer, Fault]): Result[Integer, Shape]
+            return Ok(try x)
+
+        function shapeOf(x: Result[Integer, Shape]): Shape
+            return case x of
+                Ok(n): Small(n: n)
+                Err(s): s
+
+        function widerEach(xs: List[Fault]): List[Shape]
+            var out: List[Shape] := [Empty]
+            for x in xs do out.add(x)
+            return out
+
+        """
     { For an odd seed that gives 3 after `mod 7`: all that the language calls by itself. Its numbers
       stay small, so that no build panics for them. }
     Purses = """
@@ -2614,6 +2653,8 @@ function program_(seed: Integer, name: String): Pair[String, String]
         m.line(0, GrownRest)
     if m.purses then
         m.line(0, Purses)
+    if m.blocks and m.newer then
+        m.line(0, Wider)
     if m.newer then
         m.constants_()
     let source := if m.c then m.foreign(name) else ""

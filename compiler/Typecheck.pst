@@ -1820,6 +1820,15 @@ export function variants(this: ref Env, t: Type): List[Type]
         else:
             return []
 
+{ Whether `small` and `wide` are unions, and `wide` has each variant of `small` (SPEC §4.7). }
+export function widens(this: ref Env, small, wide: Type): Boolean
+    let have := this.variants(small)
+    if have.length() = 0 then return false
+    let all := this.variants(wide)
+    for v in have do
+        if not all.containsType(v) then return false
+    return true
+
 { What a label or a pattern names of the variant `v`: what a distinct type holds (SPEC §4.4),
   and any other variant itself. }
 export function heldBy(this: ref Env, v: Type): Type
@@ -2244,10 +2253,17 @@ procedure setType(this: TC, sym: Option[ref Symbol], t: Type)
     if sym is Some(s) then
         this.env.symTypes[s.id] := t
 
-function assignable(this: TC, actual, expected: Type): Boolean
+{ Whether a value of type `actual` is one of type `expected`, or a variant of that union
+  (SPEC §4.7). }
+function fits(this: TC, actual, expected: Type): Boolean
     if actual.hasError() or expected.hasError() or actual = expected then
         return true
     return this.env.variants(expected).containsType(actual)
+
+{ Whether a value of type `actual` can stand where one of type `expected` is expected: it fits,
+  or it is of a union all of whose variants `expected` has too (SPEC §4.7). }
+function assignable(this: TC, actual, expected: Type): Boolean
+    return this.fits(actual, expected) or this.env.widens(actual, expected)
 
 procedure mismatch(
     this: ref TC,
@@ -2264,8 +2280,27 @@ procedure mismatch(
         msg := "{msg}; say how to round: trunc(x), round(x), floor(x) or ceil(x)"
     else if actual.isInteger() and expected.isInteger() then
         msg := "{msg}; convert with {expected.show()}(...)"
-    msg := "{msg}{varAdvice(actual, expected: expected)}"
+    msg := "{msg}{varAdvice(actual, expected: expected)}{this.unionAdvice(actual, expected: expected)}"
     this.fail(span, "E0300", "{msg}{advice}", fixes: fixes)
+
+{ What an error adds where a union is given for another union that lacks some of its variants,
+  and where a `Result` is given for one with a wider error (SPEC §4.7, §9.2). }
+function unionAdvice(this: TC, actual, expected: Type): String
+    if this.env.isSysType(actual, "Result") and this.env.isSysType(expected, "Result") then
+        let a := actual.argsOf()
+        let e := expected.argsOf()
+        if a[0] = e[0] and this.env.widens(a[1], e[1]) then
+            return "; only a value of {a[1].show()} itself becomes a {e[1].show()}: write 'Ok(try ...)' in a function that gives this Result, or take it apart with 'case'"
+    let lacks := this.lacking(actual, expected)
+    return if lacks = "" then "" else "; {expected.show()} has no variant {lacks}"
+
+{ The variants of the union `actual` that the union `expected` doesn't have, as a message names
+  them; "" if one of them is no union. }
+function lacking(this: TC, actual, expected: Type): String
+    let wide := this.env.variants(expected)
+    if wide.length() = 0 or actual.namedSym() = expected.namedSym() then return ""
+    let names := for v in this.env.variants(actual) do if not wide.containsType(v) then v.show()
+    return names.join(separator: ", ")
 
 { What an error adds where a function with a `var` parameter is given for one without, or the
   other way round (SPEC §4.11). }
@@ -2354,7 +2389,7 @@ function callable(this: TC, g: Sig, f: FuncT): Boolean
             if not p.hasDefault then return false
             continue
         if p.isVar <> f.isVar[i] or not f.params[i].known() then return false
-        if g.tparams.length() = 0 and not this.assignable(f.params[i], p.ty) then return false
+        if g.tparams.length() = 0 and not this.fits(f.params[i], p.ty) then return false
     return true
 
 { ------------------------------------------------------------------------ units }
@@ -5997,7 +6032,7 @@ function constLabel(this: ref TC, info: CaseInfo, e: Expr): LVal
             this.env.index.add(this.file, n.span, [sym])
             let t := this.env.constType(sym)
             this.types[n.id] := t
-            if info.kind <> "error" and not this.assignable(t, info.ty) then
+            if info.kind <> "error" and not this.fits(t, info.ty) then
                 this.mismatch(n.span, t, info.ty)
             case sym.symConstInt() of
                 Some(v):
@@ -7184,8 +7219,10 @@ procedure tryReturns(this: ref TC, span: Span, t: Type)
             )
         else if failing and not this.assignable(args[1], r.argsOf()[1]) then
             let given := r.argsOf()[1]
+            let lacks := this.lacking(args[1], given)
             let why := (
-                if this.env.kindOf(given) = "union"
+                if lacks <> "" then "and {given.show()}, the {around}'s error type, has no variant {lacks}"
+                else if this.env.kindOf(given) = "union"
                 then "which isn't a variant of {given.show()}, the {around}'s error type"
                 else "but the {around} returns errors of type {given.show()}"
             )
@@ -7252,7 +7289,7 @@ function binary(this: ref TC, b: Binary, expected: Type): Type
         return this.setOp(b, lt, rt)
     if op.isArith() then return this.arith(b, lt, rt)
     if lt.hasError() or rt.hasError() then return booleanT()
-    if not (this.assignable(lt, rt) or this.assignable(rt, lt)) then
+    if not (this.fits(lt, rt) or this.fits(rt, lt)) then
         this.fail(b.opSpan, "E0305", "can't compare {lt.show()} with {rt.show()}")
         return booleanT()
     var t := lt
@@ -7301,7 +7338,7 @@ function setOp(this: TC, b: Binary, lt, rt: Type): Type
             "'{op}' doesn't work on sets; use '+', '-' and '*' for union, difference and intersection, '<=' and '>=' for subset and superset",
         )
         return errorT()
-    if not this.assignable(lt, rt) then
+    if not this.fits(lt, rt) then
         this.fail(b.opSpan, "E0305", "'{op}' can't combine {lt.show()} and {rt.show()}")
         return errorT()
     return if cmp then booleanT() else lt
@@ -7558,7 +7595,7 @@ function sharedType(this: ref TC, all: Shared, span: Span): Type
 function holders(this: ref TC, types: List[Type]): List[Type]
     for t in types do
         if this.env.kindOf(t) = "union" then
-            if not types.any(other => not this.assignable(other, t)) then return [t]
+            if not types.any(other => not this.fits(other, t)) then return [t]
     return for u in this.visibleUnions() do if this.holding(u, types) is Some(t) then t
 
 { Union `u`, with the type arguments with which each of `types` is a variant of it. }
@@ -8894,7 +8931,7 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             continue
         let want := p.ty.subst(s)
         if not want.mentions(vars) and (
-            this.assignable(a.ty, want)
+            (if p.isVar then this.fits(a.ty, want) else this.assignable(a.ty, want))
             or this.fitsWhenExpected(a.expr, have: a.ty, want: want)
         ) then
             tier := maxInt(tier, 1)

@@ -1533,7 +1533,8 @@ keeps it, and tests/RandomPrograms.pst writes such lambdas for the seeds that en
 values that are counted. No routine of std, lib, tools or examples only dropped a value for a lambda. The language server
 and the MCP tools (rule 6): the fix is a code action as any other, and hover, definition, references and completion in such
 a body work as in any expression; nothing in `Lsp` or `Mcp` had to change. Cases build.dropping-lambdas and
-check.dropping-lambdas. Still to do: the trial on a new AI session.
+check.dropping-lambdas; 500 random programs (seeds 2000 to 2499) agree in all their builds. Still to do: the trial on a new
+AI session.
 - The guide has a section *JSON* with both ways and when (`JsonCodec` with `tools/Reflect.pst` for a known form, `Json` and
   `parse` for an unknown one), an `external` block with `...` and `toCString()` and when to write one, the program that
   ends on an error, and the small things. Its example record is `Purchase` of a unit `Orders`, as in examples/reflect,
@@ -1654,32 +1655,6 @@ Ledger reads the amount as text with `skipUnknown`, and takes the currency from 
 Asked: a mark for the field that is the text of its element, beside `xmlAttribute` and `xmlName`, such as
 `xmlText[Amount, Decimal]((a) => a.value)`; the name is the user's to choose. And `readString` on an element with
 attributes that nobody read should say so, naming the element, unless `skipUnknown`.
-
-### #391 `try` doesn't pass an error union on to a wider union
-
-language · decided · filed 2026-12-20, from the sample Ledger (#388)
-
-`try` converts an error that is a variant of the function's error type (SPEC §9.2). An error that is itself a union, all of
-whose variants are variants of the function's, isn't converted:
-
-    type
-        Small = A | B
-        Wide = A | B | C
-
-    function wide(n: Integer): Result[Integer, Wide]
-        return Ok(try small(n))         { small gives Result[Integer, Small] }
-
-is `E0508`, "an error of type Small, which isn't a variant of Wide". This is what layers do: `parseJournal` fails with
-`SyntaxError | Rejected`, and `loadJournal` with those or `Unreadable`. Without the conversion the function takes the
-error apart and puts it together again, an arm for each variant. What works today, and what Ledger does, is the union as
-a variant: `LoadError = Unreadable | JournalError`, which `try` converts, at the price of a `case` in a `case` for whoever
-wants a `SyntaxError` out of a `LoadError` (#348). Neither SPEC §4.7 nor the guide says that a union can be a variant, or
-that this is the way. To decide: convert a union to a wider one, in `try` and where a `Wide` is expected, or say in SPEC
-§9.2 and the guide to nest them.
-
-**Decided with the user, 2026-12-20:** a union converts by itself to a wider union that has all its variants: in `try`, in a
-`return`, as an argument and in an assignment. Where the small union is itself a variant of the wide one, that goes first, as
-today. Nothing converts from wide to small: that takes a `case`. To build after #348.
 
 ### #393 A failed `assert a = b` doesn't show the two values
 
@@ -2299,7 +2274,51 @@ language · library · diagnostics · filed 2026-12-20, from the sample Runner (
 - A keyword as a name again (#401, #410): `let test := file.tasks[1]` is `E0040`, "expected variable name, found
   'test'".
 
+### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
+
+compiler · bug · filed 2026-12-20, found while building #391
+
+A variable of a variant is taken as the `var` argument for a parameter of its union:
+
+    procedure set(var w: Wide)          { Wide = A | B | Integer }
+        w := 3
+
+    var a: A := A
+    set(var a)                          { accepted }
+
+The routine can then put any other variant in a variable whose type says that it holds an `A`. A debug build runs it
+without a word. A `var` argument should have the type of its parameter as it is (`E0300`), as a function type with
+`var` has to (SPEC §4.11). #391 doesn't convert a union to a wider one for a `var` argument; the variant is left as it
+was, since refusing it may break code that the ports have. To do: refuse it, and look in the ports for what it breaks.
+
 ## Closed
+
+### #391 `try` doesn't pass an error union on to a wider union
+
+language · decided · filed 2026-12-20, from the sample Ledger (#388)
+
+`try` converts an error that is a variant of the function's error type (SPEC §9.2). An error that is itself a union, all of
+whose variants are variants of the function's, isn't converted:
+
+    type
+        Small = A | B
+        Wide = A | B | C
+
+    function wide(n: Integer): Result[Integer, Wide]
+        return Ok(try small(n))         { small gives Result[Integer, Small] }
+
+is `E0508`, "an error of type Small, which isn't a variant of Wide". This is what layers do: `parseJournal` fails with
+`SyntaxError | Rejected`, and `loadJournal` with those or `Unreadable`. Without the conversion the function takes the
+error apart and puts it together again, an arm for each variant. What works today, and what Ledger does, is the union as
+a variant: `LoadError = Unreadable | JournalError`, which `try` converts, at the price of a `case` in a `case` for whoever
+wants a `SyntaxError` out of a `LoadError` (#348). Neither SPEC §4.7 nor the guide says that a union can be a variant, or
+that this is the way. To decide: convert a union to a wider one, in `try` and where a `Wide` is expected, or say in SPEC
+§9.2 and the guide to nest them.
+
+**Decided with the user, 2026-12-20:** a union converts by itself to a wider union that has all its variants: in `try`, in a
+`return`, as an argument and in an assignment. Where the small union is itself a variant of the wide one, that goes first, as
+today. Nothing converts from wide to small: that takes a `case`. To build after #348.
+Done 2026-12-20: a value of a union is converted to a union that has all its variants, wherever that one is expected (SPEC §4.7): as an argument, in an assignment or a declaration with a type, in a `return`, as an item, a field or a branch, and as the error of a `try` (§9.2). It holds there the variant that it held; a variant that is a block of its own is the same value, and the others are put in a block of the wide union. Where the small union is itself a variant of the wide one, it becomes that variant. A routine that takes the argument as it is goes before one that takes it converted, and two that both convert are `E0510`, as for a variant. Not converted: from wide to small (`E0300` and `E0508` name the variants that are lacking), a whole `Result` or `Option` (the message says `Ok(try ...)`), a `var` argument, and the two sides of `=`. Own decisions, the narrowest reading each: the variants count as declared, so a union inside the small one must be a variant of the wide one too; an argument that would have to tell a type parameter of the wide union isn't converted; several values without an expected type, `[small, wide]`, get no union from it; two unions with the same variants convert both ways. Ledger's `LoadError` names its three variants and `try` passes a `JournalError` on. tests/RandomPrograms.pst writes it for the odd seeds that end in 9 (a `Fault` as a `Shape`), and the guide and docs/renames-v0.18.md have it. The language server and the MCP tools (rule 6): `pst query accepts`, `pst_accepts` and completion after a dot now also give the routines of a union for a variant of it and for a smaller union, which they didn't for a variant either (case query.union-accepts); hover and the types that `pst query type` shows needed nothing. Cases build.union-wider and check.union-wider. Found with it: #415. Still to do: the trial on a new AI session (docs/language-changes.md, rule 4).
 
 ### #392 A constant can't say its type, so a `BitSet` constant needs a function around its literal
 
@@ -2327,7 +2346,7 @@ which `writeBytes` doesn't take, so examples/lumen/Png.pst has the same function
 
 **Decided with the user, 2026-12-20:** a constant may state its type, `Name: Type = value`, as `let` and `var` do. To build
 after #348. The `Char` literal where a `Byte` is expected is not decided.
-Done 2026-12-20: `Name: Type = value` in a `const` section (SPEC §5.1). The type is what the value is expected to have, as for `let`: a number of another width, a `List[Byte]`, a `Set`, a `BitSet` with ranges, an empty `Map` (`[:]`), a variant for its union. A value of another type is `E0300`; a type without a value stays for `embed`. A constant whose value has no type by itself is told the declaration with one: `E0301` for `[]` and `[:]`, `E0305` for a range. The `bytes` functions of examples/ledger/Lexer.pst and examples/lumen/Png.pst are gone; the guide has the rule, docs/renames-v0.18.md the note, and tests/RandomPrograms.pst writes such constants for the seeds that end in 4 or 9. The language server and the MCP tools (docs/language-changes.md, rule 6): hover, `pst query hover`, `type`, `def`, `symbols` and `pst index` show the declaration with its type, completion offers types after the colon, `pst fmt` keeps the form and `pst ast` shows the type; nothing in `Lsp` or `Mcp` had to change. Cases build.const-typed and check.const-typed. Not decided and left: a `Char` literal where a `Byte` is expected. Still to do: the trial on a new AI session (docs/language-changes.md, rule 4).
+Done 2026-12-20: `Name: Type = value` in a `const` section (SPEC §5.1). The type is what the value is expected to have, as for `let`: a number of another width, a `List[Byte]`, a `Set`, a `BitSet` with ranges, an empty `Map` (`[:]`), a variant for its union. A value of another type is `E0300`; a type without a value stays for `embed`. A constant whose value has no type by itself is told the declaration with one: `E0301` for `[]` and `[:]`, `E0305` for a range. The `bytes` functions of examples/ledger/Lexer.pst and examples/lumen/Png.pst are gone; the guide has the rule, docs/renames-v0.18.md the note, and tests/RandomPrograms.pst writes such constants for the seeds that end in 4 or 9. The language server and the MCP tools (docs/language-changes.md, rule 6): hover, `pst query hover`, `type`, `def`, `symbols` and `pst index` show the declaration with its type, completion offers types after the colon, `pst fmt` keeps the form and `pst ast` shows the type; nothing in `Lsp` or `Mcp` had to change. Cases build.const-typed and check.const-typed; 500 random programs (seeds 2000 to 2499) agree in all their builds. Not decided and left: a `Char` literal where a `Byte` is expected. Still to do: the trial on a new AI session (docs/language-changes.md, rule 4).
 
 ### #348 A pattern inside a pattern: `x is Some(JsonArray(_))`
 

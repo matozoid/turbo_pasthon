@@ -64,7 +64,7 @@ pst run ../../tools/Reflect.pst -- Camt.pst
 | `Decimal` of `Numbers`, `SortedMap` in a record with a private field and a default | `Money.pst` (`Balance`) |
 | a private field without a default, so that only a maker makes the record | `Journal.pst` (`Transaction`, `transaction`) |
 | an enum with a field, and finding a member by it | `Journal.pst` (`Status`, `parseHeader`) |
-| errors of several types in unions, converted by `try`; a union as a variant of another | `Journal.pst` (`EntryError`, `JournalError`, `LoadError`) |
+| errors of several types in unions, converted by `try`; a union passed on to a wider one | `Journal.pst` (`EntryError`, `JournalError`, `LoadError`) |
 | a procedure that can fail (`Err[...]`) | `Journal.pst` (`close`), `Commands.pst` (`mustBeAccount`) |
 | `case` and `if` as expressions, with branches that leave | everywhere; `parseHeader` and `parseDraft` in `Journal.pst` |
 | format widths (`{p.account:-AccountWidth}`), text blocks | `Journal.pst` (`toString`, the tests) |
