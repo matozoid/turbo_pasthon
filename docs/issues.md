@@ -1335,6 +1335,14 @@ the guide lacked is in it now. Left, each to decide:
 
 ## Closed
 
+### #373 JSON and XML of an enum that has a `toString` can't be read back
+
+library · bug · found 2026-12-20, on reviewing #330
+
+The units that tools/Reflect writes gave an enum as `"{x}"`. Since #351 that is the text of its own `toString`, and
+`decode` expects the member's name: `{"color":"warm red"}` was `'warm red' isn't a Color`. v0.17 has it.
+Done 2026-12-20: the generated `encode` names each member itself. A `...Reflect.pst` of v0.17 has to be written again (docs/renames-v0.18.md). Case reflect.codecs.
+
 ### #330 JSON and XML reading by makers
 
 library · decided with the user, 2026-12-19, from #329
