@@ -1,0 +1,162 @@
+unit Lexer
+
+{ The tokens of one line of a journal. A `Lexer` is an iterator that can fail, so a line is
+  read with `try for token in lexer(line) do`, or a token at a time with `next`.
+
+  The line is read as its UTF-8 bytes, and the kinds of bytes are `BitSet[Byte]` constants:
+  a `BitSet` is the one set that takes ranges, and it holds at most 256 values, which a
+  `Byte` has and a `Char` hasn't. Every byte of a character outside ASCII is 128 or more, so
+  one range lets all of them into a name. }
+
+uses Strings
+
+type
+    export TokenKind = (Date, Number, Name, Mark, Comment)
+
+    { A piece of a line: its kind, its text, and the column where it starts, counted from 1
+      in bytes. }
+    export Token = record
+        export kind: TokenKind
+        export text: String
+        export column: Integer
+
+    { A byte that starts no token. }
+    export LexError = record
+        export column: Integer
+        export message: String
+
+    export Lexer = record
+        text: String
+        bytes: List[Byte]
+        { the byte offset of what comes next }
+        position: Integer
+
+const
+    Spaces = bytes([32, 9])
+    Digits = bytes([Byte('0')..Byte('9')])
+    { What a date or a number can hold after its first byte. }
+    NumberBytes = bytes([Byte('0')..Byte('9'), Byte('.'), Byte('-')])
+    { What a name starts with: a letter, of ASCII or beyond. }
+    NameStart = bytes([Byte('A')..Byte('Z'), Byte('a')..Byte('z'), 128..255])
+    { What a name goes on with: `Assets:Savings-2`, `EUR`. }
+    NameBytes = bytes([
+        Byte('A')..Byte('Z'),
+        Byte('a')..Byte('z'),
+        Byte('0')..Byte('9'),
+        Byte(':'),
+        Byte('_'),
+        Byte('-'),
+        128..255,
+    ])
+    Marks = bytes([Byte('*'), Byte('!')])
+    CommentStart = Byte(';')
+
+{ Gives a set literal its type: a constant has the type of its value and can't say another
+  (#392), and `[1..3]` alone is no `BitSet`. }
+function bytes(set: BitSet[Byte]): BitSet[Byte]
+    return set
+
+{ A lexer at the start of `line`. }
+export function lexer(line: String): Lexer
+    return Lexer(text: line, bytes: line.toBytes(), position: 0)
+
+{ Whether the line starts with a space or a tab, as a posting does. }
+export function isIndented(this: String): Boolean
+    return this.startsWith(" ") or this.startsWith("\t")
+
+procedure skipSpaces(var this: Lexer)
+    while this.position < this.bytes.length() and this.bytes[this.position] in Spaces do
+        inc(var this.position)
+
+{ The bytes from the position on that are in `set`, as text; the position moves past them. }
+function take(var this: Lexer, set: BitSet[Byte]): String
+    let start := this.position
+    while this.position < this.bytes.length() and this.bytes[this.position] in set do
+        inc(var this.position)
+    return this.text.slice(start, stop: this.position)
+
+{ The kind of token that starts with `first`, if any does. A number that turns out to be a date
+  becomes one in `next`. }
+function kindOf(first: Byte): Option[TokenKind]
+    if first = CommentStart then return Some(TokenKind.Comment)
+    if first in Marks then return Some(TokenKind.Mark)
+    if first in NameStart then return Some(TokenKind.Name)
+    if first in Digits or first = Byte('-') then return Some(TokenKind.Number)
+    return None
+
+{ The next token, `None` at the end of the line. A comment runs to the end of the line, and
+  its token has the text after the `;`. }
+export function next(var this: Lexer): Result[Option[Token], LexError]
+    this.skipSpaces()
+    if this.position >= this.bytes.length() then return Ok(None)
+    let start := this.position
+    let first := this.bytes[start]
+    let kind := case kindOf(first) of
+        Some(k): k
+        None: return Err(LexError(
+            column: start + 1,
+            message: "unexpected '{this.text.slice(start, stop: start + 1)}'",
+        ))
+    inc(var this.position)
+    let text := case kind of
+        Comment: this.toEnd()
+        Mark: this.text.slice(start, stop: this.position)
+        Name: "{this.text.slice(start, stop: this.position)}{this.take(NameBytes)}"
+        else: "{this.text.slice(start, stop: this.position)}{this.take(NumberBytes)}"
+    { `2026-01-05` has a minus inside, and `-5.00` only in front }
+    let isDate := kind = TokenKind.Number and text.slice(1, stop: text.byteLength()).find("-") is Some(_)
+    return Ok(Some(Token(
+        kind: if isDate then TokenKind.Date else kind,
+        text: text,
+        column: start + 1,
+    )))
+
+{ What is left of the line, without the spaces around it. The lexer is at the end after it. }
+function toEnd(var this: Lexer): String
+    let start := this.position
+    this.position := this.bytes.length()
+    return this.text.slice(start, stop: this.position).trim()
+
+{ The free text from here up to a comment or the end of the line, without the spaces around
+  it: the payee after a date. It is no token, as anything but a `;` can be in it. }
+export function freeText(var this: Lexer): String
+    let start := this.position
+    while this.position < this.bytes.length() and this.bytes[this.position] <> CommentStart do
+        inc(var this.position)
+    return this.text.slice(start, stop: this.position).trim()
+
+{ The kinds and texts of the tokens of `line`, for the tests. }
+function scan(line: String): Result[List[String], LexError]
+    let found := try for t in lexer(line) do "{t.kind} {t.text}"
+    return Ok(found)
+
+test "a posting"
+    assert scan("    Expenses:Food   23.40 EUR  ; lunch") = Ok([
+        "Name Expenses:Food",
+        "Number 23.40",
+        "Name EUR",
+        "Comment lunch",
+    ])
+
+test "a date, a mark and the text after them"
+    var l := lexer("2026-01-05 * Corner Grocer, order #12 = 5  ; by card")
+    assert l.next() = Ok(Some(Token(kind: TokenKind.Date, text: "2026-01-05", column: 1)))
+    assert l.next() = Ok(Some(Token(kind: TokenKind.Mark, text: "*", column: 12)))
+    assert l.freeText() = "Corner Grocer, order #12 = 5"
+    assert l.next() = Ok(Some(Token(kind: TokenKind.Comment, text: "by card", column: 44)))
+    assert l.next() = Ok(None)
+
+test "a negative number is no date"
+    assert scan("-5.00 2026-01-05 5") = Ok(["Number -5.00", "Date 2026-01-05", "Number 5"])
+
+test "names beyond ASCII"
+    assert scan("Uitgaven:Café-2") = Ok(["Name Uitgaven:Café-2"])
+
+test "what starts no token"
+    assert scan("  Assets = 5") = Err(LexError(column: 10, message: "unexpected '='"))
+    assert scan("") = Ok([])
+
+test "indentation"
+    assert "    Assets".isIndented()
+    assert "\tAssets".isIndented()
+    assert not "2026-01-05".isIndented()

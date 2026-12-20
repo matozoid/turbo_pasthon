@@ -1,0 +1,128 @@
+unit Import
+
+{ Makes entries of the lines of a bank statement. A line is booked on the account of the
+  statement, and its other side on the account of the first rule that matches it. For a
+  line that no rule matches the caller is asked, through a function that it gives. }
+
+uses Accounts, Journal, Money, Rules, Statements, Strings
+
+type
+    { Says which account a line goes to that no rule matches, or `None` to leave it on the
+      unknown account of the rules. }
+    export Asker = function(StatementLine): Option[Account]
+
+    { What an import made: the entries, and how many of them no rule and no answer
+      placed. }
+    export Imported = record
+        export journal: Journal
+        export unknownCount: Integer
+
+{ An `Asker` that never has an answer. }
+export function neverAsk(line: StatementLine): Option[Account]
+    return None
+
+{ What the patterns of the rules are looked for in: the payee and the description. }
+export function searchText(this: StatementLine): String
+    return "{this.payee} {this.description}".trim()
+
+{ What an entry is called: the payee, or what the bank wrote if there is none. }
+export function title(this: StatementLine): String
+    return if this.payee <> "" then this.payee else this.description
+
+{ The entries for `lines`, in their order. An answer of `ask` goes for the later lines of
+  the same payee too. }
+export function importLines(lines: List[StatementLine], rules: Rules, ask: Asker := neverAsk): Result[Imported, String]
+    var answers: Map[String, Account] := [:]
+    var transactions: List[Transaction] := []
+    var unknownCount := 0
+    for index, line in lines.indexed() do
+        var payee := line.title()
+        var account := rules.unknown
+        if rules.find(line.searchText()) is Some(rule) then
+            account := rule.account
+            payee := rule.payee.getOr(payee)
+        else if answers.get(payee) is Some(known) then
+            account := known
+        else if ask(line) is Some(answer) then
+            account := answer
+            answers[payee] := answer
+        else
+            inc(var unknownCount)
+        let drafts := [
+            Draft(account: rules.account, amount: Some(line.amount)),
+            Draft(account: account, amount: None),
+        ]
+        let made := case transaction(line.date, payee: payee, drafts: drafts) of
+            Ok(t): t
+            Err(e): return Err("line {index + 1} of the statement, {line.date} {payee}: {e}")
+        transactions.add(made)
+    return Ok(Imported(journal: Journal(transactions: transactions), unknownCount: unknownCount))
+
+{ ---------------------------------------------------------------------- tests }
+
+const
+    SampleRules = """
+        account = "Assets:Checking"
+        [[rule]]
+        match = 'grocer'
+        account = "Expenses:Food"
+        [[rule]]
+        match = 'salary'
+        account = "Income:Salary"
+        payee = "Employer"
+        """
+    SampleStatement = """
+        Date,Payee,Description,Amount
+        2026-01-05,Corner Grocer,Card payment,-23.40
+        2026-01-25,Lighthouse Software,Salary January,2400.00
+        2026-01-28,Paper Lantern Books,Order 5521,-31.95
+        2026-01-30,Paper Lantern Books,Order 5530,-8.00
+        2026-01-31,,Cash machine,-50.00
+        """
+
+function sampleLines(): List[StatementLine]
+    let rules := parseRules(SampleRules).value()
+    return parseCsvStatement(SampleStatement, layout: rules.csv, commodity: rules.commodity).value()
+
+{ Knows the bookshop only. }
+function bookshop(line: StatementLine): Option[Account]
+    return if line.payee.startsWith("Paper Lantern") then Some(Account("Expenses:Books")) else None
+
+test "lines become entries by the rules"
+    let imported := importLines(sampleLines(), rules: parseRules(SampleRules).value()).value()
+    assert imported.unknownCount = 3
+    assert "{imported.journal}" = """
+        2026-01-05 Corner Grocer
+            Assets:Checking                      -23.40 EUR
+            Expenses:Food                         23.40 EUR
+
+        2026-01-25 Employer
+            Assets:Checking                     2400.00 EUR
+            Income:Salary                      -2400.00 EUR
+
+        2026-01-28 Paper Lantern Books
+            Assets:Checking                      -31.95 EUR
+            Expenses:Unknown                      31.95 EUR
+
+        2026-01-30 Paper Lantern Books
+            Assets:Checking                       -8.00 EUR
+            Expenses:Unknown                       8.00 EUR
+
+        2026-01-31 Cash machine
+            Assets:Checking                      -50.00 EUR
+            Expenses:Unknown                      50.00 EUR
+
+        """
+
+test "an answer places the lines of its payee"
+    let imported := importLines(sampleLines(), rules: parseRules(SampleRules).value(), ask: bookshop).value()
+    assert imported.unknownCount = 1
+    let accounts := for t in imported.journal.transactions do "{t.postings()[1].account}"
+    assert accounts = ["Expenses:Food", "Income:Salary", "Expenses:Books", "Expenses:Books", "Expenses:Unknown"]
+
+test "a line without an amount can't be booked"
+    let rules := parseRules(SampleRules).value()
+    let statement := "Date,Payee,Amount\n2026-01-05,Nobody,0.00\n"
+    let lines := parseCsvStatement(statement, layout: rules.csv, commodity: rules.commodity).value()
+    let message := "nothing is left for the posting without an amount"
+    assert importLines(lines, rules: rules) = Err("line 1 of the statement, 2026-01-05 Nobody: {message}")

@@ -1,0 +1,176 @@
+unit Commands
+
+{ The commands of `ledger`: what the command line is, and what each command does with it.
+  `run` takes the arguments and gives the text to print, so that the tests can call it as the
+  program does; the golden files in `golden/` each hold a command line and its output. }
+
+uses (
+    Accounts, Args, Display, Files, IO, Icu, Import, Journal, Paths, Prompts, Reports, Rules, Snippets, Statements,
+    Strings, Terminal, Time
+)
+
+const
+    { The description of the journal and of the rules file, for `ledger help`: a file beside
+      this unit, which becomes a part of the executable. }
+    embed("help.txt") Help: String
+
+{ The command line, from which `Args` reads the arguments and writes the usage. }
+export function cli(): Command
+    let period := [
+        option("from", value: "DATE", help: "Leave out the entries before DATE (2026-01-31)"),
+        option("to", value: "DATE", help: "Leave out the entries after DATE"),
+        option(
+            "borders",
+            value: "STYLE",
+            default: "box",
+            choices: ["box", "rounded", "ascii", "spaces"],
+            help: "How the table is drawn",
+        ),
+    ]
+    return Command(
+        name: "ledger",
+        about: "Double-entry bookkeeping in a text file.",
+        commands: [
+            Command(
+                name: "balance",
+                about: "Shows what every account holds.",
+                options: concat([integerOption("depth", short: "d", help: "Show accounts of at most N parts")], period),
+                arguments: [argument("file", help: "The journal")],
+            ),
+            Command(
+                name: "register",
+                about: "Shows the postings one after the other, with a running total.",
+                options: concat([option("locale", value: "TAG", help: "Write dates as a language does")], period),
+                arguments: [
+                    argument("file", help: "The journal"),
+                    argument("account", help: "Only this account and those in it", required: false),
+                ],
+            ),
+            Command(
+                name: "import",
+                about: "Writes journal entries for a bank statement (.csv or CAMT.053 .xml).",
+                options: [
+                    option("rules", short: "r", value: "FILE", help: "The TOML file with the rules"),
+                    flag("ask", help: "Ask where a line goes that no rule matches, also off a terminal"),
+                ],
+                arguments: [argument("statement", help: "The statement of the bank")],
+            ),
+            Command(name: "help", about: "Describes the journal and the rules of an import."),
+        ],
+    )
+
+{ ---------------------------------------------------------------- what was asked }
+
+{ The date given with option `name`, if it was given. }
+function date(this: Parsed, name: String): Result[Option[LocalDate], String]
+    let text := case this.text(name) of
+        Some(t): t
+        None: return Ok(None)
+    return case parseLocalDate(text) of
+        Ok(d): Ok(Some(d))
+        Err(_): Err("--{name}: '{text}' is no date, such as 2026-01-31")
+
+{ The style of borders with the name that `--borders` gives: the members of the enum, in
+  small letters. }
+function borders(this: Parsed): Borders
+    let name := this.text("borders").getOr("box")
+    for style in Borders do
+        if "{style}".toLowerCase() = name then return style
+    return Borders.Box
+
+{ The journal of the command line, with only the entries of the period that was asked for. }
+function journal(this: Parsed): Result[Journal, String]
+    let file := path(this.text("file").value())
+    let whole := case loadJournal(file) of
+        Ok(j): j
+        Err(e): return Err(if e is Unreadable(_) then "{e}" else "{file}: {e}")
+    return Ok(whole.between(try this.date("from"), last: try this.date("to")))
+
+function readText(file: Path): Result[String, String]
+    let f := try open(file)
+    return f.readAll()
+
+{ --------------------------------------------------------------------- commands }
+
+function balance(p: Parsed): Result[String, String]
+    let depth := p.integer("depth")
+    if depth is Some(d) and d < 1 then return Err("--depth: {d} is less than 1")
+    return Ok(balanceTable(try p.journal(), depth: depth, borders: p.borders()).toReport())
+
+function register(p: Parsed): Result[String, String]
+    let account := if p.text("account") is Some(text) then try parseAccount(text)
+    let tag := p.text("locale")
+    if tag is Some(t) and locale(t) is None then return Err("--locale: '{t}' is no language tag, such as nl or en-GB")
+    return Ok(registerTable(try p.journal(), account: account, locale: tag, borders: p.borders()).toReport())
+
+{ Refuses an answer that is no account, for `ask`. }
+procedure mustBeAccount(answer: String): Err[String]
+    _ := try parseAccount(answer)
+
+{ Asks at the terminal which account `line` goes to. Enter alone is `default`; `None` if
+  the user gives up, with Ctrl-C or at the end of the input. }
+function askAccount(line: StatementLine, default: Account): Option[Account]
+    let question := "{line.date}  {line.amount}  {line.searchText()}: which account?"
+    let answer := try ask(question, default: "{default}", check: mustBeAccount)
+    return case parseAccount(answer) of
+        Ok(account): Some(account)
+        Err(_): None
+
+function importStatement(p: Parsed): Result[String, String]
+    let rulesFile := case p.text("rules") of
+        Some(name): path(name)
+        None: return Err("import needs --rules FILE")
+    let rules := case parseRules(try readText(rulesFile)) of
+        Ok(r): r
+        Err(e): return Err("{rulesFile}: {e}")
+    let statement := path(p.text("statement").value())
+    let format := try formatOf(statement)
+    let lines := case parseStatement(try readText(statement), format: format, rules: rules) of
+        Ok(found): found
+        Err(e): return Err("{statement}: {e}")
+    let asks := p.flag("ask") or Stream.Input.isTerminal()
+    let imported := try importLines(
+        lines,
+        rules: rules,
+        ask: if asks then (line => askAccount(line, default: rules.unknown)) else neverAsk,
+    )
+    if imported.unknownCount > 0 then
+        writelnError("ledger: {imported.unknownCount} of {lines.length()} entries are on {rules.unknown}")
+    return Ok("; imported from {statement.name()}\n\n{imported.journal}")
+
+{ Does what the arguments `arguments` ask, and gives the text to print. }
+export function run(arguments: List[String]): Result[String, String]
+    if arguments.length() = 0 then return Ok(cli().usage())
+    let p := try cli().parse(arguments)
+    if p.help then return Ok(cli().usage(p.command))
+    return case p.command of
+        "balance": balance(p)
+        "register": register(p)
+        "import": importStatement(p)
+        else: Ok(Help)
+
+{ ------------------------------------------------------------------------ tests }
+
+{ Runs the command line in a golden file as `ledger` would, in this directory. }
+function golden(name: String, input: String): Result[String, String]
+    let arguments := for word in input.trim().split(" ") do if word <> "" then word
+    return case run(arguments) of
+        Ok(text): Ok(text)
+        Err(e): Ok("ledger: {e}\n")
+
+test "the golden files"
+    let tally := runSnippets(path("golden"), run: golden).value()
+    assert tally.failed = 0 and tally.passed > 0
+
+test "help is the file beside the unit"
+    assert run(["help"]).value().startsWith("THE JOURNAL\n")
+    assert run([]).value().startsWith("Usage: ledger [options] <command> ...")
+    assert run(["register", "--help"]).value().find("--locale TAG") is Some(_)
+
+test "what the command line gets wrong"
+    assert run(["balance"]) = Err("missing argument 'file'")
+    assert run(["balance", "samples/household.journal", "--depth", "0"]) = Err("--depth: 0 is less than 1")
+    assert run(["balance", "samples/household.journal", "--from", "January"]) = Err("--from: 'January' is no date, such as 2026-01-31")
+    assert run(["register", "samples/household.journal", "--locale", "not a tag"]) = Err("--locale: 'not a tag' is no language tag, such as nl or en-GB")
+    assert run(["import", "samples/statement.csv"]) = Err("import needs --rules FILE")
+    assert run(["import", "samples/statement.pdf", "--rules", "samples/rules.toml"]) is Err(_)

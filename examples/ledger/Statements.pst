@@ -1,0 +1,258 @@
+unit Statements
+
+{ Bank statements, read into lines that an import can book: from CSV, laid out as the rules
+  say, and from CAMT.053 XML. }
+
+uses Camt, CamtReflect, Csv, Money, Numbers, Paths, Rules, Strings, Time, XmlCodec
+
+type
+    { What happened on the account once: on a day, an amount that came in, or went out if
+      it is negative, to or from a payee, with what the bank wrote about it. }
+    export StatementLine = record
+        export date: LocalDate
+        export amount: Money
+        export payee: String
+        export description: String
+
+    export StatementFormat = (CsvText, CamtXml)
+
+    { The places of the columns in the records of a CSV statement. }
+    Columns = record
+        date: Integer
+        amount: Integer
+        payee: Option[Integer]
+        description: Option[Integer]
+
+{ The format of a file, which its name tells. }
+export function formatOf(file: Path): Result[StatementFormat, String]
+    return case file.extension().toLowerCase() of
+        ".csv": Ok(StatementFormat.CsvText)
+        ".xml": Ok(StatementFormat.CamtXml)
+        else: Err("{file}: a statement is a .csv file or a CAMT.053 .xml file")
+
+{ The lines of the statement in `text`. }
+export function parseStatement(text: String, format: StatementFormat, rules: Rules): Result[List[StatementLine], String]
+    return case format of
+        CsvText: parseCsvStatement(text, layout: rules.csv, commodity: rules.commodity)
+        CamtXml: parseCamtStatement(text, commodity: rules.commodity)
+
+{ ------------------------------------------------------------------------ CSV }
+
+{ Where the columns of `layout` are in the first record of a statement. The date and the
+  amount have to be there. }
+function findColumns(header: List[String], layout: CsvLayout): Result[Columns, String]
+    let names := for name in header do name.trim()
+    let date := case names.indexOf(layout.date) of
+        Some(i): i
+        None: return Err("there is no column '{layout.date}' for the date")
+    let amount := case names.indexOf(layout.amount) of
+        Some(i): i
+        None: return Err("there is no column '{layout.amount}' for the amount")
+    return Ok(Columns(
+        date: date,
+        amount: amount,
+        payee: names.indexOf(layout.payee),
+        description: names.indexOf(layout.description),
+    ))
+
+{ The number in `text`, written with a point or with a comma before the decimals; the
+  other of the two only groups the digits, and is left out. }
+function parseAmount(text: String, decimalComma: Boolean): Result[Decimal, String]
+    let plain := text.trim().replace(" ", replacement: "")
+    let grouping := if decimalComma then "." else ","
+    let pointed := plain.replace(grouping, replacement: "").replace(",", replacement: ".")
+    return case parseDecimal(pointed) of
+        Ok(d): Ok(d)
+        Err(_): Err("'{text}' is no amount")
+
+{ The field at `index`, or nothing if the record is too short or has no such column. }
+function fieldAt(this: List[String], index: Option[Integer]): String
+    return if index is Some(i) and i < this.length() then this[i].trim() else ""
+
+{ The line that one record of a CSV statement holds. }
+function csvLine(
+    fields: List[String],
+    columns: Columns,
+    layout: CsvLayout,
+    commodity: Commodity,
+): Result[StatementLine, String]
+    let dateText := fields.fieldAt(Some(columns.date))
+    let date := case parseLocalDate(dateText, pattern: layout.dateFormat) of
+        Ok(d): d
+        Err(_): return Err("'{dateText}' is no date written as {layout.dateFormat}")
+    let amount := try parseAmount(fields.fieldAt(Some(columns.amount)), decimalComma: layout.decimalComma)
+    return Ok(StatementLine(
+        date: date,
+        amount: Money(amount: amount, commodity: commodity),
+        payee: fields.fieldAt(columns.payee),
+        description: fields.fieldAt(columns.description),
+    ))
+
+{ The lines of a CSV statement whose first record names the columns. An error says which
+  record it is in. }
+export function parseCsvStatement(
+    text: String,
+    layout: CsvLayout,
+    commodity: Commodity,
+): Result[List[StatementLine], String]
+    var lines: List[StatementLine] := []
+    var columns: Option[Columns] := None
+    var number := 0
+    try for fields in reader(text, separator: layout.separator) do
+        inc(var number)
+        case columns of
+            None:
+                columns := Some(try findColumns(fields, layout: layout))
+            Some(found):
+                let line := case csvLine(fields, columns: found, layout: layout, commodity: commodity) of
+                    Ok(l): l
+                    Err(e): return Err("record {number}: {e}")
+                lines.add(line)
+    if columns is None then return Err("the statement is empty")
+    return Ok(lines)
+
+{ ----------------------------------------------------------------------- CAMT }
+
+{ The name of the other side of an entry: who was paid if money went out, and who paid if
+  it came in. }
+function counterparty(this: BookedEntry, incoming: Boolean): String
+    for details in this.details do
+        for t in details.transactions do
+            if t.parties is Some(parties) then
+                let party := if incoming then parties.debtor else parties.creditor
+                if party is Some(p) and p.name is Some(name) then return name
+    return ""
+
+{ What the other side wrote with an entry, or else what the bank says about it. }
+function remittance(this: BookedEntry): String
+    var texts: List[String] := []
+    for details in this.details do
+        for t in details.transactions do
+            if t.remittance is Some(r) then texts.append(r.unstructured)
+    return if texts.length() > 0 then texts.join(separator: " ") else this.information.getOr("")
+
+{ The lines of a CAMT.053 statement. Its amounts are in the currency of the account, or
+  in `commodity` if the statement doesn't say. }
+export function parseCamtStatement(text: String, commodity: Commodity): Result[List[StatementLine], String]
+    let document := try XmlCodec::decode[Document](text, skipUnknown: true)
+    var lines: List[StatementLine] := []
+    for statement in document.message.statements do
+        { `XmlCodec` can't read the `Ccy` attribute of `Amt` beside its text (#390), so the
+          currency is that of the account }
+        let currency := case statement.account.currency of
+            Some(code): try parseCommodity(code)
+            None: commodity
+        for entry in statement.entries do
+            let incoming := case entry.direction of
+                "CRDT": true
+                "DBIT": false
+                else: return Err("statement {statement.id}: '{entry.direction}' is neither CRDT nor DBIT")
+            let amount := Money(amount: entry.amount.value, commodity: currency)
+            lines.add(StatementLine(
+                date: entry.booked.date.value,
+                amount: if incoming then amount else -amount,
+                payee: entry.counterparty(incoming: incoming),
+                description: entry.remittance(),
+            ))
+    return Ok(lines)
+
+{ ---------------------------------------------------------------------- tests }
+
+function show(this: Result[List[StatementLine], String]): String
+    return case this of
+        Ok(lines): (for l in lines do "{l.date} | {l.amount} | {l.payee} | {l.description};\n").join()
+        Err(e): "error: {e}\n"
+
+function sampleRules(): Rules
+    return parseRules("account = \"Assets:Checking\"\n[csv]\nseparator = \";\"\ndate-format = \"dd-MM-yyyy\"\npayee = \"Name\"\ndecimal-comma = true\n").value()
+
+test "a CSV statement"
+    let text := """
+        Name;Date;Amount;Description
+        Corner Grocer;05-01-2026;-23,40;Card payment
+        "Smith; Jones";25-01-2026; 2.400,00 ;"said ""hi"""
+
+        Nobody;1-2-2026;0,5
+        """
+    assert parseStatement(text, format: StatementFormat.CsvText, rules: sampleRules()).show() = """
+        2026-01-05 | -23.40 EUR | Corner Grocer | Card payment;
+        2026-01-25 | 2400.00 EUR | Smith; Jones | said "hi";
+        2026-02-01 | 0.5 EUR | Nobody | ;
+
+        """
+
+test "amounts with a point and with a comma"
+    assert parseAmount("1.234,56", decimalComma: true) = Ok(decimal(123456, scale: 2))
+    assert parseAmount("1,234.56", decimalComma: false) = Ok(decimal(123456, scale: 2))
+    assert parseAmount("-12", decimalComma: true) = Ok(decimal(-12))
+    assert parseAmount("12 euro", decimalComma: false) is Err(_)
+
+test "CSV statements that are wrong"
+    let rules := sampleRules()
+    let cases := [
+        "": "the statement is empty",
+        "Name;Amount\n": "there is no column 'Date' for the date",
+        "Date;Name\n": "there is no column 'Amount' for the amount",
+        "Date;Amount\n2026-01-05;1,00\n": "record 2: '2026-01-05' is no date written as dd-MM-yyyy",
+        "Date;Amount\n05-01-2026;1,00\n06-01-2026;one\n": "record 3: 'one' is no amount",
+        "Date;Amount\n05-01-2026\n": "record 2: '' is no amount",
+    ]
+    for text, message in cases do
+        let found := parseCsvStatement(text, layout: rules.csv, commodity: rules.commodity)
+        assert found.show() = "error: {message}\n", text
+
+test "a CAMT.053 statement"
+    let text := """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+          <BkToCstmrStmt>
+            <GrpHdr><MsgId>1</MsgId></GrpHdr>
+            <Stmt>
+              <Id>2026-02</Id>
+              <Acct><Id><IBAN>XX00EXMP0123456789</IBAN></Id><Ccy>USD</Ccy></Acct>
+              <Ntry>
+                <Amt Ccy="USD">61.15</Amt>
+                <CdtDbtInd>DBIT</CdtDbtInd>
+                <BookgDt><Dt>2026-02-03</Dt></BookgDt>
+                <NtryDtls><TxDtls>
+                  <RltdPties><Dbtr><Nm>Me</Nm></Dbtr><Cdtr><Nm>Harbour Market</Nm></Cdtr></RltdPties>
+                  <RmtInf><Ustrd>Card payment</Ustrd><Ustrd>0042</Ustrd></RmtInf>
+                </TxDtls></NtryDtls>
+              </Ntry>
+              <Ntry>
+                <Amt Ccy="USD">2400</Amt>
+                <CdtDbtInd>CRDT</CdtDbtInd>
+                <BookgDt><Dt>2026-02-25</Dt></BookgDt>
+                <AddtlNtryInf>Salary &amp; bonus</AddtlNtryInf>
+              </Ntry>
+            </Stmt>
+          </BkToCstmrStmt>
+        </Document>
+        """
+    assert parseStatement(text, format: StatementFormat.CamtXml, rules: sampleRules()).show() = """
+        2026-02-03 | -61.15 USD | Harbour Market | Card payment 0042;
+        2026-02-25 | 2400 USD |  | Salary & bonus;
+
+        """
+
+{ A statement with these entries and nothing else. }
+function around(entries: String): String
+    return "<Document><BkToCstmrStmt><Stmt><Id>7</Id><Acct/>{entries}</Stmt></BkToCstmrStmt></Document>"
+
+test "CAMT statements that are wrong"
+    let eur := Commodity("EUR")
+    let entry := "<Ntry><Amt>1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-02-03</Dt></BookgDt></Ntry>"
+    assert parseCamtStatement(around(entry), commodity: eur).show() = "2026-02-03 | -1.00 EUR |  | ;\n"
+    let cases := [
+        entry.replace("DBIT", replacement: "BOTH"): "statement 7: 'BOTH' is neither CRDT nor DBIT",
+        entry.replace("1.00", replacement: "much"): "'much' is no amount",
+        entry.replace("2026-02-03", replacement: "3 Feb"): "'3 Feb' is no date",
+    ]
+    for wrong, message in cases do
+        assert parseCamtStatement(around(wrong), commodity: eur).show() = "error: {message}\n", wrong
+    assert parseCamtStatement("<Document/>", commodity: eur).show() = "error: the field 'message' is missing\n"
+
+test "the format of a file"
+    assert formatOf(path("bank/2026-02.XML")) = Ok(StatementFormat.CamtXml)
+    assert formatOf(path("january.csv")) = Ok(StatementFormat.CsvText)
+    assert formatOf(path("statement.pdf")) is Err(_)

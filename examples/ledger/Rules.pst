@@ -1,0 +1,190 @@
+unit Rules
+
+{ The rules of an import, read from a TOML file: which account the statement is of, how
+  its CSV is laid out, and which account a line goes to, by regular expressions.
+
+      account = "Assets:Checking"
+
+      [[rule]]
+      match = "grocer|market"
+      account = "Expenses:Food"
+
+  The first rule whose pattern is found in the payee and the description of a line gives
+  its account. `help.txt` describes the whole file. }
+
+uses Accounts, Money, Pcre2, Strings, Toml
+
+type
+    { Where a CSV statement has what: its separator, the names of its columns, and how it
+      writes dates and numbers. }
+    export CsvLayout = record
+        export separator: Char := ','
+        export date: String := "Date"
+        { a pattern of `Time`, such as `dd-MM-yyyy` }
+        export dateFormat: String := "yyyy-MM-dd"
+        export payee: String := "Payee"
+        export description: String := "Description"
+        export amount: String := "Amount"
+        { whether numbers are written `1.234,56` and not `1,234.56` }
+        export decimalComma: Boolean := false
+
+    { A pattern and the account for what it is found in. The pattern is compiled, so only
+      `parseRules` makes a rule. }
+    export Rule = record
+        pattern: ref Regex
+        export account: Account
+        { a payee to write instead of that of the statement }
+        export payee: Option[String]
+
+    export Rules = record
+        { the account that the statement is of }
+        export account: Account
+        { where a line goes that no rule matches }
+        export unknown: Account
+        { the commodity of amounts that come without one, as in CSV }
+        export commodity: Commodity
+        export csv: CsvLayout
+        rules: List[Rule]
+
+const
+    export DefaultUnknown = "Expenses:Unknown"
+
+{ The text at `key` of a table, if it is there; an `Err` if it is something else than text. }
+function textAt(this: TomlValue, key: String): Result[Option[String], String]
+    { a pattern can't hold a pattern (#348), so the two steps are apart }
+    let value := case this.field(key) of
+        Some(v): v
+        None: return Ok(None)
+    return if value is TomlString(s) then Ok(Some(s)) else Err("'{key}' must be a text in quotes")
+
+{ The text at `key`, which has to be there. }
+function requiredText(this: TomlValue, key: String): Result[String, String]
+    return case try this.textAt(key) of
+        Some(s): Ok(s)
+        None: Err("'{key}' is missing")
+
+{ The layout in the table `[csv]`, with the defaults for what it leaves out. }
+function csvLayout(table: Option[TomlValue]): Result[CsvLayout, String]
+    var layout := CsvLayout()
+    let t := case table of
+        Some(found): found
+        None: return Ok(layout)
+    if try t.textAt("separator") is Some(s) then
+        let chars := for c in s do c
+        if chars.length() <> 1 then return Err("'separator' must be one character")
+        layout.separator := chars[0]
+    layout.date := (try t.textAt("date")).getOr(layout.date)
+    layout.dateFormat := (try t.textAt("date-format")).getOr(layout.dateFormat)
+    layout.payee := (try t.textAt("payee")).getOr(layout.payee)
+    layout.description := (try t.textAt("description")).getOr(layout.description)
+    layout.amount := (try t.textAt("amount")).getOr(layout.amount)
+    layout.decimalComma := t.field("decimal-comma").boolean().getOr(false)
+    return Ok(layout)
+
+{ One `[[rule]]`. Patterns don't look at upper and lower case unless `caseSensitive`, and
+  take letters and digits as Unicode has them. }
+function rule(table: TomlValue, caseSensitive: Boolean): Result[Rule, String]
+    let flags: BitSet[Flag] := if caseSensitive then [Unicode] else [Unicode, IgnoreCase]
+    let source := try table.requiredText("match")
+    let pattern := case compile(source, flags: flags) of
+        Ok(regex): regex
+        Err(e): return Err("the pattern '{source}' is wrong: {e}")
+    return Ok(Rule(
+        pattern: pattern,
+        account: try parseAccount(try table.requiredText("account")),
+        payee: try table.textAt("payee"),
+    ))
+
+{ The rules that the TOML `text` holds. An error says which rule it is in. }
+export function parseRules(text: String): Result[Rules, String]
+    let root := try Toml::parse(text)
+    let caseSensitive := root.field("case-sensitive").boolean().getOr(false)
+    var rules: List[Rule] := []
+    for index, table in root.field("rule").items().indexed() do
+        let made := case rule(table, caseSensitive: caseSensitive) of
+            Ok(r): r
+            Err(e): return Err("rule {index + 1}: {e}")
+        rules.add(made)
+    return Ok(Rules(
+        account: try parseAccount(try root.requiredText("account")),
+        unknown: try parseAccount((try root.textAt("unknown")).getOr(DefaultUnknown)),
+        commodity: try parseCommodity((try root.textAt("commodity")).getOr("EUR")),
+        csv: try csvLayout(root.field("csv")),
+        rules: rules,
+    ))
+
+{ The first rule whose pattern is found in `text`. }
+export function find(this: Rules, text: String): Option[Rule]
+    return this.rules.find(r => r.pattern.find(text) is Some(_))
+
+{ How many rules there are. }
+export function length(this: Rules): Integer
+    return this.rules.length()
+
+{ ---------------------------------------------------------------------- tests }
+
+const
+    Sample = """
+        account = "Assets:Checking"
+        commodity = "EUR"
+
+        [csv]
+        separator = ";"
+        date-format = "dd-MM-yyyy"
+        decimal-comma = true
+
+        [[rule]]
+        match = "grocer|market"
+        account = "Expenses:Food"
+
+        [[rule]]
+        match = '^salary\\b'
+        account = "Income:Salary"
+        payee = "Employer"
+
+        [[rule]]
+        match = "café"
+        account = "Expenses:Food:Coffee"
+        """
+
+function accountFor(this: Rules, text: String): String
+    return if this.find(text) is Some(r) then "{r.account}" else "none"
+
+test "rules are read"
+    let rules := parseRules(Sample).value()
+    assert rules.account = Account("Assets:Checking")
+    assert rules.unknown = Account("Expenses:Unknown")
+    assert rules.csv.separator = ';' and rules.csv.decimalComma
+    assert rules.csv.dateFormat = "dd-MM-yyyy" and rules.csv.amount = "Amount"
+    assert rules.length() = 3
+
+test "the first rule that matches"
+    let rules := parseRules(Sample).value()
+    assert rules.accountFor("CORNER GROCER 0042") = "Expenses:Food"
+    assert rules.accountFor("Salary January") = "Income:Salary"
+    assert rules.accountFor("my salary") = "none"
+    assert rules.accountFor("supermarket and salary") = "Expenses:Food"
+    assert rules.accountFor("GRAND CAFÉ") = "Expenses:Food:Coffee"
+    assert rules.find("Salary January").value().payee = Some("Employer")
+
+test "upper and lower case, when asked"
+    let rules := parseRules(
+        "account = \"A\"\ncase-sensitive = true\n[[rule]]\nmatch = \"Rent\"\naccount = \"Expenses:Rent\"\n",
+    ).value()
+    assert rules.find("Rent for May") is Some(_)
+    assert rules.find("RENT FOR MAY") is None
+
+test "rules that are wrong"
+    let cases := [
+        "": "'account' is missing",
+        "account = 5": "'account' must be a text in quotes",
+        "account = \"A B\"": "'A B' is no account: it is one name such as Expenses:Food",
+        "account = \"A\"\n[[rule]]\naccount = \"B\"": "rule 1: 'match' is missing",
+        "account = \"A\"\n[[rule]]\nmatch = \"a(\"\naccount = \"B\"": "rule 1: the pattern 'a(' is wrong: missing closing parenthesis at offset 2",
+        "account = \"A\"\n[csv]\nseparator = \"ab\"": "'separator' must be one character",
+    ]
+    for text, message in cases do
+        case parseRules(text) of
+            Ok(_): assert false, text
+            Err(e): assert e = message, e
+    assert parseRules("account = ") is Err(_)

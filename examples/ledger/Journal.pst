@@ -1,0 +1,403 @@
+unit Journal
+
+{ The journal: dated entries, each with postings to accounts that add up to nothing.
+
+      ; a comment
+      2026-01-05 * Corner Grocer
+          Expenses:Food          23.40 EUR
+          Assets:Checking
+
+  An entry starts at the margin with its date, then `*` (cleared) or `!` (pending) if it has
+  one, then the payee. Its postings are indented: an account, and an amount in a commodity.
+  One posting of an entry may leave its amount out, and gets what makes the entry balance.
+  A `;` starts a comment, and so does a `#` at the margin.
+
+  A `Transaction` can only be made by `transaction`, which checks that it balances, so no
+  report has to doubt one. What can go wrong is told by errors of different types, which
+  come together in the unions `EntryError`, `JournalError` and `LoadError`. }
+
+uses Accounts, Collections, Files, Lexer, Money, Numbers, Paths, Strings, Time
+
+type
+    { Whether the bank has confirmed an entry, with the mark that the journal writes for it. }
+    export Status = enum
+        export mark: String
+    of
+        Unmarked(mark: "")
+        Pending(mark: "!")
+        Cleared(mark: "*")
+
+    { An amount that goes to an account, or comes from it if it is negative. }
+    export Posting = record
+        export account: Account
+        export amount: Money
+
+    { A posting as it is written: its amount may be left out. }
+    export Draft = record
+        export account: Account
+        export amount: Option[Money]
+
+    { An entry that balances. Its postings are private and have no default, so only
+      `transaction` makes one; what doesn't matter for the balance can be read and changed
+      by anyone. }
+    export Transaction = record
+        export date: LocalDate
+        export status: Status
+        export payee: String
+        postings: List[Posting]
+
+    export Journal = record
+        export transactions: List[Transaction]
+
+    { The postings of an entry don't add up to nothing: `rest` is what they add up to. }
+    export Unbalanced = record
+        export rest: Balance
+
+    { An entry without postings, or with nothing to work its missing amount out from. }
+    export Incomplete = record
+        export message: String
+
+    { Why `transaction` makes no entry. }
+    export EntryError = Unbalanced | Incomplete
+
+    { A line that isn't written as the journal is. }
+    export SyntaxError = record
+        export line: Integer
+        export column: Integer
+        export message: String
+
+    { An entry that is written well but isn't one: the one that starts on `line`. }
+    export Rejected = record
+        export line: Integer
+        export reason: EntryError
+
+    { What `parseJournal` can find wrong in a text. }
+    export JournalError = SyntaxError | Rejected
+
+    { A file that can't be read. }
+    export Unreadable = record
+        export file: Path
+        export message: String
+
+    { What `loadJournal` can fail with: the errors of the text, and that of the file. }
+    export LoadError = Unreadable | JournalError
+
+    { The first line of an entry, and the line it is on. }
+    Header = record
+        line: Integer
+        date: LocalDate
+        status: Status
+        payee: String
+
+    { What has been read of a text so far. }
+    Parser = record
+        transactions: List[Transaction] := []
+        header: Option[Header] := None
+        drafts: List[Draft] := []
+
+const
+    { The columns of an account and of an amount in an entry that is written. }
+    AccountWidth = 32
+    AmountWidth = 14
+
+{ -------------------------------------------------------------------- entries }
+
+{ The entry with these postings, if they balance. A draft without an amount gets what the
+  others leave, a posting for each commodity. }
+export function transaction(
+    date: LocalDate,
+    payee: String,
+    drafts: List[Draft],
+    status: Status := Status.Unmarked,
+): Result[Transaction, EntryError]
+    if drafts.length() = 0 then return Err(Incomplete(message: "it has no postings"))
+    var sum := Balance()
+    for d in drafts do
+        if d.amount is Some(m) then sum.add(m)
+    let openCount := drafts.count(d => d.amount is None)
+    if openCount > 1 then return Err(Incomplete(message: "more than one posting has no amount"))
+    if openCount = 0 and not sum.isZero() then return Err(Unbalanced(rest: sum))
+    if openCount = 1 and sum.isZero() then
+        return Err(Incomplete(message: "nothing is left for the posting without an amount"))
+    var postings: List[Posting] := []
+    for d in drafts do
+        case d.amount of
+            Some(m):
+                postings.add(Posting(account: d.account, amount: m))
+            None:
+                for m in sum.amounts() do
+                    postings.add(Posting(account: d.account, amount: -m))
+    return Ok(Transaction(date: date, status: status, payee: payee, postings: postings))
+
+{ The postings, in the order in which they were written. }
+export function postings(this: Transaction): List[Posting]
+    return this.postings
+
+{ The entry as the journal writes it, every amount written out. }
+function toString(this: Transaction): String
+    let mark := if this.status = Status.Unmarked then "" else " {this.status.mark}"
+    let lines := for p in this.postings do "    {p.account:-AccountWidth} {p.amount:AmountWidth}"
+    return "{this.date}{mark} {this.payee}\n{lines.join(separator: "\n")}\n"
+
+{ The whole journal as text, an empty line between the entries. }
+function toString(this: Journal): String
+    return (for t in this.transactions do "{t}").join(separator: "\n")
+
+{ The accounts that the journal has postings to, each once, in order. }
+export function accounts(this: Journal): List[Account]
+    var found: SortedSet[Account] := sortedSet()
+    for t in this.transactions do
+        for p in t.postings do
+            found.add(p.account)
+    return found.toList()
+
+{ The journal with only the entries from `first` up to and including `last`, where given. }
+export function between(this: Journal, first: Option[LocalDate], last: Option[LocalDate]): Journal
+    var kept: List[Transaction] := []
+    for t in this.transactions do
+        let early := if first is Some(d) then t.date < d else false
+        let late := if last is Some(d) then t.date > d else false
+        if not early and not late then kept.add(t)
+    return Journal(transactions: kept)
+
+{ --------------------------------------------------------------------- errors }
+
+function toString(this: Unbalanced): String
+    return "its postings don't balance: they add up to {this.rest}"
+
+function toString(this: Incomplete): String
+    return this.message
+
+function toString(this: EntryError): String
+    return case this of
+        Unbalanced(u): "{u}"
+        Incomplete(i): "{i}"
+
+function toString(this: SyntaxError): String
+    return "line {this.line}, column {this.column}: {this.message}"
+
+function toString(this: Rejected): String
+    return "line {this.line}: this entry can't be booked: {this.reason}"
+
+function toString(this: JournalError): String
+    return case this of
+        SyntaxError(e): "{e}"
+        Rejected(e): "{e}"
+
+{ The message of `Files` names the file already. }
+function toString(this: Unreadable): String
+    return this.message
+
+function toString(this: LoadError): String
+    return case this of
+        Unreadable(e): "{e}"
+        JournalError(e): "{e}"
+
+{ -------------------------------------------------------------------- reading }
+
+{ The next token of line `line`, with the error of the lexer made one of the journal. }
+function token(var this: Lexer, line: Integer): Result[Option[Token], SyntaxError]
+    return case this.next() of
+        Ok(t): Ok(t)
+        Err(e): Err(SyntaxError(line: line, column: e.column, message: e.message))
+
+{ The first line of an entry: a date, perhaps a mark, and the payee. }
+function parseHeader(text: String, line: Integer): Result[Header, SyntaxError]
+    var l := lexer(text)
+    let first := case try l.token(line) of
+        Some(t): t
+        None: return Err(SyntaxError(line: line, column: 1, message: "expected a date"))
+    if first.kind <> TokenKind.Date then
+        return Err(SyntaxError(line: line, column: first.column, message: "expected a date, such as 2026-01-05"))
+    let date := case parseLocalDate(first.text) of
+        Ok(d): d
+        Err(_): return Err(SyntaxError(line: line, column: first.column, message: "'{first.text}' is no date"))
+    { A lexer is a value, so a copy of it looks one token ahead: only a mark is taken, and
+      a payee stays where it is, for `freeText`. }
+    var ahead := l
+    var status := Status.Unmarked
+    if try ahead.token(line) is Some(t) and t.kind = TokenKind.Mark then
+        for s in Status do
+            if s.mark = t.text then status := s
+        l := ahead
+    return Ok(Header(line: line, date: date, status: status, payee: l.freeText()))
+
+{ A posting: an account, and perhaps a number and a commodity. `None` for a line with only
+  a comment. }
+function parseDraft(text: String, line: Integer): Result[Option[Draft], SyntaxError]
+    var l := lexer(text)
+    var tokens: List[Token] := []
+    while try l.token(line) is Some(t) do
+        if t.kind <> TokenKind.Comment then tokens.add(t)
+    if tokens.length() = 0 then return Ok(None)
+    let kinds := for t in tokens do t.kind
+    if kinds[0] <> TokenKind.Name then
+        return Err(SyntaxError(line: line, column: tokens[0].column, message: "expected an account"))
+    let account := case parseAccount(tokens[0].text) of
+        Ok(a): a
+        Err(e): return Err(SyntaxError(line: line, column: tokens[0].column, message: e))
+    if tokens.length() = 1 then return Ok(Some(Draft(account: account, amount: None)))
+    if kinds <> [TokenKind.Name, TokenKind.Number, TokenKind.Name] then
+        return Err(SyntaxError(
+            line: line,
+            column: tokens[1].column,
+            message: "expected a number and a commodity after the account, such as 23.40 EUR",
+        ))
+    let amount := case parseMoney("{tokens[1].text} {tokens[2].text}") of
+        Ok(m): m
+        Err(e): return Err(SyntaxError(line: line, column: tokens[1].column, message: e))
+    return Ok(Some(Draft(account: account, amount: Some(amount))))
+
+{ Makes the entry of the header and the postings that were read, if there is a header. }
+procedure close(var this: Parser): Err[Rejected]
+    if this.header is Some(h) then
+        let made := case transaction(h.date, payee: h.payee, drafts: this.drafts, status: h.status) of
+            Ok(t): t
+            Err(e): return Err(Rejected(line: h.line, reason: e))
+        this.transactions.add(made)
+    this.header := None
+    this.drafts := []
+
+{ The journal that `text` holds. }
+export function parseJournal(text: String): Result[Journal, JournalError]
+    var parser := Parser()
+    for index, line in text.toLines().indexed() do
+        let number := index + 1
+        if line.isIndented() then
+            if try parseDraft(line, line: number) is Some(draft) then
+                if parser.header is None then
+                    return Err(SyntaxError(line: number, column: 1, message: "a posting outside an entry"))
+                parser.drafts.add(draft)
+        else if not (line.trim() = "" or line.startsWith(";") or line.startsWith("#")) then
+            try parser.close()
+            parser.header := Some(try parseHeader(line, line: number))
+    try parser.close()
+    return Ok(Journal(transactions: parser.transactions))
+
+{ The journal in `file`. }
+export function loadJournal(file: Path): Result[Journal, LoadError]
+    let text := case readText(file) of
+        Ok(t): t
+        Err(e): return Err(Unreadable(file: file, message: e))
+    return Ok(try parseJournal(text))
+
+function readText(file: Path): Result[String, String]
+    let f := try open(file)
+    return f.readAll()
+
+{ ---------------------------------------------------------------------- tests }
+
+function eur(text: String): Money
+    return Money(amount: parseDecimal(text).value(), commodity: Commodity("EUR"))
+
+function draft(account: String, amount: String := ""): Draft
+    return Draft(account: Account(account), amount: if amount = "" then None else Some(eur(amount)))
+
+{ The text of the error of an entry that should have been refused. }
+function why(this: Result[Transaction, EntryError]): String
+    return case this of
+        Ok(_): "no error"
+        Err(e): "{e}"
+
+test "an entry that balances"
+    let day := localDate(2026, 1, 5)
+    let t := transaction(day, payee: "Grocer", drafts: [
+        draft("Expenses:Food", amount: "23.40"),
+        draft("Assets:Checking", amount: "-23.40"),
+    ]).value()
+    assert t.postings().length() = 2
+    assert t.status = Status.Unmarked
+
+test "the amount that is left out"
+    let day := localDate(2026, 1, 5)
+    let usd := Money(amount: decimal(5), commodity: Commodity("USD"))
+    let t := transaction(
+        day,
+        payee: "Trip",
+        drafts: [
+            draft("Expenses:Food", amount: "23.40"),
+            draft("Assets:Cash"),
+            Draft(account: Account("Expenses:Taxi"), amount: Some(usd)),
+        ],
+    ).value()
+    assert "{t}" = """
+        2026-01-05 Trip
+            Expenses:Food                         23.40 EUR
+            Assets:Cash                          -23.40 EUR
+            Assets:Cash                              -5 USD
+            Expenses:Taxi                             5 USD
+
+        """
+
+test "entries that are refused"
+    let day := localDate(2026, 1, 5)
+    let off := transaction(day, payee: "x", drafts: [draft("A", amount: "1.00"), draft("B", amount: "-0.75")])
+    assert off.why() = "its postings don't balance: they add up to 0.25 EUR"
+    assert transaction(day, payee: "x", drafts: []).why() = "it has no postings"
+    let twoOpen := transaction(day, payee: "x", drafts: [draft("A"), draft("B")])
+    assert twoOpen.why() = "more than one posting has no amount"
+    let nothingLeft := transaction(day, payee: "x", drafts: [
+        draft("A", amount: "1"),
+        draft("B", amount: "-1"),
+        draft("C"),
+    ])
+    assert nothingLeft.why() = "nothing is left for the posting without an amount"
+
+test "a journal is read and written"
+    let text := """
+        ; the first days of the year
+        2026-01-01 * Opening balance
+            Assets:Checking              1000.00 EUR
+            Equity:Opening
+
+        2026-01-05 ! Corner Grocer #2   ; around the corner
+            Expenses:Food  23.40 EUR  ; lunch
+            ; a line of its own
+            Assets:Checking
+        # the end
+        """
+    let journal := parseJournal(text).value()
+    assert journal.transactions.length() = 2
+    assert journal.transactions[1].payee = "Corner Grocer #2"
+    assert journal.transactions[1].status = Status.Pending
+    assert "{journal.accounts()}" = "[Assets:Checking, Equity:Opening, Expenses:Food]"
+    assert "{journal}" = """
+        2026-01-01 * Opening balance
+            Assets:Checking                     1000.00 EUR
+            Equity:Opening                     -1000.00 EUR
+
+        2026-01-05 ! Corner Grocer #2
+            Expenses:Food                         23.40 EUR
+            Assets:Checking                      -23.40 EUR
+
+        """
+    assert parseJournal("{journal}") = Ok(journal)
+
+test "where a journal is wrong"
+    let cases := [
+        "2026-01-05 x\n    A  1 EUR\n    B  2 EUR\n": "line 1: this entry can't be booked: its postings don't balance: they add up to 3 EUR",
+        "2026-01-05 x\n": "line 1: this entry can't be booked: it has no postings",
+        "    A  1 EUR\n": "line 1, column 1: a posting outside an entry",
+        "Grocer\n": "line 1, column 1: expected a date, such as 2026-01-05",
+        "2026-02-30 x\n": "line 1, column 1: '2026-02-30' is no date",
+        "2026-01-05 x\n    A  1\n": "line 2, column 8: expected a number and a commodity after the account, such as 23.40 EUR",
+        "2026-01-05 x\n    A  1.2.3 EUR\n": "line 2, column 8: '1.2.3' is no number",
+        "2026-01-05 x\n    A  = 1 EUR\n": "line 2, column 8: unexpected '='",
+        "2026-01-05 x\n    A::B  1 EUR\n": "line 2, column 5: 'A::B' is no account: a part of it is empty",
+    ]
+    for text, message in cases do
+        case parseJournal(text) of
+            Ok(_): assert false, text
+            Err(e): assert "{e}" = message, "{e}"
+
+test "a part of the year"
+    let text := "2026-01-01 a\n    A  1 EUR\n    B\n2026-02-01 b\n    A  1 EUR\n    B\n2026-03-01 c\n    A  1 EUR\n    B\n"
+    let journal := parseJournal(text).value()
+    let february := journal.between(Some(localDate(2026, 1, 15)), last: Some(localDate(2026, 2, 1)))
+    assert (for t in february.transactions do t.payee) = ["b"]
+    assert journal.between(None, last: None) = journal
+
+test "a file that isn't there"
+    case loadJournal(path("no-such.journal")) of
+        Ok(_): assert false
+        Err(e): assert e is Unreadable(_), "{e}"

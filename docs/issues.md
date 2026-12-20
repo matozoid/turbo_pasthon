@@ -1111,6 +1111,9 @@ on the `Option[Json]` that Json's readers give, and wrote `x.getOr(JsonNull) is 
 That needs a default that is surely another variant, and gives no name to the list where one is
 wanted: that takes a second `is`, `if x is Some(v) and v is JsonArray(items) then`.
 
+2026-12-20, from the sample Ledger (#388): met six times in 1,800 lines, as `Ok(Some(t))` of a lexer, `Err(SyntaxError(e))`
+and `is Err(Unbalanced(_))` of error unions, and `Some(TomlString(s))` of `Toml`. It is the form that is written first.
+
 To decide: whether patterns nest, in `is` and in the labels of `case`; whether the fields of a
 record can be in one; and what the check that a `case` covers everything (and the warning for a
 label that can't be reached) then says of `Some(JsonArray(_))` beside `Some(_)` and `None`. To
@@ -1589,6 +1592,146 @@ Expected to hurt, from reading only: #382 (`N` as a value, for `Matrix`), #386 (
 `Md4c` has no HTML writer; a connection of `Net` can't go to a job, and there is no HTTP server (#309, #56); a lambda is one
 expression, which key and GTK handlers will feel. A Lua plug-in host (#139) would be the best C sample, but `liblua5.4-dev`
 isn't installed.
+
+2026-12-20: Ledger is built, in examples/ledger with its README, and the case examples.ledger runs it. It needed no
+`BitSet[Char]`, which doesn't exist (#392), and found #389 to #395 and more of #348. Left: samples 2 to 8.
+
+### #389 The order of two texts or numbers as an `Order`: an own `compare` has nothing to pass on to
+
+library · request · filed 2026-12-20, from the sample Ledger (#388)
+
+A `distinct String` such as `Account` gets no order from what it holds (SPEC §4.4), so it writes a `compare`. That one
+wants to give the order of the two texts, and no routine does: `compare(a.value, b.value)` is `E0511`, as `System` has a
+`compare` for no type of its own. What is left is
+
+    return if a.value < b.value then Order.Less else if a.value = b.value then Order.Equal else Order.Greater
+
+which compares twice, and stands twice in Ledger (`Accounts.pst`, `Money.pst`). std has it too: `Time` has a private
+`sign(a, b: Integer): Order` for its own `compare`s. Asked: `compare` in `System` for every `Ordered` type that it
+declares, numbers, `String`, `Char`, `Boolean` and enums, so that `compare(a.name, b.name)` works in an own `compare` and
+a second key reads as in `Money.pst`:
+
+    let byCommodity := compare(a.commodity, b.commodity)
+    return if byCommodity <> Order.Equal then byCommodity else compare(a.amount, b.amount)
+
+Related, to decide with it: a distinct type takes `=` and the hash from what it holds, and not `<`. Once it has a
+`compare` it has to have a `hash` too, three routines for "ordered as its text". A way to say "ordered as what it holds"
+would take them all away.
+
+### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
+
+library · shortcoming · filed 2026-12-20, from the sample Ledger (#388)
+
+A record is an element whose fields are attributes or child elements, and a text is an element without attributes. An
+element with both, which XML formats have for a number with its unit (CAMT.053's `Amt` with `Ccy`, the `<price
+currency="EUR">` of many others), fits neither:
+
+- as a record with `xmlAttribute` for `Ccy`, `nextField` meets the text: `text '61.15' among the fields`;
+- as a `String` or a type with an own `decode` that calls `readString`, the text is read and the attribute stays behind in
+  the decoder. The next `nextField` of the record around it gives `Ccy` as a field of that record: `no field 'Ccy' in this
+  record`, which blames the wrong element, or with `skipUnknown` it is passed over without a word.
+
+Ledger reads the amount as text with `skipUnknown`, and takes the currency from the account of the statement
+(`parseCamtStatement` in examples/ledger/Statements.pst), which is wrong for a statement with entries in another currency.
+Asked: a mark for the field that is the text of its element, beside `xmlAttribute` and `xmlName`, such as
+`xmlText[Amount, Decimal]((a) => a.value)`; the name is the user's to choose. And `readString` on an element with
+attributes that nobody read should say so, naming the element, unless `skipUnknown`.
+
+### #391 `try` doesn't pass an error union on to a wider union
+
+language · question for the user · filed 2026-12-20, from the sample Ledger (#388)
+
+`try` converts an error that is a variant of the function's error type (SPEC §9.2). An error that is itself a union, all of
+whose variants are variants of the function's, isn't converted:
+
+    type
+        Small = A | B
+        Wide = A | B | C
+
+    function wide(n: Integer): Result[Integer, Wide]
+        return Ok(try small(n))         { small gives Result[Integer, Small] }
+
+is `E0508`, "an error of type Small, which isn't a variant of Wide". This is what layers do: `parseJournal` fails with
+`SyntaxError | Rejected`, and `loadJournal` with those or `Unreadable`. Without the conversion the function takes the
+error apart and puts it together again, an arm for each variant. What works today, and what Ledger does, is the union as
+a variant: `LoadError = Unreadable | JournalError`, which `try` converts, at the price of a `case` in a `case` for whoever
+wants a `SyntaxError` out of a `LoadError` (#348). Neither SPEC §4.7 nor the guide says that a union can be a variant, or
+that this is the way. To decide: convert a union to a wider one, in `try` and where a `Wide` is expected, or say in SPEC
+§9.2 and the guide to nest them.
+
+### #392 A constant can't say its type, so a `BitSet` constant needs a function around its literal
+
+language · request · filed 2026-12-20, from the sample Ledger (#388)
+
+A lexer wants its character classes as constants: `Digits`, `NameStart`. A constant has the type of its value (SPEC §5.1)
+and only an `embed` constant is written with a type, so
+
+    const
+        Digits: BitSet[Byte] = [Byte('0')..Byte('9')]       { E0042, E0040 }
+        Digits = [Byte('0')..Byte('9')]                     { E0305: a range works only in a BitSet literal }
+
+are both errors, and without the range the second is a `List[Byte]`. The same goes for a `Set`, an empty `Map`, a
+`List[Shape]` of one variant and an `Option`. Ledger has a function that does nothing but give the type,
+`function bytes(set: BitSet[Byte]): BitSet[Byte]`, and `Digits = bytes([Byte('0')..Byte('9')])` (examples/ledger/Lexer.pst).
+Asked: `Name: Type = value` in a `const` section, as `let` and `var` have it.
+
+With it: #388 asked for "`BitSet[Char]` ranges in the lexer", and a `BitSet` holds no `Char` (`E0701`), so the lexer goes
+over the UTF-8 bytes of a line and its sets are of `Byte`. That works well, as every byte of a character beyond ASCII is
+128 or more, but each element is written `Byte('a')..Byte('z')`. A `Char` literal where a `Byte` is expected, for a
+character of ASCII, would make it `['a'..'z', '0'..'9']`.
+
+### #393 A failed `assert a = b` doesn't show the two values
+
+tooling · request · filed 2026-12-20, from the sample Ledger (#388)
+
+    panic P0020: assertion failed: balanceTable(journal, depth: Some(1), borders: Borders.Ascii).toReport() = """
+            +----------+-------------+
+            ...
+
+The message has the text of the source, which the test already shows, and not what the left side was. For a test that
+compares a report with a text block that is all one wants to know: Ledger's author wrote a program beside the test to
+print the value, three times. `assert x = y, "{x}"` shows one of them, if one thinks of it before the test fails. Asked:
+when the condition of an `assert` is a comparison with `=`, `<>`, `<` and so on of two `Printable` values, the panic of a
+debug build and of `pst test` shows both, each on its own lines, as `printDifference` of `Snippets` does for a golden file.
+
+### #394 Messages that don't name the repair, met while writing Ledger
+
+diagnostics · filed 2026-12-20, from the sample Ledger (#388); after #387
+
+Each cost a look into SPEC, and came back two or three times, as the wrong form is what other languages write:
+
+- An `if` expression over several lines without parentheses, `let x := if c then` with the branches under it: `E0040`
+  "expected an expression, found end of line", and for each `else` "'else' without a matching 'if'". It should say that
+  an `if` expression is on one line or in parentheses (SPEC §9.3), or to write the statement.
+- A `for` expression with its body on the next line, `let xs := for x in ys do` and the value under it: the same `E0040`.
+  It is on one line or in parentheses too (SPEC §9.4), and the message should say so.
+- A type on the parameter of a lambda, `(text: String) => ...`: `E0040` "expected ')', found ':'". A lambda takes its
+  types from where it is used, so one that is kept in a `let` to be called can't be written: say that, and to declare a
+  function.
+- A distinct type or record that got a `compare` of its own, as the key of a `Map` or in a `Set`, or given to
+  `h.combine`: `E0700` "Commodity doesn't satisfy Hashable, required by 'Map'". It was `Hashable` until the `compare`
+  came. It should say that a type with its own `equals` or `compare` needs its own `hash` (SPEC §4.4), with its form.
+- `Decoder` in a unit that uses `Reflect` and `XmlCodec`, which every unit with an own `decode` beside `xmlName` does:
+  `E0110`, ambiguous. The repair is `Reflect::Decoder`; the message could say which of the two is the trait that a
+  bound wants. `XmlCodec`'s and `JsonCodec`'s own `Decoder` and `Encoder` records could also have other names.
+
+### #395 Small things that std and lib lack, met while writing Ledger
+
+library · requests · filed 2026-12-20, from the sample Ledger (#388)
+
+- `Files` has no routine that gives the text of a file by its path. Each program writes
+  `let f := try open(file)` and `return f.readAll()` in a function of its own, or `(try (try open(file)).readAll())`: Ledger twice (`Journal.pst`,
+  `Commands.pst`), `tests/Run.pst`, `tools/Reflect.pst`. Asked: `file.readText()` and `file.writeText(text)` on a `Path`.
+- An `Option` has no `any` or `all`, nor a way to make another `Option` of its value but `if o is Some(x) then f(x)`.
+  "Not before `first`, if there is one" is `if first is Some(d) then t.date < d else false`, where
+  `first.any(d => t.date < d)` reads as the sentence does (`between` in `Journal.pst`).
+- A `Table` of `Display` has no line between its rows, so a row with the total stands among the others
+  (`balanceTable` in `Reports.pst`). Asked: `t.addRule()`, or a footer row.
+- `xmlName[BookedEntry, List[EntryDetails]]((e) => e.details, "NtryDtls")`: the type of the field is written again for
+  each of the 19 fields of `Camt.pst`, though the lambda tells it. `xmlName[BookedEntry]((e) => e.details, "NtryDtls")`
+  would do, if a type argument that follows from the others could be left out.
+- `Csv`'s `Reader` doesn't say on which line a record started, so an error in a record can only count records
+  ("record 3"), which isn't the line of the file once a field holds a line end or a line is empty.
 
 ## Closed
 

@@ -1,0 +1,159 @@
+unit Money
+
+{ Amounts of money. A `Money` is an exact `Decimal` in a `Commodity`, with the operators of
+  arithmetic and order; a `Balance` is a sum that can hold several commodities at once. }
+
+uses Collections, Numbers, Strings
+
+type
+    { What an amount is counted in: `EUR`, `USD`, or the name of a share. }
+    export Commodity = distinct String
+
+    { An amount in a commodity. `+`, `-`, unary `-`, the comparisons and the hash are the
+      routines `plus`, `minus`, `negate`, `compare` and `hash` below. }
+    export Money = record
+        export amount: Decimal
+        export commodity: Commodity
+
+    { A sum of amounts, each commodity apart. Other units start from `Balance()`. }
+    export Balance = record
+        sums: SortedMap[Commodity, Decimal] := sortedMap()
+
+{ ------------------------------------------------------------------- commodities }
+
+function compare(a, b: Commodity): Order
+    { spelled out, as in `Accounts` (#389) }
+    return if a.value < b.value then Order.Less else if a.value = b.value then Order.Equal else Order.Greater
+
+{ A type with a `compare` of its own needs its own `hash` to be the key of a map. }
+procedure hash(var h: Hasher, c: Commodity)
+    h.combine(c.value)
+
+function toString(this: Commodity): String
+    return this.value
+
+{ The commodity that `text` names: letters only. }
+export function parseCommodity(text: String): Result[Commodity, String]
+    let name := text.trim()
+    if name = "" or not name.all(c => c.isLetter()) then
+        return Err("'{text}' is no commodity: it is a word of letters, such as EUR")
+    return Ok(Commodity(name))
+
+{ ------------------------------------------------------------------------- money }
+
+{ `a + b`, of one commodity: adding euros to dollars is a mistake in the program, which keeps
+  what may be mixed in a `Balance`. }
+function plus(a, b: Money): Money
+    requires a.commodity = b.commodity
+    return Money(amount: a.amount + b.amount, commodity: a.commodity)
+
+{ `a - b`, of one commodity. }
+function minus(a, b: Money): Money
+    requires a.commodity = b.commodity
+    return Money(amount: a.amount - b.amount, commodity: a.commodity)
+
+{ `-a`. }
+function negate(a: Money): Money
+    return Money(amount: -a.amount, commodity: a.commodity)
+
+{ By commodity first, then by amount: `1.5 EUR` and `1.50 EUR` are equal, as the decimals
+  are. }
+function compare(a, b: Money): Order
+    let byCommodity := compare(a.commodity, b.commodity)
+    return if byCommodity <> Order.Equal then byCommodity else compare(a.amount, b.amount)
+
+{ Equal amounts have one hash: that of a `Decimal` doesn't look at its scale. }
+procedure hash(var h: Hasher, m: Money)
+    h.combine(m.amount)
+    h.combine(m.commodity)
+
+{ The amount as the journal writes it: `-12.50 EUR`. }
+function toString(this: Money): String
+    return "{this.amount} {this.commodity}"
+
+export function isZero(this: Money): Boolean
+    return this.amount = decimal(0)
+
+export function isNegative(this: Money): Boolean
+    return this.amount < decimal(0)
+
+{ The amount written in `text`, a number and a commodity: `23.40 EUR`. }
+export function parseMoney(text: String): Result[Money, String]
+    let parts := for part in text.trim().split(" ") do if part <> "" then part
+    if parts.length() <> 2 then return Err("'{text}' is no amount: it is a number and a commodity, such as 23.40 EUR")
+    let amount := case parseDecimal(parts[0]) of
+        Ok(d): d
+        Err(_): return Err("'{parts[0]}' is no number")
+    return Ok(Money(amount: amount, commodity: try parseCommodity(parts[1])))
+
+{ ---------------------------------------------------------------------- balances }
+
+{ Adds `m` to the sum of its commodity. }
+export procedure add(var this: Balance, m: Money)
+    this.sums[m.commodity] := this.sums.getOr(m.commodity, decimal(0)) + m.amount
+
+{ Adds all of `other`. }
+export procedure add(var this: Balance, other: Balance)
+    for m in other.amounts() do
+        this.add(m)
+
+{ The sums that aren't zero, in the order of their commodities. }
+export function amounts(this: Balance): List[Money]
+    var found: List[Money] := []
+    for commodity, sum in this.sums.entries() do
+        if sum <> decimal(0) then found.add(Money(amount: sum, commodity: commodity))
+    return found
+
+{ Whether everything that was added cancels out. }
+export function isZero(this: Balance): Boolean
+    return this.amounts().length() = 0
+
+{ `12.50 EUR, 3 USD`, or `0`. }
+function toString(this: Balance): String
+    return if this.isZero() then "0" else (for m in this.amounts() do "{m}").join(separator: ", ")
+
+{ ------------------------------------------------------------------------- tests }
+
+function eur(text: String): Money
+    return Money(amount: parseDecimal(text).value(), commodity: Commodity("EUR"))
+
+test "arithmetic on money"
+    assert eur("12.50") + eur("0.5") = eur("13.00")
+    assert eur("1") - eur("2.25") = eur("-1.25")
+    assert -eur("3.10") = eur("-3.10")
+    assert "{eur("12.50") + eur("0.5")}" = "13.00 EUR"
+
+test "the order of money"
+    let usd := Money(amount: decimal(1), commodity: Commodity("USD"))
+    assert eur("2") < eur("10")
+    assert eur("1.5") = eur("1.50")
+    assert eur("99") < usd
+    var amounts := [usd, eur("3"), eur("-1")]
+    amounts.sort()
+    assert "{amounts}" = "[-1 EUR, 3 EUR, 1 USD]"
+
+test "equal amounts are one element of a set"
+    let seen: Set[Money] := [eur("1.5"), eur("1.50"), eur("2")]
+    assert seen.length() = 2
+    assert eur("1.500") in seen
+
+test "reading money"
+    assert parseMoney("23.40 EUR") = Ok(eur("23.40"))
+    assert parseMoney("  -5   EUR ") = Ok(eur("-5"))
+    for wrong in ["", "23.40", "EUR 23.40", "1,5 EUR", "5 E2", "1 2 3"] do
+        assert parseMoney(wrong) is Err(_), wrong
+    assert parseCommodity("B2B") is Err(_)
+
+test "a balance keeps commodities apart"
+    var b := Balance()
+    assert b.isZero() and "{b}" = "0"
+    b.add(Money(amount: decimal(3), commodity: Commodity("USD")))
+    b.add(eur("12.50"))
+    b.add(eur("-2.50"))
+    assert "{b}" = "10.00 EUR, 3 USD"
+    b.add(-eur("10"))
+    assert "{b}" = "3 USD"
+    var total := Balance()
+    total.add(b)
+    total.add(b)
+    assert total.amounts() = [Money(amount: decimal(6), commodity: Commodity("USD"))]

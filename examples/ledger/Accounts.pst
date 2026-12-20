@@ -1,0 +1,74 @@
+unit Accounts
+
+{ The names of accounts: `Assets:Bank:Checking`. An `Account` is a type of its own, so that
+  a payee or a commodity is never taken for one, and it has an order, which the reports go
+  by. }
+
+uses Strings, Lexer
+
+type
+    { The parts of the name, from the top account down, with `:` between them. Anyone can
+      write `Account("x")`: `parseAccount` is for a name that comes from outside. }
+    export Account = distinct String
+
+{ The order of the names, by which a `SortedMap` keeps its accounts. }
+function compare(a, b: Account): Order
+    { the order of two texts has no routine to pass on to (#389), so it is spelled out }
+    return if a.value < b.value then Order.Less else if a.value = b.value then Order.Equal else Order.Greater
+
+{ A type with a `compare` of its own needs its own `hash` to be in a set or the key of a map. }
+procedure hash(var h: Hasher, a: Account)
+    h.combine(a.value)
+
+function toString(this: Account): String
+    return this.value
+
+{ The account that `text` names, if it is written as the journal writes one: letters,
+  digits, `-` and `_`, in parts with `:` between them, none of them empty. }
+export function parseAccount(text: String): Result[Account, String]
+    let tokens := case scanned(text) of
+        Ok(found): found
+        Err(e): return Err("'{text}' is no account: {e.message}")
+    if tokens.length() <> 1 or tokens[0].kind <> TokenKind.Name then
+        return Err("'{text}' is no account: it is one name such as Expenses:Food")
+    if tokens[0].text.split(":").any(part => part = "") then
+        return Err("'{text}' is no account: a part of it is empty")
+    return Ok(Account(tokens[0].text))
+
+function scanned(text: String): Result[List[Token], LexError]
+    let tokens := try for t in lexer(text) do t
+    return Ok(tokens)
+
+{ How many parts the name has: 2 for `Expenses:Food`. }
+export function depth(this: Account): Integer
+    return this.value.split(":").length()
+
+{ The account of at most `depth` parts that `this` is in, or is: `Expenses` for
+  `Expenses:Food:Lunch` and 1. }
+export function rolledUp(this: Account, depth: Integer): Account
+    requires depth >= 1
+    return Account(this.value.split(":").take(depth).collect().join(separator: ":"))
+
+{ Whether `this` is `other` or an account in it. }
+export function isIn(this: Account, other: Account): Boolean
+    return this = other or this.value.startsWith("{other.value}:")
+
+test "names that are accounts"
+    assert parseAccount("Expenses:Food") = Ok(Account("Expenses:Food"))
+    assert parseAccount("  Assets  ") = Ok(Account("Assets"))
+    for wrong in ["", "Expenses Food", "Expenses::Food", ":Food", "Food:", "12", "a=b"] do
+        assert parseAccount(wrong) is Err(_), wrong
+
+test "an account in another"
+    let lunch := Account("Expenses:Food:Lunch")
+    assert lunch.depth() = 3
+    assert lunch.rolledUp(1) = Account("Expenses")
+    assert lunch.rolledUp(5) = lunch
+    assert lunch.isIn(Account("Expenses:Food"))
+    assert lunch.isIn(lunch)
+    assert not lunch.isIn(Account("Expenses:Foo"))
+
+test "accounts are in the order of their names"
+    var names := [Account("Income"), Account("Assets:Savings"), Account("Assets")]
+    names.sort()
+    assert "{names}" = "[Assets, Assets:Savings, Income]"

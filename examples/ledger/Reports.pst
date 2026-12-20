@@ -1,0 +1,137 @@
+unit Reports
+
+{ The reports, each a `Table` of `Display`: `balanceTable` has what every account holds, and
+  `registerTable` the postings one after the other with a running total. They only read
+  the journal, which has nothing but entries that balance. }
+
+uses Accounts, Collections, Display, Icu, Journal, Money, Strings, Time
+
+{ What each account holds, in the order of the accounts. With a `depth`, accounts deeper
+  than that are counted with the one of that depth that they are in. }
+export function balances(journal: Journal, depth: Option[Integer] := None): SortedMap[Account, Balance]
+    var totals: SortedMap[Account, Balance] := sortedMap()
+    for t in journal.transactions do
+        for p in t.postings() do
+            let account := if depth is Some(d) then p.account.rolledUp(d) else p.account
+            var total := totals.getOr(account, Balance())
+            total.add(p.amount)
+            totals[account] := total
+    return totals
+
+{ The amounts of a balance under each other, as a cell of a table shows them. }
+function cell(this: Balance): String
+    return if this.isZero() then "0" else (for m in this.amounts() do "{m}").join(separator: "\n")
+
+{ The balance report: a row for each account, and one for all of them together. }
+export function balanceTable(
+    journal: Journal,
+    depth: Option[Integer] := None,
+    borders: Borders := Borders.Box,
+): Table
+    var t := table(borders: borders)
+    t.addColumn("Account")
+    t.addColumn("Balance", align: Align.Right)
+    var sum := Balance()
+    for account, balance in balances(journal, depth: depth).entries() do
+        t.addRow(["{account}", balance.cell()])
+        sum.add(balance)
+    t.addRow(["Total", sum.cell()])
+    return t
+
+{ A date as `locale` writes it, a BCP 47 tag such as `nl` or `en-GB`, or by ISO 8601
+  without one. }
+export function dateText(date: LocalDate, locale: Option[String] := None): String
+    return case locale of
+        Some(tag): formatDate(tag, date: date, skeleton: "yMMMd")
+        None: "{date}"
+
+{ The register: a row for each posting, in the order of the journal, with the total so
+  far. With an `account`, only the postings to it and to the accounts in it. }
+export function registerTable(
+    journal: Journal,
+    account: Option[Account] := None,
+    locale: Option[String] := None,
+    borders: Borders := Borders.Box,
+): Table
+    var t := table(borders: borders)
+    t.addColumn("Date")
+    t.addColumn("", overflow: Overflow.Cut)
+    t.addColumn("Payee")
+    t.addColumn("Account")
+    t.addColumn("Amount", align: Align.Right)
+    t.addColumn("Total", align: Align.Right)
+    var running := Balance()
+    for entry in journal.transactions do
+        var first := true
+        for p in entry.postings() do
+            let wanted := if account is Some(a) then p.account.isIn(a) else true
+            if wanted then
+                running.add(p.amount)
+                { the date and the payee stand once for an entry }
+                let date := if first then dateText(entry.date, locale: locale) else ""
+                let mark := if first then entry.status.mark else ""
+                let payee := if first then entry.payee else ""
+                t.addRow([date, mark, payee, "{p.account}", "{p.amount}", running.cell()])
+                first := false
+    return t
+
+{ The lines of a table as one text. }
+export function toReport(this: Table): String
+    return (for line in this.toText() do "{line}\n").join()
+
+{ ---------------------------------------------------------------------- tests }
+
+const
+    Sample = """
+        2026-01-01 * Opening balance
+            Assets:Checking        1000.00 EUR
+            Assets:Savings         2500.00 EUR
+            Equity:Opening
+        2026-01-05 * Corner Grocer
+            Expenses:Food:Groceries  23.40 EUR
+            Assets:Checking
+        2026-01-09 Airport kiosk
+            Expenses:Food:Lunch      12.00 USD
+            Assets:Cash
+        """
+
+test "what each account holds"
+    let journal := parseJournal(Sample).value()
+    let all := balances(journal)
+    assert "{all.keys()}" = "[Assets:Cash, Assets:Checking, Assets:Savings, Equity:Opening, Expenses:Food:Groceries, Expenses:Food:Lunch]"
+    assert "{all[Account("Assets:Checking")]}" = "976.60 EUR"
+    let top := balances(journal, depth: Some(1))
+    assert "{top}" = "[Assets: 3476.60 EUR, -12.00 USD, Equity: -3500.00 EUR, Expenses: 23.40 EUR, 12.00 USD]"
+
+test "the balance report"
+    let journal := parseJournal(Sample).value()
+    assert balanceTable(journal, depth: Some(1), borders: Borders.Ascii).toReport() = """
+        +----------+--------------+
+        | Account  |      Balance |
+        +----------+--------------+
+        | Assets   |  3476.60 EUR |
+        |          |   -12.00 USD |
+        | Equity   | -3500.00 EUR |
+        | Expenses |    23.40 EUR |
+        |          |    12.00 USD |
+        | Total    |            0 |
+        +----------+--------------+
+
+        """
+
+test "the register of one account"
+    let journal := parseJournal(Sample).value()
+    let food := registerTable(journal, account: Some(Account("Expenses:Food")), borders: Borders.Spaces)
+    assert food.toReport() = """
+        Date           Payee          Account                     Amount      Total
+        2026-01-05  *  Corner Grocer  Expenses:Food:Groceries  23.40 EUR  23.40 EUR
+        2026-01-09     Airport kiosk  Expenses:Food:Lunch      12.00 USD  23.40 EUR
+                                                                          12.00 USD
+
+        """
+
+test "dates in a language"
+    let day := localDate(2026, 1, 5)
+    assert dateText(day) = "2026-01-05"
+    assert dateText(day, locale: Some("nl")) = "5 jan 2026"
+    assert dateText(day, locale: Some("en-US")) = "Jan 5, 2026"

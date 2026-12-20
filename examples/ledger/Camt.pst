@@ -1,0 +1,130 @@
+unit Camt
+
+{ The part of a CAMT.053 bank statement (ISO 20022, "Bank to customer statement") that an
+  import needs, as records that are read from XML by `XmlCodec`.
+
+  The records say what the document holds, and `reflection()` which elements their fields
+  are: `tools/Reflect` writes `CamtReflect.pst` from this unit, with a `decode` and an
+  `encode` for each of them. After a change here, write it again:
+
+      pst run tools/Reflect.pst -- examples/ledger/Camt.pst
+
+  An amount and a date aren't types that `Reflect` knows, so this unit has their `decode`
+  and `encode` itself. What a statement has besides is skipped when it is read. }
+
+uses Numbers, Reflect, Strings, Time, XmlCodec
+
+type
+    { An amount as CAMT writes it, `61.15`, always positive: `direction` of the entry says
+      which way it went. }
+    export Amount = distinct Decimal
+
+    { A date by ISO 8601. }
+    export Day = distinct LocalDate
+
+    { The root element, `Document`. }
+    export Document = record
+        export message: Message
+
+    { `BkToCstmrStmt`: one or more statements. }
+    export Message = record
+        export statements: List[Statement]
+
+    { `Stmt`: what was booked on one account in a period. }
+    export Statement = record
+        export id: String
+        export account: CashAccount
+        export entries: List[BookedEntry]
+
+    { `Acct`. }
+    export CashAccount = record
+        export currency: Option[String]
+
+    { `Ntry`: one line of the statement. }
+    export BookedEntry = record
+        export amount: Amount
+        { `CRDT` for money that came in, `DBIT` for money that went out }
+        export direction: String
+        export booked: BookingDate
+        export details: List[EntryDetails]
+        export information: Option[String]
+
+    { `BookgDt`. }
+    export BookingDate = record
+        export date: Day
+
+    { `NtryDtls`. }
+    export EntryDetails = record
+        export transactions: List[TransactionDetails]
+
+    { `TxDtls`: who the other side was, and what they wrote. }
+    export TransactionDetails = record
+        export parties: Option[Parties]
+        export remittance: Option[Remittance]
+
+    { `RltdPties`: who paid, and who was paid. }
+    export Parties = record
+        export debtor: Option[Party]
+        export creditor: Option[Party]
+
+    { `Dbtr` or `Cdtr`. }
+    export Party = record
+        export name: Option[String]
+
+    { `RmtInf`: the lines of free text with a payment. }
+    export Remittance = record
+        export unstructured: List[String]
+
+{ The amount in the text of an element. }
+export function decode[D: Reflect::Decoder](from: D): Result[Amount, String]
+    let text := (try from.readString()).trim()
+    return case parseDecimal(text) of
+        Ok(d): Ok(Amount(d))
+        Err(_): Err(from.failure("'{text}' is no amount"))
+
+export procedure encode[E: Reflect::Encoder](this: Amount, into: E)
+    into.writeString("{this.value}")
+
+{ The date in the text of an element. }
+export function decode[D: Reflect::Decoder](from: D): Result[Day, String]
+    let text := (try from.readString()).trim()
+    return case parseLocalDate(text) of
+        Ok(d): Ok(Day(d))
+        Err(_): Err(from.failure("'{text}' is no date"))
+
+export procedure encode[E: Reflect::Encoder](this: Day, into: E)
+    into.writeString("{this.value}")
+
+{ What `tools/Reflect` writes code for, and the names of CAMT for the fields. Nothing calls
+  it. }
+procedure reflection()
+    reflect[Document]()
+    reflect[Message]()
+    reflect[Statement]()
+    reflect[CashAccount]()
+    reflect[BookedEntry]()
+    reflect[BookingDate]()
+    reflect[EntryDetails]()
+    reflect[TransactionDetails]()
+    reflect[Parties]()
+    reflect[Party]()
+    reflect[Remittance]()
+    xmlName[Document, Message]((d) => d.message, "BkToCstmrStmt")
+    xmlName[Message, List[Statement]]((m) => m.statements, "Stmt")
+    xmlName[Statement, String]((s) => s.id, "Id")
+    xmlName[Statement, CashAccount]((s) => s.account, "Acct")
+    xmlName[Statement, List[BookedEntry]]((s) => s.entries, "Ntry")
+    xmlName[CashAccount, Option[String]]((a) => a.currency, "Ccy")
+    xmlName[BookedEntry, Amount]((e) => e.amount, "Amt")
+    xmlName[BookedEntry, String]((e) => e.direction, "CdtDbtInd")
+    xmlName[BookedEntry, BookingDate]((e) => e.booked, "BookgDt")
+    xmlName[BookedEntry, List[EntryDetails]]((e) => e.details, "NtryDtls")
+    xmlName[BookedEntry, Option[String]]((e) => e.information, "AddtlNtryInf")
+    xmlName[BookingDate, Day]((b) => b.date, "Dt")
+    xmlName[EntryDetails, List[TransactionDetails]]((d) => d.transactions, "TxDtls")
+    xmlName[TransactionDetails, Option[Parties]]((t) => t.parties, "RltdPties")
+    xmlName[TransactionDetails, Option[Remittance]]((t) => t.remittance, "RmtInf")
+    xmlName[Parties, Option[Party]]((p) => p.debtor, "Dbtr")
+    xmlName[Parties, Option[Party]]((p) => p.creditor, "Cdtr")
+    xmlName[Party, Option[String]]((p) => p.name, "Nm")
+    xmlName[Remittance, List[String]]((r) => r.unstructured, "Ustrd")
