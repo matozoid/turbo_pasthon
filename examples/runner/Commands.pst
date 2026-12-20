@@ -25,16 +25,14 @@ const
     { The status of a program that was called wrongly, or whose task file is. }
     export Misuse = 2
 
-function fileOption(): OptionSpec
-    return option("file", short: "f", value: "FILE", default: DefaultFile, help: "The task file")
-
-{ `runner [TASK...]`: the command line of a run. }
-function runCli(): Command
+{ `runner [TASK...]`, the command line of a run, with `list` and `graph` beside it. The
+  options of `runner` are those of its commands too. }
+function cli(): Command
     return Command(
         name: "runner",
-        about: "Runs the tasks of a task file that are out of date, and what they need first.\n'runner list' shows the tasks, and 'runner graph' what needs what.",
+        about: "Runs the tasks of a task file that are out of date, and what they need first.",
         options: [
-            fileOption(),
+            option("file", short: "f", value: "FILE", default: DefaultFile, help: "The task file"),
             integerOption("jobs", short: "j", help: "How many tasks run at once; without it, one for each core"),
             flag("dry-run", short: "n", help: "Say what would run, and run nothing"),
             flag("keep-going", short: "k", help: "After a failure, still run what doesn't need the failed task"),
@@ -42,21 +40,14 @@ function runCli(): Command
             flag("times", help: "Show how long each task took, the slowest first"),
         ],
         arguments: [arguments("task", help: "The tasks to run; without one, 'default' of the task file, or all")],
-    )
-
-function listCli(): Command
-    return Command(
-        name: "runner list",
-        about: "Shows the tasks of a task file, and which of them would run now.",
-        options: [fileOption()],
-    )
-
-function graphCli(): Command
-    return Command(
-        name: "runner graph",
-        about: "Shows what each task needs, as a tree.",
-        options: [fileOption()],
-        arguments: [arguments("task", help: "The tasks to show; without one, those that no other needs")],
+        commands: [
+            Command(name: "list", about: "Shows the tasks of a task file, and which of them would run now."),
+            Command(
+                name: "graph",
+                about: "Shows what each task needs, as a tree.",
+                arguments: [arguments("task", help: "The tasks to show; without one, those that no other needs")],
+            ),
+        ],
     )
 
 { ---------------------------------------------------------------------- loading }
@@ -149,18 +140,11 @@ export function execute(
     show: procedure(String),
     stop: Source := nothing(),
 ): Result[Integer, String]
-    { `Args` knows a command with subcommands or one with arguments, not both (#413): so the
-      first word chooses here. A task named `list` runs with `runner -- list`. }
-    let word := arguments.first().getOr("")
-    let cli := case word of
-        "list": listCli()
-        "graph": graphCli()
-        else: runCli()
-    let p := try cli.parse(if word = "list" or word = "graph" then arguments.skip(1).collect() else arguments)
+    let p := try cli().parse(arguments)
     if p.help then
-        show(cli.usage().trim())
+        show(cli().usage(p.command).trim())
         return Ok(0)
-    return case word of
+    return case p.command of
         "list": list(p, show: show)
         "graph": drawGraph(p, show: show)
         else: runChosen(p, bars: bars, show: show, stop: stop)
@@ -216,7 +200,7 @@ test "the golden files"
     assert tally.failed = 0 and tally.passed > 0
 
 test "the usage, and what the command line gets wrong"
-    assert shownBy("--help").startsWith("Usage: runner [options] [<task>...]")
+    assert shownBy("--help").startsWith("Usage: runner [options] [<task>...]\n       runner [options] <command> ...")
     assert shownBy("list --help").startsWith("Usage: runner list [options]")
     assert shownBy("graph -h").startsWith("Usage: runner graph [options] [<task>...]")
     assert shownBy("--jobs 0") = "runner: --jobs: 0 is less than 1\nstatus 2\n"

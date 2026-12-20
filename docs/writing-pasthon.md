@@ -18,6 +18,10 @@ reference; `pst query explain CODE` explains an error code.
   commas: `uses Files, IO, Paths` (`E0044`). What a unit offers, of std, lib
   or your own: `pst query symbols Strings`.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
+- Options, arguments and subcommands are read with `Args` (`Command`, `parse`, `usage`). Does the
+  program do its main thing with words, and have a few commands beside it (`runner [TASK...]`,
+  `runner list`)? Then it is one `Command` with both `arguments` and `commands`, not a look at the
+  first word.
 - A file or directory is a `Path` (`uses Paths`), not a `String`: `open(path("data.txt"))`,
   `dir.resolve("a.txt")` to join, `p.name()` and `p.parent()` for its parts, and
   `"{p}"` or `p.toString()` to write one (`"{x}"` uses the `toString` of any type that has one;

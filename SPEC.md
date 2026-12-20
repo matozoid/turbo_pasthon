@@ -5026,7 +5026,10 @@ case cli.parse(args()) of
   perhaps `choices`), an `integerOption` or a `realOption`. Each has a `long` name and can have
   a `short` one, a `help` text, and where it has a value also a name for that and a `default`.
 - `argument` is one argument that isn't an option, `arguments` all that are left. `commands`
-  are subcommands, each a `Command`.
+  are subcommands, each a `Command`. A command may have both, as `runner [TASK...]` beside
+  `runner list`: a first word that names a subcommand chooses it, any other is the first
+  argument, and a subcommand's name is an argument after `--` (`runner -- list`). The options
+  of a command are valid after its subcommands too.
 - It understands `-v`, `--out FILE`, `--out=FILE`, `-oFILE`, `-abc`, `--` and subcommands. An
   error names the argument.
 - What was found is read by name: `p.flag(name)`, `p.count(name)`, `p.text(name)`,

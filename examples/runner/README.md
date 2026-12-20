@@ -94,7 +94,7 @@ It needs `/bin/sh`, so it is for Linux.
 | a routine that calls itself, with a `var` list that it fills | `Patterns.pst` (`gather`), `Graphs.pst` (`draw`) |
 | `Time` and `Clock`: instants compared, a time measured | `Freshness.pst`, `Execution.pst` |
 | `Display`: a table, and the line at the bottom of a terminal under what is printed | `Commands.pst` (`list`), `Reports.pst` (`timeTable`), `Scheduler.pst`, `Runner.pst` |
-| `Args`: options with defaults, any number of arguments, three command lines | `Commands.pst` |
+| `Args`: options with defaults, any number of arguments, arguments and subcommands in one command; a task named `list` runs with `runner -- list` | `Commands.pst` |
 | a function as a parameter, and a lambda that keeps a `ref` | `Scheduler.pst` (`runTasks`), `Commands.pst` (`shownBy`) |
 | `toString` for types of one's own, used by `"{...}"` in other units | `Tasks.pst`, `Freshness.pst`, `Execution.pst`, `Reports.pst` |
 | a record with defaults for most fields | `Tasks.pst` (`Task`), `Reports.pst` (`Summary`) |
@@ -120,8 +120,6 @@ would make is said to run "as it needs" that task.
 - The place of a mistake is found by reading the lines of the file for `[tasks.NAME]` and
   `key =`, as `Toml` gives values without their places (#412). A task written another way, as
   `tasks.a.run = "..."`, is read, and a mistake in it has the file's name without a line.
-- `runner list` and `runner graph` are words that `Commands` looks for itself: `Args` has
-  subcommands or arguments, not both (#413). A task with such a name runs with `runner -- list`.
 
 ## Speed
 

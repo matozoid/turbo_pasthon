@@ -129,5 +129,5 @@ where the time went. On an i5-6500 the minute takes 2.4 s.
 | `Hashes`: a rendered file compared by its SHA-256 | `Rendering.pst` (the tests), `Commands.pst` (`describe`) |
 | `Binary`: a reader for the chunks of a RIFF file, a writer in its test | `Riff.pst` |
 | patterns in patterns: `Ok(Some(token))`, `Ok(None)` | `Tokens.pst` (the tests) |
-| `Args` with three command lines, `Snippets` for golden files | `Commands.pst`, `golden/` |
+| `Args` with arguments and subcommands in one command, `Snippets` for golden files | `Commands.pst`, `golden/` |
 | tests against values worked out by hand | `Generators.pst`, `Effects.pst`, `Mixing.pst` |

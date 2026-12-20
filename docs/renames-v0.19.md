@@ -28,6 +28,11 @@ program's own directory. A program on an older release first goes to v0.18
   that was copied into memory of `malloc` for a call of C, and back, can be lent: `xs.lend(p => f(p))`. A routine of
   the program's own of one of these names goes first, as for any imported one.
 
+- **An `Args` command may have subcommands and arguments of its own at once** (SPEC §14): a first word
+  that names a subcommand chooses it, any other is the first argument, and a subcommand's name is an
+  argument after `--`. Nothing has to change. A program that looked at the first word itself, to choose
+  between two `Command`s, can declare one with both; `--help` then lists the arguments and the commands.
+
 ## The tools
 
 - **`pst fmt` breaks a chain of calls in parentheses before its dots** (SPEC §15.3), one call to a line, and keeps a

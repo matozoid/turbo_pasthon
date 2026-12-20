@@ -30,9 +30,14 @@ unit Args
   `-oFILE`; short flags group (`-abc`, also `-vo FILE`). `--` ends the options: what
   follows is positional, also when it starts with `-`. `-` alone, and a negative number
   where no short option is a digit, is positional too. `-h` and `--help` are declared
-  for every command, unless it declares them itself. A command with subcommands takes
-  the subcommand as its first positional argument and has no arguments of its own; the
-  options of the commands around a subcommand are valid after it too. }
+  for every command, unless it declares them itself. The options of the commands around
+  a subcommand are valid after it too.
+
+  A command may have subcommands and arguments of its own at once, as `runner [TASK...]`
+  beside `runner list`. If its first positional argument names a subcommand, that one
+  takes the rest; otherwise the words are the command's own arguments. A word that is a
+  subcommand's name is given as an argument after `--` (`runner -- list`). A command with
+  subcommands and no arguments needs one of them. }
 
 uses Strings
 
@@ -63,8 +68,8 @@ type
         export atLeast: Integer
 
     { A program or subcommand: its name, a sentence about it for the help text, and what
-      it takes. A command with `commands` takes one of them as its first positional
-      argument and has no `arguments` of its own. }
+      it takes. A first positional argument that names one of `commands` chooses it; with
+      `arguments` too, any other word is the first of them, and without, an error. }
     export Command = record
         export name: String
         export about: String := ""
@@ -319,17 +324,20 @@ export function parse(this: Command, args: List[String]): Result[Parsed, String]
         i := i + 1
         let current := chain[chain.length() - 1]
         if onlyPositional or a = "-" or not a.startsWith("-") or chain.isNegativeNumber(a) then
-            if current.commands.length() > 0 then
-                var found := false
+            { Only the first word can name a subcommand; after `--` only where the command has
+              no arguments of its own, which the word could be. }
+            let own := current.arguments.length() > 0
+            var found := false
+            if words.length() = 0 and not (onlyPositional and own) then
                 for sub in current.commands do
                     if sub.name = a then
                         chain.add(sub)
                         p.command := if p.command = "" then a else "{p.command} {a}"
                         found := true
                         break
-                if not found then return Err("unknown command '{a}'")
-            else
-                words.add(a)
+            if found then continue
+            if current.commands.length() > 0 and not own then return Err("unknown command '{a}'")
+            words.add(a)
         else if a = "--" then
             onlyPositional := true
         else if a.startsWith("--") then
@@ -397,7 +405,7 @@ export function parse(this: Command, args: List[String]): Result[Parsed, String]
             p.kinds[spec.name] := Kind.Text
     if p.help then return Ok(p)
     let last := chain[chain.length() - 1]
-    if last.commands.length() > 0 then
+    if last.commands.length() > 0 and last.arguments.length() = 0 then
         let names := for c in last.commands do c.name
         return Err("missing command: one of {names.join(separator: ", ")}")
     try p.positionals(last, words)
@@ -446,21 +454,26 @@ function table(labels: List[String], helps: List[String]): String
     return lines.join()
 
 { The help text for `this`, or for its subcommand `path` (as `Parsed.command` gives
-  it): a usage line, the command's `about`, and its arguments, options (those of the
-  commands around it too) and subcommands with their help. }
+  it): a usage line, one for its arguments and one for its subcommands if it has both, the
+  command's `about`, and its arguments, options (those of the commands around it too) and
+  subcommands with their help. }
 export function usage(this: Command, path: String := ""): String
     let chain := this.chainTo(path)
     let last := chain[chain.length() - 1]
     let names := for c in chain do c.name
-    var line := ["Usage: {names.join(separator: " ")} [options]"]
-    if last.commands.length() > 0 then
-        line.add("<command> ...")
+    let start := "{names.join(separator: " ")} [options]"
+    var own := [start]
     for spec in last.arguments do
         if spec.many then
-            line.add(if spec.atLeast > 0 then "<{spec.name}>..." else "[<{spec.name}>...]")
+            own.add(if spec.atLeast > 0 then "<{spec.name}>..." else "[<{spec.name}>...]")
         else
-            line.add(if spec.required then "<{spec.name}>" else "[<{spec.name}>]")
-    var out := ["{line.join(separator: " ")}\n"]
+            own.add(if spec.required then "<{spec.name}>" else "[<{spec.name}>]")
+    var forms: List[String] := []
+    if last.arguments.length() > 0 or last.commands.length() = 0 then
+        forms.add(own.join(separator: " "))
+    if last.commands.length() > 0 then
+        forms.add("{start} <command> ...")
+    var out := ["Usage: {forms.join(separator: "\n       ")}\n"]
     if last.about <> "" then
         out.add("\n{last.about}\n")
     if last.arguments.length() > 0 then
@@ -480,6 +493,8 @@ export function usage(this: Command, path: String := ""): String
         let cl := for c in last.commands do c.name
         let ch := for c in last.commands do c.about
         out.add("\nCommands:\n{table(cl, helps: ch)}")
+        if last.arguments.length() > 0 then
+            out.add("\nAn argument with the name of a command goes after '--'.\n")
     return out.join()
 
 { ----------------------------------------------------------------------- tests }
@@ -624,6 +639,46 @@ test "subcommands"
     assert text.startsWith("Usage: git remote [options] <command> ...\n\nManage remotes\n")
     assert text.endsWith("\nCommands:\n  add\n")
     assert git.usage().find("  init    Make a repository\n") is Some(_)
+
+test "a command with subcommands and arguments of its own"
+    let runner := Command(
+        name: "runner",
+        options: [option("file", short: "f")],
+        arguments: [arguments("task", help: "The tasks to run")],
+        commands: [
+            Command(name: "list", about: "Shows the tasks"),
+            Command(name: "graph", arguments: [arguments("task")]),
+        ],
+    )
+    let run := runner.parse(["-f", "x", "build", "list"]).value()
+    assert run.command = "" and run.texts(name: "task") = ["build", "list"] and run.text(name: "file") = Some("x")
+    let list := runner.parse(["--file", "x", "list"]).value()
+    assert list.command = "list" and list.text(name: "file") = Some("x")
+    assert runner.parse(["graph", "list"]).value().texts(name: "task") = ["list"]
+    let escaped := runner.parse(["--", "list"]).value()
+    assert escaped.command = "" and escaped.texts(name: "task") = ["list"]
+    assert runner.parse([]).value().texts(name: "task") = []
+    assert runner.parse(["list", "x"]) = Err("unexpected argument 'x'")
+    let expected := """
+        Usage: runner [options] [<task>...]
+               runner [options] <command> ...
+
+        Arguments:
+          task  The tasks to run
+
+        Options:
+          -f, --file VALUE
+          -h, --help        Show this help
+
+        Commands:
+          list   Shows the tasks
+          graph
+
+        An argument with the name of a command goes after '--'.
+
+        """
+    assert runner.usage() = expected
+    assert runner.usage("list").startsWith("Usage: runner list [options]\n\nShows the tasks\n")
 
 test "commands without declarations, empty values and repeated reals"
     let bare := Command(name: "t")

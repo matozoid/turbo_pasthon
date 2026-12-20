@@ -2118,31 +2118,6 @@ Small, met with it: `items` takes an `Option[TomlValue]`, so `t.field("tasks").i
 can be, and nothing else: their values carry no place. A program that wants places reads the text itself, as Runner does.
 The small point (`members` and `keys` taking an `Option`, as `items` does) is still open.
 
-### #413 `Args`: a command has subcommands or arguments, not both
-
-library · request · filed 2026-12-20, from the sample Runner (#388)
-
-#388 asked for `runner [TASK...]`, `runner list` and `runner graph`: a program that does its main thing with any
-number of names, and has a few words that do something else. `make`-like tools, `git stash` (`git stash`, `git stash
-list`) and `npm run` have this form. `Args` says "a command with subcommands takes the subcommand as its first
-positional argument and has no arguments of its own", so `Command(arguments: [arguments("task")], commands: [list,
-graph])` reads `runner compile` as an unknown command.
-
-Runner has three `Command`s and looks at the first word itself (`execute` in examples/runner/Commands.pst). What is lost:
-the usage of `runner --help` doesn't list `list` and `graph` (the sample names them in `about`), an option before the
-word (`runner --file x list`) isn't seen as a subcommand, and the options that all three share are written in each.
-
-Asked: a command with both. The first positional argument is a subcommand if it names one, else it is the first
-argument; `--` before it makes it an argument (`runner -- list` runs the task `list`).
-
-2026-12-20, from Synth: `synth SCORE`, `synth check SCORE` and `synth info FILE...` are the same form, and
-examples/synth/Commands.pst looks at the first word as Runner does.
-
-**Decided with the user, 2026-12-20:** a command may have subcommands and arguments of its own at once. If the first word
-names a subcommand, that one takes the rest; otherwise the words are the command's own arguments. A word that is a
-subcommand's name is given as an argument after `--` (`runner -- list`). `--help` shows both. Then Runner and Synth lose
-their look at the first word.
-
 ### #414 Small things of the language, std and their messages, met while writing Runner
 
 language · library · diagnostics · filed 2026-12-20, from the sample Runner (#388); see #394, #395, #399, #401 and #410
@@ -2465,6 +2440,39 @@ R): R`) meets it with `xs.lend(p => fill(p))` for a procedure `fill`. Asked: `E0
 now it needs a function around it).
 
 ## Closed
+
+### #413 `Args`: a command has subcommands or arguments, not both
+
+library · request · filed 2026-12-20, from the sample Runner (#388)
+
+#388 asked for `runner [TASK...]`, `runner list` and `runner graph`: a program that does its main thing with any
+number of names, and has a few words that do something else. `make`-like tools, `git stash` (`git stash`, `git stash
+list`) and `npm run` have this form. `Args` says "a command with subcommands takes the subcommand as its first
+positional argument and has no arguments of its own", so `Command(arguments: [arguments("task")], commands: [list,
+graph])` reads `runner compile` as an unknown command.
+
+Runner has three `Command`s and looks at the first word itself (`execute` in examples/runner/Commands.pst). What is lost:
+the usage of `runner --help` doesn't list `list` and `graph` (the sample names them in `about`), an option before the
+word (`runner --file x list`) isn't seen as a subcommand, and the options that all three share are written in each.
+
+Asked: a command with both. The first positional argument is a subcommand if it names one, else it is the first
+argument; `--` before it makes it an argument (`runner -- list` runs the task `list`).
+
+2026-12-20, from Synth: `synth SCORE`, `synth check SCORE` and `synth info FILE...` are the same form, and
+examples/synth/Commands.pst looks at the first word as Runner does.
+
+**Decided with the user, 2026-12-20:** a command may have subcommands and arguments of its own at once. If the first word
+names a subcommand, that one takes the rest; otherwise the words are the command's own arguments. A word that is a
+subcommand's name is given as an argument after `--` (`runner -- list`). `--help` shows both. Then Runner and Synth lose
+their look at the first word.
+
+Done 2026-12-21: as decided. A first word that names a subcommand chooses it, any other is the first of the command's
+own arguments; after `--` a word is an argument where the command has arguments (a command with subcommands alone still
+takes one after `--`, as before). A command with both needs no subcommand. `usage` writes two usage lines, the
+arguments, the options and the commands, and a last line "An argument with the name of a command goes after '--'."
+(SPEC §14, the unit's test "a command with subcommands and arguments of its own"). examples/runner and examples/synth
+are one `Command` each and choose by `p.command`; the guide says when to declare both. `pst lsp`, `pst mcp` and
+`pst query` checked: they show the unit's comments, which say it; nothing else had to change.
 
 ### #416 What a `case` takes out of a union can't be changed where it is: a union of things with state copies them
 
