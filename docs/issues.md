@@ -1362,14 +1362,6 @@ Proposal: such a declaration is an error, as a `destroy` outside the unit of its
 To decide with the user. A related thing to settle with it: an own `toString(this: List[String])` changes `"{names}"` in the
 units that see it and not in the others, as it is less general than that of `System`.
 
-### #379 An own `equals` with a bound doesn't see the routines of the place that compares
-
-compiler · bug · filed 2026-12-20, from the review of name resolution
-
-`Boxes` exports `equals[T: Sized](a, b: Box[T])`, and a program has a type `Thing` with a `size`. `equals(a, b: b)` works,
-and `a = b` is `E0305`, "'=' doesn't work on Box[Thing]: it isn't Equatable". `opHolds` in compiler/Typecheck.pst checks the
-bounds from the unit of the record, and not from where the comparison stands. The same for `compare` and `hash`.
-
 ### #380 Smaller differences in how names are found
 
 compiler · tools · filed 2026-12-20, from the review of name resolution
@@ -1385,6 +1377,15 @@ compiler · tools · filed 2026-12-20, from the review of name resolution
 - `E0836`, a field and a routine that are called alike, is only given if one unit has both.
 
 ## Closed
+
+### #379 An own `equals` with a bound doesn't see the routines of the place that compares
+
+compiler · bug · filed 2026-12-20, from the review of name resolution
+
+`Boxes` exports `equals[T: Sized](a, b: Box[T])`, and a program has a type `Thing` with a `size`. `equals(a, b: b)` works,
+and `a = b` is `E0305`, "'=' doesn't work on Box[Thing]: it isn't Equatable". `opHolds` in compiler/Typecheck.pst checks the
+bounds from the unit of the record, and not from where the comparison stands. The same for `compare` and `hash`.
+Done 2026-12-20: what the bounds of an `equals`, `compare` or `hash` ask for is looked up from where two values are compared (SPEC §4.4). A record has one equality in the program, also in a list or as a key, so it is the same for a value that another unit made. Two units that see different routines for it can't both have theirs: that is `E0733` when the program is built. Case build.bounded-equals.
 
 ### #377 A bare constant in a `case` label is looked up in another way than elsewhere
 

@@ -1311,17 +1311,54 @@ function takesOperand(this: TC, s: ref Symbol, ts: List[Type]): Boolean
             if p = o then return true
     return false
 
-{ Whether record `t`'s own `name` routine, if any, takes `t`: its type arguments
-  satisfy the routine's bounds. }
+{ Whether `op`, record `t`'s own `equals`, `compare` or `hash`, takes `t`: its type
+  arguments satisfy the routine's bounds, as this unit sees them (SPEC §8.2). }
 function opHolds(this: ref TC, t: Type, op: ref Symbol): Boolean
     var s := this.env.sig(op).tparams.zipSubst(t.argsOf())
-    return this.env.boundsHold(op.file, this.env.sig(op).tparams, var s, [])
+    return this.env.boundsHold(this.file, this.env.sig(op).tparams, var s, [])
 
-{ Record `t`'s own `equals`, `compare` or `hash`, if it has one that takes `t`. }
-export function heldOp(this: ref TC, t: Type, name: String): Option[ref Symbol]
-    if this.env.userOp(t, name) is Some(op) then
-        if this.opHolds(t, op) then return Some(op)
-    return None
+{ The files from which the own `name` (`equals`, `compare` or `hash`) of record `t` takes it,
+  that of the routine itself first: one for each choice of routines for what the bounds ask for.
+  Values of `t` are compared from anywhere, as in a list or a map, where no unit can be asked, so
+  there has to be one choice at most (`E0733`). }
+export function opSites(this: ref Env, t: Type, name: String): List[String]
+    if this.userOp(t, name) is Some(op) then
+        let tparams := this.sig(op).tparams
+        if tparams.length() = 0 then return [op.file]
+        let s := tparams.zipSubst(t.argsOf())
+        let asking := tparams.any(tp => this.bounds(tp).any(b => b.asksRoutines()))
+        var choices: Set[String] := []
+        var out: List[String] := []
+        for file in concat([op.file], for f, _ in this.byFile do if f <> op.file then f) do
+            let tc := this.newTC(this.byFile[file])
+            if tc.opHolds(t, op) then
+                let choice := tc.choice(tparams, s, 0)
+                if not (choice in choices) then
+                    choices.add(choice)
+                    out.add(file)
+                if not asking then return out
+        return out
+    return []
+
+{ Whether `this` is a trait that a unit declares, and not one that the compiler knows. }
+function asksRoutines(this: Type): Boolean
+    return if this is TraitT(tr) then tr.sym.kind <> Kind.BuiltinTrait else false
+
+{ Which routines this unit sees for what the bounds of `tparams` ask of the types in `s`, which
+  have it, and for the bounds of those routines. }
+function choice(this: ref TC, tparams: List[ref Symbol], s: Subst, depth: Integer): String
+    var found: List[String] := []
+    if depth > 16 then return ""
+    for tp in tparams do
+        for b in this.env.bounds(tp) do
+            if b.asksRoutines() and b.subst(s) is TraitT(tr) then
+                for m in this.env.decl(tr.sym).routines do
+                    let sub := this.traitSubst(s[tp.id], tr)
+                    var none: Subst := [:]
+                    this.depth := 0
+                    if this.provider(s[tp.id], m, sub: sub, s: var none, vars: []) is Some(x) then
+                        found.add("{x.f.id}({this.choice(this.env.sig(x.f).tparams, x.sf, depth + 1)})")
+    return found.join(separator: ",")
 
 function isHook(this: ref Env, s: ref Symbol): Boolean
     for _, h in this.hooks() do

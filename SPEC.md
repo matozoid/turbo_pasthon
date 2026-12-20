@@ -1185,6 +1185,11 @@ Equality, order and hash:
 - Those of a generic record take its type parameters, in order, with the bounds they need:
   `function equals[T: Equatable](a, b: Ring[T]): Boolean`. `Ring[F]` is then `Equatable` only
   if `F` meets them.
+- A bound may ask for a routine of the type: `equals[T: Sized](a, b: Box[T])`. That is looked up
+  where the two are compared (§8.2), so `=` works where a call of `equals` does. But a value of the
+  record has one equality, order and hash in the whole program, also in a list or as a key. If two units
+  see different routines, such as a `size` each for the same type, that is `E0733` when the program is
+  built: export one, and leave out the other.
 
 The other operators:
 
@@ -6963,6 +6968,7 @@ CODE` gives the same line.
 | `E0730` | a routine with the name of an operator routine, for a record of its unit, but not in the form that the operator needs (§4.4) |
 | `E0731` | a second `equals`, `compare` or `hash` for one record (§4.4) |
 | `E0732` | an `elementAt` and a `setElementAt` for the same keys, but with different types of element (§4.4) |
+| `E0733` | an `equals`, `compare` or `hash` of a generic record for which two units see different routines, so that `=` wouldn't be the same everywhere (§4.4) |
 | `E0802` | branches of an `if`, `case` or `for` expression with different types that no union joins (§9.3, §4.7) |
 | `E0803` | an `if` or `for` expression as an operand, without parentheses (§9.3, §9.4) |
 | `E0804` | a `case` expression that isn't a whole right side, a whole `return` value, or the body of a lambda that is one (§9.3) |

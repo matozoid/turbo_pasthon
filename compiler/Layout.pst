@@ -249,6 +249,9 @@ type
         { Type keys -> whether a loop can go over a record of the type with its `next`. }
         export iterators: Map[String, Boolean] := [:]
         export taken: List[Taken]
+        { Type keys and the names of operator routines -> the file that sees what their bounds ask
+          for, or "" if the type has none that takes it (`heldOp`). }
+        export opSites: Map[String, String] := [:]
         { Type keys -> descriptor label. }
         export descs: Map[String, String]
         export supportedCache: Map[String, Boolean]
@@ -1573,12 +1576,12 @@ export function holdsAll(t, from: Type): Boolean
   them. }
 export function recordDesc(this: ref Lay, t: Type, span: Span): String
     var eq := ""
-    if this.env.checkers[this.at.file].heldOp(t, "equals") is Some(_) then
+    if this.heldOp(t, "equals", span) then
         eq := this.opLabel(span, t, "equals")
-    else if this.env.checkers[this.at.file].heldOp(t, "compare") is Some(_) then
+    else if this.heldOp(t, "compare", span) then
         eq := this.stubLabel("eq", this.opLabel(span, t, "compare"))
     var hash := ""
-    if this.env.checkers[this.at.file].heldOp(t, "hash") is Some(_) then
+    if this.heldOp(t, "hash", span) then
         hash := this.stubLabel(
             "hash",
             this.opLabel(span, t, "hash"),
@@ -1593,6 +1596,26 @@ export function recordDesc(this: ref Lay, t: Type, span: Span): String
         hash: hash,
         slots: if this.checked then this.slotNames(t) else [],
     )
+
+{ Whether record `t` has an own `equals`, `compare` or `hash`, called `name`, that takes it. What its
+  bounds ask for is then looked up from the file `opSites` (SPEC §4.4). `span` needs it: where two
+  parts of the program see different routines for it, it can't be the same everywhere. }
+export function heldOp(var this: Lay, t: Type, name: String, span: Span): Boolean
+    let k := "{t.key()}|{name}"
+    if not (k in this.opSites) then
+        let sites := this.env.opSites(t, name)
+        this.opSites[k] := sites.first().getOr("")
+        if sites.length() > 1 then
+            let names := for s in sites do this.units[s].name
+            this.diagnostics.add(Diagnostic(
+                file: this.at.file,
+                span: span,
+                severity: Severity.Error,
+                code: "E0733",
+                message: "'{name}' of {t.show()} isn't the same everywhere: units {names.join(separator: " and ")} see different routines for what its bounds ask for",
+                fixes: [],
+            ))
+    return this.opSites[k] <> ""
 
 { The one block of the field-less record type `t` (`None`), in data, `Immortal`. }
 export function staticRecord(this: ref Lay, t: Type, span: Span): String
@@ -1656,8 +1679,7 @@ export function transparent(var this: Lay, t: Type): Boolean
     return yes
 
 { It asks `userOp`, not `heldOp` as `recordDesc` does: an `=` of `Wrap[Integer]` makes
-  every `Wrap[T]` keep a block. `heldOp` depends on the unit asking, and a type must have
-  the same layout in every unit. }
+  every `Wrap[T]` keep a block. }
 function isTransparent(var this: Lay, t: Type): Boolean
     if this.kind(t) <> "record" or this.isCRecord(t) or this.env.isResource(t) then
         return false
@@ -2121,12 +2143,12 @@ export function sysLabel(this: ref Lay, span: Span, name: String, targs: List[Ty
     return this.labelOf(span, sym, targs, sites: sites)
 
 { The label of record `t`'s own `equals`, `compare` or `hash` routine (SPEC §4.4), for
-  its type arguments. }
+  its type arguments: `heldOp` says that there is one. }
 export function opLabel(var this: Lay, span: Span, t: Type, name: String): String
     let sym := this.env.userOp(t, name).value()
     var sites: Map[Integer, String] := [:]
     for tp in this.env.sig(sym).tparams do
-        sites[tp.id] := this.at.file
+        sites[tp.id] := this.opSites["{t.key()}|{name}"]
     return this.labelOf(span, sym, t.argsOf(), sites: sites)
 
 { The first type argument of a call to a generic builtin, in this instance. }
