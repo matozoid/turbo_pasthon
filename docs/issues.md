@@ -2096,6 +2096,14 @@ directory is `path("./tool")`. Not found is an `Err` that says so, in place of t
 record with `status`, `output` and `errors`, the last two as `String`; output that isn't UTF-8 is an `Err`. `run` stays as
 it is. The handle for a running child is still a question.
 
+2026-12-20: the last point and the second are done: `run` and `runForOutput` look for a name in `PATH`
+(`programFor` in std/Processes.pst and Processes.windows.pst), and `runForOutput` gives a `ProgramOutput`, read
+through two pipes at once (`poll` on Linux; on Windows `PeekNamedPipe`, as anonymous pipes can't be waited for).
+Runner's `Execution` and tests/Run.pst use it in place of their files; `compilerPath` of `PasthonSource` no longer
+searches `PATH` itself. Left: the first point, the process group, which waits for the user's answer on what a
+child that reads the terminal and Ctrl-C at the terminal should do (with it, Runner's tests can drop
+`exec sleep 20`), and the handle for a running child.
+
 ### #412 `Toml`: a value doesn't know where it was written
 
 library · request · filed 2026-12-20, from the sample Runner (#388)
@@ -2318,6 +2326,18 @@ language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #
 - An arm that does something and leaves, once more (#410): in a parser nearly every `None:` arm returns an error with
   a message that doesn't fit the line. examples/synth/Parsing.pst has a function `expected(what, found)` for it, which
   is well; without it each such `case` would be an `if x is None then` before it.
+
+### #420 `Processes` on Windows: a child inherits the handles that another `run` opened at the same time
+
+library · shortcoming · filed 2026-12-20, found while building `runForOutput` (#411)
+
+`run` on Windows hands the child its files, and `runForOutput` the writing ends of its pipes, as inheritable
+handles, and `CreateProcessW` with `bInheritHandles` gives a child every inheritable handle of the process. A job or
+worker that starts a program at the same moment as another gets the other's handles too. For a pipe of
+`runForOutput` that is a wait: its end comes only when every holder has closed it, so a run waits for the
+program that another job started at that moment to end. Linux has no such gap (`O_CLOEXEC`, `dup2` in the
+child). Asked: `STARTUPINFOEXW` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, so that a child inherits only the
+handles meant for it. Not seen on Windows itself; under wine the tests start one program at a time.
 
 ## Closed
 
