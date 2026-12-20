@@ -2341,6 +2341,16 @@ handles meant for it. Not seen on Windows itself; under wine the tests start one
 
 ## Closed
 
+### #421 `PasthonSource` drops the directives of a parameter
+
+library · bug · filed 2026-12-20, from the sample Wiki (#388)
+
+`pst index` gives each parameter of a routine its directives (`"directives"` in `params`, SPEC §15.5), and
+`PasthonSource`'s `ParameterDeclaration` has no field for them, so a generator that reads a unit through it can't see
+`query("q") words: String`. The routes of examples/wiki mark parameters so, and `tools/RouteTable.pst` there reads them.
+Asked: `directives: List[DirectiveUse]` on `ParameterDeclaration`, read as those of a routine are.
+Done 2026-12-20: `ParameterDeclaration` has `directives`, read from `pst index` as a routine's are; the test "what a unit declares, from pst index" has a parameter with a directive of its own.
+
 ### #407 `Files` can't read or make a symbolic link, set a file's time, or say who owns it
 
 library · request · filed 2026-12-20, from the sample Vault (#388)
