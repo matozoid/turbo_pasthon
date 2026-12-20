@@ -2119,6 +2119,14 @@ searches `PATH` itself. Left: the first point, the process group, which waits fo
 child that reads the terminal and Ctrl-C at the terminal should do (with it, Runner's tests can drop
 `exec sleep 20`), and the handle for a running child.
 
+**The first point again, decided with the user 2026-12-20** after the builder found that a group of its own, always, stops a
+child that reads the terminal (SIGTTIN: `pst run` of a program with `readln()` would hang) and keeps Ctrl-C from the child
+and all it started: as shells do. A child that reads this program's terminal while this program has it in the foreground
+gets a group of its own and the terminal with it (`tcsetpgrp`), and `run` takes the terminal back when the child ends;
+Ctrl-C then reaches the child and its children, and this program goes on with the status. A second `run` at the same time
+doesn't get the terminal, and waits on it if it reads it. A child that doesn't read the terminal gets a group of its own and
+nothing more. A stop or a timeout ends the whole group in both cases. To build; then Runner's `exec` workaround goes.
+
 ### #412 `Toml`: a value doesn't know where it was written
 
 library · request · filed 2026-12-20, from the sample Runner (#388)
