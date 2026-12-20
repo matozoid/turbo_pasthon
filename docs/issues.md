@@ -1671,33 +1671,6 @@ that this is the way. To decide: convert a union to a wider one, in `try` and wh
 `return`, as an argument and in an assignment. Where the small union is itself a variant of the wide one, that goes first, as
 today. Nothing converts from wide to small: that takes a `case`. To build after #348.
 
-### #392 A constant can't say its type, so a `BitSet` constant needs a function around its literal
-
-language · request · filed 2026-12-20, from the sample Ledger (#388)
-
-A lexer wants its character classes as constants: `Digits`, `NameStart`. A constant has the type of its value (SPEC §5.1)
-and only an `embed` constant is written with a type, so
-
-    const
-        Digits: BitSet[Byte] = [Byte('0')..Byte('9')]       { E0042, E0040 }
-        Digits = [Byte('0')..Byte('9')]                     { E0305: a range works only in a BitSet literal }
-
-are both errors, and without the range the second is a `List[Byte]`. The same goes for a `Set`, an empty `Map`, a
-`List[Shape]` of one variant and an `Option`. Ledger has a function that does nothing but give the type,
-`function bytes(set: BitSet[Byte]): BitSet[Byte]`, and `Digits = bytes([Byte('0')..Byte('9')])` (examples/ledger/Lexer.pst).
-Asked: `Name: Type = value` in a `const` section, as `let` and `var` have it.
-
-With it: #388 asked for "`BitSet[Char]` ranges in the lexer", and a `BitSet` holds no `Char` (`E0701`), so the lexer goes
-over the UTF-8 bytes of a line and its sets are of `Byte`. That works well, as every byte of a character beyond ASCII is
-128 or more, but each element is written `Byte('a')..Byte('z')`. A `Char` literal where a `Byte` is expected, for a
-character of ASCII, would make it `['a'..'z', '0'..'9']`.
-
-2026-12-20, from Lumen: the same for a `List[Byte]`. `Signature = [137, 80, 78, 71, 13, 10, 26, 10]` is a `List[Integer]`,
-which `writeBytes` doesn't take, so examples/lumen/Png.pst has the same function `bytes` around its two constants.
-
-**Decided with the user, 2026-12-20:** a constant may state its type, `Name: Type = value`, as `let` and `var` do. To build
-after #348. The `Char` literal where a `Byte` is expected is not decided.
-
 ### #393 A failed `assert a = b` doesn't show the two values
 
 tooling · request · filed 2026-12-20, from the sample Ledger (#388)
@@ -2317,6 +2290,34 @@ language · library · diagnostics · filed 2026-12-20, from the sample Runner (
   'test'".
 
 ## Closed
+
+### #392 A constant can't say its type, so a `BitSet` constant needs a function around its literal
+
+language · request · filed 2026-12-20, from the sample Ledger (#388)
+
+A lexer wants its character classes as constants: `Digits`, `NameStart`. A constant has the type of its value (SPEC §5.1)
+and only an `embed` constant is written with a type, so
+
+    const
+        Digits: BitSet[Byte] = [Byte('0')..Byte('9')]       { E0042, E0040 }
+        Digits = [Byte('0')..Byte('9')]                     { E0305: a range works only in a BitSet literal }
+
+are both errors, and without the range the second is a `List[Byte]`. The same goes for a `Set`, an empty `Map`, a
+`List[Shape]` of one variant and an `Option`. Ledger has a function that does nothing but give the type,
+`function bytes(set: BitSet[Byte]): BitSet[Byte]`, and `Digits = bytes([Byte('0')..Byte('9')])` (examples/ledger/Lexer.pst).
+Asked: `Name: Type = value` in a `const` section, as `let` and `var` have it.
+
+With it: #388 asked for "`BitSet[Char]` ranges in the lexer", and a `BitSet` holds no `Char` (`E0701`), so the lexer goes
+over the UTF-8 bytes of a line and its sets are of `Byte`. That works well, as every byte of a character beyond ASCII is
+128 or more, but each element is written `Byte('a')..Byte('z')`. A `Char` literal where a `Byte` is expected, for a
+character of ASCII, would make it `['a'..'z', '0'..'9']`.
+
+2026-12-20, from Lumen: the same for a `List[Byte]`. `Signature = [137, 80, 78, 71, 13, 10, 26, 10]` is a `List[Integer]`,
+which `writeBytes` doesn't take, so examples/lumen/Png.pst has the same function `bytes` around its two constants.
+
+**Decided with the user, 2026-12-20:** a constant may state its type, `Name: Type = value`, as `let` and `var` do. To build
+after #348. The `Char` literal where a `Byte` is expected is not decided.
+Done 2026-12-20: `Name: Type = value` in a `const` section (SPEC §5.1). The type is what the value is expected to have, as for `let`: a number of another width, a `List[Byte]`, a `Set`, a `BitSet` with ranges, an empty `Map` (`[:]`), a variant for its union. A value of another type is `E0300`; a type without a value stays for `embed`. A constant whose value has no type by itself is told the declaration with one: `E0301` for `[]` and `[:]`, `E0305` for a range. The `bytes` functions of examples/ledger/Lexer.pst and examples/lumen/Png.pst are gone; the guide has the rule, docs/renames-v0.18.md the note, and tests/RandomPrograms.pst writes such constants for the seeds that end in 4 or 9. The language server and the MCP tools (docs/language-changes.md, rule 6): hover, `pst query hover`, `type`, `def`, `symbols` and `pst index` show the declaration with its type, completion offers types after the colon, `pst fmt` keeps the form and `pst ast` shows the type; nothing in `Lsp` or `Mcp` had to change. Cases build.const-typed and check.const-typed. Not decided and left: a `Char` literal where a `Byte` is expected. Still to do: the trial on a new AI session (docs/language-changes.md, rule 4).
 
 ### #348 A pattern inside a pattern: `x is Some(JsonArray(_))`
 

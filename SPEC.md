@@ -2158,7 +2158,8 @@ Generic code:
 
 ### 5.1 Constants
 
-A `const` section gives names to values that never change. The type follows from the value.
+A `const` section gives names to values that never change. The type follows from the value, or
+is written after the name, as for `let` and `var` (§5.2).
 
 ```pascal
 const
@@ -2166,10 +2167,18 @@ const
     Tau = 2.0 * Math::Pi
     Origin = Point(x: 0.0, y: 0.0)
     Weekdays = ["mon", "tue", "wed", "thu", "fri"]
+    Signature: List[Byte] = [137, 80, 78, 71]
+    Digits: BitSet[Byte] = [48..57]
+    Missing: Option[Integer] = None
 ```
 
 The value is any expression that uses only constants and routines. `const` sections are at top
 level; in a routine, `let` does the same (`E0202`).
+
+A written type is the type that the value is expected to have, as that of a parameter is for its
+argument. So it is for a value that isn't of that type by itself: a number of another width, a
+list of them, a `Set`, an empty `Map`, a `BitSet` with its ranges, and a variant where the
+constant is of its union (§4.7). A value of another type is `E0300`.
 
 **A file as a constant.** With the directive `embed(path)` (§5.3), a constant holds the
 contents of a file, read when the program is compiled. It is written with its type and without
@@ -6720,7 +6729,7 @@ kind         = IDENT | "unit" | "type" | "let" | "test" ;
 
 constSection = "const" NEWLINE INDENT constDecl { constDecl } DEDENT ;
 constDecl    = { directive [NEWLINE] } ["export"] IDENT
-               ("=" expr | ":" typeExpr) NEWLINE ;         (* a type alone: with embed, §5.1 *)
+               ("=" expr | ":" typeExpr ["=" expr]) NEWLINE ;  (* a type alone: with embed, §5.1 *)
 
 testBlock    = "test" STRING block ;                                                  (* §13 *)
 externBlock  = "external" library NEWLINE INDENT externItem { externItem } DEDENT ; (* §10.1 *)

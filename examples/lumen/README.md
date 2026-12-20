@@ -129,5 +129,4 @@ Each is a comment where it happens, with the number of its entry in `docs/issues
   and not any `T`: `Matrices.pst`;
 - `tools/Reflect` can't take a type of another unit with a `decode` of its own, or a default that
   names something of another unit (#398): `Triple` and the `Option`s in `Scenes.pst`;
-- a constant can't say its type (#392): `bytes` in `Png.pst`;
 - a list has no `slice` (#399): `part` in the tests of `Png.pst`.

@@ -86,6 +86,5 @@ Each is a comment where it happens, with the number of its entry in `docs/issues
 
 - the order of two texts has no routine that an own `compare` can pass on to (#389): `Accounts.pst`,
   `Money.pst`;
-- a constant can't say that its value is a `BitSet` (#392): `bytes` in `Lexer.pst`;
 - `XmlCodec` can't read an element with an attribute and text, the `<Amt Ccy="EUR">` of CAMT (#390):
   the currency is that of the account, in `Statements.pst`.

@@ -521,6 +521,12 @@ type
         setting: Option[Expr]
         { Whether the target just checked became a call to `setElementAt`. }
         setDone: Boolean
+        { The constant whose value is being checked without a type for it, or "", and where that
+          value is. }
+        untyped: String
+        untypedAt: Span
+        { The list literal whose items are being checked. }
+        rangeOf: Span
         { While checking the target of `r.f := v`: the span of `f`, a field of a C record
           that may hold a function (SPEC §10.5) and is only set. }
         settingField: Option[Span]
@@ -936,6 +942,9 @@ function newTC(this: ref Env, u: ref Unit): ref TC
         inDefer: false,
         setting: None,
         setDone: false,
+        untyped: "",
+        untypedAt: Span(start: 0, end: 0, line: 0, col: 0, endLine: 0, endCol: 0),
+        rangeOf: Span(start: 0, end: 0, line: 0, col: 0, endLine: 0, endCol: 0),
         settingField: None,
         newArgs: [],
         depth: 0,
@@ -1856,9 +1865,17 @@ export function constType(this: ref Env, sym: ref Symbol): Type
     var t := errorT()
     if sym.node is ConstDecl(cd) then
         if cd.declType is Some(dt) then
-            t := embedded(this, sym, cd, this.typeOf(dt, sym.file))
+            t := this.typeOf(dt, sym.file)
+            if cd.noValue then
+                t := embedded(this, sym, cd, t)
+            else
+                _ := this.constChecker(sym.file).check(cd.value, t)
         else
-            t := this.constChecker(sym.file).value(cd.value, noType())
+            let tc := this.constChecker(sym.file)
+            tc.untyped := sym.name
+            tc.untypedAt := cd.value.exprSpan()
+            t := tc.value(cd.value, noType())
+            tc.untyped := ""
     this.busy.remove(sym.id)
     this.constCache[sym.id] := t
     return t
@@ -2469,11 +2486,15 @@ procedure declDirectives(this: ref TC, d: Decl)
             for cd in cs.decls do
                 this.checkDirectives(cd.directives, target: "constant")
                 for dir in cd.directives do
-                    if cd.declType is None and this.c.directiveIs(this.file, dir, name: "embed") then
+                    if not cd.noValue and this.c.directiveIs(this.file, dir, name: "embed") then
+                        let how := (
+                            if cd.declType is None then "write its type instead of '= value': '{cd.name.name}: String'"
+                            else "leave out the '= value'"
+                        )
                         this.fail(
                             dir.name.span,
                             "E0833",
-                            "'embed' gives '{cd.name.name}' its value, the file's contents; write its type instead of '= value': '{cd.name.name}: String'",
+                            "'embed' gives '{cd.name.name}' its value, the file's contents; {how}",
                         )
         Routine(r):
             this.sigDirectives(r.sig)
@@ -3056,7 +3077,7 @@ function fixedSym(this: ref Env, span: Span, file: String, home: Integer): Fixed
                 if this.decl(o).members.indexOf(s.name) is Some(i) then
                     return Fixed(kind: "member", i: i, enumSym: Some(o))
         if s.kind = Kind.ConstSym and s.node is ConstDecl(cd) then
-            if cd.declType is None then
+            if not cd.noValue then
                 if s.id in this.fixing then return unknownFixed("")  { E0312 already }
                 this.fixing.add(s.id)
                 let v := this.fixedOf(cd.value, s.file, home: home)
@@ -6243,10 +6264,20 @@ function listLit(this: ref TC, x: ListLit, expected: Type): Type
         this.fail(
             x.span,
             "E0301",
-            "the type of '[]' isn't known here; declare it: 'var xs: List[T] := []'",
+            "the type of '[]' isn't known here; declare it: '{this.declared(x.span, "xs", ty: "List[T]", value: "[]")}'",
         )
         return errorT()
-    return builtin("List", [this.sharedItems(x.items, x.span)])
+    let outer := this.rangeOf
+    this.rangeOf := x.span
+    let item := this.sharedItems(x.items, x.span)
+    this.rangeOf := outer
+    return builtin("List", [item])
+
+{ How the value at `span` gets its type where it has none by itself: the declaration of the
+  constant that it is the value of, or else of a variable `name`. }
+function declared(this: TC, span: Span, name: String, ty: String, value: String): String
+    if this.untyped <> "" and this.untypedAt = span then return "{this.untyped}: {ty} = {value}"
+    return "var {name}: {ty} := {value}"
 
 { The type of `items`, the items of a literal or its keys or values, with nothing expected
   of them (SPEC §4.7). }
@@ -6295,7 +6326,7 @@ function mapLit(this: ref TC, x: MapLit, expected: Type): Type
         this.fail(
             x.span,
             "E0301",
-            "the type of '[:]' isn't known here; declare it: 'var m: Map[K, V] := [:]'",
+            "the type of '[:]' isn't known here; declare it: '{this.declared(x.span, "m", ty: "Map[K, V]", value: "[:]")}'",
         )
         return errorT()
     let k := this.sharedItems(for en in x.entries do en.key, x.span)
@@ -7164,7 +7195,10 @@ function binary(this: ref TC, b: Binary, expected: Type): Type
     if op = ".." then
         _ := this.value(b.left, noType())
         _ := this.value(b.right, noType())
-        this.fail(b.opSpan, "E0305", "a range 'a..b' works only in a BitSet literal")
+        var how := ""
+        if this.untyped <> "" and this.rangeOf = this.untypedAt then
+            how := "; give the constant that type: '{this.untyped}: BitSet[T] = [...]'"
+        this.fail(b.opSpan, "E0305", "a range 'a..b' works only in a BitSet literal{how}")
         return errorT()
     var hint := noType()
     if op.isArith() then

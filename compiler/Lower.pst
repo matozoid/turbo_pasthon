@@ -2985,10 +2985,18 @@ function isCalm(this: Lowering, e: Expr): Boolean
         else:
             return false
 
+{ Whether the constant states a union as its type, so that its value may be a variant to put
+  into it (SPEC §5.1). }
+function putInUnion(this: Lowering, sym: ref Symbol, cd: ConstDecl): Boolean
+    if cd.noValue or cd.declType is None then return false
+    return this.l.kind(this.l.env.constType(sym)) = "union"
+
 { Whether the value of `sym` is there without computing anything first. }
 function isReady(this: Lowering, sym: ref Symbol): Boolean
     if sym.kind <> Kind.ConstSym or sym.id in this.l.env.embedded then return true
-    return if sym.node is ConstDecl(cd) then cd.value.atomValue() and not (cd.value.unparen() is Name(_)) else false
+    if sym.node is ConstDecl(cd) then
+        return cd.value.atomValue() and not (cd.value.unparen() is Name(_)) and not this.putInUnion(sym, cd)
+    return false
 
 { The counted value of `e`, to be read before anything else happens: a place is only borrowed,
   and what is computed is owned, so `letGo` comes next. }
@@ -3939,7 +3947,7 @@ function symbol(this: ref Lowering, sym: ref Symbol, t: Type, span: Span): Integ
     if sym.kind = Kind.TypeSym then return this.data(l.staticRecord(t, noSpan()))  { `None` }
     if l.env.embedded.get(sym.id) is Some(bytes) then return this.data(l.embeddedData(bytes, t: t))
     if sym.node is ConstDecl(cd) then
-        if cd.value.plainValue() and (cd.value.atomValue() or not l.managed(t)) then
+        if cd.value.plainValue() and (cd.value.atomValue() or not l.managed(t)) and not this.putInUnion(sym, cd) then
             let outer := l.at
             l.at := l.inFile(sym.file)
             let v := if l.managed(t) then this.read(cd.value).v else this.value(cd.value)
@@ -3986,7 +3994,7 @@ function built(this: ref Lowering, sym: ref Symbol, cd: ConstDecl, t: Type): Int
             this.land(make)
         let outer := l.at
         l.at := l.inFile(sym.file)
-        var v := this.value(cd.value)
+        var v := this.coerce(cd.value, t)
         l.at := outer
         if shared then
             if this.at >= 0 then

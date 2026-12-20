@@ -60,6 +60,18 @@ reference; `pst query explain CODE` explains an error code.
       Shape = Point | Circle
   ```
 
+- Is a constant's value of the type you mean by itself, as in `Max = 100` and
+  `Days = ["mon", "tue"]`? Then write only the value. Is it another type than it looks, as bytes, a
+  `Set`, a `BitSet`, an empty `Map` or an `Option`? Then write the type after the name, as for a `let`,
+  and no function around the value to give it one:
+
+  ```pascal
+  const
+      Signature: List[Byte] = [137, 80, 78, 71]
+      Digits: BitSet[Byte] = [48..57]
+      Missing: Option[Integer] = None
+  ```
+
 - What a unit declares is private to it. `export` goes before each type, field, constant and routine
   that others may use, not before `type` or `const` (`E0054`). Tests stand in the unit itself, and
   `pst test FILE` runs them; `assert` is a statement, and never on the line of a `do` or `then`:
