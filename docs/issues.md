@@ -1974,6 +1974,13 @@ language · library · diagnostics · filed 2026-12-20, from the sample Vault (#
   ask twice, an `if x is None then` with the two statements before the `case` (`walkTree` in
   examples/vault/Backup.pst, `differences` in TestTrees.pst), or `.value()` after it. To decide: a block as the arm of a
   `case` or `if` expression when its last statement leaves (`return`, `continue`, `break`).
+  Decided with the user 2026-12-20, wider than asked: an arm of a `case` expression and a branch of an `if` expression may
+  be an indented block, of any statements; its last line either leaves (`return`, `continue`, `break`) or is an
+  expression, whose value is the arm's. A last line that does neither is an error that says so. One-line arms as now.
+  Which form a `case` or `if` is follows from its place, as now; a value as the last line of a statement arm stays an
+  error, as a value can't be dropped, so the last line is never unclear. `if` without `else` gives an `Option` of the
+  block's value. With it, a warning when such a block is longer than about ten lines, with the advice to make it a
+  routine. To build after #416; the trial on a fresh AI (rule 4) checks that AI writes it as Rust and Kotlin do.
 - A unit in `uses` that nothing of the file needs gets no word. Three of Vault's files had one after their code moved
   (found by taking each out and checking again). A warning with a fix would keep `uses` true; `W0805` is already
   given there.
