@@ -1373,14 +1373,6 @@ pass the check and compare the blocks. SPEC §4.10 says that `x in xs` asks for 
 `inOp` in compiler/Typecheck.pst only checks the type of `x` for a `List` and an `Array`. So a record whose `equals` has a
 bound that isn't met is compared by its fields there, where `=` is `E0305`.
 
-### #382 A constant type parameter can't be used as a value
-
-compiler · bug · filed 2026-12-20, found with #377
-
-`for i := 0 to N - 1 do` in `function upTo[N: Integer](xs: Array[Integer, N]): Integer` is the example of SPEC §8, and is
-`E0990` when the program is built: "type parameter 'N' as a value is not supported by the code generator yet". So are
-`return N + 1` and `"{N}"`. `pst check` says nothing.
-
 ### #383 Freeing a large tree takes 4 times as long as in Nim: `rt_release` in Lindeboom's parsers
 
 runtime, code generator · speed · filed 2026-12-20, from Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
@@ -1734,7 +1726,40 @@ library · requests · filed 2026-12-20, from the sample Ledger (#388)
 - `Csv`'s `Reader` doesn't say on which line a record started, so an error in a record can only count records
   ("record 3"), which isn't the line of the file once a field holds a line end or a line is empty.
 
+### #396 Constant type parameters: an expression as an argument stays text, and a field doesn't tell `filled` its length
+
+compiler · bugs · filed 2026-12-20, from the sample Lumen (#388); after #382
+
+Met while writing a `Matrix[Rows, Cols]`:
+
+- `cells: Array[T, Rows * Cols]`, the example of SPEC §4.12, and the `Array[T, N * 2]` of §8: a constant argument that
+  isn't a number or a name is kept as the text of its tree and never worked out. So
+  `var m: Matrix[2, 3] := Matrix(cells: filled[Real, 6](0.0))` is `E0300`: "expected Array[Real, (Binary * (Name Rows)
+  (Name Cols))], found Array[Real, 6]", which also shows the tree to the reader. No value of such a type can be made.
+  Lumen's `Matrix` holds `Array[Array[Real, Cols], Rows]`, which costs nothing, but a type whose size is a sum or a
+  product of its parameters can't be written.
+- A field of a generic record doesn't tell `filled` how many: with `Grid[N: Integer] = record` and `cells: Array[Real,
+  N]`, `let g: Grid[4] := Grid(cells: filled(1.5))` and `Grid[4](cells: filled(1.5))` are `E0302`, "can't infer 'N' for
+  'filled'". So is `Box(items: filled(1.5))` for `Box[T]` with `items: Array[T, 2]`, where nothing is open but `T`. A
+  list literal in the same place is fine, and so is a record that isn't generic. What works is a `let` with the type
+  first: `let cells: Array[Real, N] := filled(0.0)`, then `Grid(cells: cells)`.
+- `pst query type FILE:LINE:COL` on a constant parameter used as a value gives no type; it is an `Integer`.
+
 ## Closed
+
+### #382 A constant type parameter can't be used as a value
+
+compiler · bug · filed 2026-12-20, found with #377
+
+`for i := 0 to N - 1 do` in `function upTo[N: Integer](xs: Array[Integer, N]): Integer` is the example of SPEC §8, and is
+`E0990` when the program is built: "type parameter 'N' as a value is not supported by the code generator yet". So are
+`return N + 1` and `"{N}"`. `pst check` says nothing.
+
+Done 2026-12-20: the lowering gives the number that the instance has for the parameter, so `for i := 0 to N - 1 do`, `N + 1`,
+`"{N}"` and `requires row < Rows` work, also in a lambda and a `for` expression; case build.const-type-parameter. Bootstrapped
+from v0.17, stages 2 and 3 equal. `pst query hover` and `instances` already said the right thing of `N`, so the language server and the MCP tools needed
+no change; `pst query type` on it gives nothing (#396). Not part of this: an expression as a constant argument, the
+`Array[T, Rows * Cols]` of SPEC §4.12, stays text and equals no number (#396).
 
 ### #378 A routine of one's own for what the compiler does itself: `toString` of an `Integer`, `iter` of a `List`
 
