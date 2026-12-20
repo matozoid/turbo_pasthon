@@ -1,0 +1,219 @@
+unit Mixing
+
+{ From a score to its sound, before the effects: `events` says when each note starts, and
+  a `Mixer` is an iterator over frames, a sample for the left ear and one for the right. It
+  makes a voice (`Generators`) for each note when its moment comes, adds up the voices that
+  sound, and lets go of each one that has ended. So a score of an hour needs no more memory
+  than its loudest bar. }
+
+uses Generators, Math, Random, Scores
+
+const
+    { Seeds for the noise of the oscillators are below this. }
+    SeedRange = 1_000_000_000
+
+type
+    { The sound at one moment, for the two ears. }
+    export Frame = record
+        export left: Real
+        export right: Real
+
+    { All of one note: oscillators into a mix, into an envelope, into a filter. }
+    export Voice = Filtered[Enveloped[Mixed[Oscillator]]]
+
+    { A note to play: `start` is the frame at which it begins, `instrument` the place of
+      its instrument in the score, and `left` and `right` how loud it is for each ear. }
+    export Event = record
+        export start: Integer
+        export pitch: Pitch
+        export seconds: Real
+        export instrument: Integer
+        export left: Real
+        export right: Real
+
+    { A voice that sounds. }
+    Playing = record
+        voice: Voice
+        left: Real
+        right: Real
+
+    { `events` are in the order of their start, and those from `upcoming` on have not
+      begun at frame `position`. }
+    export Mixer = record
+        instruments: List[Instrument]
+        events: List[Event]
+        rate: Integer
+        chance: Generator
+        upcoming: Integer
+        playing: List[Playing]
+        position: Integer
+
+{ The voice of `instrument` for a note of `pitch` that is held for `seconds`. `chance`
+  gives each oscillator the seed of its noise. }
+export function voice(instrument: Instrument, pitch: Pitch, seconds: Real, rate: Integer, var chance: Generator): Voice
+    requires rate > 0
+    var oscillators: List[Oscillator] := []
+    for partial in instrument.partials do
+        { What is too high for the rate sounds at the highest pitch that it has. }
+        let pitched := min(pitch.frequency(detune: partial.detune), Real(rate) / 2.0)
+        oscillators.add(oscillator(
+            partial.wave,
+            frequency: if partial.wave.pitched then pitched else 0.0,
+            rate: rate,
+            seed: chance.random(SeedRange),
+        ))
+    let levels := for partial in instrument.partials do partial.level
+    let shaped := oscillators.mixed(levels: levels).enveloped(shape(instrument.envelope, seconds: seconds, rate: rate))
+    return shaped.filtered(instrument.filter, rate: rate)
+
+{ The place of the instrument `name` in the score. }
+function instrumentIndex(this: Score, name: String): Option[Integer]
+    for i, instrument in this.instruments.indexed() do
+        if instrument.name = name then return Some(i)
+    return None
+
+{ The notes of the score, in the order in which they start, at `rate` frames in a second.
+  A track at the left (`pan` -1) is only in the left ear, and one in the middle as loud in
+  both: the two levels are the cosine and the sine of an angle, so that a track is as loud
+  wherever it stands. A track whose instrument the score doesn't have is left out. }
+export function events(this: Score, rate: Integer): List[Event]
+    requires rate > 0
+    var all: List[Event] := []
+    for track in this.tracks do
+        let index := case this.instrumentIndex(track.instrument) of
+            Some(index): index
+            None: continue
+        let gain := track.volume * this.instruments[index].volume
+        let angle := (track.pan + 1.0) * Pi / 4.0
+        var beat := 0.0
+        for item in track.items do
+            if item is Note(note) then
+                for pitch in note.pitches do
+                    all.add(Event(
+                        start: round(this.seconds(beat) * Real(rate)),
+                        pitch: pitch,
+                        seconds: this.seconds(note.beats),
+                        instrument: index,
+                        left: gain * cos(angle),
+                        right: gain * sin(angle),
+                    ))
+            beat := beat + item.beats()
+    { The sort keeps notes that start together in the order of their tracks. }
+    all.sort(key: event => event.start)
+    return all
+
+{ The sound of the score without its effects. The same `seed` gives the same noise. }
+export function mixer(score: Score, rate: Integer, seed: Integer): Mixer
+    return Mixer(
+        instruments: score.instruments,
+        events: score.events(rate),
+        rate: rate,
+        chance: generator(seed),
+        upcoming: 0,
+        playing: [],
+        position: 0,
+    )
+
+{ Starts the voices of the notes that begin at this frame. }
+procedure start(var this: Mixer)
+    while this.upcoming < this.events.length() and this.events[this.upcoming].start <= this.position do
+        let event := this.events[this.upcoming]
+        this.playing.add(Playing(
+            voice: voice(
+                this.instruments[event.instrument],
+                pitch: event.pitch,
+                seconds: event.seconds,
+                rate: this.rate,
+                chance: var this.chance,
+            ),
+            left: event.left,
+            right: event.right,
+        ))
+        inc(var this.upcoming)
+
+{ The next frame: the sum of the voices that sound, which is silence between notes. It
+  ends when the last voice has. }
+export function next(var this: Mixer): Option[Frame]
+    this.start()
+    var left := 0.0
+    var right := 0.0
+    var i := 0
+    while i < this.playing.length() do
+        case this.playing[i].voice.next() of
+            Some(sample):
+                left := left + sample * this.playing[i].left
+                right := right + sample * this.playing[i].right
+                inc(var i)
+            None: this.playing.remove(i)
+    if this.playing.length() = 0 and this.upcoming = this.events.length() then return None
+    inc(var this.position)
+    return Some(Frame(left: left, right: right))
+
+{ --------------------------------------------------------------- tests }
+
+{ A square wave that is at full level at once and gone at its end: its samples are 1 and
+  -1 times its level. }
+function plain(name: String, volume: Real := 1.0): Instrument
+    return Instrument(
+        name: name,
+        partials: [Partial(wave: Waveform.Square)],
+        envelope: Envelope(attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.0),
+        volume: volume,
+    )
+
+{ A score at 60 beats in a minute, so that a beat is a second, with the tracks `tracks`. }
+function scoreOf(tracks: List[Track]): Score
+    return Score(tempo: 60.0, instruments: [plain("one"), plain("half", volume: 0.5)], tracks: tracks)
+
+{ The left samples of `frames`. }
+function lefts(frames: List[Frame]): List[Real]
+    return for frame in frames do frame.left
+
+test "events say when each note starts and for how long, in the order of their start"
+    let score := scoreOf([
+        Track(instrument: "one", pan: -1.0, items: [
+            Note(pitches: [Pitch(69)], beats: 1.0),
+            Rest(beats: 0.5),
+            Note(pitches: [Pitch(57)], beats: 2.0),
+        ]),
+        Track(instrument: "half", pan: -1.0, volume: 0.5, items: [Rest(beats: 1.0), Note(pitches: [Pitch(60), Pitch(64)], beats: 0.5)]),
+        Track(instrument: "nobody", items: [Note(pitches: [Pitch(60)], beats: 1.0)]),
+    ])
+    let found := for e in score.events(rate: 100) do "{e.start} {e.pitch} {e.seconds} {e.instrument} {e.left}"
+    assert found = ["0 a4 1.0 0 1.0", "100 c4 0.5 1 0.25", "100 e4 0.5 1 0.25", "150 a3 2.0 0 1.0"]
+
+test "a track in the middle is as loud in both ears, and one at the right only there"
+    let middle := scoreOf([Track(instrument: "one", items: [Note(pitches: [Pitch(69)], beats: 1.0)])]).events(rate: 100)[0]
+    assert abs(middle.left - sqrt(0.5)) < 1.0e-12 and abs(middle.right - sqrt(0.5)) < 1.0e-12
+    let right := scoreOf([Track(instrument: "one", pan: 1.0, items: [Note(pitches: [Pitch(69)], beats: 1.0)])]).events(rate: 100)[0]
+    assert abs(right.left) < 1.0e-12 and right.right = 1.0
+
+test "the mixer adds the voices that sound, with silence between the notes"
+    { At 1760 frames in a second, the A of 440 Hz is a square of two frames up and two down.
+      The second track plays it half as loud, from the third frame on. }
+    let score := Score(
+        tempo: 60.0,
+        instruments: [plain("one"), plain("half", volume: 0.5)],
+        tracks: [
+            Track(instrument: "one", pan: -1.0, items: [
+                Note(pitches: [Pitch(69)], beats: 4.0 / 1760.0),
+                Rest(beats: 2.0 / 1760.0),
+                Note(pitches: [Pitch(69)], beats: 2.0 / 1760.0),
+            ]),
+            Track(instrument: "half", pan: -1.0, items: [Rest(beats: 2.0 / 1760.0), Note(pitches: [Pitch(69)], beats: 3.0 / 1760.0)]),
+        ],
+    )
+    let frames := mixer(score, rate: 1760, seed: 1).collect()
+    assert lefts(frames) = [1.0, 1.0, -0.5, -0.5, -0.5, 0.0, 1.0, 1.0], "{lefts(frames)}"
+    assert frames.all(frame => abs(frame.right) < 1.0e-12)
+
+test "a score without notes has no frames"
+    assert mixer(scoreOf([Track(instrument: "one", items: [Rest(beats: 4.0)])]), rate: 100, seed: 1).count() = 0
+
+test "the same seed gives the same noise"
+    let hat := Instrument(name: "hat", partials: [Partial(wave: Waveform.Noise)])
+    let score := Score(instruments: [hat], tracks: [Track(instrument: "hat", items: [Note(pitches: [Pitch(60)], beats: 0.01)])])
+    let first := mixer(score, rate: 8000, seed: 5).collect()
+    assert first.length() = 40 + 1600
+    assert mixer(score, rate: 8000, seed: 5).collect() = first
+    assert mixer(score, rate: 8000, seed: 6).collect() <> first

@@ -1,0 +1,207 @@
+unit Scores
+
+{ A score as the parser gives it and the renderer plays it: a tempo, instruments, tracks of
+  notes, and an echo and a reverb on the whole. `Parsing` reads one from text; README.md describes that
+  text. Everything here is a plain value, and any of it can be made by hand, as the tests of
+  the other units do. }
+
+uses Math, Strings
+
+const
+    { The MIDI number of the A above middle C, and its pitch in Hz. }
+    ConcertA = 69
+    ConcertPitch = 440.0
+
+type
+    { The shape of one cycle of an oscillator. `word` is its name in a score. Noise has no
+      cycle: it isn't `pitched`, and sounds the same for every note. }
+    export Waveform = enum
+        export word: String
+        export pitched: Boolean := true
+    of
+        Sine(word: "sine")
+        Triangle(word: "triangle")
+        Saw(word: "saw")
+        Square(word: "square")
+        Noise(word: "noise", pitched: false)
+
+    { One oscillator of an instrument: how loud it is in the mix, and how far beside the
+      note, in cents (hundredths of a semitone). }
+    export Partial = record
+        export wave: Waveform
+        export level: Real := 1.0
+        export detune: Real := 0.0
+
+    { How loud a note is as time goes: up to full in `attack` seconds, down to the level
+      `sustain` in `decay` seconds, held there for the rest of the note, and gone `release`
+      seconds after its end. }
+    export Envelope = record
+        export attack: Real := 0.01
+        export decay: Real := 0.1
+        export sustain: Real := 0.7
+        export release: Real := 0.2
+
+    export FilterKind = enum
+        export word: String
+    of
+        Lowpass(word: "lowpass")
+        Highpass(word: "highpass")
+
+    { A filter that lets through what is below `cutoff` Hz, or what is above it. }
+    export Filter = record
+        export kind: FilterKind
+        export cutoff: Real
+
+    export Instrument = record
+        export name: String
+        export partials: List[Partial]
+        export envelope: Envelope := Envelope()
+        export filter: Option[Filter] := None
+        export volume: Real := 1.0
+
+    { A key: its MIDI number, 60 for middle C (`c4`) and 69 for the A above it. }
+    export Pitch = distinct Integer
+
+    { A note, or with more pitches a chord, that lasts `beats` quarter notes. }
+    export Note = record
+        export pitches: List[Pitch]
+        export beats: Real
+
+    { A silence of `beats` quarter notes. }
+    export Rest = record
+        export beats: Real
+
+    export Item = Note | Rest
+
+    { One voice of the music: what `instrument` plays, one item after the other. `pan` is
+      where it stands, from -1 at the left to 1 at the right. }
+    export Track = record
+        export instrument: String
+        export pan: Real := 0.0
+        export volume: Real := 1.0
+        export items: List[Item]
+
+    { The sound again after `delay` seconds, `feedback` times as loud each time. `mix` is
+      how loud the echoes are beside the sound itself. }
+    export Echo = record
+        export delay: Real
+        export feedback: Real
+        export mix: Real
+
+    { The sound of a room: `size` from 0 for a small one to 1 for a hall. }
+    export Reverb = record
+        export size: Real
+        export mix: Real
+
+    export Score = record
+        { Quarter notes in a minute. }
+        export tempo: Real := 120.0
+        export instruments: List[Instrument] := []
+        export tracks: List[Track] := []
+        { How loud the whole is. }
+        export volume: Real := 1.0
+        export echo: Option[Echo] := None
+        export reverb: Option[Reverb] := None
+
+{ The waveform that a score calls `word`. }
+export function parseWaveform(word: String): Option[Waveform]
+    for w in Waveform do
+        if w.word = word then return Some(w)
+    return None
+
+{ The kind of filter that a score calls `word`. }
+export function parseFilterKind(word: String): Option[FilterKind]
+    for k in FilterKind do
+        if k.word = word then return Some(k)
+    return None
+
+{ The pitch that a score writes as `word`: a letter from `a` to `g`, then `#` for a
+  semitone up or `b` for one down, then the octave from 0 to 9. `c4` is middle C. `None`
+  for a word that is no note. }
+export function parsePitch(word: String): Option[Pitch]
+    let chars := word.collect()
+    if chars.length() < 2 or chars.length() > 3 then return None
+    let semitone := case chars[0] of
+        'c': 0
+        'd': 2
+        'e': 4
+        'f': 5
+        'g': 7
+        'a': 9
+        'b': 11
+        else: return None
+    var shift := 0
+    if chars.length() = 3 then
+        shift := case chars[1] of
+            '#': 1
+            'b': -1
+            else: return None
+    let octave := chars[chars.length() - 1]
+    if not octave.isDigit() then return None
+    return Some(Pitch(12 * (Integer(octave) - Integer('0') + 1) + semitone + shift))
+
+{ The pitch in Hz, in equal temperament with the A above middle C at 440 Hz. }
+export function frequency(this: Pitch, detune: Real := 0.0): Real
+    return ConcertPitch * power(2.0, y: (Real(this.value - ConcertA) + detune / 100.0) / 12.0)
+
+{ As a score writes it: `c4`, `f#3`. }
+function toString(this: Pitch): String
+    let names := ["c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"]
+    return "{names[this.value mod 12]}{this.value div 12 - 1}"
+
+{ How many quarter notes `this` lasts. }
+export function beats(this: Item): Real
+    return case this of
+        Note(n): n.beats
+        Rest(r): r.beats
+
+{ How many quarter notes the track lasts. }
+export function beats(this: Track): Real
+    return (for item in this.items do item.beats()).sum()
+
+{ How many notes the track plays, each pitch of a chord counted. }
+export function noteCount(this: Track): Integer
+    var count := 0
+    for item in this.items do
+        if item is Note(n) then count := count + n.pitches.length()
+    return count
+
+{ The seconds that `beats` quarter notes take. }
+export function seconds(this: Score, beats: Real): Real
+    return beats * 60.0 / this.tempo
+
+{ The instrument that tracks call `name`. }
+export function instrument(this: Score, name: String): Option[Instrument]
+    return this.instruments.find(i => i.name = name)
+
+test "pitches are read as a score writes them"
+    assert parsePitch("c4") = Some(Pitch(60)) and parsePitch("a4") = Some(Pitch(69))
+    assert parsePitch("f#3") = Some(Pitch(54)) and parsePitch("eb5") = Some(Pitch(75))
+    assert parsePitch("c0") = Some(Pitch(12)) and parsePitch("b9") = Some(Pitch(131))
+    for word in ["", "c", "h4", "c#", "cx4", "c44", "4c", "C4", "riff"] do
+        assert parsePitch(word) is None, word
+    assert "{Pitch(60)} {Pitch(54)} {Pitch(69)}" = "c4 f#3 a4"
+
+test "an octave doubles the frequency, and 1200 cents are an octave"
+    assert Pitch(69).frequency() = 440.0
+    assert Pitch(81).frequency() = 880.0 and Pitch(57).frequency() = 220.0
+    assert Pitch(69).frequency(detune: 1200.0) = 880.0
+    { Middle C, to a thousandth of a Hz. }
+    assert abs(Pitch(60).frequency() - 261.6256) < 0.001
+
+test "waveforms and filters are found by their word"
+    assert parseWaveform("saw") = Some(Waveform.Saw) and parseWaveform("sawtooth") is None
+    assert not Waveform.Noise.pitched and Waveform.Square.pitched
+    assert parseFilterKind("highpass") = Some(FilterKind.Highpass) and parseFilterKind("") is None
+
+test "a track counts its beats and its notes"
+    let track := Track(
+        instrument: "lead",
+        items: [
+            Note(pitches: [Pitch(60)], beats: 1.0),
+            Rest(beats: 0.5),
+            Note(pitches: [Pitch(60), Pitch(64), Pitch(67)], beats: 2.0),
+        ],
+    )
+    assert track.beats() = 3.5 and track.noteCount() = 4
+    assert Score(tempo: 90.0).seconds(beats: 3.0) = 2.0

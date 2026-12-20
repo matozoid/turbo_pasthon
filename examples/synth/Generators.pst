@@ -1,0 +1,237 @@
+unit Generators
+
+{ The parts that a voice is made of. Each is an iterator over samples, a `Real` for each
+  moment, and each but the oscillator takes its samples from another one, whatever that is:
+
+      let voice := oscillators.mixed(levels).enveloped(shape).filtered(filter, rate: 44100)
+
+  is a `Filtered[Enveloped[Mixed[Oscillator]]]`, and `voice.next()` asks the filter, which
+  asks the envelope, which asks the mix, which asks each oscillator. Nothing is computed
+  before it is asked for, and no list of samples is kept.
+
+  An oscillator never ends. An envelope ends when its note has died away, and what takes
+  its samples from it ends with it. }
+
+uses Math, Random, Scores
+
+type
+    { Gives the wave `wave` over and over: `phase` is how far it is in the cycle, from 0 up
+      to 1, and `step` how much further each sample is. `chance` is for noise. }
+    export Oscillator = record
+        wave: Waveform
+        step: Real
+        phase: Real
+        chance: Generator
+
+    { The sum of what `sources` give, each times its level in `levels`. }
+    export Mixed[S] = record
+        sources: List[S]
+        levels: List[Real]
+
+    { An envelope in samples: see `Scores::Envelope`. `held` is how long the note lasts
+      before it is let go. }
+    export Shape = record
+        export attack: Integer
+        export decay: Integer
+        export sustain: Real
+        export release: Integer
+        export held: Integer
+
+    { What `source` gives, times the level of `shape` at each moment. }
+    export Enveloped[S] = record
+        source: S
+        shape: Shape
+        position: Integer
+
+    { What `source` gives, through a filter with one pole. `low` follows the samples, a
+      part `pull` of the way each time: it is what a lowpass lets through, and a highpass
+      lets through the rest. }
+    export Filtered[S] = record
+        source: S
+        kind: FilterKind
+        pull: Real
+        low: Real
+
+{ --------------------------------------------------------------- oscillator }
+
+{ The value of `this` at `phase` of its cycle, from -1 to 1. Each starts its cycle going
+  up: a sine at 0, a triangle and a saw at -1, and a square at 1 for the first half. }
+export function at(this: Waveform, phase: Real, var chance: Generator): Real
+    requires phase >= 0.0 and phase < 1.0
+    return case this of
+        Sine: sin(2.0 * Pi * phase)
+        Triangle: 1.0 - 4.0 * abs(phase - 0.5)
+        Saw: 2.0 * phase - 1.0
+        Square: if phase < 0.5 then 1.0 else -1.0
+        Noise: 2.0 * chance.random() - 1.0
+
+{ An oscillator of `frequency` Hz at `rate` samples in a second. The same `seed` gives the
+  same noise. }
+export function oscillator(wave: Waveform, frequency: Real, rate: Integer, seed: Integer := 0): Oscillator
+    requires rate > 0
+    requires frequency >= 0.0 and frequency <= Real(rate) / 2.0
+    return Oscillator(wave: wave, step: frequency / Real(rate), phase: 0.0, chance: generator(seed))
+
+export function next(var this: Oscillator): Option[Real]
+    let value := this.wave.at(this.phase, chance: var this.chance)
+    this.phase := this.phase + this.step
+    if this.phase >= 1.0 then this.phase := this.phase - 1.0
+    return Some(value)
+
+{ --------------------------------------------------------------- mix }
+
+{ The sum of `this`, each source times its level. }
+export function mixed[S: Iterator[Real]](this: List[S], levels: List[Real]): Mixed[S]
+    requires this.length() = levels.length()
+    return Mixed(sources: this, levels: levels)
+
+{ The sum of the next sample of each source that still has one; the end when none has. }
+export function next[S: Iterator[Real]](var this: Mixed[S]): Option[Real]
+    var sum := 0.0
+    var live := false
+    for i := 0 to this.sources.length() - 1 do
+        if this.sources[i].next() is Some(sample) then
+            sum := sum + sample * this.levels[i]
+            live := true
+    return if live then sum
+
+{ --------------------------------------------------------------- envelope }
+
+{ `envelope` for a note of `seconds`, in samples at `rate`. }
+export function shape(envelope: Envelope, seconds: Real, rate: Integer): Shape
+    requires rate > 0 and seconds >= 0.0
+    return Shape(
+        attack: round(envelope.attack * Real(rate)),
+        decay: round(envelope.decay * Real(rate)),
+        sustain: envelope.sustain,
+        release: round(envelope.release * Real(rate)),
+        held: round(seconds * Real(rate)),
+    )
+
+{ The level at `position` of a note that is never let go. }
+function heldLevel(this: Shape, position: Integer): Real
+    if position < this.attack then return Real(position) / Real(this.attack)
+    let since := position - this.attack
+    if since < this.decay then return 1.0 - (1.0 - this.sustain) * Real(since) / Real(this.decay)
+    return this.sustain
+
+{ The level at `position`, from 0 to 1. A note that is let go before it reached its
+  sustain level dies away from where it was. }
+export function level(this: Shape, position: Integer): Real
+    requires position >= 0
+    if position < this.held then return this.heldLevel(position)
+    let since := position - this.held
+    if since >= this.release then return 0.0
+    return this.heldLevel(this.held) * (1.0 - Real(since) / Real(this.release))
+
+{ How many samples the note sounds. }
+export function length(this: Shape): Integer
+    return this.held + this.release
+
+{ `this` with the loudness of `shape`: it ends when the shape does. }
+export function enveloped[S: Iterator[Real]](this: S, shape: Shape): Enveloped[S]
+    return Enveloped(source: this, shape: shape, position: 0)
+
+export function next[S: Iterator[Real]](var this: Enveloped[S]): Option[Real]
+    if this.position >= this.shape.length() then return None
+    let sample := try this.source.next()
+    let level := this.shape.level(this.position)
+    inc(var this.position)
+    return Some(sample * level)
+
+{ --------------------------------------------------------------- filter }
+
+{ How far a filter of `cutoff` Hz goes towards each new sample, at `rate` samples in a
+  second: 1 - e^(-2π·cutoff/rate), from 0 for a filter that never moves to 1 for one that
+  lets everything through. }
+export function pullOf(cutoff: Real, rate: Integer): Real
+    requires rate > 0 and cutoff >= 0.0
+    return 1.0 - exp(-2.0 * Pi * cutoff / Real(rate))
+
+{ `this` through `filter`; without one, as it is. }
+export function filtered[S: Iterator[Real]](this: S, filter: Option[Filter], rate: Integer): Filtered[S]
+    { A lowpass with a pull of 1 gives each sample as it came. }
+    if filter is Some(f) then
+        return Filtered(source: this, kind: f.kind, pull: pullOf(f.cutoff, rate: rate), low: 0.0)
+    return Filtered(source: this, kind: FilterKind.Lowpass, pull: 1.0, low: 0.0)
+
+export function next[S: Iterator[Real]](var this: Filtered[S]): Option[Real]
+    let sample := try this.source.next()
+    this.low := this.low + this.pull * (sample - this.low)
+    return case this.kind of
+        Lowpass: Some(this.low)
+        Highpass: Some(sample - this.low)
+
+{ --------------------------------------------------------------- tests }
+
+{ Whether `this` is `wanted`, to a millionth for each sample. }
+function near(this: List[Real], wanted: List[Real]): Boolean
+    if this.length() <> wanted.length() then return false
+    return zip(this, b: wanted).all(pair => abs(pair.first - pair.second) < 1.0e-6)
+
+test "an oscillator gives one cycle of its wave in rate / frequency samples"
+    { 8 samples in a cycle: the phase goes 0, 1/8, 2/8 and so on, which are exact. }
+    assert oscillator(Waveform.Saw, frequency: 1.0, rate: 8).take(9).collect() = [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, -1.0]
+    assert oscillator(Waveform.Triangle, frequency: 1.0, rate: 8).take(9).collect() = [-1.0, -0.5, 0.0, 0.5, 1.0, 0.5, 0.0, -0.5, -1.0]
+    assert oscillator(Waveform.Square, frequency: 2.0, rate: 8).take(6).collect() = [1.0, 1.0, -1.0, -1.0, 1.0, 1.0]
+    { sin of 0, 45, 90, 135 and 180 degrees. }
+    let half := sqrt(0.5)
+    assert oscillator(Waveform.Sine, frequency: 1.0, rate: 8).take(5).collect().near([0.0, half, 1.0, half, 0.0])
+    { Twice the frequency is every second sample. }
+    assert oscillator(Waveform.Saw, frequency: 2.0, rate: 8).take(5).collect() = [-1.0, -0.5, 0.0, 0.5, -1.0]
+
+test "noise stays between -1 and 1, and the seed chooses it"
+    let noise := oscillator(Waveform.Noise, frequency: 0.0, rate: 8, seed: 7).take(1000).collect()
+    assert noise.all(x => x >= -1.0 and x < 1.0)
+    assert noise.any(x => x > 0.9) and noise.any(x => x < -0.9)
+    assert oscillator(Waveform.Noise, frequency: 100.0, rate: 8000, seed: 7).take(1000).collect() = noise
+    assert oscillator(Waveform.Noise, frequency: 0.0, rate: 8, seed: 8).take(1000).collect() <> noise
+
+test "a mix is the sum of its sources times their levels, as long as one has samples"
+    let sources := [[1.0, 1.0, 1.0].iter(), [2.0, -2.0].iter()]
+    assert sources.mixed(levels: [0.5, 0.25]).collect() = [1.0, 0.0, 0.5]
+    let none: List[ListIterator[Real]] := []
+    assert none.mixed(levels: []).collect() = []
+
+test "an envelope rises, falls to its sustain level, holds and dies away"
+    let shape := Shape(attack: 4, decay: 2, sustain: 0.5, release: 5, held: 8)
+    let levels := for position := 0 to 13 do shape.level(position)
+    { Up by a quarter, down by a quarter, held, and down by a tenth to nothing. }
+    assert levels.near([0.0, 0.25, 0.5, 0.75, 1.0, 0.75, 0.5, 0.5, 0.5, 0.4, 0.3, 0.2, 0.1, 0.0])
+    assert shape.length() = 13
+    let ones := for _ in levels do 1.0
+    assert ones.iter().enveloped(shape).collect().near(levels.take(13).collect())
+
+test "a note that is let go in its attack dies away from where it was"
+    let shape := Shape(attack: 4, decay: 2, sustain: 0.5, release: 2, held: 2)
+    assert (for position := 0 to 4 do shape.level(position)).near([0.0, 0.25, 0.5, 0.25, 0.0])
+    { Without attack and decay it starts at the sustain level; without release it just ends. }
+    let flat := Shape(attack: 0, decay: 0, sustain: 0.5, release: 0, held: 2)
+    assert [1.0, 1.0, 1.0].iter().enveloped(flat).collect() = [0.5, 0.5]
+
+test "the seconds of an envelope become samples"
+    let made := shape(Envelope(attack: 0.01, decay: 0.1, sustain: 0.7, release: 0.2), seconds: 0.5, rate: 1000)
+    assert made = Shape(attack: 10, decay: 100, sustain: 0.7, release: 200, held: 500)
+
+test "a lowpass goes a part of the way to each sample, and a highpass gives the rest"
+    { With a pull of a half: 1/2, 3/4, 7/8 of the way to 1, and then back by halves. }
+    let steps := [1.0, 1.0, 1.0, 0.0, 0.0]
+    let low := Filtered(source: steps.iter(), kind: FilterKind.Lowpass, pull: 0.5, low: 0.0)
+    assert low.collect() = [0.5, 0.75, 0.875, 0.4375, 0.21875]
+    let high := Filtered(source: steps.iter(), kind: FilterKind.Highpass, pull: 0.5, low: 0.0)
+    assert high.collect() = [0.5, 0.25, 0.125, -0.4375, -0.21875]
+
+test "the pull of a filter follows from its cutoff"
+    { 1 - e^(-2π·c/r) is a half where c/r is ln 2 / 2π. }
+    assert abs(pullOf(1000.0 * ln(2.0) / (2.0 * Pi), rate: 1000) - 0.5) < 1.0e-12
+    assert pullOf(0.0, rate: 1000) = 0.0
+    assert [3.0, -1.0].iter().filtered(None, rate: 1000).collect() = [3.0, -1.0]
+    let filter := Filter(kind: FilterKind.Lowpass, cutoff: 1000.0 * ln(2.0) / (2.0 * Pi))
+    assert [1.0, 1.0].iter().filtered(Some(filter), rate: 1000).collect().near([0.5, 0.75])
+
+test "the parts go together, and the whole ends with the envelope"
+    let flat := Shape(attack: 0, decay: 0, sustain: 1.0, release: 0, held: 4)
+    let saw := oscillator(Waveform.Saw, frequency: 1.0, rate: 8)
+    let square := oscillator(Waveform.Square, frequency: 2.0, rate: 8)
+    let voice := [saw, square].mixed(levels: [1.0, 0.5]).enveloped(flat).filtered(None, rate: 8)
+    assert voice.collect() = [-0.5, -0.25, -1.0, -0.75]

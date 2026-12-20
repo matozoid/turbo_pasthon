@@ -1,0 +1,264 @@
+unit Commands
+
+{ The commands of `synth`: what the command line is, and what each command does with it.
+
+      synth SCORE [-o FILE] [--rate HZ] [--seed N] [--format pcm16|pcm24|float]
+      synth check SCORE
+      synth info FILE...
+
+  `execute` does one of them and gives all that it prints to a procedure, so that the tests
+  here run the commands as the program does, without starting it. The files in `golden/`
+  each hold a score, some command lines and what they print. }
+
+uses Args, Files, Hashes, Math, Parsing, Paths, Rendering, Riff, Scores, Snippets, Sndfile, Strings
+
+const
+    { The status of a program that couldn't do what was asked. }
+    export Failure = 1
+
+    { The rates that a score can be rendered at. }
+    LowestRate = 8000
+    HighestRate = 192000
+
+    { How many frames `info` reads at once. }
+    InfoFrames = 4096
+
+function renderCli(): Command
+    return Command(
+        name: "synth",
+        about: "Renders a score, a text file of notes, to a WAV file.\n'synth check' says what is in a score, and 'synth info' what a sound file is.",
+        options: [
+            option(
+                "output",
+                short: "o",
+                value: "FILE",
+                help: "The WAV file to write; without it, the score's name with .wav",
+            ),
+            integerOption("rate", short: "r", value: "HZ", default: "44100", help: "How many frames a second has"),
+            integerOption(
+                "seed",
+                short: "s",
+                default: "1",
+                help: "Chooses the noise: the same seed gives the same file",
+            ),
+            option(
+                "format",
+                short: "f",
+                value: "FORMAT",
+                default: Encoding.Pcm16.word,
+                choices: for e in Encoding do e.word,
+                help: "How a sample is stored",
+            ),
+        ],
+        arguments: [argument("score", help: "The score to render")],
+    )
+
+function checkCli(): Command
+    return Command(
+        name: "synth check",
+        about: "Reads a score and says what is in it, or what is wrong with it.",
+        arguments: [argument("score", help: "The score to read")],
+    )
+
+function infoCli(): Command
+    return Command(
+        name: "synth info",
+        about: "Says what a sound file is: its format, its length and how loud it is.",
+        arguments: [arguments("file", help: "The sound files to describe", atLeast: 1)],
+    )
+
+{ ---------------------------------------------------------------------- commands }
+
+{ The score in `file`. An error has the file before its line and column, as a compiler
+  writes it: `tune.txt:3:14: no instrument 'bass'`. }
+function load(file: Path): Result[Score, String]
+    let source := try open(file)
+    let text := try source.readAll()
+    return case parse(text) of
+        Ok(score): Ok(score)
+        Err(e): Err("{file}:{e}")
+
+{ `count` things, as "1 track" or "3 tracks". }
+function counted(count: Integer, what: String): String
+    return if count = 1 then "1 {what}" else "{count} {what}s"
+
+{ A number as people write it: at most three decimals, and none for a whole number. }
+function plain(this: Real): String
+    let text := this.toRoundedString(maxDecimals: 3)
+    return if text.endsWith(".0") then text.slice(0, stop: text.byteLength() - 2) else text
+
+{ An oscillator as its wave and its level: `saw 0.6`, `square 0.3 detuned 7`. }
+function described(this: Partial): String
+    let text := "{this.wave.word} {this.level.plain()}"
+    return if this.detune = 0.0 then text else "{text} detuned {this.detune.plain()}"
+
+{ An instrument in a line: its waves, envelope and filter. }
+function described(this: Instrument): String
+    var parts := for partial in this.partials do partial.described()
+    let e := this.envelope
+    parts.add("envelope {e.attack.plain()} {e.decay.plain()} {e.sustain.plain()} {e.release.plain()}")
+    if this.filter is Some(f) then parts.add("{f.kind.word} {f.cutoff.plain()} Hz")
+    if this.volume <> 1.0 then parts.add("volume {this.volume.plain()}")
+    return parts.join(separator: ", ")
+
+{ `synth check SCORE`. }
+function check(p: Parsed, show: procedure(String)): Result[Integer, String]
+    let file := path(p.text("score").value())
+    let score := try load(file)
+    var beats := 0.0
+    for track in score.tracks do beats := max(beats, track.beats())
+    show("{file}: {beats.plain()} beats at {score.tempo.plain()} in a minute, {score.seconds(beats):0:2} s of notes")
+    for instrument in score.instruments do
+        show("  instrument {instrument.name}: {instrument.described()}")
+    for i, track in score.tracks.indexed() do
+        show("  track {i + 1}: {track.instrument}, {counted(track.noteCount(), what: "note")}, {track.beats().plain()} beats")
+    if score.echo is Some(echo) then
+        show("  echo: every {echo.delay.plain()} s, {echo.feedback.plain()} of it each time")
+    if score.reverb is Some(reverb) then
+        show("  reverb: a room of size {reverb.size.plain()}")
+    return Ok(0)
+
+{ `synth SCORE`: renders it. }
+function renderScore(p: Parsed, show: procedure(String)): Result[Integer, String]
+    let file := path(p.text("score").value())
+    let out := if p.text("output") is Some(name) then path(name) else file.withExtension(".wav")
+    let rate := p.integer("rate").value()
+    if rate < LowestRate or rate > HighestRate then
+        return Err("--rate: {rate} isn't from {LowestRate} to {HighestRate}")
+    let word := p.text("format").value()
+    var encoding := Encoding.Pcm16
+    for e in Encoding do
+        if e.word = word then encoding := e
+    let score := try load(file)
+    let sound := try createSound(out, format: Format(sampleRate: rate, channels: 2, encoding: encoding))
+    let summary := try render(score, sound: sound, seed: p.integer("seed").value())
+    show("{out}: {summary.seconds():0:2} s, {summary.frames} frames at {rate} Hz, {counted(summary.notes, what: "note")}, peak {summary.peak:0:3}")
+    if summary.clipped > 0 then
+        let fitting := floor(score.volume / summary.peak * 100.0)
+        show("{out}: {counted(summary.clipped, what: "sample")} too loud for a file, cut off at full scale; 'master 0.{fitting:02}' in the score keeps them whole")
+    return Ok(0)
+
+{ The loudest sample of the sound, from 0 to 1. }
+function peak(sound: ref SoundFile): Result[Real, String]
+    var loudest := 0.0
+    while true do
+        let samples := try sound.read(frames: InfoFrames)
+        if samples.length() = 0 then break
+        for sample in samples do loudest := max(loudest, abs(Real(sample)))
+    return Ok(loudest)
+
+{ A level in decibels below full scale. }
+function decibels(level: Real): String
+    return if level = 0.0 then "silence" else "{20.0 * log10(level):0:1} dB"
+
+{ Describes one sound file. }
+procedure describe(file: Path, show: procedure(String)): Err[String]
+    let sound := try openSound(file)
+    let info := sound.info()
+    let loudest := try peak(sound)
+    try sound.close()
+    show("{file}: {info.container}, {info.encoding}")
+    show("  {counted(info.channels, what: "channel")}, {info.sampleRate} Hz, {counted(info.frames, what: "frame")}, {Real(info.frames) / Real(info.sampleRate):0:2} s")
+    show("  peak {loudest:0:3} ({decibels(loudest)})")
+    let source := try open(file)
+    let bytes := try source.readAllBytes()
+    { Other containers than RIFF have no chunks to show. }
+    if parseRiff(bytes) is Ok(riff) then
+        show("  chunks: {(for chunk in riff.chunks do "'{chunk.id}' of {counted(chunk.size, what: "byte")}").join(separator: ", ")}")
+    show("  sha256 {bytes.toSha256Hex()}")
+
+{ `synth info FILE...`. }
+function info(p: Parsed, show: procedure(String)): Result[Integer, String]
+    for name in p.texts("file") do
+        try describe(path(name), show: show)
+    return Ok(0)
+
+{ Does what `arguments` ask, and gives the status for the program to end with. All that is
+  printed goes through `show`, a line at a time, without its line end. An `Err` is what
+  kept the command from being done. }
+export function execute(arguments: List[String], show: procedure(String)): Result[Integer, String]
+    { `Args` knows a command with subcommands or one with arguments, not both (#413): so the
+      first word chooses here. A score named `check` is rendered with `synth -- check`. }
+    let word := arguments.first().getOr("")
+    let cli := case word of
+        "check": checkCli()
+        "info": infoCli()
+        else: renderCli()
+    let p := try cli.parse(if word = "check" or word = "info" then arguments.skip(1).collect() else arguments)
+    if p.help then
+        show(cli.usage().trim())
+        return Ok(0)
+    return case word of
+        "check": check(p, show: show)
+        "info": info(p, show: show)
+        else: renderScore(p, show: show)
+
+{ ------------------------------------------------------------------------ tests }
+
+type
+    { What a command showed, kept by a test. }
+    Shown = record
+        lines: List[String]
+
+procedure keep(var this: Shown, line: String)
+    this.lines.add(line)
+
+{ Does the command line `line` as `synth` would, and gives all that it shows, with its
+  status if that isn't 0. A word of `line` that ends in `.txt` or `.wav` is a file in
+  `directory`, which isn't shown. }
+function shownBy(line: String, directory: Path): String
+    let shown := new(Shown(lines: []))
+    var words: List[String] := []
+    for word in line.split(" ") do
+        if word.endsWith(".txt") or word.endsWith(".wav") then
+            words.add(directory.resolve(word).toString())
+        else if word <> "" then
+            words.add(word)
+    let status := execute(words, show: text => shown.keep(text))
+    let printed := (for text in shown.lines do "{text}\n").join()
+    let all := case status of
+        Ok(code): if code = 0 then printed else "{printed}status {code}\n"
+        Err(message): "{printed}synth: {message}\nstatus {Failure}\n"
+    return all.replace("{directory}/", replacement: "")
+
+{ Writes `text` to the file `name` in `directory`. }
+procedure put(directory: Path, name: String, text: String): Err[String]
+    let file := try create(directory.resolve(name))
+    try file.writeAll(text)
+    try file.close()
+
+{ Runs a golden file. Its input is one or more pairs of parts: a score, and the command
+  lines for it. They run with the score as `score.txt` in a new directory. }
+function golden(name: String, input: String): Result[String, String]
+    let parts := input.inputParts()
+    if parts.length() mod 2 <> 0 then return Err("{name}: a score without command lines")
+    var printed := ""
+    for i := 0 to parts.length() div 2 - 1 do
+        let directory := try tempDirectory()
+        defer _ := directory.removeTree()
+        try put(directory, name: "score.txt", text: parts[2 * i])
+        for line in parts[2 * i + 1].toLines() do
+            if line.trim() <> "" then printed := "{printed}$ synth {line}\n{shownBy(line, directory: directory)}"
+    return Ok(printed)
+
+test "the golden files"
+    let tally := runSnippets(path("golden"), run: golden).value()
+    assert tally.failed = 0 and tally.passed > 0
+
+test "the usage, and what the command line gets wrong"
+    let nowhere := path("nowhere")
+    assert shownBy("--help", directory: nowhere).startsWith("Usage: synth [options] <score>")
+    assert shownBy("check -h", directory: nowhere).startsWith("Usage: synth check [options] <score>")
+    assert shownBy("info --help", directory: nowhere).startsWith("Usage: synth info [options] <file>...")
+    assert shownBy("", directory: nowhere) = "synth: missing argument 'score'\nstatus 1\n"
+    assert shownBy("a.txt --format mp3", directory: nowhere) = "synth: option '--format' must be one of pcm16, pcm24, float, not 'mp3'\nstatus 1\n"
+    assert shownBy("a.txt --rate 100", directory: nowhere) = "synth: --rate: 100 isn't from 8000 to 192000\nstatus 1\n"
+    assert shownBy("info", directory: nowhere) = "synth: missing argument 'file'\nstatus 1\n"
+    assert shownBy("check a.txt", directory: nowhere).startsWith("synth: a.txt: ")
+
+test "without -o the sound goes beside the score"
+    let directory := tempDirectory().value()
+    defer _ := directory.removeTree()
+    assert put(directory, name: "tune.txt", text: "instrument i wave sine track i c4") is Ok(_)
+    assert shownBy("tune.txt --rate 8000", directory: directory).startsWith("tune.wav: 0.70 s, 5600 frames")
+    assert directory.resolve("tune.wav").isFile()

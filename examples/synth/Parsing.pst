@@ -1,0 +1,381 @@
+unit Parsing
+
+{ Reads a score from its text: `parse(text)` gives the `Score`, or the first thing that is
+  wrong with it and where. README.md describes the text; in short:
+
+      score      = { "tempo" number
+                   | "instrument" name { setting }
+                   | "pattern" name { item }
+                   | "track" name { "pan" number | "volume" number } { item }
+                   | "master" number
+                   | "effect" ( "echo" number number number | "reverb" number number ) }
+      setting    = "wave" waveform [ number ] [ "detune" number ]
+                 | "envelope" number number number number
+                 | "filter" ( "lowpass" | "highpass" ) number
+                 | "volume" number
+      item       = ( note | "[" note { note } "]" | "r" ) [ "/" number [ "." ] ] [ "*" number ]
+                 | name [ "*" number ]
+
+  A pattern is written out where a track or a later pattern names it, so a `Score` has no
+  patterns any more. }
+
+uses Scores, Strings, Tokens
+
+const
+    { The words that start a part of the score: an item list ends before one. }
+    Starters = ["tempo", "master", "instrument", "pattern", "track", "effect"]
+    StartersText = "'tempo', 'master', 'instrument', 'pattern', 'track' or 'effect'"
+
+    { The other words that a name can't be. }
+    Reserved = ["wave", "envelope", "filter", "volume", "pan", "detune", "echo", "reverb", "r"]
+
+type
+    { `tokens` ends with the `End` token, which `position` never passes. `uses` holds the
+      instrument names of the tracks, as an instrument may come after its track. }
+    Parser = record
+        tokens: List[Token]
+        position: Integer := 0
+        score: Score := Score()
+        patterns: Map[String, List[Item]] := [:]
+        uses: List[Token] := []
+
+{ --------------------------------------------------------------- tokens }
+
+function peek(this: Parser): Token
+    return this.tokens[this.position]
+
+{ Gives the next token and goes past it. }
+function advance(var this: Parser): Token
+    let token := this.peek()
+    if token.kind <> TokenKind.End then inc(var this.position)
+    return token
+
+{ Whether a part of the score starts here, or the score ends. }
+function atStarter(this: Parser): Boolean
+    let token := this.peek()
+    return token.kind = TokenKind.End or token.kind = TokenKind.Word and token.text in Starters
+
+{ The error for another token than was expected: `what` says what that was. }
+function expected(what: String, found: Token): ScoreError
+    return failure(found, message: "expected {what}, but found {found.described()}")
+
+{ Takes a number from `least` to `most`; `what` says in an error what it is. }
+function number(var this: Parser, what: String, least: Real, most: Real): Result[Real, ScoreError]
+    let token := this.advance()
+    if token.kind <> TokenKind.Number then
+        return Err(expected("{what}, a number", found: token))
+    let value := case parseReal(token.text) of
+        Ok(value): value
+        Err(_): return Err(failure(token, message: "{token.text} is no number"))
+    if value < least or value > most then
+        return Err(failure(
+            token,
+            message: "{what} is from {least.toRoundedString(maxDecimals: 3)} to {most.toRoundedString(maxDecimals: 3)}, not {token.text}",
+        ))
+    return Ok(value)
+
+{ Takes a whole number from 1 to `most`. }
+function count(var this: Parser, what: String, most: Integer): Result[Integer, ScoreError]
+    let token := this.peek()
+    let value := try this.number(what, least: 1.0, most: Real(most))
+    if token.text.find(".") is Some(_) then
+        return Err(failure(token, message: "{what} is a whole number, not {token.text}"))
+    return Ok(round(value))
+
+{ Takes a new name, for `what`: a word that the score has no other meaning for. }
+function name(var this: Parser, what: String): Result[Token, ScoreError]
+    let token := this.advance()
+    if token.kind <> TokenKind.Word then
+        return Err(expected("a name for {what}", found: token))
+    if token.text in Starters or token.text in Reserved then
+        return Err(failure(token, message: "{what} can't be named '{token.text}', a word of the score"))
+    if parsePitch(token.text) is Some(_) then
+        return Err(failure(token, message: "{what} can't be named '{token.text}', which is a note"))
+    return Ok(token)
+
+{ --------------------------------------------------------------- instruments }
+
+{ `wave saw 0.5 detune 7`: one more oscillator. }
+procedure wave(var this: Parser, var made: Instrument): Err[ScoreError]
+    let word := this.advance()
+    var partial := case parseWaveform(word.text) of
+        Some(wave): Partial(wave: wave)
+        None: return Err(expected("a waveform (sine, triangle, saw, square or noise)", found: word))
+    if this.peek().kind = TokenKind.Number then
+        partial.level := try this.number("the level of a wave", least: 0.0, most: 1.0)
+    if this.peek().isWord("detune") then
+        _ := this.advance()
+        partial.detune := try this.number("a detune in cents", least: -2400.0, most: 2400.0)
+    made.partials.add(partial)
+
+{ `filter lowpass 1200`. }
+procedure filter(var this: Parser, var made: Instrument): Err[ScoreError]
+    let word := this.advance()
+    let kind := case parseFilterKind(word.text) of
+        Some(kind): kind
+        None: return Err(expected("'lowpass' or 'highpass'", found: word))
+    made.filter := Some(Filter(kind: kind, cutoff: try this.number("the cutoff in Hz", least: 10.0, most: 20000.0)))
+
+{ `envelope 0.01 0.1 0.7 0.3`: attack, decay, sustain, release. }
+procedure envelope(var this: Parser, var made: Instrument): Err[ScoreError]
+    made.envelope := Envelope(
+        attack: try this.number("the attack in seconds", least: 0.0, most: 10.0),
+        decay: try this.number("the decay in seconds", least: 0.0, most: 10.0),
+        sustain: try this.number("the sustain level", least: 0.0, most: 1.0),
+        release: try this.number("the release in seconds", least: 0.0, most: 10.0),
+    )
+
+{ `instrument NAME`, and its settings. }
+procedure instrument(var this: Parser): Err[ScoreError]
+    let name := try this.name("an instrument")
+    if this.score.instrument(name.text) is Some(_) then
+        return Err(failure(name, message: "there is an instrument '{name.text}' already"))
+    var made := Instrument(name: name.text, partials: [])
+    while not this.atStarter() do
+        let setting := this.advance()
+        case setting.text of
+            "wave": try this.wave(var made)
+            "envelope": try this.envelope(var made)
+            "filter": try this.filter(var made)
+            "volume": made.volume := try this.number("a volume", least: 0.0, most: 2.0)
+            else: return Err(expected("'wave', 'envelope', 'filter' or 'volume'", found: setting))
+    if made.partials.length() = 0 then
+        return Err(failure(name, message: "instrument '{name.text}' has no 'wave'"))
+    this.score.instruments.add(made)
+
+{ --------------------------------------------------------------- notes }
+
+{ Takes the length after a note, if there is one: `/8` for an eighth, `/4.` for a quarter
+  and a half more. In quarter notes; without a length it is `current`, that of the item
+  before. }
+function noteLength(var this: Parser, current: Real): Result[Real, ScoreError]
+    if not this.peek().isSign("/") then return Ok(current)
+    _ := this.advance()
+    let part := try this.count("the length of a note (4 for a quarter note)", most: 64)
+    if this.peek().isSign(".") then
+        _ := this.advance()
+        return Ok(6.0 / Real(part))
+    return Ok(4.0 / Real(part))
+
+{ Takes the pitches of a chord, after its `[`, and the `]`. }
+function chord(var this: Parser, open: Token): Result[List[Pitch], ScoreError]
+    var pitches: List[Pitch] := []
+    while not this.peek().isSign("]") do
+        let token := this.advance()
+        case parsePitch(token.text) of
+            Some(pitch): pitches.add(pitch)
+            None: return Err(expected("a note or ']' in the chord", found: token))
+    _ := this.advance()
+    if pitches.length() = 0 then return Err(failure(open, message: "a chord without notes"))
+    return Ok(pitches)
+
+{ Takes one item, and gives what it stands for: a note, a chord or a rest, the items of a
+  pattern, and any of them as often as `*` says. `beats` is the length of the item before
+  it, and becomes its own. }
+function item(var this: Parser, var beats: Real): Result[List[Item], ScoreError]
+    let token := this.advance()
+    var once: List[Item] := []
+    if token.isSign("[") then
+        let pitches := try this.chord(open: token)
+        beats := try this.noteLength(current: beats)
+        once := [Note(pitches: pitches, beats: beats)]
+    else if token.isWord("r") then
+        beats := try this.noteLength(current: beats)
+        once := [Rest(beats: beats)]
+    else if token.kind = TokenKind.Word and parsePitch(token.text) is Some(pitch) then
+        beats := try this.noteLength(current: beats)
+        once := [Note(pitches: [pitch], beats: beats)]
+    else if token.kind = TokenKind.Word and this.patterns.get(token.text) is Some(items) then
+        if this.peek().isSign("/") then
+            return Err(failure(this.peek(), message: "a pattern takes no length: its notes have their own"))
+        once := items
+    else if token.kind = TokenKind.Word then
+        return Err(failure(token, message: "'{token.text}' is no note, and no pattern that was written before here"))
+    else
+        return Err(expected("a note, a chord, a rest or a pattern", found: token))
+    if not this.peek().isSign("*") then return Ok(once)
+    _ := this.advance()
+    let times := try this.count("how often it repeats", most: 1000)
+    var all: List[Item] := []
+    for i := 1 to times do all.append(once)
+    return Ok(all)
+
+{ Takes items up to the next part of the score. }
+function items(var this: Parser): Result[List[Item], ScoreError]
+    var all: List[Item] := []
+    var beats := 1.0
+    while not this.atStarter() do
+        all.append(try this.item(var beats))
+    return Ok(all)
+
+{ `pattern NAME`, and its items. }
+procedure pattern(var this: Parser): Err[ScoreError]
+    let name := try this.name("a pattern")
+    if name.text in this.patterns then
+        return Err(failure(name, message: "there is a pattern '{name.text}' already"))
+    let items := try this.items()
+    if items.length() = 0 then return Err(failure(name, message: "pattern '{name.text}' is empty"))
+    this.patterns[name.text] := items
+
+{ `track INSTRUMENT`, where it stands and how loud it is, and its items. }
+procedure track(var this: Parser): Err[ScoreError]
+    let name := try this.name("the instrument of a track")
+    var track := Track(instrument: name.text, items: [])
+    while true do
+        if this.peek().isWord("pan") then
+            _ := this.advance()
+            track.pan := try this.number("a place from left to right", least: -1.0, most: 1.0)
+        else if this.peek().isWord("volume") then
+            _ := this.advance()
+            track.volume := try this.number("a volume", least: 0.0, most: 2.0)
+        else
+            break
+    track.items := try this.items()
+    this.uses.add(name)
+    this.score.tracks.add(track)
+
+{ `effect echo DELAY FEEDBACK MIX` or `effect reverb SIZE MIX`, each once. }
+procedure effect(var this: Parser): Err[ScoreError]
+    let word := this.advance()
+    case word.text of
+        "echo":
+            if this.score.echo is Some(_) then return Err(failure(word, message: "there is an echo already"))
+            this.score.echo := Some(Echo(
+                delay: try this.number("the delay in seconds", least: 0.001, most: 5.0),
+                feedback: try this.number("the feedback", least: 0.0, most: 0.95),
+                mix: try this.number("the mix", least: 0.0, most: 1.0),
+            ))
+        "reverb":
+            if this.score.reverb is Some(_) then return Err(failure(word, message: "there is a reverb already"))
+            this.score.reverb := Some(Reverb(
+                size: try this.number("the size of the room", least: 0.0, most: 1.0),
+                mix: try this.number("the mix", least: 0.0, most: 1.0),
+            ))
+        else: return Err(expected("'echo' or 'reverb'", found: word))
+
+{ --------------------------------------------------------------- the score }
+
+{ The score that `text` describes. }
+export function parse(text: String): Result[Score, ScoreError]
+    var parser := Parser(tokens: try for token in lexer(text) do token)
+    while parser.peek().kind <> TokenKind.End do
+        let word := parser.advance()
+        case word.text of
+            "tempo": parser.score.tempo := try parser.number("the tempo", least: 20.0, most: 400.0)
+            "master": parser.score.volume := try parser.number("the volume of the whole", least: 0.0, most: 2.0)
+            "instrument": try parser.instrument()
+            "pattern": try parser.pattern()
+            "track": try parser.track()
+            "effect": try parser.effect()
+            else: return Err(expected(StartersText, found: word))
+    for name in parser.uses do
+        if parser.score.instrument(name.text) is None then
+            return Err(failure(name, message: "no instrument '{name.text}'"))
+    if parser.score.tracks.length() = 0 then
+        return Err(failure(parser.peek(), message: "the score has no track"))
+    return Ok(parser.score)
+
+{ --------------------------------------------------------------- tests }
+
+{ An item as its pitches and its beats: `c4+e4:0.5`. }
+function shown(this: Item): String
+    return case this of
+        Note(n): "{(for p in n.pitches do "{p}").join(separator: "+")}:{n.beats}"
+        Rest(r): "r:{r.beats}"
+
+{ The items of the one track of `text`, which gets an instrument before it. }
+function itemsOf(text: String): String
+    let score := case parse("instrument i wave sine {text}") of
+        Ok(score): score
+        Err(e): return "{e}"
+    return (for item in score.tracks[0].items do item.shown()).join(separator: " ")
+
+{ What is wrong with `text`. }
+function errorOf(text: String): String
+    return case parse(text) of
+        Ok(_): "nothing"
+        Err(e): "{e}"
+
+test "a whole score"
+    let score := parse("""
+        ; a short tune
+        tempo 96
+        master 0.5
+
+        instrument lead
+            wave saw 0.6
+            wave square 0.3 detune 7
+            envelope 0.01 0.1 0.7 0.3
+            filter lowpass 1800
+            volume 0.8
+
+        instrument hat wave noise
+
+        track lead pan -0.25 volume 0.9
+            c4/8 e4 g4 [c4 e4 g4]/2
+        track hat  r/4 *3
+
+        effect echo 0.25 0.4 0.3
+        effect reverb 0.6 0.2
+        """).value()
+    assert score.tempo = 96.0 and score.instruments.length() = 2 and score.tracks.length() = 2
+    let lead := score.instrument("lead").value()
+    assert lead.partials = [
+        Partial(wave: Waveform.Saw, level: 0.6),
+        Partial(wave: Waveform.Square, level: 0.3, detune: 7.0),
+    ]
+    assert lead.envelope = Envelope(attack: 0.01, decay: 0.1, sustain: 0.7, release: 0.3)
+    assert lead.filter = Some(Filter(kind: FilterKind.Lowpass, cutoff: 1800.0)) and lead.volume = 0.8
+    assert score.instrument("hat").value() = Instrument(name: "hat", partials: [Partial(wave: Waveform.Noise)])
+    assert score.tracks[0].pan = -0.25 and score.tracks[0].volume = 0.9 and score.tracks[0].beats() = 3.5
+    assert score.tracks[1].items = [Rest(beats: 1.0), Rest(beats: 1.0), Rest(beats: 1.0)]
+    assert score.echo = Some(Echo(delay: 0.25, feedback: 0.4, mix: 0.3))
+    assert score.reverb = Some(Reverb(size: 0.6, mix: 0.2)) and score.volume = 0.5
+
+test "lengths: a quarter at first, then that of the item before; a dot adds a half"
+    assert itemsOf("track i c4 d4/8 e4 f4/2. g4/1 r a4/12") = "c4:1.0 d4:0.5 e4:0.5 f4:3.0 g4:4.0 r:4.0 a4:0.3333333333333333"
+    assert itemsOf("track i [c4 e4 g4]/2 [d4 f#4] r/8.") = "c4+e4+g4:2.0 d4+f#4:2.0 r:0.75"
+
+test "patterns are written out where they are named, and anything repeats"
+    assert itemsOf(
+        "pattern up c4/8 d4 pattern both up*2 e4/4 track i both g4 up",
+    ) = "c4:0.5 d4:0.5 c4:0.5 d4:0.5 e4:1.0 g4:1.0 c4:0.5 d4:0.5"
+    assert itemsOf("track i c4/16*3 [c4 e4]*2 r*2") = "c4:0.25 c4:0.25 c4:0.25 c4+e4:0.25 c4+e4:0.25 r:0.25 r:0.25"
+
+test "an instrument may come after the track that plays it"
+    assert parse("track later c4 instrument later wave sine") is Ok(_)
+
+test "what is wrong, with its line and column"
+    assert errorOf("tempo fast") = "1:7: expected the tempo, a number, but found 'fast'"
+    assert errorOf("tempo 12") = "1:7: the tempo is from 20 to 400, not 12"
+    assert errorOf("tempo 96\nplay c4") = "2:1: expected 'tempo', 'master', 'instrument', 'pattern', 'track' or 'effect', but found 'play'"
+    assert errorOf("tempo 96\n  ?") = "2:3: a score has no '?'"
+    assert errorOf("") = "1:1: the score has no track"
+    assert errorOf("instrument a wave sine\ntrack b c4\n") = "2:7: no instrument 'b'"
+    assert errorOf("instrument a\ntrack a c4") = "1:12: instrument 'a' has no 'wave'"
+    assert errorOf("instrument a wave sine instrument a wave saw") = "1:35: there is an instrument 'a' already"
+    assert errorOf("instrument a wave sinus") = "1:19: expected a waveform (sine, triangle, saw, square or noise), but found 'sinus'"
+    assert errorOf("instrument a wave sine 1.5") = "1:24: the level of a wave is from 0 to 1, not 1.5"
+    assert errorOf("instrument a wave sine filter bandpass 100") = "1:31: expected 'lowpass' or 'highpass', but found 'bandpass'"
+    assert errorOf("instrument a wave sine envelope 0.1 0.1 0.5") = "1:44: expected the release in seconds, a number, but found the end of the score"
+    assert errorOf("instrument a wave sine loud") = "1:24: expected 'wave', 'envelope', 'filter' or 'volume', but found 'loud'"
+    assert errorOf("instrument wave") = "1:12: an instrument can't be named 'wave', a word of the score"
+    assert errorOf("pattern c4 d4") = "1:9: a pattern can't be named 'c4', which is a note"
+    assert errorOf("pattern p") = "1:9: pattern 'p' is empty"
+    assert errorOf("pattern p c4 pattern p d4") = "1:22: there is a pattern 'p' already"
+    assert errorOf("effect chorus 1") = "1:8: expected 'echo' or 'reverb', but found 'chorus'"
+    assert errorOf("effect echo 0.3 1.0 0.5") = "1:17: the feedback is from 0 to 0.95, not 1.0"
+    assert errorOf("effect reverb 0.5 0.5 effect reverb 0.1 0.1") = "1:30: there is a reverb already"
+    assert errorOf("effect echo 1 0 1 effect echo 1 0 1") = "1:26: there is an echo already"
+
+test "what is wrong with the items of a track"
+    assert itemsOf("track i c4 h4") = "1:35: 'h4' is no note, and no pattern that was written before here"
+    assert itemsOf("track i c4/0") = "1:35: the length of a note (4 for a quarter note) is from 1 to 64, not 0"
+    assert itemsOf("track i c4/2.5") = "1:35: the length of a note (4 for a quarter note) is a whole number, not 2.5"
+    assert itemsOf("track i c4 ]") = "1:35: expected a note, a chord, a rest or a pattern, but found ']'"
+    assert itemsOf("track i [c4 r]") = "1:36: expected a note or ']' in the chord, but found 'r'"
+    assert itemsOf("track i []") = "1:32: a chord without notes"
+    assert itemsOf("track i [c4 e4") = "1:38: expected a note or ']' in the chord, but found the end of the score"
+    assert itemsOf("pattern p c4 track i p/8") = "1:46: a pattern takes no length: its notes have their own"
+    assert itemsOf("track i c4*0") = "1:35: how often it repeats is from 1 to 1000, not 0"
+    assert itemsOf("track i up pattern up c4") = "1:32: 'up' is no note, and no pattern that was written before here"

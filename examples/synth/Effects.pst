@@ -1,0 +1,277 @@
+unit Effects
+
+{ Effects on the whole sound. Each is an iterator over frames that takes its frames from
+  another one, as the parts of a voice do with samples (`Generators`):
+
+      mixer.trailed(frames).echoed(score.echo, rate: rate).reverberated(score.reverb, rate: rate)
+
+  `trailed` adds silence after the last note, in which the echoes and the room die away.
+  An effect that the score doesn't have gives the frames as they came.
+
+  The reverb is Schroeder's: four comb filters side by side, each an echo of some
+  hundredths of a second that feeds itself, and then two allpass filters, which smear what
+  the combs give without colouring it. The right ear has slightly longer delays than the
+  left, so that the room has a width.
+
+  An effect is a record of its own and not a variant of a union `Effect`, as what a `case`
+  takes out of a union can't be changed where it is (#416): a delay line in a union would
+  be copied for every frame. So a score has one echo and one reverb at most, in this order. }
+
+uses Math, Mixing, Scores
+
+const
+    { What has become a thousand times as soft (60 dB) counts as gone. }
+    Gone = 0.001
+
+    { The longest tail that is added for one effect, in seconds. }
+    LongestTail = 30.0
+
+    { The delays of the combs and the allpass filters in frames at `TuningRate`, and how
+      many more the right ear has: those of Freeverb. }
+    CombDelays = [1116, 1188, 1277, 1356]
+    AllpassDelays = [556, 441]
+    Spread = 23
+    TuningRate = 44100
+
+    { How much of its sound an allpass filter feeds itself. }
+    AllpassFeedback = 0.5
+
+type
+    { The last samples that came, as many as the delay is long: `at` is the place of the
+      oldest, which the next one replaces. }
+    Line = record
+        samples: List[Real]
+        at: Integer
+
+    { A source, and `left` frames of silence after it has ended. }
+    export Trailing[S] = record
+        source: S
+        left: Integer
+
+    export Echoed[S] = record
+        source: S
+        active: Boolean
+        left: Line
+        right: Line
+        feedback: Real
+        mix: Real
+
+    { An echo that feeds itself. }
+    Comb = record
+        line: Line
+        feedback: Real
+
+    Allpass = record
+        line: Line
+
+    { The reverb for one ear. }
+    Tank = record
+        combs: List[Comb]
+        passes: List[Allpass]
+
+    { `send` is how loud the sound goes into the tanks. }
+    export Reverberated[S] = record
+        source: S
+        active: Boolean
+        left: Tank
+        right: Tank
+        send: Real
+        mix: Real
+
+{ --------------------------------------------------------------- delay line }
+
+{ A line that gives each sample back `delay` samples later; silence until then. }
+function line(delay: Integer): Line
+    requires delay >= 1
+    return Line(samples: for i := 1 to delay do 0.0, at: 0)
+
+{ The sample that came `delay` samples ago. }
+function oldest(this: Line): Real
+    return this.samples[this.at]
+
+{ Puts `sample` in the place of the oldest. }
+procedure put(var this: Line, sample: Real)
+    this.samples[this.at] := sample
+    this.at := (this.at + 1) mod this.samples.length()
+
+{ --------------------------------------------------------------- silence after the end }
+
+{ `this`, and then `frames` frames of silence. }
+export function trailed[S: Iterator[Frame]](this: S, frames: Integer): Trailing[S]
+    requires frames >= 0
+    return Trailing(source: this, left: frames)
+
+export function next[S: Iterator[Frame]](var this: Trailing[S]): Option[Frame]
+    if this.source.next() is Some(frame) then return Some(frame)
+    if this.left = 0 then return None
+    dec(var this.left)
+    return Some(Frame(left: 0.0, right: 0.0))
+
+{ --------------------------------------------------------------- echo }
+
+{ How many seconds it takes until the echoes are gone. }
+export function tail(this: Echo): Real
+    let repeats := if this.feedback <= Gone then 1 else ceil(ln(Gone) / ln(this.feedback))
+    return min(this.delay * Real(repeats), LongestTail)
+
+{ `this` with the echo `echo`; without one, as it is. }
+export function echoed[S: Iterator[Frame]](this: S, echo: Option[Echo], rate: Integer): Echoed[S]
+    requires rate > 0
+    if echo is Some(e) then
+        let delay := max(1, round(e.delay * Real(rate)))
+        return Echoed(
+            source: this,
+            active: true,
+            left: line(delay),
+            right: line(delay),
+            feedback: e.feedback,
+            mix: e.mix,
+        )
+    return Echoed(source: this, active: false, left: line(1), right: line(1), feedback: 0.0, mix: 0.0)
+
+export function next[S: Iterator[Frame]](var this: Echoed[S]): Option[Frame]
+    let frame := try this.source.next()
+    if not this.active then return Some(frame)
+    let left := this.left.oldest()
+    let right := this.right.oldest()
+    this.left.put(frame.left + left * this.feedback)
+    this.right.put(frame.right + right * this.feedback)
+    return Some(Frame(left: frame.left + left * this.mix, right: frame.right + right * this.mix))
+
+{ --------------------------------------------------------------- reverb }
+
+{ Takes a sample, and gives the one of a delay ago, which is also fed back in. }
+function process(var this: Comb, sample: Real): Real
+    let old := this.line.oldest()
+    this.line.put(sample + old * this.feedback)
+    return old
+
+{ Takes a sample, and gives all of its frequencies as loud as they came, each at another
+  moment. }
+function process(var this: Allpass, sample: Real): Real
+    let old := this.line.oldest()
+    let fed := sample + old * AllpassFeedback
+    this.line.put(fed)
+    return old - fed * AllpassFeedback
+
+function process(var this: Tank, sample: Real): Real
+    var sum := 0.0
+    for i := 0 to this.combs.length() - 1 do
+        sum := sum + this.combs[i].process(sample)
+    for i := 0 to this.passes.length() - 1 do
+        sum := this.passes[i].process(sum)
+    return sum
+
+{ A delay of `frames` frames at `TuningRate`, in frames at `rate`. }
+function scaled(frames: Integer, rate: Integer): Integer
+    return max(1, round(Real(frames) * Real(rate) / Real(TuningRate)))
+
+{ The tank of a room in which a comb gives `feedback` of its sound back, with delays that
+  are `extra` longer than the tuning says. }
+function tank(feedback: Real, extra: Integer, rate: Integer): Tank
+    return Tank(
+        combs: for delay in CombDelays do Comb(line: line(scaled(delay + extra, rate: rate)), feedback: feedback),
+        passes: for delay in AllpassDelays do Allpass(line: line(scaled(delay + extra, rate: rate))),
+    )
+
+{ How much of its sound a comb gives back, for a room of this size. }
+function feedback(this: Reverb): Real
+    return 0.7 + 0.28 * this.size
+
+{ How many seconds it takes until the room is silent: the time in which its slowest comb
+  has become `Gone`. }
+export function tail(this: Reverb): Real
+    let longest := Real(CombDelays[CombDelays.length() - 1] + Spread) / Real(TuningRate)
+    return min(longest * ln(Gone) / ln(this.feedback()), LongestTail)
+
+{ `this` in the room `reverb`; without one, as it is. }
+export function reverberated[S: Iterator[Frame]](this: S, reverb: Option[Reverb], rate: Integer): Reverberated[S]
+    requires rate > 0
+    if reverb is Some(r) then
+        return Reverberated(
+            source: this,
+            active: true,
+            left: tank(r.feedback(), extra: 0, rate: rate),
+            right: tank(r.feedback(), extra: Spread, rate: rate),
+            { A comb is 1 / (1 - feedback) times as loud as what goes in, for a sound that stays. }
+            send: (1.0 - r.feedback()) / 2.0,
+            mix: r.mix,
+        )
+    return Reverberated(
+        source: this,
+        active: false,
+        left: Tank(combs: [], passes: []),
+        right: Tank(combs: [], passes: []),
+        send: 0.0,
+        mix: 0.0,
+    )
+
+export function next[S: Iterator[Frame]](var this: Reverberated[S]): Option[Frame]
+    let frame := try this.source.next()
+    if not this.active then return Some(frame)
+    let sent := (frame.left + frame.right) * this.send
+    return Some(Frame(
+        left: frame.left + this.left.process(sent) * this.mix,
+        right: frame.right + this.right.process(sent) * this.mix,
+    ))
+
+{ --------------------------------------------------------------- tests }
+
+{ Frames with `lefts` for the left ear, and twice that for the right. }
+function framesOf(lefts: List[Real]): List[Frame]
+    return for x in lefts do Frame(left: x, right: 2.0 * x)
+
+{ A click, and `silent` frames of silence. }
+function click(silent: Integer): List[Real]
+    return for i := 0 to silent do if i = 0 then 1.0 else 0.0
+
+test "a delay line gives each sample back later"
+    var delay := line(3)
+    var out: List[Real] := []
+    for x in [1.0, 2.0, 3.0, 4.0, 5.0] do
+        out.add(delay.oldest())
+        delay.put(x)
+    assert out = [0.0, 0.0, 0.0, 1.0, 2.0]
+
+test "silence is added after the end"
+    assert framesOf([1.0, 2.0]).iter().trailed(frames: 2).collect() = framesOf([1.0, 2.0, 0.0, 0.0])
+    assert framesOf([]).iter().trailed(frames: 0).count() = 0
+
+test "an echo comes back after its delay, softer each time"
+    { At one frame in a second, a delay of 2 seconds is 2 frames. }
+    let echo := Echo(delay: 2.0, feedback: 0.5, mix: 1.0)
+    assert framesOf(click(silent: 6)).iter().echoed(Some(echo), rate: 1).collect() = framesOf([1.0, 0.0, 1.0, 0.0, 0.5, 0.0, 0.25])
+    let soft := Echo(delay: 1.0, feedback: 0.0, mix: 0.25)
+    assert framesOf([1.0, 2.0, 0.0]).iter().echoed(Some(soft), rate: 1).collect() = framesOf([1.0, 2.25, 0.5])
+    assert framesOf([1.0, 2.0]).iter().echoed(None, rate: 1).collect() = framesOf([1.0, 2.0])
+
+test "the tail of an echo is as long as it takes to get a thousand times softer"
+    { 0.5 to the power of 10 is 1/1024. }
+    assert Echo(delay: 0.25, feedback: 0.5, mix: 1.0).tail() = 2.5
+    assert Echo(delay: 0.25, feedback: 0.0, mix: 1.0).tail() = 0.25
+    assert Echo(delay: 5.0, feedback: 0.95, mix: 1.0).tail() = LongestTail
+
+test "a comb gives a click back again and again, and an allpass smears it"
+    var comb := Comb(line: line(2), feedback: 0.5)
+    assert (for x in click(silent: 6) do comb.process(x)) = [0.0, 0.0, 1.0, 0.0, 0.5, 0.0, 0.25]
+    { With a delay of one: -1/2 at once, then 3/4 of what came, and half of that each time. }
+    var smear := Allpass(line: line(1))
+    assert (for x in click(silent: 3) do smear.process(x)) = [-0.5, 0.75, 0.375, 0.1875]
+
+test "a reverb starts after the shortest delay of its room, and is wider than the sound"
+    let room := Reverb(size: 0.5, mix: 1.0)
+    let frames := (for x in click(silent: 3000) do Frame(left: x, right: x)).iter().reverberated(Some(room), rate: TuningRate).collect()
+    assert frames[0] = Frame(left: 1.0, right: 1.0)
+    { The first that comes back is of the shortest comb, 1116 frames: (1 - 0.84) times the
+      click, through two allpass filters that each give it at once as -1/2 of it. }
+    assert frames.take(1116).skip(1).all(frame => frame.left = 0.0 and frame.right = 0.0)
+    assert abs(frames[1116].left - 0.16 * 0.25) < 1.0e-12 and frames[1116].right = 0.0
+    assert abs(frames[1116 + Spread].right - 0.16 * 0.25) < 1.0e-12
+    assert frames.any(frame => frame.left <> frame.right)
+    assert framesOf([1.0, 2.0]).iter().reverberated(None, rate: 8000).collect() = framesOf([1.0, 2.0])
+
+test "a larger room sounds longer"
+    assert Reverb(size: 0.0, mix: 1.0).tail() < Reverb(size: 0.5, mix: 1.0).tail()
+    { The slowest comb, 1379 frames, at a feedback of 0.84: 39.6 rounds, 1.24 seconds. }
+    assert abs(Reverb(size: 0.5, mix: 1.0).tail() - 1.239) < 0.001
+    assert Reverb(size: 1.0, mix: 1.0).tail() < LongestTail

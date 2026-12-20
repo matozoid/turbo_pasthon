@@ -1,0 +1,414 @@
+unit Sndfile
+
+{ Sound files, read and written by libsndfile (`libsndfile.so.1`): WAV with samples of 16 or
+  24 bits or as floats to write, and whatever the library knows to read.
+
+      let out := try createSound(path("a.wav"), format: Format(sampleRate: 44100, channels: 2))
+      try out.write(samples)             { a List[Real32], left and right in turn }
+      try out.close()
+
+  A sound can also be written to memory and read from it, through the library's virtual
+  I/O: `createSoundInMemory`, `out.bytes()`, `openSoundInMemory`. The library then calls
+  the routines `onWrite`, `onSeek` and the others below for each step.
+
+  The declarations follow `/usr/include/sndfile.h` of libsndfile 1.2. This unit keeps them
+  to itself: nothing that it exports needs `unsafe`.
+
+  Threads: a sound belongs to the thread that made it. }
+
+uses C, Files, LibC, Paths, Riff, Strings
+
+const
+    { `SFM_READ` and `SFM_WRITE`. }
+    ModeRead = $10
+    ModeWrite = $20
+
+    { `SF_FORMAT_WAV`, and the masks that take a format apart. }
+    FormatWav = $010000
+    FormatSubMask = $0000FFFF
+    FormatTypeMask = $0FFF0000
+
+    { `SFC_GET_FORMAT_INFO` and `SFC_SET_ADD_PEAK_CHUNK`, for `sf_command`. }
+    CommandGetFormatInfo = $1028
+    CommandSetAddPeakChunk = $1050
+
+    { `SEEK_SET`, `SEEK_CUR` and `SEEK_END` of `stdio.h`, which `sf_vio_seek` gets. }
+    SeekSet = 0
+    SeekCurrent = 1
+    SeekEnd = 2
+
+    { How many frames go to the library, or come from it, in one call. }
+    BlockFrames = 4096
+
+type
+    { How a sample is stored in a file that this unit writes. `code` is the library's
+      number for it, `SF_FORMAT_PCM_16` and so on. }
+    export Encoding = enum
+        export word: String
+        export bits: Integer
+        code: Integer
+    of
+        Pcm16(word: "pcm16", bits: 16, code: $0002)
+        Pcm24(word: "pcm24", bits: 24, code: $0003)
+        Float(word: "float", bits: 32, code: $0006)
+
+    { What a new sound file is to be. }
+    export Format = record
+        export sampleRate: Integer
+        export channels: Integer
+        export encoding: Encoding := Encoding.Pcm16
+
+    { What the library says of an open sound: `container` and `encoding` are its own names
+      for them, such as "WAV (Microsoft)" and "Signed 16 bit PCM". }
+    export Info = record
+        export frames: Integer
+        export sampleRate: Integer
+        export channels: Integer
+        export container: String
+        export encoding: String
+        export seekable: Boolean
+
+    { The bytes of a sound in memory, and where the library is in them. }
+    Memory = record
+        bytes: List[Byte]
+        position: Integer
+
+    { An open sound. `buffer` is memory of C for one block of samples, as the library
+      takes them from a pointer. `memory` is there for a sound in memory: the library has
+      its address as the user data of the callbacks, so it lives as long as the sound. }
+    export SoundFile = resource record
+        handle: Pointer
+        buffer: Ptr[CFloat]
+        memory: Option[ref Memory]
+        export name: String
+        export channels: Integer
+        export sampleRate: Integer
+        frames: Integer
+        format: Integer
+
+external "libsndfile.so.1"
+    type
+        { `SF_INFO`. `frames` is a `sf_count_t`, an `int64_t`. }
+        SfInfo = record
+            frames: Int64
+            sampleRate: CInt
+            channels: CInt
+            format: CInt
+            sections: CInt
+            seekable: CInt
+
+        { `SF_FORMAT_INFO`. }
+        SfFormatInfo = record
+            format: CInt
+            name: CString
+            extension: CString
+
+        { `SF_VIRTUAL_IO`: what the library calls in place of the system's files. The last
+          parameter of each is the user data given to `sf_open_virtual`. }
+        SfVirtualIo = record
+            getFileLength: function(Pointer): Int64
+            seek: function(Int64, CInt, Pointer): Int64
+            read: function(Pointer, Int64, Pointer): Int64
+            write: function(Pointer, Int64, Pointer): Int64
+            tell: function(Pointer): Int64
+
+    symbol("sf_open") function sfOpen(file: CString, mode: CInt, info: Ptr[SfInfo]): Pointer
+    symbol("sf_open_virtual") function sfOpenVirtual(
+        io: Ptr[SfVirtualIo],
+        mode: CInt,
+        info: Ptr[SfInfo],
+        userData: Pointer,
+    ): Pointer
+    symbol("sf_strerror") function sfStrerror(sound: Pointer): CString
+    symbol("sf_command") function sfCommand(sound: Pointer, command: CInt, data: Pointer, size: CInt): CInt
+    symbol("sf_writef_float") function sfWritefFloat(sound: Pointer, samples: Ptr[CFloat], frames: Int64): Int64
+    symbol("sf_readf_float") function sfReadfFloat(sound: Pointer, samples: Ptr[CFloat], frames: Int64): Int64
+    symbol("sf_close") function sfClose(sound: Pointer): CInt
+    symbol("sf_version_string") function sfVersionString(): CString
+
+{ --------------------------------------------------------------- virtual I/O }
+
+{ The library asks how long the sound in memory is. }
+unsafe function onLength(userData: Pointer): Int64
+    return Int64(ofHandle[Memory](userData).bytes.length())
+
+{ The library moves to another place in the sound in memory, and gets the new place, or -1
+  for one outside it. }
+unsafe function onSeek(offset: Int64, whence: CInt, userData: Pointer): Int64
+    let m := ofHandle[Memory](userData)
+    let from := case Integer(whence) of
+        SeekSet: 0
+        SeekCurrent: m.position
+        SeekEnd: m.bytes.length()
+        else: return -1
+    let place := from + Integer(offset)
+    if place < 0 or place > m.bytes.length() then return -1
+    m.position := place
+    return Int64(place)
+
+{ The library reads at most `count` bytes of the sound in memory to `target`. }
+unsafe function onRead(target: Pointer, count: Int64, userData: Pointer): Int64
+    let m := ofHandle[Memory](userData)
+    let n := min(Integer(count), m.bytes.length() - m.position)
+    let bytes := cast[Ptr[Byte]](target)
+    for i := 0 to n - 1 do
+        deref(bytes + i) := m.bytes[m.position + i]
+    m.position := m.position + n
+    return Int64(n)
+
+{ The library writes the `count` bytes at `source` to the sound in memory, over what is
+  there or after it: when a WAV file is closed, the sizes at its start are written again. }
+unsafe function onWrite(source: Pointer, count: Int64, userData: Pointer): Int64
+    let m := ofHandle[Memory](userData)
+    for b in source.toBytes(Integer(count)) do
+        if m.position < m.bytes.length() then
+            m.bytes[m.position] := b
+        else
+            m.bytes.add(b)
+        inc(var m.position)
+    return count
+
+{ The library asks where it is in the sound in memory. }
+unsafe function onTell(userData: Pointer): Int64
+    return Int64(ofHandle[Memory](userData).position)
+
+{ --------------------------------------------------------------- opening }
+
+{ C's `NULL`: a sound that is closed, and "no sound" where the library takes that. }
+unsafe function nullPointer(): Pointer
+    return cast[Pointer](0)
+
+{ The library's message for the last sound that couldn't be opened. }
+function openError(): String
+    return ofCString(sfStrerror(nullPointer()))
+
+{ The sound behind `handle`, with a buffer for its blocks. }
+unsafe function sound(handle: Pointer, name: String, info: SfInfo, memory: Option[ref Memory]): ref SoundFile
+    let size := BlockFrames * Integer(info.channels) * 4
+    let buffer := malloc(CSize(size))
+    assert not isNull(buffer), "out of memory"
+    return new(SoundFile(
+        handle: handle,
+        buffer: cast[Ptr[CFloat]](buffer),
+        memory: memory,
+        name: name,
+        channels: Integer(info.channels),
+        sampleRate: Integer(info.sampleRate),
+        frames: Integer(info.frames),
+        format: Integer(info.format),
+    ))
+
+{ An `SF_INFO` for a new sound of `format`, or why the library can't write that. }
+function infoFor(format: Format): Result[SfInfo, String]
+    if format.sampleRate < 1 or format.sampleRate > 384000 then
+        return Err("a sample rate of {format.sampleRate} Hz can't be written")
+    if format.channels < 1 or format.channels > 2 then
+        return Err("{format.channels} channels can't be written, only 1 or 2")
+    return Ok(SfInfo(
+        frames: 0,
+        sampleRate: CInt(format.sampleRate),
+        channels: CInt(format.channels),
+        format: CInt(FormatWav + format.encoding.code),
+        sections: 0,
+        seekable: 0,
+    ))
+
+{ Makes a new sound the same for the same samples: a file of floats would get a chunk
+  `PEAK` with the time at which it was written, and now gets one of padding. The size is the answer here, `SF_FALSE`. }
+unsafe procedure leaveOutPeak(handle: Pointer)
+    _ := sfCommand(handle, command: CInt(CommandSetAddPeakChunk), data: nullPointer(), size: 0)
+
+{ An `SF_INFO` for a sound to read: the library fills it in. }
+function emptyInfo(): SfInfo
+    return SfInfo(frames: 0, sampleRate: 0, channels: 0, format: 0, sections: 0, seekable: 0)
+
+{ The callbacks for a sound in memory. The library copies them when it opens the sound. }
+function memoryIo(): SfVirtualIo
+    return SfVirtualIo(getFileLength: onLength, seek: onSeek, read: onRead, write: onWrite, tell: onTell)
+
+{ Makes the WAV file `file`, or writes over it. }
+export unsafe function createSound(file: Path, format: Format): Result[ref SoundFile, String]
+    var info := try infoFor(format)
+    let handle := sfOpen(file.toString().toCString(), mode: CInt(ModeWrite), info: addr(var info))
+    if isNull(handle) then return Err("{file}: {openError()}")
+    leaveOutPeak(handle)
+    return Ok(sound(handle, name: file.toString(), info: info, memory: None))
+
+{ Opens the sound file `file` to read it. }
+export unsafe function openSound(file: Path): Result[ref SoundFile, String]
+    var info := emptyInfo()
+    let handle := sfOpen(file.toString().toCString(), mode: CInt(ModeRead), info: addr(var info))
+    if isNull(handle) then return Err("{file}: {openError()}")
+    return Ok(sound(handle, name: file.toString(), info: info, memory: None))
+
+{ A WAV file that is written to memory: `bytes` gives it, whole once it is closed. }
+export unsafe function createSoundInMemory(format: Format): Result[ref SoundFile, String]
+    var info := try infoFor(format)
+    var io := memoryIo()
+    let memory := new(Memory(bytes: [], position: 0))
+    let handle := sfOpenVirtual(addr(var io), mode: CInt(ModeWrite), info: addr(var info), userData: handle(memory))
+    if isNull(handle) then return Err("memory: {openError()}")
+    leaveOutPeak(handle)
+    return Ok(sound(handle, name: "memory", info: info, memory: Some(memory)))
+
+{ Opens the sound file that `bytes` holds to read it. }
+export unsafe function openSoundInMemory(bytes: List[Byte]): Result[ref SoundFile, String]
+    var info := emptyInfo()
+    var io := memoryIo()
+    let memory := new(Memory(bytes: bytes, position: 0))
+    let handle := sfOpenVirtual(addr(var io), mode: CInt(ModeRead), info: addr(var info), userData: handle(memory))
+    if isNull(handle) then return Err("memory: {openError()}")
+    return Ok(sound(handle, name: "memory", info: info, memory: Some(memory)))
+
+{ --------------------------------------------------------------- an open sound }
+
+{ Closes the sound, if `close` didn't, and frees its buffer. }
+unsafe procedure destroy(var this: SoundFile)
+    if not isNull(this.handle) then
+        _ := sfClose(this.handle)
+    free(cast[Pointer](this.buffer))
+
+{ Closes the sound: what was written is whole only after it. A second call does nothing. }
+export procedure close(this: ref SoundFile): Err[String]
+    if isNull(this.handle) then return
+    let code := sfClose(this.handle)
+    this.handle := nullPointer()
+    if code <> 0 then return Err("{this.name}: closing it failed (libsndfile's error {code})")
+
+{ The library's message for what went wrong with `this` last. }
+function lastError(this: ref SoundFile): String
+    return "{this.name}: {ofCString(sfStrerror(this.handle))}"
+
+{ Writes `samples` after what was written: a value for each channel of the first frame,
+  then of the second, and so on. They are from -1 to 1; what is outside is cut off there
+  in a file of whole numbers. }
+export unsafe procedure write(this: ref SoundFile, samples: List[Real32]): Err[String]
+    requires samples.length() mod this.channels = 0
+    if isNull(this.handle) then return Err("{this.name}: it is closed")
+    let perBlock := BlockFrames * this.channels
+    var done := 0
+    while done < samples.length() do
+        let count := min(perBlock, samples.length() - done)
+        for i := 0 to count - 1 do
+            deref(this.buffer + i) := samples[done + i]
+        let frames := count div this.channels
+        if Integer(sfWritefFloat(this.handle, this.buffer, frames: Int64(frames))) <> frames then
+            return Err(this.lastError())
+        done := done + count
+        this.frames := this.frames + frames
+
+{ Reads the next frames of the sound, at most `frames` of them, as `write` takes them. At
+  the end of the sound the list is shorter, or empty. }
+export unsafe function read(this: ref SoundFile, frames: Integer): Result[List[Real32], String]
+    requires frames >= 0
+    if isNull(this.handle) then return Err("{this.name}: it is closed")
+    var samples: List[Real32] := []
+    while samples.length() < frames * this.channels do
+        let wanted := min(BlockFrames, frames - samples.length() div this.channels)
+        let got := Integer(sfReadfFloat(this.handle, this.buffer, frames: Int64(wanted)))
+        if got < 0 then return Err(this.lastError())
+        for i := 0 to got * this.channels - 1 do
+            samples.add(deref(this.buffer + i))
+        if got < wanted then break
+    return Ok(samples)
+
+{ The size of what `p` points to: the address after it, counted from 0. }
+unsafe function sizeOf[T](p: Ptr[T]): Integer
+    return cast[Integer](p + 1)
+
+{ The library's name for the part `format` of a format, a container or an encoding. }
+unsafe function formatName(format: Integer): String
+    var info := SfFormatInfo(format: CInt(format), name: cast[CString](0), extension: cast[CString](0))
+    let size := sizeOf(cast[Ptr[SfFormatInfo]](0))
+    let failed := sfCommand(
+        nullPointer(),
+        command: CInt(CommandGetFormatInfo),
+        data: cast[Pointer](addr(var info)),
+        size: CInt(size),
+    )
+    if failed <> 0 or isNull(info.name) then return "unknown (${format.toHex()})"
+    return ofCString(info.name)
+
+{ What the library knows of the sound: of one that is written, the frames so far. }
+export function info(this: ref SoundFile): Info
+    return Info(
+        frames: this.frames,
+        sampleRate: this.sampleRate,
+        channels: this.channels,
+        container: formatName(this.format and FormatTypeMask),
+        encoding: formatName(this.format and FormatSubMask),
+        seekable: this.memory is None,
+    )
+
+{ The file that was written to memory; empty for a sound of a file. }
+export function bytes(this: ref SoundFile): List[Byte]
+    return if this.memory is Some(m) then m.bytes else []
+
+{ The version of the library, as "libsndfile-1.2.2". }
+export function libraryVersion(): String
+    return ofCString(sfVersionString())
+
+{ --------------------------------------------------------------- tests }
+
+{ Half a second's worth of nothing much: `frames` frames of two channels, a ramp left and
+  its mirror right, in steps that 16 bits hold exactly. }
+function ramp(frames: Integer): List[Real32]
+    var samples: List[Real32] := []
+    for i := 0 to frames - 1 do
+        let x := Real32(Real(i mod 64 - 32) / 64.0)
+        samples.add(x)
+        samples.add(-x)
+    return samples
+
+{ `samples` as a WAV file in memory. }
+function wavOf(samples: List[Real32], format: Format): Result[List[Byte], String]
+    let out := try createSoundInMemory(format)
+    try out.write(samples)
+    try out.close()
+    return Ok(out.bytes())
+
+test "a sound written to memory is a WAV file, and reads back as it was"
+    let samples := ramp(10000)
+    let bytes := wavOf(samples, format: Format(sampleRate: 8000, channels: 2)).value()
+    { A header of 44 bytes, and two bytes for each sample. }
+    assert bytes.length() = 44 + 10000 * 2 * 2
+    assert bytes.take(4).collect() = "RIFF".toBytes()
+    let back := openSoundInMemory(bytes).value()
+    let info := back.info()
+    assert info.frames = 10000 and info.sampleRate = 8000 and info.channels = 2
+    assert info.container = "WAV (Microsoft)" and info.encoding = "Signed 16 bit PCM"
+    assert back.read(frames: 6000).value() = samples.take(12000).collect()
+    assert back.read(frames: 6000).value() = samples.skip(12000).collect()
+    assert back.read(frames: 10).value().length() = 0
+
+test "a file on the disk and one in memory have the same bytes"
+    let samples := ramp(300)
+    let format := Format(sampleRate: 22050, channels: 2, encoding: Encoding.Pcm24)
+    let directory := tempDirectory().value()
+    let file := directory.resolve("ramp.wav")
+    let out := createSound(file, format: format).value()
+    assert out.write(samples) is Ok(_)
+    assert out.info().frames = 300
+    assert out.close() is Ok(_) and out.close() is Ok(_)
+    assert out.write(samples) is Err(_)
+    let back := openSound(file).value()
+    assert back.info().encoding = "Signed 24 bit PCM" and back.info().seekable
+    assert back.read(frames: 1000).value() = samples
+    assert directory.removeTree() is Ok(_)
+    assert wavOf(samples, format: format).value().length() = 44 + 300 * 2 * 3
+
+test "floats are kept as they are, also outside -1 to 1"
+    let samples: List[Real32] := [0.1, -1.5, 0.333, 2.0]
+    let bytes := wavOf(samples, format: Format(sampleRate: 100, channels: 1, encoding: Encoding.Float)).value()
+    let back := openSoundInMemory(bytes).value()
+    assert back.info().encoding = "32 bit float" and back.info().channels = 1
+    { No chunk `PEAK`, with the time in it: the library leaves room where it would be. }
+    let chunks := for chunk in parseRiff(bytes).value().chunks do chunk.id
+    assert chunks = ["fmt ", "fact", "PAD ", "data"]
+    assert back.read(frames: 4).value() = samples
+
+test "what can't be opened says why"
+    assert createSoundInMemory(Format(sampleRate: 0, channels: 2)) is Err(_)
+    assert createSoundInMemory(Format(sampleRate: 8000, channels: 3)) is Err(_)
+    assert openSoundInMemory("not a sound".toBytes()) is Err(_)
+    assert openSound(path("no/such/file.wav")) is Err(_)

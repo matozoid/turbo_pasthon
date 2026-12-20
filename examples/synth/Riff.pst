@@ -1,0 +1,80 @@
+unit Riff
+
+{ The outside of a RIFF file, which a WAV file is: twelve bytes (`RIFF`, a size, and a
+  form such as `WAVE`), and then chunks, each a name of four characters, a size and that
+  many bytes. `synth info` shows them beside what libsndfile says of the file, and the
+  tests check with it what libsndfile wrote. All numbers have their low byte first. }
+
+uses Binary, Strings
+
+type
+    export Chunk = record
+        export id: String
+        export size: Integer
+
+    { The chunk `fmt ` of a WAV file. `tag` is 1 for whole numbers and 3 for floats. }
+    export WaveFormat = record
+        export tag: Integer
+        export channels: Integer
+        export sampleRate: Integer
+        export bits: Integer
+
+    export RiffFile = record
+        export form: String
+        export chunks: List[Chunk]
+        export format: Option[WaveFormat]
+
+{ Reads the chunk `fmt `, which `reader` is at the start of, and leaves the reader there. }
+function waveFormat(reader: ByteReader): Result[WaveFormat, String]
+    let tag := try reader.readUInt16Le()
+    let channels := try reader.readUInt16Le()
+    let sampleRate := try reader.readUInt32Le()
+    { Bytes in a second, and bytes in a frame. }
+    try reader.skip(6)
+    let bits := try reader.readUInt16Le()
+    return Ok(WaveFormat(
+        tag: Integer(tag),
+        channels: Integer(channels),
+        sampleRate: Integer(sampleRate),
+        bits: Integer(bits),
+    ))
+
+{ The chunks of the RIFF file `bytes`. A last chunk that says it is longer than the file
+  is given as it says. }
+export function parseRiff(bytes: List[Byte]): Result[RiffFile, String]
+    var reader := byteReader(bytes)
+    if bytes.length() < 12 or try reader.readString(4) <> "RIFF" then return Err("it is no RIFF file")
+    try reader.skip(4)
+    var file := RiffFile(form: try reader.readString(4), chunks: [], format: None)
+    while not reader.atEnd() do
+        let id := try reader.readString(4)
+        let size := Integer(try reader.readUInt32Le())
+        if id = "fmt " then file.format := Some(try waveFormat(reader))
+        file.chunks.add(Chunk(id: id, size: size))
+        { A chunk of an odd size has a byte after it. }
+        try reader.skip(min(size + size mod 2, reader.remaining()))
+    return Ok(file)
+
+test "the chunks of a small WAV file"
+    var w := byteWriter()
+    w.writeString("RIFF")
+    w.writeUInt32Le(39)
+    w.writeString("WAVEfmt ")
+    w.writeUInt32Le(16)
+    w.writeUInt16Le(1)
+    w.writeUInt16Le(2)
+    w.writeUInt32Le(8000)
+    w.writeUInt32Le(32000)
+    w.writeUInt16Le(4)
+    w.writeUInt16Le(16)
+    w.writeString("data")
+    w.writeUInt32Le(3)
+    w.writeBytes([1, 2, 3, 0])
+    let file := parseRiff(w.bytes()).value()
+    assert file.form = "WAVE" and file.chunks = [Chunk(id: "fmt ", size: 16), Chunk(id: "data", size: 3)]
+    assert file.format = Some(WaveFormat(tag: 1, channels: 2, sampleRate: 8000, bits: 16))
+
+test "what is no RIFF file, or ends in the middle"
+    assert parseRiff([]) is Err(_) and parseRiff("OggS and more of it".toBytes()) is Err(_)
+    assert parseRiff("RIFF....WAVEfm".toBytes()) is Err(_)
+    assert parseRiff("RIFF....WAVE".toBytes()).value().chunks.length() = 0

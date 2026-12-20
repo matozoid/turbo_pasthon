@@ -1586,6 +1586,12 @@ takes 33 s with one job (#408). Left: samples 4 to 8.
 small project and stops it with a signal. It has every feature of its row. It found #411 to #414, and more of #393 and
 #410. A task that does nothing costs 1.5 ms where `make` takes 0.8 ms (#411). Left: samples 5 to 8.
 
+2026-12-20: Synth is built, in examples/synth with its README, a score (`scores/evening.txt`) and `bench.sh`; the
+case examples.synth renders with it, and CI installs `libsndfile1-dev`. It has every feature of its row, and `Real32`,
+`Math`, `Random`, `Binary`, `Hashes`, `Args`, enums with fields, a pattern in a pattern and `requires` beside them. The
+C side worked at once; it found #416 to #419, and more of #400, #410 and #413. A minute of music with about nine
+voices takes 2.4 s. Left: samples 5, 7 and 8 (Wiki, Edit, Photos).
+
 ### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
 
 library · shortcoming · filed 2026-12-20, from the sample Ledger (#388)
@@ -1775,6 +1781,15 @@ Smaller, from a loop that only adds vectors made of random numbers (12 million t
 lock, 1% for the call and 7% for `pthread_mutex_lock` and `unlock` when it is asked every turn; and `Random`'s
 `wrappedProduct` and `wrappedSum`, which do by hand what one `imul` does, were 8%. In Lumen they are under 1%, as it
 asks `stopping()` once for a row of pixels.
+
+2026-12-20, from Synth: a minute of music (64 s, 2.8 million frames of about nine voices, each one to three oscillators
+into an envelope into a filter, then an echo and a reverb; `examples/synth/bench.sh`, i5-6500) takes 2,397 ms, 27 times
+as fast as it plays; 1,814 ms without the effects. Every sample goes through `next` of five iterators as an
+`Option[Real]`, and every frame through four as an `Option[Frame]`, a record of two reals. Where the time goes
+(`bench.sh --profile`): `sin` 12.9%, the delay lines (`Effects.put`) 10.7%, `next` of the oscillator 9.8%, of the filter
+8.7%, the waveform 7.7%, of the envelope 6.2%, `rt_release` 6.0%, the mixer 6.0%, and `rt_memory`, `rt_new`, `rt_drop`
+and `rt_alloc` 2.2% together. So counting and freeing is 8% here, where it was 39% in Lumen: an `Option[Real]` that is
+taken apart at once costs nothing, and what is left is the `Frame` of each stage.
 
 ### #401 Small things of the language and its messages, met while writing Lumen
 
@@ -2185,6 +2200,9 @@ word (`runner --file x list`) isn't seen as a subcommand, and the options that a
 Asked: a command with both. The first positional argument is a subcommand if it names one, else it is the first
 argument; `--` before it makes it an argument (`runner -- list` runs the task `list`).
 
+2026-12-20, from Synth: `synth SCORE`, `synth check SCORE` and `synth info FILE...` are the same form, and
+examples/synth/Commands.pst looks at the first word as Runner does.
+
 ### #414 Small things of the language, std and their messages, met while writing Runner
 
 language · library · diagnostics · filed 2026-12-20, from the sample Runner (#388); see #394, #395, #399, #401 and #410
@@ -2239,6 +2257,134 @@ The routine can then put any other variant in a variable whose type says that it
 without a word. A `var` argument should have the type of its parameter as it is (`E0300`), as a function type with
 `var` has to (SPEC §4.11). #391 doesn't convert a union to a wider one for a `var` argument; the variant is left as it
 was, since refusing it may break code that the ports have. To do: refuse it, and look in the ports for what it breaks.
+
+### #416 What a `case` takes out of a union can't be changed where it is: a union of things with state copies them
+
+language · to decide · filed 2026-12-20, from the sample Synth (#388)
+
+Synth has two effects on the whole sound, an echo and a reverb, each with delay lines: lists of the last 20,000 or so
+samples, of which one is replaced for every frame. The natural type for "the effects of a score, in its order" is a
+list of a union:
+
+    type
+        Echoing = record
+            samples: List[Real]
+            at: Integer
+        Room = record
+            combs: List[Echoing]
+        Effect = Echoing | Room
+
+    procedure put(var this: Echoing, sample: Real)
+        this.samples[this.at] := sample
+        this.at := (this.at + 1) mod this.samples.length()
+
+    procedure process(var this: Effect, sample: Real)
+        case this of
+            Echoing(e): e.put(sample)             { E0341 }
+            Room(r): r.combs[0].put(sample)       { E0341 }
+
+`E0341`: "'put' changes what is before the dot, which can't be case binding 'e'". The name that a `case`, an `is` or
+a `while ... is` gives is a value of its own, also when the union is a `var`. What is left is to copy it out, change
+the copy and put it back, `var changed := e`, `changed.put(sample)`, `this := changed`: while `this` still holds the
+record the change copies the whole list, 6 µs a step for a line of 20,000 samples (a few ns in place), which is
+0.27 s for each second of sound at 44100 Hz. The same holds for state in an `Option`: `lines: Option[Line]` can't be
+changed either.
+
+A record in a list or in a field can be changed where it is (`this.combs[i].process(x)`, `this.left.put(x)`), so the
+sample has no union: `Echoed[S]` and `Reverberated[S]` are records with a field `active`, put together in a fixed
+order, and a score has one echo and one reverb at most (examples/synth/Effects.pst). A `ref` in each variant would
+work too, at the price of shared state.
+
+To decide: whether a variant of a `var` union can be changed in place, and how it is written (a `var` before the name
+in the label, as `(var n) =>` in a lambda, is one way). #402 looks at what a label may take apart; this is about
+what may be done with what it names.
+
+### #417 `pst fmt` puts a chain of calls on one line, however long, and a line can't go on before a dot
+
+tooling · shortcoming · filed 2026-12-20, from the sample Synth (#388)
+
+Iterators that take their items from each other are put together with the dot, which is what Synth is there to show.
+Written as the eye wants it,
+
+    return (
+        oscillators
+            .mixed(levels: for partial in instrument.partials do partial.level)
+            .enveloped(shape(instrument.envelope, seconds: seconds, rate: rate))
+            .filtered(instrument.filter, rate: rate)
+    )
+
+compiles, as it is in parentheses, and `pst fmt` makes of it one line of 190 characters between the parentheses:
+`oscillators.mixed(levels: for ...).enveloped(shape(...)).filtered(instrument.filter, rate: rate)`. It breaks a call
+that is too long at its arguments, and a list at its items, but never a chain at its dots. Without the parentheses a
+line that starts with a dot is `E0041` "unexpected indentation" and `E0040` "expected an expression, found '.'"
+(#401 has the same for a line that starts with an operator).
+
+The sample has a `let` for each step or two instead (`voice` in examples/synth/Mixing.pst, `rendition` in
+Rendering.pst), which names things that need no name.
+
+Asked: `pst fmt` breaks a chain that doesn't fit its line before each dot, one call a line, and keeps such breaks. To
+decide with it: whether a line that starts with a dot goes on the line before without parentheses.
+
+### #418 Calling C from a program: the size of a C record, a null pointer, and a list as a buffer
+
+library · requests · filed 2026-12-20, from the sample Synth (#388)
+
+The unit `Sndfile` of examples/synth wraps libsndfile as a program would wrap a library that `lib/` doesn't have. The
+`external` block, the C records, the record of callbacks (`SF_VIRTUAL_IO`), `handle` and `ofHandle` worked as SPEC §10
+says, the first time. Three things had to be made by hand:
+
+- **The size of a C record.** `sf_command(sound, SFC_GET_FORMAT_INFO, &info, sizeof (info))`, as many C libraries
+  take a struct with its size. There is no `sizeOf`. `std/WorkerLines.pst` has a private one,
+  `cast[Integer](p + 1)` of a `Ptr[T]` that is 0, and `Sndfile.pst` now has the same lines. Asked: `sizeOf[T]()` in
+  `C`, for the types that C has.
+- **A null pointer.** `sf_strerror(NULL)` gives the error of the last `sf_open`, and a closed sound is a handle that is
+  null. `cast[Pointer](0)` needs an `unsafe` routine, so `Sndfile.pst` has `unsafe function nullPointer(): Pointer`,
+  and each routine that only passes a null on would be `unsafe` without it. `isNull` already needs none. Asked: a
+  null `Pointer` (and `Ptr[T]`, `CString`) that is written without `unsafe`, as it can't be read through.
+- **A list as a buffer.** `sf_writef_float` takes a `float *` to the samples and `sf_readf_float` fills one. A
+  `List[Real32]` doesn't go to C, so the sound keeps memory from `malloc` and copies each sample with
+  `deref(buffer + i) := samples[done + i]`, and back with `samples.add(deref(buffer + i))` (`write` and `read` in
+  Sndfile.pst; `writeBytes` and `read` of `Files` do the same for bytes, 2.6% of Vault's time in #408). From C
+  there is `p.toBytes(count)` for bytes only. Asked: a list of numbers as a `Ptr[T]` for the time of a call, to read
+  and to fill, or block copies both ways for all number types of C.
+
+Small, with them: the constants of a C header are `Integer`s in Pasthon, so each call writes `CInt(ModeWrite)`;
+a constant that states its type (decided, being built) takes that away.
+
+### #419 Small things of the language and its messages, met while writing Synth
+
+language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #394, #401, #410 and #414
+
+- A hint that points the wrong way. `E0040` "an arm of a case expression takes one expression on the same line" got
+  the addition "(the comment at line 5 has a '{' in it at 7:15, and comments nest, so it ends only at line 8: was it
+  meant to end sooner?)", for a comment at the top of the file whose braces are in pairs, a grammar in EBNF, and that
+  has nothing to do with the `case` sixty lines on:
+
+      { A grammar in a comment, with its braces in pairs:
+
+            score = { "tempo" number | "track" name { item } }
+      }
+
+      function sign(n: Integer): String
+          let text := case n of
+              0: "zero"
+              else:
+                  return "other"
+          return text
+
+  The addition should come only where the comment can be what is wrong: where it ends after the place of the error, or
+  holds what looks like the code that is missed.
+- The parameter of a lambda can't have the name of a variable of the routine: `this.run(c => c.isDigit())` under a
+  `let c := ...` is `E0205`, "'c' is already declared in this routine". The lambda's `c` is seen only in the lambda;
+  one letter for it is the habit, and for a `Char` in a lexer that letter is taken.
+- `let shift := if chars.length() = 2 then 0 else case chars[1] of` is `E0804`, a `case` only as a whole right side
+  (#394 has it). Here the `case` has an arm that leaves, so it can't go into a function either: the sample has a
+  `var shift := 0` and an `if` around the `case` (`parsePitch` in examples/synth/Scores.pst).
+- A keyword as a name again (#401, #410, #414): `var pass := Allpass(...)` is `E0040`, "expected variable name, found
+  'pass'".
+- An arm that does something and leaves, once more (#410): in a parser nearly every `None:` arm returns an error with
+  a message that doesn't fit the line. examples/synth/Parsing.pst has a function `expected(what, found)` for it, which
+  is well; without it each such `case` would be an `if x is None then` before it.
 
 ## Closed
 
