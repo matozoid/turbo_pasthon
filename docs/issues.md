@@ -1480,6 +1480,7 @@ language · library · questions for the user · filed 2026-12-20, by the agent 
 
 - The text of a `Result[Done, String]`: `"{file.close()}"` needs a `toString(this: Done)`, which is now only possible in
   `System`, and it has none. Six test programs had one of their own. Proposal: `System` gets one that gives `Done`.
+  Decided with the user and done 2026-12-20: `System` has it, so `writeln(file.close())` prints `Ok(Done)`.
 - A trait of a program that asks for an operator, such as `Summed = trait` with `function plus(this, other: This): This`,
   can't be met by `Integer`, as no unit but `System` can declare a `plus` for it. What is left is another name, `added`,
   or a `distinct Integer`.
