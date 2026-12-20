@@ -1350,6 +1350,19 @@ Proposal: such a declaration is an error, as a `destroy` outside the unit of its
 To decide with the user. A related thing to settle with it: an own `toString(this: List[String])` changes `"{names}"` in the
 units that see it and not in the others, as it is less general than that of `System`.
 
+**Decided with the user, 2026-12-20, wider than the proposal:** a routine that the language calls by itself, with no name in
+the code, can only be declared in the unit of its type. These are `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
+`divide`, `negate`, `contains`, `elementAt`, `setElementAt`, `toString`, `iter`, `entries` and `destroy`. Anywhere else it is an
+error at the declaration. It works the same in every unit, with or without `export`. The types of `System` (numbers, `String`,
+`List`, ...) have theirs in `System` only. Of an operator with two operands, the unit of one of them is enough. An enum follows
+the same rule as a record: its `toString` is in its own unit, and without one its text is the name of the member. A routine
+that a trait asks for and that code calls by its name (`size`, `decode`) stays free. So `"{names}"` no longer depends on
+where it stands.
+
+To decide: whether these names only take the form that the language calls, so that `toString(x, maxDecimals: 2)`,
+`compare(x, y: List[Integer]): Integer` or `destroy(ui, widget: w)` need another name. `E0730` asks it already of the operator
+routines in the unit of the record (SPEC §4.4).
+
 ### #380 Smaller differences in how names are found
 
 compiler · tools · filed 2026-12-20, from the review of name resolution
