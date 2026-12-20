@@ -1103,7 +1103,7 @@ Measured by hand or in the programs, and not worth it: leaving out bounds checks
 
 ### #348 A pattern inside a pattern: `x is Some(JsonArray(_))`
 
-language · question for the user · filed 2026-12-19, from batchpad
+language · decided · high · filed 2026-12-19, from batchpad
 
 A pattern names a variant and gives a name to what it holds. A variant inside another can't be
 asked for in one: `x is Some(JsonArray(_))` is `E0040`. Batchpad's move to v0.15 met it 8 times,
@@ -1119,6 +1119,12 @@ record can be in one; and what the check that a `case` covers everything (and th
 label that can't be reached) then says of `Some(JsonArray(_))` beside `Some(_)` and `None`. To
 look at first: how often std, lib, the compiler and the ports have two tests where one nested
 pattern would do. #349 takes away batchpad's 8 places, which asked for it.
+
+**Decided with the user, 2026-12-20:** patterns nest, for variants only, in `is` and in the labels of `case`, as deep as
+is written: `x is Some(JsonArray(items))`, `Ok(Some(token)):`, `Err(SyntaxError(e)):`. A plain name binds the whole value,
+`_` takes any. A `case` must still cover everything, and the error names a form that is missing (`Ok(None)`). Labels are
+tried from the top; one that can't be reached, as `Some(JsonArray(_))` after `Some(_)`, gets a warning. No patterns on the
+fields of a record, and no numbers or texts inside one. `E0055`, which says that patterns don't nest, goes.
 
 ### #350 Whether `parseInstant(text)` and the like become `Instant.parse(text)`
 
