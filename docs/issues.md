@@ -1353,6 +1353,8 @@ or not. The message of `E0510` can then name both forms, with a fix for each. Th
 an imported one that fits equally well. That needs no writing, but then a routine added to the file silently changes what
 a call does. To decide with the user.
 
+## Closed
+
 ### #375 `Gtk`: the looks and icons that did's windows still lack
 
 lib · high · filed 2026-12-20, from did
@@ -1367,8 +1369,7 @@ None of it is urgent, says did. `Gtk` has no way to do these:
   either. Whether a disabled row can still be chosen is to be settled with it.
 - **A key code for Shift**: pressing it gives a key event with key 0, as `keyOf` knows `Alt` but not `Shift`
   ($FFE1, $FFE2). Control gives 0 too and belongs with it.
-
-## Closed
+Done 2026-12-20, in `Gtk`: `setError(widget, on)` for an entry; `menuItem(text, icon)` with one of the desktop's icons and `menuItem(text, path, size)` with a picture file; `setIcon(widget, icon)` and `setIcon(widget, path, size)` for a button that has an icon or picture (setting the same again does nothing); `Row` has `current` (the desktop's colours for what is selected) and `disabled` (dim, no `Row` event by mouse or keys, but its tooltip and `Hover` events stay, as did asked); `KeyShift` and `KeyControl`. Tests in the unit, and the looks seen in a snapshot.
 
 ### #373 JSON and XML of an enum that has a `toString` can't be read back
 

@@ -72,6 +72,9 @@ external "libgtk-3.so.0"
     symbol("gtk_widget_set_size_request") procedure gtkWidgetSetSizeRequest(w: Pointer, width, height: CInt)
     symbol("gtk_widget_show_all") procedure gtkWidgetShowAll(w: Pointer)
     symbol("gtk_widget_destroy") procedure gtkWidgetDestroy(w: Pointer)
+    symbol("gtk_widget_set_name") procedure gtkWidgetSetName(w: Pointer, name: CString)
+    symbol("gtk_widget_get_name") function gtkWidgetGetName(w: Pointer): CString
+    symbol("gtk_widget_is_sensitive") function gtkWidgetIsSensitive(w: Pointer): CInt
     symbol("gtk_widget_set_sensitive") procedure gtkWidgetSetSensitive(w: Pointer, on: CInt)
     symbol("gtk_widget_set_tooltip_text") procedure gtkWidgetSetTooltipText(w: Pointer, text: CString)
     symbol("gtk_widget_get_tooltip_text") function gtkWidgetGetTooltipText(w: Pointer): CString
@@ -92,6 +95,7 @@ external "libgtk-3.so.0"
     symbol("gtk_widget_set_margin_top") procedure gtkWidgetSetMarginTop(w: Pointer, margin: CInt)
     symbol("gtk_widget_set_margin_bottom") procedure gtkWidgetSetMarginBottom(w: Pointer, margin: CInt)
     symbol("gtk_style_context_add_class") procedure gtkStyleContextAddClass(context: Pointer, name: CString)
+    symbol("gtk_style_context_has_class") function gtkStyleContextHasClass(context: Pointer, name: CString): CInt
     symbol("gtk_style_context_remove_class") procedure gtkStyleContextRemoveClass(context: Pointer, name: CString)
     symbol("gtk_box_new") function gtkBoxNew(orientation, spacing: CInt): Pointer
     symbol("gtk_box_pack_start") procedure gtkBoxPackStart(
@@ -205,6 +209,12 @@ external "libgtk-3.so.0"
     symbol("gtk_button_set_always_show_image") procedure gtkButtonSetAlwaysShowImage(button: Pointer, on: CInt)
     symbol("gtk_menu_new") function gtkMenuNew(): Pointer
     symbol("gtk_menu_item_new_with_label") function gtkMenuItemNewWithLabel(text: CString): Pointer
+    symbol("gtk_image_menu_item_new_with_label") function gtkImageMenuItemNewWithLabel(text: CString): Pointer
+    symbol("gtk_image_menu_item_set_image") procedure gtkImageMenuItemSetImage(item, image: Pointer)
+    symbol("gtk_image_menu_item_set_always_show_image") procedure gtkImageMenuItemSetAlwaysShowImage(
+        item: Pointer,
+        on: CInt,
+    )
     symbol("gtk_separator_menu_item_new") function gtkSeparatorMenuItemNew(): Pointer
     symbol("gtk_menu_item_activate") procedure gtkMenuItemActivate(w: Pointer)
     symbol("gtk_menu_popup_at_rect") procedure gtkMenuPopupAtRect(
@@ -370,6 +380,8 @@ external "libgtk-3.so.0"
         position: CInt,
     )
     symbol("gtk_list_box_set_selection_mode") procedure gtkListBoxSetSelectionMode(box: Pointer, mode: CInt)
+    symbol("gtk_list_box_row_set_activatable") procedure gtkListBoxRowSetActivatable(row: Pointer, on: CInt)
+    symbol("gtk_list_box_row_get_activatable") function gtkListBoxRowGetActivatable(row: Pointer): CInt
     symbol("gtk_list_box_row_get_index") function gtkListBoxRowGetIndex(row: Pointer): CInt
     symbol("gtk_list_box_get_row_at_y") function gtkListBoxGetRowAtY(box: Pointer, y: CInt): Pointer
     symbol("gtk_list_box_get_row_at_index") function gtkListBoxGetRowAtIndex(box: Pointer, index: CInt): Pointer
@@ -639,6 +651,11 @@ type
         export badges: List[Badge] := []
         { shown while the pointer rests on the row }
         export tooltip: String := ""
+        { shown in the desktop's colours for what is selected: the row that the program is at }
+        export current: Boolean := false
+        { shown dim; choosing it gives no `Row` event. Its tooltip, which can say why, and the
+          list's `Hover` events stay. }
+        export disabled: Boolean := false
 
     { A label of a row: text on a background (colours as $RRGGBB). }
     export Badge = record
@@ -772,6 +789,10 @@ const
     export KeyMenu = 1010
     { either Alt key }
     export KeyAlt = 1011
+    { either Shift key }
+    export KeyShift = 1012
+    { either Ctrl key }
+    export KeyControl = 1013
     { in `blockKeys`: every key }
     export AllKeys = -1
     { F1 to F12 are `KeyF1 + 0` to `KeyF1 + 11` }
@@ -919,6 +940,8 @@ unsafe procedure onComboChanged(widget: Pointer, hook: Pointer)
         hookOf(hook).pushUnmuted(EventKind.Change)
 
 unsafe procedure onRow(box: Pointer, row: Pointer, hook: Pointer)
+    if gtkListBoxRowGetActivatable(row) = 0 then
+        return
     hookOf(hook).pushUnmuted(EventKind.Row, Integer(gtkListBoxRowGetIndex(row)))
 
 unsafe function stateOf(event: Pointer): Integer
@@ -1886,10 +1909,44 @@ export procedure setSpinning(this: Ui, widget: Integer, on: Boolean)
 { A button with one of the desktop's icons, such as `edit-undo-symbolic`. }
 export function iconButton(this: Ui, icon: String, tooltip: String): Integer
     let b := gtkButtonNewFromIconName(icon.toCString(), 4)
+    gtkWidgetSetName(gtkButtonGetImage(b), iconKey(icon).toCString())
     gtkWidgetSetTooltipText(b, tooltip.toCString())
     let id := this.plain(b, WidgetKind.Button)
     this.on2(b, "clicked", onClicked, id)
     return id
+
+{ Another of the desktop's icons on a button that has one (`iconButton`, `iconToggle`,
+  `imageButton`). }
+export procedure setIcon(this: Ui, widget: Integer, icon: String)
+    if not this.hasImage(widget, iconKey(icon)) then
+        this.setImage(
+            widget,
+            image: gtkImageNewFromIconName(icon.toCString(), CInt(4)),
+            key: iconKey(icon),
+        )
+
+{ The picture in another file on such a button, `size` pixels on its longer side. }
+export procedure setIcon(this: Ui, widget: Integer, path: Path, size: Integer)
+    if not this.hasImage(widget, pictureKey(path, size)) then
+        this.setImage(widget, image: pictureFrom(path, size), key: pictureKey(path, size))
+
+{ What a button's picture shows is kept as the name of GTK's widget for it, so that
+  setting the same again does nothing. }
+function iconKey(icon: String): String
+    return "icon {icon}"
+
+function pictureKey(path: Path, size: Integer): String
+    return "picture {size} {path}"
+
+function hasImage(this: Ui, widget: Integer, key: String): Boolean
+    let image := gtkButtonGetImage(this.widgets.inner[widget])
+    return not isNull(image) and orEmpty(gtkWidgetGetName(image)) = key
+
+procedure setImage(this: Ui, widget: Integer, image: Pointer, key: String)
+    let b := this.widgets.inner[widget]
+    gtkWidgetSetName(image, key.toCString())
+    gtkButtonSetImage(b, image)
+    gtkButtonSetAlwaysShowImage(b, 1)
 
 { A button with the picture in a file (PNG, SVG…), `size` pixels on its longer side, before
   its text: `button` with a picture, which shows whatever the desktop's setting for pictures
@@ -1897,9 +1954,7 @@ export function iconButton(this: Ui, icon: String, tooltip: String): Integer
   changes the text and leaves the picture. }
 export function imageButton(this: Ui, path: Path, size: Integer, text: String): Integer
     let id := this.button(text)
-    let b := this.widgets.inner[id]
-    gtkButtonSetImage(b, pictureFrom(path, size))
-    gtkButtonSetAlwaysShowImage(b, 1)
+    this.setImage(id, image: pictureFrom(path, size), key: pictureKey(path, size))
     return id
 
 { A button that stays down while it is active (`setActive`). }
@@ -2375,6 +2430,24 @@ export function menuItem(this: Ui, text: String): Integer
     this.on2(item, "activate", onClicked, id)
     return id
 
+{ An item with one of the desktop's icons, such as `edit-delete-symbolic`, before its text. }
+export function menuItem(this: Ui, text: String, icon: String): Integer
+    return this.menuItemWith(text, gtkImageNewFromIconName(icon.toCString(), CInt(1)))
+
+{ An item with the picture in a file before its text, `size` pixels on its longer side. If the
+  file can't be read the picture is empty. }
+export function menuItem(this: Ui, text: String, path: Path, size: Integer): Integer
+    return this.menuItemWith(text, pictureFrom(path, size))
+
+function menuItemWith(this: Ui, text: String, image: Pointer): Integer
+    let item := gtkImageMenuItemNewWithLabel(text.toCString())
+    gtkImageMenuItemSetImage(item, image)
+    { whatever the desktop's setting for pictures in menus is }
+    gtkImageMenuItemSetAlwaysShowImage(item, 1)
+    let id := this.plain(item, WidgetKind.MenuItem)
+    this.on2(item, "activate", onClicked, id)
+    return id
+
 { A line between items of a menu. }
 export function menuSeparator(this: Ui): Integer
     return this.plain(gtkSeparatorMenuItemNew(), WidgetKind.Plain)
@@ -2693,7 +2766,7 @@ export function badgeLabel(this: Ui, badges: List[Badge]): Integer
 export function listBox(this: Ui, rows: List[Row]): Integer
     let box := gtkListBoxNew()
     gtkListBoxSetSelectionMode(box, 0)
-    for r in rows do
+    for i, r in rows.indexed() do
         let l := gtkLabelNew("".toCString())
         var title := markup(r.title, LabelStyle.Normal)
         for b in r.badges do
@@ -2731,6 +2804,13 @@ export function listBox(this: Ui, rows: List[Row]): Integer
             gtkListBoxInsert(box, asChild(line), -1)
         else
             gtkListBoxInsert(box, asChild(l), -1)
+        let added := gtkListBoxGetRowAtIndex(box, CInt(i))
+        if r.current then
+            gtkWidgetSetStateFlags(added, $4, clear: 0)  { GTK_STATE_FLAG_SELECTED }
+        if r.disabled then
+            { not insensitive, which would take away its tooltip and the pointer's events }
+            gtkListBoxRowSetActivatable(added, 0)
+            gtkWidgetSetOpacity(added, 0.5)
     let frame := gtkFrameNew(cast0())
     gtkContainerAdd(frame, asChild(box))
     let id := this.register(frame, inner: box, kind: WidgetKind.ListBox, style: LabelStyle.Normal)
@@ -3334,6 +3414,14 @@ export procedure setSuggested(this: Ui, widget: Integer, on: Boolean)
     else
         gtkStyleContextRemoveClass(context, "suggested-action".toCString())
 
+{ Marks an entry as having a wrong value, in the desktop's colours for that, or not. }
+export procedure setError(this: Ui, widget: Integer, on: Boolean)
+    let context := gtkWidgetGetStyleContext(this.widgets.inner[widget])
+    if on then
+        gtkStyleContextAddClass(context, "error".toCString())
+    else
+        gtkStyleContextRemoveClass(context, "error".toCString())
+
 { A label whose text can be selected and copied. }
 export procedure setSelectable(this: Ui, widget: Integer)
     gtkLabelSetSelectable(this.widgets.inner[widget], 1)
@@ -3407,6 +3495,8 @@ function keyOf(keyval: Integer): Integer
         $FF13: KeyPause
         $FF67: KeyMenu
         $FFE9, $FFEA: KeyAlt
+        $FFE1, $FFE2: KeyShift
+        $FFE3, $FFE4: KeyControl
         $FFAB: 43
         $FFAD: 45
         else: if keyval >= $FFBE and keyval <= $FFC9 then KeyF1 + keyval - $FFBE else 0
@@ -4523,6 +4613,79 @@ test "choosing a menu item comes as a click"
         assert events.has(EventKind.Click, widget: second)
         assert not events.has(EventKind.Click, widget: first)
 
+test "an item of a menu can have an icon or a picture"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := ui.window("test", width: 200, height: 100)
+        let area := ui.canvas()
+        ui.put(win, child: area)
+        ui.show(win)
+        let m := ui.menu()
+        let icon := ui.menuItem("Delete", icon: "edit-delete-symbolic")
+        let picture := ui.menuItem("Move", path("/nonexistent.svg"), 16)
+        ui.put(m, child: icon)
+        ui.put(m, child: picture)
+        ui.popup(m, at: area, x: 10.0, y: 10.0)
+        _ := ui.settle()
+        ui.simulateClick(icon)
+        assert ui.settle().has(EventKind.Click, widget: icon)
+
+test "a button gets another icon or picture"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let b := ui.iconButton("list-add-symbolic", tooltip: "Add")
+        let w := ui.widgets.inner[b]
+        let first := gtkButtonGetImage(w)
+        ui.setIcon(b, "list-add-symbolic")
+        assert gtkButtonGetImage(w) = first
+        ui.setIcon(b, "list-remove-symbolic")
+        let second := gtkButtonGetImage(w)
+        assert ui.hasImage(b, iconKey("list-remove-symbolic"))
+        ui.setIcon(b, "list-remove-symbolic")
+        assert gtkButtonGetImage(w) = second
+        ui.setIcon(b, path("/nonexistent.svg"), size: 16)
+        assert ui.hasImage(b, pictureKey(path("/nonexistent.svg"), 16))
+        let named := ui.imageButton(path("/nonexistent.svg"), 16, "Text")
+        ui.setIcon(named, "list-add-symbolic")
+        assert ui.text(named) = "Text"
+
+test "an entry can look wrong, and no longer"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let e := ui.entry("12x")
+        let context := gtkWidgetGetStyleContext(ui.widgets.inner[e])
+        ui.setError(e, true)
+        assert gtkStyleContextHasClass(context, "error".toCString()) <> 0
+        ui.setError(e, false)
+        assert gtkStyleContextHasClass(context, "error".toCString()) = 0
+
+test "a disabled row isn't chosen by mouse or keys, and keeps its tooltip and hovers"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := ui.window("test", width: 300, height: 200)
+        let list := ui.listBox([
+            Row(title: "one", subtitle: "", current: true),
+            Row(title: "two", subtitle: "", tooltip: "why not", disabled: true),
+            Row(title: "three", subtitle: ""),
+        ])
+        ui.put(win, child: list)
+        ui.show(win)
+        _ := ui.settle()
+        let box := ui.widgets.inner[list]
+        assert (gtkWidgetGetStateFlags(gtkListBoxGetRowAtIndex(box, 0)) and 4) = 4
+        let off := gtkListBoxGetRowAtIndex(box, 1)
+        assert (gtkWidgetGetStateFlags(off) and 4) = 0
+        assert gtkWidgetIsSensitive(off) <> 0
+        ui.simulateRow(list, index: 1)
+        gtkWidgetGrabFocus(off)
+        ui.simulateKey(win, keyval: $FF0D)
+        assert not ui.settle().any(e => e.kind = EventKind.Row)
+        gtkWidgetGrabFocus(gtkListBoxGetRowAtIndex(box, 2))
+        ui.simulateKey(win, keyval: $FF0D)
+        ui.simulateRow(list, index: 0)
+        let chosen := for e in ui.settle() do if e.kind = EventKind.Row then e.index
+        assert chosen = [2, 0]
+
 test "a presented surface is kept, and a decoded picture has its size"
     if ui(offscreen: true) is Ok(u) then
         let ui := u
@@ -4661,6 +4824,10 @@ test "mouse moves and resizes of a widget are merged, and a muted queue takes no
         a.push(EventKind.KeyUp, $FFE9, 8, 0.0, 0.0, 0.0)
         let ups := ui.poll()
         assert ups[0].kind = EventKind.KeyUp and ups[0].key = KeyAlt and ups[0].alt
+        a.push(EventKind.Key, $FFE2, 0, 0.0, 0.0, 0.0)
+        a.push(EventKind.Key, $FFE3, 0, 0.0, 0.0, 0.0)
+        let held := for e in ui.poll() do e.key
+        assert held = [KeyShift, KeyControl]
 
 test "a text area's text, and its commit"
     if ui(offscreen: true) is Ok(u) then
