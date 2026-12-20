@@ -1,0 +1,151 @@
+unit Worlds
+
+{ A scene made ready for the tracer: a `World`. The file's shapes become `Solid`s in a
+  hierarchy, the names of materials become indexes, and what a file can get wrong is said
+  here, once, so that the tracer has nothing left to check.
+
+  A `World` is a value without a `ref` or a function in it. So the program can hold it in a
+  `frozen let`, and every job reads the one copy (SPEC §11.2). }
+
+uses Bvh, Cameras, Geometry, JsonCodec, Scenes, ScenesReflect, Strings, Vectors
+
+type
+    export World = record
+        export lens: Lens
+        export sky: Vec3
+        export maxBounces: Integer
+        export materials: List[Material]
+        export solids: List[Solid]
+        { for each of `solids`, the index of its material }
+        export materialOf: List[Integer]
+        export tree: Tree
+
+{ The world that the JSON text `text` describes, or what is wrong with it. }
+export function parseWorld(text: String): Result[World, String]
+    return world(try decode[Scene](text))
+
+{ The world of `scene`, or what is wrong with it. }
+export function world(scene: Scene): Result[World, String]
+    let camera := scene.camera
+    let up := if camera.up is Some(given) then given.value else Vec3(x: 0.0, y: 1.0, z: 0.0)
+    if camera.position = camera.target then return Err("the camera's position is its target")
+    if cross(camera.target.value - camera.position.value, b: up) = Zero then
+        return Err("the camera looks straight along its 'up'")
+    if camera.fieldOfView <= 0.0 or camera.fieldOfView >= 180.0 then
+        return Err("the camera's field_of_view is {camera.fieldOfView}: it is more than 0 and less than 180 degrees")
+    if scene.maxBounces < 1 then return Err("max_bounces is {scene.maxBounces}: it is at least 1")
+    if scene.shapes.length() = 0 then return Err("the scene has no shapes")
+    var names: Map[String, Integer] := [:]
+    for name, material in scene.materials do
+        try material.check(name)
+        names[name] := names.length()
+    var solids: List[Solid] := []
+    var materialOf: List[Integer] := []
+    for k, shape in scene.shapes.indexed() do
+        let material := shape.material()
+        case names.get(material) of
+            Some(index): materialOf.add(index)
+            None: return Err("shape {k + 1} is of '{material}', and the scene has no material of that name")
+        let solid := case shape.toSolid() of
+            Ok(made): made
+            Err(e): return Err("shape {k + 1}: {e}")
+        solids.add(solid)
+    return Ok(World(
+        lens: lens(camera.position.value, target: camera.target.value, up: up, fieldOfView: camera.fieldOfView),
+        sky: if scene.sky is Some(sky) then sky.value else Zero,
+        maxBounces: scene.maxBounces,
+        materials: scene.materials.values(),
+        solids: solids,
+        materialOf: materialOf,
+        tree: tree(solids),
+    ))
+
+{ Fails if a number of the material `name` can't be. }
+procedure check(this: Material, name: String): Err[String]
+    case this of
+        Metal(m):
+            if m.roughness < 0.0 or m.roughness > 1.0 then
+                return Err("material '{name}': a roughness is from 0 to 1, not {m.roughness}")
+        Glass(g):
+            if g.index < 1.0 then return Err("material '{name}': an index of refraction is at least 1, not {g.index}")
+        Diffuse(_), Light(_):
+            pass
+
+{ The name of the material that `this` is of. }
+function material(this: Shape): String
+    return case this of
+        Sphere(s): s.material
+        Triangle(t): t.material
+        Box(b): b.material
+
+{ `this` as the tracer has it, or why it is no shape. }
+function toSolid(this: Shape): Result[Solid, String]
+    case this of
+        Sphere(s):
+            if s.radius <= 0.0 then return Err("a sphere's radius is more than 0, not {s.radius}")
+            return Ok(Ball(center: s.center.value, radius: s.radius))
+        Triangle(t):
+            if cross(t.b.value - t.a.value, b: t.c.value - t.a.value) = Zero then
+                return Err("the corners of the triangle are on one line")
+            return Ok(facet(t.a.value, b: t.b.value, c: t.c.value))
+        Box(b):
+            let size := b.high.value - b.low.value
+            if size.x <= 0.0 or size.y <= 0.0 or size.z <= 0.0 then
+                return Err("a box's 'low' is below its 'high' along each axis")
+            return Ok(Block(low: b.low.value, high: b.high.value))
+
+test "a scene becomes a world"
+    { in a text, a brace that starts no placeholder has a backslash }
+    let made := parseWorld("""
+        \{
+            "camera": \{"position": [0, 1, 5], "target": [0, 1, 0], "field_of_view": 50},
+            "sky": [0.5, 0.7, 1],
+            "materials": \{
+                "chalk": \{"Diffuse": \{"color": [0.8, 0.8, 0.8]}},
+                "lamp": \{"Light": \{"emission": [4, 4, 4]}}
+            },
+            "shapes": [
+                \{"Sphere": \{"center": [0, 1, 0], "radius": 1, "material": "lamp"}},
+                \{"Box": \{"low": [-5, -1, -5], "high": [5, 0, 5], "material": "chalk"}},
+                \{"Triangle": \{"a": [0, 0, 0], "b": [1, 0, 0], "c": [0, 1, 0], "material": "chalk"}}
+            ]
+        }
+        """).value()
+    assert made.materialOf = [1, 0, 0] and made.maxBounces = 8 and made.sky.z = 1.0
+    assert made.solids[0] = Ball(center: Vec3(x: 0.0, y: 1.0, z: 0.0), radius: 1.0)
+    assert made.materials[1] is Light(_)
+
+{ A scene with one material, `chalk`, and `shapes`. }
+function sceneOf(shapes: List[Shape], maxBounces: Integer := 8): Scene
+    return Scene(
+        camera: Camera(position: Triple(Vec3(x: 0.0, y: 1.0, z: 5.0)), target: Triple(Zero), up: None),
+        sky: None,
+        maxBounces: maxBounces,
+        materials: ["chalk": Diffuse(color: Triple(Vec3(x: 0.8, y: 0.8, z: 0.8)))],
+        shapes: shapes,
+    )
+
+{ What is wrong with the scene of `shapes`. }
+function complaint(shapes: List[Shape], maxBounces: Integer := 8): String
+    return if world(sceneOf(shapes, maxBounces: maxBounces)) is Err(e) then e else "nothing"
+
+test "what a scene can get wrong"
+    let ball := Sphere(center: Triple(Zero), radius: 1.0, material: "chalk")
+    assert complaint([ball]) = "nothing"
+    assert complaint([]) = "the scene has no shapes"
+    assert complaint([ball], maxBounces: 0) = "max_bounces is 0: it is at least 1"
+    let tin := Sphere(center: Triple(Zero), radius: 1.0, material: "tin")
+    assert complaint([ball, tin]) = "shape 2 is of 'tin', and the scene has no material of that name"
+    let point := Sphere(center: Triple(Zero), radius: 0.0, material: "chalk")
+    assert complaint([point]) = "shape 1: a sphere's radius is more than 0, not 0.0"
+    let flat := Box(low: Triple(Zero), high: Triple(Vec3(x: 1.0, y: 0.0, z: 1.0)), material: "chalk")
+    assert complaint([flat]) = "shape 1: a box's 'low' is below its 'high' along each axis"
+    let line := Triangle(a: Triple(Zero), b: Triple(Zero), c: Triple(Axis.X.toVec3()), material: "chalk")
+    assert complaint([line]) = "shape 1: the corners of the triangle are on one line"
+
+test "the decoder says where in the text"
+    let short := parseWorld("\{\"camera\": \{\"position\": [0, 1], \"target\": [0, 1, 0]}}")
+    if short is Err(e) then
+        assert e.find("expected a list of 3 numbers, and this one has 2") is Some(_), e
+    else
+        assert false, "a vector of two numbers was read"

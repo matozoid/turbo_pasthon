@@ -1,0 +1,105 @@
+unit Scenes
+
+{ A scene as its JSON file has it: a camera, materials by name, and shapes that name their
+  material. The records say what the file holds; `tools/Reflect` writes `ScenesReflect.pst`
+  from this unit, with a `decode` and an `encode` for each of them. After a change here,
+  write it again:
+
+      pst run tools/Reflect.pst -- examples/lumen/Scenes.pst
+
+  A union is an object with one key, the name of the variant:
+
+      "shapes": [{"Sphere": {"center": [0, 1, 0], "radius": 1, "material": "chalk"}}]
+
+  A point, a direction or a colour is a list of three numbers, a `Triple`, for which this
+  unit has the `decode` and `encode` itself. `Worlds` reads a scene with these, checks it and
+  makes of it what the tracer needs. }
+
+uses JsonCodec, Reflect, Vectors
+
+type
+    { Three numbers in a list, `[0.5, 1, -2]`: `t.value` is the `Vec3`.
+
+      A type of this unit, and not `Vec3` itself with a `decode` in `Vectors`: `tools/Reflect`
+      knows only the types of the unit that it reads, and writes a default as it stands here
+      into a unit that doesn't use `Vectors` (#398 in docs/issues.md). For the same reason
+      `up` and `sky` are an `Option` without a default. }
+    export Triple = distinct Vec3
+
+    { Where the picture is taken from. }
+    export Camera = record
+        export position: Triple
+        { the point in the middle of the picture }
+        export target: Triple
+        { which way is up in the picture; without it, the y axis }
+        export up: Option[Triple]
+        { the angle from the bottom of the picture to its top, in degrees }
+        export fieldOfView: Real := 40.0
+
+    { A matt surface: light leaves it in every direction. }
+    export Diffuse = record
+        export color: Triple
+
+    { A mirror, tinted by `color`. A `roughness` above 0 blurs it. }
+    export Metal = record
+        export color: Triple
+        export roughness: Real := 0.0
+
+    { Clear glass, which bends light by its `index` of refraction. }
+    export Glass = record
+        export index: Real := 1.5
+
+    { A lamp: it gives light, and none bounces off it. }
+    export Light = record
+        export emission: Triple
+
+    export Material = Diffuse | Metal | Glass | Light
+
+    export Sphere = record
+        export center: Triple
+        export radius: Real
+        export material: String
+
+    { A flat triangle, seen from both sides. }
+    export Triangle = record
+        export a: Triple
+        export b: Triple
+        export c: Triple
+        export material: String
+
+    { A block with its sides along the axes, from the corner `low` to the corner `high`. }
+    export Box = record
+        export low: Triple
+        export high: Triple
+        export material: String
+
+    export Shape = Sphere | Triangle | Box
+
+    export Scene = record
+        export camera: Camera
+        { the light that comes from where nothing is; without it, none }
+        export sky: Option[Triple]
+        { how often a path of light may bounce before it is given up }
+        export maxBounces: Integer := 8
+        export materials: Map[String, Material]
+        export shapes: List[Shape]
+
+{ A list of three numbers. }
+export function decode[D: Reflect::Decoder](from: D): Result[Triple, String]
+    let parts := try List[Real].decode(from)
+    if parts.length() <> 3 then
+        return Err(from.failure("expected a list of 3 numbers, and this one has {parts.length()}"))
+    return Ok(Triple(Vec3(x: parts[0], y: parts[1], z: parts[2])))
+
+export procedure encode[E: Reflect::Encoder](this: Triple, into: E)
+    [this.value.x, this.value.y, this.value.z].encode(into)
+
+{ What `tools/Reflect` writes code for, and the keys of the file that aren't the names of
+  the fields. Nothing calls it. }
+procedure reflection()
+    reflect[Scene]()
+    reflect[Camera]()
+    reflect[Material]()
+    reflect[Shape]()
+    jsonKey[Camera, Real]((c) => c.fieldOfView, "field_of_view")
+    jsonKey[Scene, Integer]((s) => s.maxBounces, "max_bounces")

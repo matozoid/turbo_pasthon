@@ -1,0 +1,175 @@
+unit Png
+
+{ PNG files of the simplest kind: 8 bits each of red, green and blue, not interlaced. That is
+  what `encode` writes, and all that `decode` reads.
+
+  A PNG file is 8 fixed bytes and then chunks: a length, four letters that say what it is,
+  the data, and the CRC-32 of the letters and the data. Numbers have their highest byte
+  first, which `Binary` calls `Be`, big-endian. `IHDR` holds the size, `IDAT` the pixels,
+  compressed by zlib, and `IEND` nothing. Before compression each row gets one byte in front
+  that says how it was filtered. (Portable Network Graphics, ISO/IEC 15948.) }
+
+uses Binary, Hashes, Strings, Zlib
+
+type
+    { What is in a file: `width` by `height` pixels, and three bytes for each in `bytes`, row
+      after row from the top. }
+    export Picture = record
+        export width: Integer
+        export height: Integer
+        export bytes: List[Byte]
+
+    { The ways a row's bytes can be written as differences with those before them. }
+    Filter = (Unfiltered, Left, Up, Average, Paeth)
+
+const
+    { `bytes` says that these are lists of bytes: a constant can't say its type (#392). }
+    Signature = bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    BytesPerPixel = 3
+    { 8 bits per sample, colour type 2 (red, green, blue), and three zeros: the only
+      compression and filter method there are, and no interlacing. }
+    Layout = bytes([8, 2, 0, 0, 0])
+
+function bytes(list: List[Byte]): List[Byte]
+    return list
+
+{ The bytes of the PNG file for `picture`. }
+export function encode(picture: Picture): List[Byte]
+    requires picture.width > 0 and picture.height > 0
+    requires picture.bytes.length() = picture.width * picture.height * BytesPerPixel
+    var header := byteWriter()
+    header.writeUInt32Be(UInt32(picture.width))
+    header.writeUInt32Be(UInt32(picture.height))
+    header.writeBytes(Layout)
+    { every row as it is, with a 0 in front for "not filtered" }
+    let rowLength := picture.width * BytesPerPixel
+    var rows := byteWriter()
+    for row := 0 to picture.height - 1 do
+        rows.writeByte(Byte(Filter.Unfiltered))
+        for k := row * rowLength to (row + 1) * rowLength - 1 do
+            rows.writeByte(picture.bytes[k])
+    var file := byteWriter()
+    file.writeBytes(Signature)
+    file.writeChunk("IHDR", data: header.bytes())
+    file.writeChunk("IDAT", data: rows.bytes().compress())
+    file.writeChunk("IEND", data: [])
+    return file.bytes()
+
+procedure writeChunk(var this: ByteWriter, kind: String, data: List[Byte])
+    requires kind.byteLength() = 4
+    var checked := crc32()
+    checked.update(kind)
+    checked.update(data)
+    this.writeUInt32Be(UInt32(data.length()))
+    this.writeString(kind)
+    this.writeBytes(data)
+    this.writeUInt32Be(checked.value())
+
+{ The picture in the PNG file `file`, or why it can't be read. }
+export function decode(file: List[Byte]): Result[Picture, String]
+    var reader := byteReader(file)
+    if file.length() < 8 or try reader.readBytes(8) <> Signature then return Err("this is no PNG file")
+    var width := 0
+    var height := 0
+    var compressed: List[Byte] := []
+    while not reader.atEnd() do
+        let length := Integer(try reader.readUInt32Be())
+        let kind := try reader.readString(4)
+        let data := try reader.readBytes(length)
+        var checked := crc32()
+        checked.update(kind)
+        checked.update(data)
+        if try reader.readUInt32Be() <> checked.value() then return Err("the chunk {kind} is damaged")
+        case kind of
+            "IHDR":
+                var header := byteReader(data)
+                width := Integer(try header.readUInt32Be())
+                height := Integer(try header.readUInt32Be())
+                if try header.readBytes(5) <> Layout then
+                    return Err("only PNG files of 8 bits of red, green and blue, not interlaced, can be read")
+            "IDAT":
+                compressed.append(data)
+            "IEND":
+                break
+            else:
+                pass
+    if width = 0 or height = 0 then return Err("the PNG file has no size")
+    let rowLength := width * BytesPerPixel
+    let rows := try compressed.decompress(format: Format.Zlib, maxSize: Some(height * (rowLength + 1)))
+    if rows.length() <> height * (rowLength + 1) then return Err("the PNG file has too few pixels")
+    return Ok(Picture(width: width, height: height, bytes: try unfilter(rows, rowLength: rowLength)))
+
+{ The rows of `rows`, each of a filter byte and `rowLength` more, without their filters. }
+function unfilter(rows: List[Byte], rowLength: Integer): Result[List[Byte], String]
+    var bytes: List[Byte] := []
+    for start in stepped(rows.length(), by: rowLength + 1) do
+        if rows[start] > Byte(Filter.Paeth) then return Err("the PNG file has a row with filter {rows[start]}")
+        let filter := Filter(Integer(rows[start]))
+        let rowStart := bytes.length()
+        for k := 0 to rowLength - 1 do
+            { the bytes at the same place in the pixel to the left, the row above, and both }
+            let left := if k >= BytesPerPixel then Integer(bytes[rowStart + k - BytesPerPixel]) else 0
+            let above := if rowStart > 0 then Integer(bytes[rowStart + k - rowLength]) else 0
+            let aboveLeft := (
+                if k >= BytesPerPixel and rowStart > 0 then Integer(bytes[rowStart + k - rowLength - BytesPerPixel])
+                else 0
+            )
+            let predicted := case filter of
+                Unfiltered: 0
+                Left: left
+                Up: above
+                Average: (left + above) div 2
+                Paeth: paeth(left, above: above, aboveLeft: aboveLeft)
+            bytes.add(Byte((Integer(rows[start + 1 + k]) + predicted) mod 256))
+    return Ok(bytes)
+
+{ 0, `by`, twice `by` and so on, below `count`. }
+function stepped(count, by: Integer): List[Integer]
+    return for k := 0 to count div by - 1 do k * by
+
+{ Of the three, the one nearest to `left + above - aboveLeft`. }
+function paeth(left, above, aboveLeft: Integer): Integer
+    let estimate := left + above - aboveLeft
+    let byLeft := abs(estimate - left)
+    let byAbove := abs(estimate - above)
+    let byAboveLeft := abs(estimate - aboveLeft)
+    if byLeft <= byAbove and byLeft <= byAboveLeft then return left
+    return if byAbove <= byAboveLeft then above else aboveLeft
+
+{ `count` items of `this`, from `start` on: a list has no `slice` (#399). }
+function part(this: List[Byte], start, count: Integer): List[Byte]
+    return this.skip(start).take(count).collect()
+
+test "a picture comes back from its file"
+    let picture := Picture(width: 3, height: 2, bytes: for i := 0 to 17 do Byte(i * 13))
+    let file := encode(picture)
+    assert file.part(0, count: 8) = Signature and file.part(12, count: 4) = "IHDR".toBytes()
+    assert decode(file) = Ok(picture)
+
+test "a file that another program wrote, with every filter"
+    { 2 by 5 pixels, a row for each filter: written by hand, compressed by zlib }
+    let rows: List[Byte] := [
+        0, 10, 20, 30, 40, 50, 60, 1, 10, 20, 30, 30, 30, 30, 2, 1, 1, 1, 1, 1, 1, 3, 6, 11, 16, 10, 10, 10, 4, 1, 2, 3,
+        4, 5, 6,
+    ]
+    var header := byteWriter()
+    header.writeUInt32Be(2)
+    header.writeUInt32Be(5)
+    header.writeBytes(Layout)
+    var file := byteWriter()
+    file.writeBytes(Signature)
+    file.writeChunk("IHDR", data: header.bytes())
+    file.writeChunk("tEXt", data: "Comment\0skipped".toBytes())
+    file.writeChunk("IDAT", data: rows.compress())
+    file.writeChunk("IEND", data: [])
+    let picture := decode(file.bytes()).value()
+    assert picture.bytes.part(0, count: 12) = [10, 20, 30, 40, 50, 60, 10, 20, 30, 40, 50, 60]
+    assert picture.bytes.part(12, count: 6) = [11, 21, 31, 41, 51, 61]
+    assert picture.bytes.part(18, count: 6) = [11, 21, 31, 36, 46, 56]
+    assert picture.bytes.part(24, count: 6) = [12, 23, 34, 40, 51, 62]
+
+test "what is no PNG file"
+    assert decode([1, 2, 3]) = Err("this is no PNG file")
+    var file := encode(Picture(width: 1, height: 1, bytes: [1, 2, 3]))
+    file[30] := file[30] xor 1
+    assert decode(file) = Err("the chunk IHDR is damaged")

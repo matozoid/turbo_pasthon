@@ -1589,6 +1589,11 @@ isn't installed.
 2026-12-20: Ledger is built, in examples/ledger with its README, and the case examples.ledger runs it. It needed no
 `BitSet[Char]`, which doesn't exist (#392), and found #389 to #395 and more of #348. Left: samples 2 to 8.
 
+2026-12-20: Lumen is built, in examples/lumen with its README, a twin in C (`c/lumen.c`) and `bench.sh`; the case
+examples.lumen renders with it. The C twin gives the same pixels, bit for bit. One job takes 1.8 times as long as
+`gcc -O1` (#400). It found a wrong code in `Zlib` (#397, repaired), repaired #382, and found #396 and #398 to #401. Its
+`Matrix` holds reals only (#386). Left: samples 3 to 8.
+
 ### #389 The order of two texts or numbers as an `Order`: an own `compare` has nothing to pass on to
 
 library · request · filed 2026-12-20, from the sample Ledger (#388)
@@ -1673,6 +1678,9 @@ over the UTF-8 bytes of a line and its sets are of `Byte`. That works well, as e
 128 or more, but each element is written `Byte('a')..Byte('z')`. A `Char` literal where a `Byte` is expected, for a
 character of ASCII, would make it `['a'..'z', '0'..'9']`.
 
+2026-12-20, from Lumen: the same for a `List[Byte]`. `Signature = [137, 80, 78, 71, 13, 10, 26, 10]` is a `List[Integer]`,
+which `writeBytes` doesn't take, so examples/lumen/Png.pst has the same function `bytes` around its two constants.
+
 ### #393 A failed `assert a = b` doesn't show the two values
 
 tooling · request · filed 2026-12-20, from the sample Ledger (#388)
@@ -1686,6 +1694,11 @@ compares a report with a text block that is all one wants to know: Ledger's auth
 print the value, three times. `assert x = y, "{x}"` shows one of them, if one thinks of it before the test fails. Asked:
 when the condition of an `assert` is a comparison with `=`, `<>`, `<` and so on of two `Printable` values, the panic of a
 debug build and of `pst test` shows both, each on its own lines, as `printDifference` of `Snippets` does for a golden file.
+
+2026-12-20, from Lumen: and where the values are records there is no `"{x}"` to add by hand either, as a record has no
+text unless it declares a `toString` (`E0421`). For `assert decode(file) = Ok(picture)` in examples/lumen/Png.pst the
+test was taken apart into a `case` to see that the error was "incorrect data check" (#397). A text for every record,
+made of its fields as `=` is, would let the panic show any two values.
 
 ### #394 Messages that don't name the repair, met while writing Ledger
 
@@ -1726,6 +1739,9 @@ library · requests · filed 2026-12-20, from the sample Ledger (#388)
 - `Csv`'s `Reader` doesn't say on which line a record started, so an error in a record can only count records
   ("record 3"), which isn't the line of the file once a field holds a line end or a line is empty.
 
+2026-12-20, from Lumen: the first of these again, for bytes: `readBytes(file)` and `writeBytes(file, bytes)` are two
+routines of examples/lumen/Lumen.pst, around `open` and `readAllBytes`, and `create`, `writeBytes` and `close`.
+
 ### #396 Constant type parameters: an expression as an argument stays text, and a field doesn't tell `filled` its length
 
 compiler · bugs · filed 2026-12-20, from the sample Lumen (#388); after #382
@@ -1744,6 +1760,102 @@ Met while writing a `Matrix[Rows, Cols]`:
   list literal in the same place is fine, and so is a record that isn't generic. What works is a `let` with the type
   first: `let cells: Array[Real, N] := filled(0.0)`, then `Grid(cells: cells)`.
 - `pst query type FILE:LINE:COL` on a constant parameter used as a value gives no type; it is an `Integer`.
+- An array whose length is a parameter has no text: `"{row}"` for a `row: Array[Real, Cols]` in a routine with `[Cols:
+  Integer]` is `E0421`, "'System' has no 'toString' for Array[Real, Cols]", though every `Array[Real, 4]` has one.
+  `toString` of `Matrix` in examples/lumen/Matrices.pst goes through the numbers one by one.
+
+### #398 `tools/Reflect` knows only the types of the unit that it reads
+
+tools · shortcoming · filed 2026-12-20, from the sample Lumen (#388)
+
+Lumen has a `Vec3` in its unit `Vectors`, and a scene in `Scenes` whose records have fields of it. In JSON a vector is
+`[0, 1, 0]`, so `Vec3` wants its own `decode` and `encode`, which stand in its own unit. `tools/Reflect` then says of
+`Scenes.pst`: "no codec for Vec3: mark it with reflect[Vec3](), or declare its 'decode' and 'encode'". It has them, but
+the tool looks for them among the routines of the one unit it was given, and `reflect[Vec3]()` there is "no type 'Vec3'
+in the unit". With that check taken out for a type that isn't of the unit, the generated unit doesn't compile: it has
+`uses Reflect, Scenes`, and writes `Vec3` in `Option[Vec3]` and `Vec3.decode(from)`, a name it can't see. A default is
+copied as it is written, so `export sky: Vec3 := Zero` gives `fieldSky.getOr(Zero)`, and `Zero` is of `Vectors` too.
+
+So a reflected record can only hold types of its own unit and those that `Reflect` has codecs for. Lumen has
+`Triple = distinct Vec3` in `Scenes.pst`, with a `decode` and `encode` there, `.value` wherever a scene is used, and an
+`Option` where the default would name `Zero`. Ledger had the same with `Decimal` and `LocalDate` (`Amount` and `Day` in
+examples/ledger/Camt.pst), where it reads as a choice. Asked: the generated unit gets the `uses` of the unit it is made
+from, and a type that the unit doesn't declare is left to the compiler, which says so if it has no `decode`.
+
+### #399 Small things that std lacks, met while writing Lumen
+
+library · requests · filed 2026-12-20, from the sample Lumen (#388); see #395 for Ledger's
+
+- A `List` has no `slice(start, stop)`, which a `String` has. A part of a list is `xs.skip(start).take(count).collect()`,
+  item by item, or a loop. `Zlib` has a private `part` and a `cut`, `Hashes` a `parts`, and Lumen a `part` in the tests of
+  `Png.pst` and a loop in `encode`, where `rows.writeBytes(bytes.slice(from, stop: to))` was meant.
+- No list of `n` times the same item: `filled` gives an `Array` only. A black picture is
+  `for i := 1 to width * height do Black` (examples/lumen/Images.pst), with a counter that nothing reads.
+- `Random` has no generator that follows from another one, for streams that mustn't overlap (xoshiro's `jump`, or a
+  `split`). Lumen draws a seed for each tile from a first generator (`tiles` in `Images.pst`), which is good enough
+  for a picture and proves nothing.
+
+### #400 Lumen takes 1.8 times as long as its C twin at `gcc -O1`: 39% of it is counting and freeing small records
+
+code generator · speed · filed 2026-12-20, from the sample Lumen (#388); see #346
+
+examples/lumen and its twin examples/lumen/c/lumen.c do the same sums in the same order and give the same pixels.
+`examples/lumen/bench.sh`, i5-6500, best of three, in ms:
+
+| | `room.json`, 320x240, 16 samples | `tiny.json`, 320x240, 16 samples |
+|---|---|---|
+| C, `gcc -O1` | 9,396 | 1,277 |
+| Pasthon, 1 job | 16,844 | 2,262 |
+| Pasthon, 4 jobs | 4,244 | 577 |
+
+For `room.json` at 160x120 and 32 samples: C 4,592 ms and 28.3 thousand million instructions (`gcc -O2`: 1,974 ms),
+Pasthon 8,443 ms and 48.7. Where Pasthon's time goes there (`pst release --profile`, `perf record`):
+
+| | |
+|---|---|
+| `Geometry.span`, a ray against a block | 28.8% |
+| `rt_release` | 24.2% |
+| `Bvh.search` | 10.1% |
+| `rt_memory`, `rt_new`, `rt_alloc`, `rt_drop` | 5.3%, 3.7%, 3.4%, 2.6% |
+| `Geometry.meets` | 4.8% |
+| the rest of the tracer | 12% |
+| `sin`, `cos` | 1.8% |
+
+In C `span` and `along`, which it calls, are 57% of 4.6 s, which is about what Pasthon's `span` takes (29% of 9.9 s
+with the profile): the arithmetic is as fast as gcc's at `-O1`. The operators of `Vec3` are written in place and don't
+show in the profile. The difference is the 39% of the runtime: every `Span`, `Ray`, `Hit`, `Bounce`, `Option[Real]` and the `Vec3`s
+that are kept in them is a block that is allocated, counted and freed, where C has them on the stack. Who lets go of
+them (callers of `rt_drop`): `meets` 9.0% (the `Span` it got from `span`), `light` 4.7%, `distanceAlong` 4.2%,
+`normalAt` 1.8%. None of these values outlives the routine that asked for it.
+
+Asked: a record that a routine makes or gets back, and that doesn't leave it, without a block: its fields in slots or
+registers, as the IR already does for an `Option` that is taken apart at once (`Giving.Item`). Lumen is the measure:
+`span` gives a record of two reals to `meets`, which reads both and drops it.
+
+Smaller, from a loop that only adds vectors made of random numbers (12 million turns, 2.1 s): `stopping()` takes a
+lock, 1% for the call and 7% for `pthread_mutex_lock` and `unlock` when it is asked every turn; and `Random`'s
+`wrappedProduct` and `wrappedSum`, which do by hand what one `imul` does, were 8%. In Lumen they are under 1%, as it
+asks `stopping()` once for a row of pixels.
+
+### #401 Small things of the language and its messages, met while writing Lumen
+
+language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's
+
+- `return if distance > least then Some(distance)` in a function that gives an `Option[Real]`: `E0300` "expected Real,
+  found Some[Real]". An `if` without `else` already makes the `Option` (SPEC §9.3), so the value is written bare. The
+  message is right and doesn't say so; who knows `Option` from elsewhere writes the `Some` each time. It could say:
+  "an 'if' without 'else' gives the Option itself: write 'distance'".
+- JSON in a text: every opening brace needs a backslash, as it would start a placeholder, and there is no text without
+  placeholders. The scene in the test of examples/lumen/Worlds.pst has thirteen of them; the other tests there make the
+  records in code to avoid it. A test of anything that reads JSON, a template or C will meet this. To decide: a form
+  of text block that takes braces as they are.
+- `requires` stands before the first statement, so a contract on something that the routine works out first writes it
+  twice: `requires cross(b - a, b: c - a) <> Zero`, and then `let edgeB := b - a` (`facet` in `Geometry.pst`).
+- A line that goes on with an operator, `assert complaint(shapes)` and under it `= "the scene has no shapes"`, is `E0041`
+  "unexpected indentation" and `E0040` "expected an expression, found '='". The message could say that an expression
+  goes on to the next line only inside parentheses or brackets.
+- `function unit(this: Axis): Vec3`, the unit vector of an axis: `E0040` "expected function name, found 'unit'". It
+  could say that `unit` is a keyword.
 
 ## Closed
 

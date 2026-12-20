@@ -1,0 +1,75 @@
+unit Rendering
+
+{ Rendering a picture tile by tile, several at once. Each tile is a job (`Workers`, SPEC
+  §11.2): the jobs share nothing, so each gets the tile to render and gives a `Patch` that
+  says which tile it is. The picture is put together here, in the code that started them. }
+
+uses Images, Sources, Workers
+
+type
+    { What was rendered: the picture, and how much of it. Tiles that weren't done are black. }
+    export Rendered = record
+        export image: Image
+        export tilesDone: Integer
+        export tileCount: Integer
+
+{ The picture of `width` by `height` whose `tiles` are rendered by `render`, `atOnce` of
+  them at a time. With a `budget`, after that many milliseconds the jobs are asked to stop,
+  and the picture has the tiles that were done by then.
+
+  `render` runs in other threads. `sendable` says so: the compiler then checks, where this
+  is called, that the function given keeps only what may go to another thread. }
+export function renderTiles(
+    tiles: List[Tile],
+    width,
+    height,
+    atOnce: Integer,
+    budget: Option[Integer],
+    sendable render: function(Tile): Patch,
+): Rendered
+    requires atOnce > 0
+    var picture := image(width, height: height)
+    let work := jobs[Patch](atOnce: atOnce)
+    for tile in tiles do work.add(() => render(tile))
+    let timeUp := if budget is Some(milliseconds) then after(milliseconds) else nothing()
+    var done := 0
+    while done < tiles.length() do
+        { until a job has ended, or the time is up; `wait` fails only in a job that was
+          asked to stop, which this isn't }
+        let ready := wait([work.source(), timeUp]).getOr([])
+        for patch in work.ready() do
+            picture.place(patch)
+            inc(var done)
+        if 1 in ready then
+            { the jobs that still run see it in `stopping()`, and those that wait never start }
+            work.stop()
+            break
+    return Rendered(image: picture, tilesDone: done, tileCount: tiles.length())
+
+{ A tile filled with one grey, lighter for a tile further to the right. }
+function flat(tile: Tile): Patch
+    let grey := Real32(tile.left) / 64.0
+    return Patch(
+        tile: tile,
+        pixels: for i := 1 to tile.width * tile.height do Pixel(red: grey, green: grey, blue: grey),
+    )
+
+test "the picture is the same, however many jobs render it"
+    let all := tiles(40, height: 24, size: 16, seed: 3)
+    let alone := renderTiles(all, width: 40, height: 24, atOnce: 1, budget: None, render: flat)
+    assert alone.tilesDone = 6 and alone.tileCount = 6
+    assert alone.image[39, 23].red = 0.5 and alone.image[15, 0].red = 0.0 and alone.image[16, 20].red = 0.25
+    for atOnce in [2, coreCount(), 16] do
+        assert renderTiles(all, width: 40, height: 24, atOnce: atOnce, budget: None, render: flat).image = alone.image
+
+test "a budget that is used up stops the jobs"
+    let all := tiles(64, height: 64, size: 16, seed: 3)
+    let slow := renderTiles(all, width: 64, height: 64, atOnce: 2, budget: Some(30), render: tile => idle(tile))
+    assert slow.tilesDone < 16 and slow.tileCount = 16
+
+{ A tile that takes a second, or less if the job is asked to stop. }
+function idle(tile: Tile): Patch
+    for i := 1 to 100 do
+        if stopping() then break
+        _ := pause(10)
+    return flat(tile)

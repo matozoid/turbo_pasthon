@@ -1,0 +1,109 @@
+unit Matrices
+
+{ Matrices of reals whose size is part of their type: a `Matrix[3, 4]` has 3 rows and 4
+  columns, and the compiler knows it. `a * b` only exists for an `a` with as many columns
+  as `b` has rows, and gives a matrix of the right size; `m[row, column]` is one cell.
+
+  `Rows` and `Cols` are constant type parameters (SPEC §8): numbers that are known when the
+  program is compiled, usable in types (`Array[Real, Cols]`) and as values (`Rows - 1`). }
+
+uses Strings
+
+type
+    { `Rows` by `Cols` reals. Other units make one with `zero()` or `identity()` and fill it
+      in with `m[row, column] := x`.
+
+      It holds reals and not any `T`: a matrix of `T` would ask a trait for `plus` and
+      `times`, and `Real` can't be given a trait that asks for operators (#386 in
+      docs/issues.md). }
+    export Matrix[Rows: Integer, Cols: Integer] = record
+        { An array of rows, not one `Array[Real, Rows * Cols]`: a constant argument can't
+          be an expression yet (#396). }
+        cells: Array[Array[Real, Cols], Rows]
+
+{ A matrix of zeros. The type that is expected tells its size: `var m: Matrix[2, 3] := zero()`. }
+export function zero[Rows: Integer, Cols: Integer](): Matrix[Rows, Cols]
+    { Each array is a `let` with its type, as a field doesn't tell `filled` its length (#396). }
+    let row: Array[Real, Cols] := filled(0.0)
+    let cells: Array[Array[Real, Cols], Rows] := filled(row)
+    return Matrix(cells: cells)
+
+{ The square matrix that changes nothing: ones from corner to corner. }
+export function identity[N: Integer](): Matrix[N, N]
+    var m: Matrix[N, N] := zero()
+    for i := 0 to N - 1 do
+        m[i, i] := 1.0
+    return m
+
+{ `m[row, column]` }
+function elementAt[Rows: Integer, Cols: Integer](this: Matrix[Rows, Cols], row, column: Integer): Real
+    requires row >= 0 and row < Rows and column >= 0 and column < Cols
+    return this.cells[row][column]
+
+{ `m[row, column] := value` }
+procedure setElementAt[Rows: Integer, Cols: Integer](
+    var this: Matrix[Rows, Cols],
+    row,
+    column: Integer,
+    value: Real,
+)
+    requires row >= 0 and row < Rows and column >= 0 and column < Cols
+    this.cells[row][column] := value
+
+{ `a * b`: first `b`, then `a`. The columns of `a` are the rows of `b`, or it doesn't compile. }
+function times[Rows: Integer, Inner: Integer, Cols: Integer](
+    a: Matrix[Rows, Inner],
+    b: Matrix[Inner, Cols],
+): Matrix[Rows, Cols]
+    var product: Matrix[Rows, Cols] := zero()
+    for row := 0 to Rows - 1 do
+        for column := 0 to Cols - 1 do
+            var sum := 0.0
+            for k := 0 to Inner - 1 do
+                sum := sum + a[row, k] * b[k, column]
+            product[row, column] := sum
+    return product
+
+{ `m * v`: the vector `v`, with a number for each column, moved by `m`. }
+function times[Rows: Integer, Cols: Integer](m: Matrix[Rows, Cols], v: Array[Real, Cols]): Array[Real, Rows]
+    var moved: Array[Real, Rows] := filled(0.0)
+    for row := 0 to Rows - 1 do
+        var sum := 0.0
+        for column := 0 to Cols - 1 do
+            sum := sum + m[row, column] * v[column]
+        moved[row] := sum
+    return moved
+
+{ `this` with its rows as columns. }
+export function transpose[Rows: Integer, Cols: Integer](this: Matrix[Rows, Cols]): Matrix[Cols, Rows]
+    var turned: Matrix[Cols, Rows] := zero()
+    for row := 0 to Rows - 1 do
+        for column := 0 to Cols - 1 do
+            turned[column, row] := this[row, column]
+    return turned
+
+{ A line for each row. }
+function toString[Rows: Integer, Cols: Integer](this: Matrix[Rows, Cols]): String
+    { Number by number: an `Array[Real, Cols]` has no text here, where `Cols` isn't a number yet (#396). }
+    let lines := for row in this.cells do (for x in row do "{x}").join(separator: " ")
+    return lines.join(separator: "\n")
+
+test "sizes are types"
+    var a: Matrix[2, 3] := zero()
+    var b: Matrix[3, 2] := zero()
+    for i := 0 to 1 do
+        for j := 0 to 2 do
+            a[i, j] := Real(i * 3 + j + 1)
+            b[j, i] := Real(j * 2 + i + 7)
+    let product := a * b
+    assert "{product}" = "58.0 64.0\n139.0 154.0"
+    assert a.transpose()[2, 1] = a[1, 2] and a.transpose().transpose() = a
+
+test "identity and vectors"
+    let same: Matrix[3, 3] := identity()
+    var m: Matrix[3, 3] := zero()
+    m[0, 1] := 2.0
+    m[2, 0] := -1.0
+    assert same * m = m and m * same = m
+    let v: Array[Real, 3] := [1.0, 10.0, 100.0]
+    assert m * v = [20.0, 0.0, -1.0] and same * v = v

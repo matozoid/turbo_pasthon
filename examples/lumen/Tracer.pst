@@ -1,0 +1,172 @@
+unit Tracer
+
+{ Path tracing: the light at a point of the picture is found by following rays from the
+  camera into the scene, bounce after bounce, until they reach a lamp or the sky, or are
+  given up. Where a surface sends a ray is drawn at random, so one path says little: a pixel
+  is the average of many, its samples, and more of them make a picture with less noise.
+
+  Every random number comes from a `Generator` that the caller gives, and that starts from
+  the seed of a tile. So a tile's pixels depend on its seed only, and not on what renders
+  the other tiles, or when. }
+
+uses Bvh, Cameras, Geometry, Images, Math, Random, Scenes, Vectors, Workers, Worlds
+
+type
+    { What a surface does to a ray: the ray goes on as `next`, and what it brings back is
+      seen through `tint`. }
+    Bounce = record
+        next: Ray
+        tint: Vec3
+
+const
+    White = Vec3(x: 1.0, y: 1.0, z: 1.0)
+
+{ The pixels of `tile` in a picture of `width` by `height`, each the average of `samples`
+  paths. A job that was asked to stop gives the rows it has: fewer pixels than the tile. }
+export function render(this: World, tile: Tile, width, height, samples: Integer): Patch
+    requires samples > 0
+    var random := generator(tile.seed)
+    let aspect := Real(width) / Real(height)
+    var pixels: List[Pixel] := []
+    for y := tile.top to tile.top + tile.height - 1 do
+        if stopping() then break
+        for x := tile.left to tile.left + tile.width - 1 do
+            var sum := Zero
+            for sample := 1 to samples do
+                { a point somewhere in the pixel, so that edges come out smooth }
+                let across := (Real(x) + random.random()) / Real(width)
+                let down := (Real(y) + random.random()) / Real(height)
+                sum := sum + this.light(this.lens.ray(across, down: down, aspect: aspect), random: var random)
+            pixels.add(pixel(sum / Real(samples)))
+    return Patch(tile: tile, pixels: pixels)
+
+{ The light that comes back along `ray`. }
+function light(this: World, ray: Ray, var random: Generator): Vec3
+    var found := Zero
+    { what the surfaces met so far leave of the light that is still to be found }
+    var filter := White
+    for bounce := 1 to this.maxBounces do
+        let hit := case this.tree.nearest(this.solids, ray: ray, least: Near, most: Far) of
+            Some(met): met
+            None: return found + filter * this.sky
+        let point := ray.at(hit.distance)
+        let outward := this.solids[hit.solid].normalAt(point)
+        let material := this.materials[this.materialOf[hit.solid]]
+        if material is Light(lamp) then return found + filter * lamp.emission.value
+        case material.bounce(ray, point: point, outward: outward, random: var random) of
+            Some(bounced):
+                filter := filter * bounced.tint
+                ray := bounced.next
+            None:
+                return found
+    return found
+
+{ Where a ray that meets a surface of `this` at `point` goes on, if it does. `outward` is
+  the unit vector that points out of the solid there. }
+function bounce(this: Material, ray: Ray, point, outward: Vec3, var random: Generator): Option[Bounce]
+    { the side of the surface that the ray comes from }
+    let entering := dot(ray.direction, b: outward) < 0.0
+    let facing := if entering then outward else -outward
+    case this of
+        Diffuse(matt):
+            { more often straight up from the surface than along it, as matt things shine }
+            let scattered := facing + randomDirection(var random)
+            let direction := if dot(scattered, b: scattered) < 1.0e-12 then facing else scattered.normalize()
+            return Some(Bounce(next: Ray(origin: point, direction: direction), tint: matt.color.value))
+        Metal(metal):
+            let blur := randomDirection(var random) * metal.roughness
+            let direction := (ray.direction.mirrored(facing) + blur).normalize()
+            { a blurred ray that would go into the metal is lost }
+            if dot(direction, b: facing) <= 0.0 then return None
+            return Some(Bounce(next: Ray(origin: point, direction: direction), tint: metal.color.value))
+        Glass(glass):
+            { how much slower light is on the far side than on this one }
+            let ratio := if entering then 1.0 / glass.index else glass.index
+            let cosine := least(-dot(ray.direction, b: facing), b: 1.0)
+            let sineBeyond := ratio * ratio * (1.0 - cosine * cosine)
+            let direction := (
+                if sineBeyond > 1.0 or random.random() < reflectance(cosine, ratio: ratio)
+                then ray.direction.mirrored(facing)
+                else ray.direction.bent(facing, ratio: ratio, cosine: cosine)
+            )
+            return Some(Bounce(next: Ray(origin: point, direction: direction), tint: White))
+        Light(_):
+            return None
+
+{ A direction, each as likely as any other: a point on the ball of radius 1. }
+function randomDirection(var random: Generator): Vec3
+    let z := 1.0 - 2.0 * random.random()
+    let radius := sqrt(most(0.0, b: 1.0 - z * z))
+    let angle := 2.0 * Pi * random.random()
+    return Vec3(x: radius * cos(angle), y: radius * sin(angle), z: z)
+
+{ `this` as a mirror with the normal `normal` sends it back. }
+function mirrored(this: Vec3, normal: Vec3): Vec3
+    return this - normal * (2.0 * dot(this, b: normal))
+
+{ `this` as it goes on beyond a surface with the normal `normal`, where light is `ratio`
+  times as slow (Snell's law). `cosine` is that of the angle between `this` and the normal. }
+function bent(this: Vec3, normal: Vec3, ratio, cosine: Real): Vec3
+    let across := (this + normal * cosine) * ratio
+    let along := normal * -sqrt(abs(1.0 - dot(across, b: across)))
+    return (across + along).normalize()
+
+{ The part of the light that glass mirrors, more at a flat angle (Schlick's estimate). }
+function reflectance(cosine, ratio: Real): Real
+    let head := (1.0 - ratio) / (1.0 + ratio)
+    let straight := head * head
+    let away := 1.0 - cosine
+    return straight + (1.0 - straight) * away * away * away * away * away
+
+test "mirrors and glass"
+    let down := Vec3(x: 1.0, y: -1.0, z: 0.0).normalize()
+    let up := Axis.Y.toVec3()
+    let back := down.mirrored(up)
+    assert abs(back.x - down.x) < 1.0e-12 and abs(back.y + down.y) < 1.0e-12
+    { straight through glass nothing bends, and little is mirrored }
+    let through := (-up).bent(up, ratio: 1.0 / 1.5, cosine: 1.0)
+    assert through = -up
+    assert abs(reflectance(1.0, ratio: 1.0 / 1.5) - 0.04) < 1.0e-12 and reflectance(0.0, ratio: 1.0 / 1.5) = 1.0
+    { a ray that goes in at an angle bends toward the normal }
+    let bentIn := down.bent(up, ratio: 1.0 / 1.5, cosine: -dot(down, b: up))
+    assert bentIn.x > 0.0 and bentIn.x < down.x and abs(bentIn.length() - 1.0) < 1.0e-12
+
+test "random directions have length 1 and go everywhere"
+    var random := generator(5)
+    var sum := Zero
+    for i := 1 to 2000 do
+        let d := randomDirection(var random)
+        assert abs(d.length() - 1.0) < 1.0e-12
+        sum := sum + d
+    assert (sum / 2000.0).length() < 0.05
+
+{ A lamp of light 2 that fills the whole view, in front of a camera at the origin; or with
+  `lit` false, a matt ball under a sky of light 1. }
+function sample(lit: Boolean): World
+    let material: Material := (
+        if lit then Light(emission: Triple(Vec3(x: 2.0, y: 2.0, z: 2.0)))
+        else Diffuse(color: Triple(Vec3(x: 0.5, y: 0.5, z: 0.5)))
+    )
+    let scene := Scene(
+        camera: Camera(position: Triple(Zero), target: Triple(Vec3(x: 0.0, y: 0.0, z: -1.0)), up: None),
+        sky: Some(Triple(White)),
+        materials: ["it": material],
+        shapes: [Sphere(center: Triple(Vec3(x: 0.0, y: 0.0, z: -3.0)), radius: 2.5, material: "it")],
+    )
+    return world(scene).value()
+
+test "a lamp gives its light, and a matt ball a part of the sky's"
+    let tile := Tile(left: 0, top: 0, width: 4, height: 2, seed: 9)
+    let lamp := sample(lit: true).render(tile, width: 4, height: 2, samples: 3)
+    assert lamp.pixels.length() = 8 and lamp.pixels.all(p => p = pixel(Vec3(x: 2.0, y: 2.0, z: 2.0)))
+    let ball := sample(lit: false).render(tile, width: 4, height: 2, samples: 50)
+    { one bounce off grey of 0.5 and then the sky, or more bounces and less light }
+    assert ball.pixels.all(p => p.red > 0.2 and p.red <= 0.5 and p.red = p.green and p.green = p.blue)
+
+test "the same seed gives the same pixels"
+    let world := sample(lit: false)
+    let tile := Tile(left: 0, top: 0, width: 3, height: 3, seed: 1)
+    let first := world.render(tile, width: 3, height: 3, samples: 4)
+    assert world.render(tile, width: 3, height: 3, samples: 4) = first
+    let other := Tile(left: 0, top: 0, width: 3, height: 3, seed: 2)
+    assert world.render(other, width: 3, height: 3, samples: 4) <> first

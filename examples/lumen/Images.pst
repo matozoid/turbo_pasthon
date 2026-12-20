@@ -1,0 +1,149 @@
+unit Images
+
+{ The picture while it is made: light per pixel, in `Real32`s, and the tiles that it is
+  rendered in. `image[x, y]` is one pixel, to read and to write, by the routines `elementAt`
+  and `setElementAt`. }
+
+uses Math, Random, Vectors
+
+type
+    { The light at one point of the picture: red, green and blue, 0 for none and 1 for as
+      much as a screen can show. The tracer counts in `Real`; a picture keeps millions of
+      these, and what a file gets of them is a byte, so they are `Real32`, half the size. }
+    export Pixel = record
+        export red: Real32
+        export green: Real32
+        export blue: Real32
+
+    { `width` by `height` pixels, black at first. Only `image` makes one. }
+    export Image = record
+        width: Integer
+        height: Integer
+        { row after row, from the top }
+        pixels: List[Pixel]
+
+    { A part of the picture that is rendered as one job: `width` by `height` pixels from
+      (`left`, `top`) on, with the seed of its own random numbers. }
+    export Tile = record
+        export left: Integer
+        export top: Integer
+        export width: Integer
+        export height: Integer
+        export seed: Integer
+
+    { A rendered tile: its pixels, row after row. A job gives one, and it says itself which
+      tile it is, as jobs end in any order. }
+    export Patch = record
+        export tile: Tile
+        export pixels: List[Pixel]
+
+const
+    Black = Pixel(red: 0.0, green: 0.0, blue: 0.0)
+    { A screen shows a byte `b` as the light (b / 255) to the power 2.2. }
+    Gamma = 2.2
+
+{ A black picture. }
+export function image(width, height: Integer): Image
+    requires width > 0 and height > 0
+    return Image(width: width, height: height, pixels: for i := 1 to width * height do Black)
+
+export function width(this: Image): Integer
+    return this.width
+
+export function height(this: Image): Integer
+    return this.height
+
+{ `image[x, y]`: the pixel in column `x` from the left and row `y` from the top. }
+function elementAt(this: Image, x, y: Integer): Pixel
+    requires x >= 0 and x < this.width and y >= 0 and y < this.height
+    return this.pixels[y * this.width + x]
+
+{ `image[x, y] := pixel` }
+procedure setElementAt(var this: Image, x, y: Integer, pixel: Pixel)
+    requires x >= 0 and x < this.width and y >= 0 and y < this.height
+    this.pixels[y * this.width + x] := pixel
+
+{ The pixel of the light `color`, red in `x`, green in `y` and blue in `z`. }
+export function pixel(color: Vec3): Pixel
+    return Pixel(red: Real32(color.x), green: Real32(color.y), blue: Real32(color.z))
+
+{ ---------------------------------------------------------------------- tiles }
+
+{ The tiles of a picture of `width` by `height`, each `size` by `size` or what is left of
+  that at the right and the bottom, row after row. Each gets its seed from `seed`, so the
+  same seed gives every tile the same random numbers, whatever renders them and in whatever
+  order. }
+export function tiles(width, height, size, seed: Integer): List[Tile]
+    requires width > 0 and height > 0 and size > 0
+    var seeds := generator(seed)
+    var all: List[Tile] := []
+    for top in stepped(0, past: height, by: size) do
+        for left in stepped(0, past: width, by: size) do
+            all.add(Tile(
+                left: left,
+                top: top,
+                width: min(size, b: width - left),
+                height: min(size, b: height - top),
+                seed: Integer(seeds.nextBits() shr 1),
+            ))
+    return all
+
+{ `from`, `from + by` and so on, as long as they are less than `past`. }
+function stepped(from, past, by: Integer): List[Integer]
+    return for k := 0 to (past - from - 1) div by do from + k * by
+
+{ Puts the pixels of `patch` where its tile is. }
+export procedure place(var this: Image, patch: Patch)
+    requires patch.pixels.length() = patch.tile.width * patch.tile.height
+    let tile := patch.tile
+    for k, pixel in patch.pixels.indexed() do
+        this[tile.left + k mod tile.width, tile.top + k div tile.width] := pixel
+
+{ ---------------------------------------------------------------------- bytes }
+
+{ The picture as a file has it: a byte each for the red, the green and the blue of every
+  pixel, row after row from the top. }
+export function toBytes(this: Image): List[Byte]
+    var bytes: List[Byte] := []
+    for p in this.pixels do
+        bytes.add(toByte(p.red))
+        bytes.add(toByte(p.green))
+        bytes.add(toByte(p.blue))
+    return bytes
+
+{ The byte that a screen shows as `light`: 0 for none or less, 255 for 1 or more. }
+function toByte(light: Real32): Byte
+    let shown := Real(light)
+    if not (shown > 0.0) then return 0  { also what is not a number }
+    if shown >= 1.0 then return 255
+    return Byte(trunc(power(shown, y: 1.0 / Gamma) * 255.0 + 0.5))
+
+test "pixels by column and row"
+    var picture := image(4, height: 3)
+    assert picture[3, 2] = Black and picture.width() = 4 and picture.height() = 3
+    picture[1, 2] := pixel(Vec3(x: 1.0, y: 0.5, z: 0.0))
+    assert picture[1, 2].green = 0.5 and picture[2, 1] = Black
+    let bytes := picture.toBytes()
+    assert bytes.length() = 36 and bytes[27] = 255 and bytes[28] = 186 and bytes[29] = 0
+
+test "light as a byte"
+    assert toByte(-1.0) = 0 and toByte(0.0) = 0 and toByte(1.0) = 255 and toByte(80.0) = 255
+    assert toByte(0.2140) = 127 and toByte(Real32(0.0 / 0.0)) = 0
+
+test "tiles cover the picture, each with its own seed"
+    let all := tiles(40, height: 20, size: 16, seed: 1)
+    assert all.length() = 6
+    assert all[2].left = 32 and all[2].width = 8 and all[2].height = 16
+    assert all[5].top = 16 and all[5].height = 4
+    assert (for t in all do t.width * t.height).sum() = 800
+    assert (for t in all do t.seed).toSet().length() = 6
+    assert all = tiles(40, height: 20, size: 16, seed: 1) and all[0].seed <> tiles(40, height: 20, size: 16, seed: 2)[0].seed
+
+test "a patch goes where its tile is"
+    var picture := image(4, height: 4)
+    let white := pixel(Vec3(x: 1.0, y: 1.0, z: 1.0))
+    picture.place(Patch(
+        tile: Tile(left: 2, top: 1, width: 2, height: 2, seed: 0),
+        pixels: [white, Black, Black, white],
+    ))
+    assert picture[2, 1] = white and picture[3, 2] = white and picture[3, 1] = Black and picture[1, 1] = Black

@@ -1,0 +1,226 @@
+unit Geometry
+
+{ Rays and the solids that they meet: balls, flat triangles and blocks. A `Solid` is a union
+  of the three, and each routine on it is a `case` with an arm for each: add a fourth, and
+  the compiler names every `case` that doesn't cover it. }
+
+uses Math, Vectors
+
+type
+    { A half line: from `origin` on, in `direction`, which has length 1. }
+    export Ray = record
+        export origin: Vec3
+        export direction: Vec3
+
+    { A block along the axes that something fits in. }
+    export Bounds = record
+        export low: Vec3
+        export high: Vec3
+
+    export Ball = record
+        export center: Vec3
+        export radius: Real
+
+    { A triangle, as its first corner and the two edges that leave it. Only `facet` makes
+      one, so `normal` is always the unit vector square to both. }
+    export Facet = record
+        export corner: Vec3
+        export edgeB: Vec3
+        export edgeC: Vec3
+        normal: Vec3
+
+    { A block with its sides along the axes. }
+    export Block = record
+        export low: Vec3
+        export high: Vec3
+
+    export Solid = Ball | Facet | Block
+
+    { The part of a ray inside a block: from `enter` to `leave`, measured along the ray. There
+      is none if `enter` is beyond `leave`. }
+    Span = record
+        enter: Real
+        leave: Real
+
+const
+    { Farther than anything in a scene. }
+    export Far = 1.0e30
+    { A ray that starts on a surface doesn't meet it again within this distance. }
+    export Near = 1.0e-6
+
+{ The triangle with corners `a`, `b` and `c`, which aren't on one line. }
+export function facet(a, b, c: Vec3): Facet
+    requires cross(b - a, b: c - a) <> Zero
+    let edgeB := b - a
+    let edgeC := c - a
+    return Facet(corner: a, edgeB: edgeB, edgeC: edgeC, normal: cross(edgeB, b: edgeC).normalize())
+
+{ The point at `distance` along the ray. }
+export function at(this: Ray, distance: Real): Vec3
+    return this.origin + this.direction * distance
+
+{ One divided by each part of the direction, which the tests against blocks multiply by.
+  A part of 0 gives an infinity, which they can handle. }
+export function inverse(this: Ray): Vec3
+    return Vec3(x: 1.0 / this.direction.x, y: 1.0 / this.direction.y, z: 1.0 / this.direction.z)
+
+{ --------------------------------------------------------------------- bounds }
+
+{ The bounds around both. }
+export function join(this: Bounds, other: Bounds): Bounds
+    return Bounds(low: lowest(this.low, b: other.low), high: highest(this.high, b: other.high))
+
+export function center(this: Bounds): Vec3
+    return (this.low + this.high) * 0.5
+
+{ The axis along which `this` is longest. }
+export function longestAxis(this: Bounds): Axis
+    let size := this.high - this.low
+    if size.x >= size.y and size.x >= size.z then return Axis.X
+    return if size.y >= size.z then Axis.Y else Axis.Z
+
+{ What fits around `this`. }
+export function bounds(this: Solid): Bounds
+    case this of
+        Ball(b):
+            let reach := Vec3(x: b.radius, y: b.radius, z: b.radius)
+            return Bounds(low: b.center - reach, high: b.center + reach)
+        Facet(f):
+            let b := f.corner + f.edgeB
+            let c := f.corner + f.edgeC
+            return Bounds(low: lowest(f.corner, b: lowest(b, b: c)), high: highest(f.corner, b: highest(b, b: c)))
+        Block(b):
+            return Bounds(low: b.low, high: b.high)
+
+{ Where the ray is between the six sides of the block from `low` to `high`: between the two
+  sides of each axis, for all three at once. }
+function span(low, high: Vec3, ray: Ray, inverse: Vec3): Span
+    var enter := -Far
+    var leave := Far
+    for axis in Axis do
+        let near := (low.along(axis) - ray.origin.along(axis)) * inverse.along(axis)
+        let far := (high.along(axis) - ray.origin.along(axis)) * inverse.along(axis)
+        enter := most(enter, b: least(near, b: far))
+        leave := least(leave, b: most(near, b: far))
+    return Span(enter: enter, leave: leave)
+
+{ Whether the ray, whose `inverse()` is `inverse`, goes through `this` between the distances
+  `least` and `most`. }
+export function meets(this: Bounds, ray: Ray, inverse: Vec3, least, most: Real): Boolean
+    let inside := span(this.low, high: this.high, ray: ray, inverse: inverse)
+    return inside.enter <= inside.leave and inside.leave > least and inside.enter < most
+
+{ --------------------------------------------------------------------- solids }
+
+{ How far along the ray it first meets `this`, if it does between `least` and `most`. }
+export function distanceAlong(this: Solid, ray: Ray, least, most: Real): Option[Real]
+    case this of
+        Ball(b):
+            return b.distanceAlong(ray, least: least, most: most)
+        Facet(f):
+            return f.distanceAlong(ray, least: least, most: most)
+        Block(b):
+            let inside := span(b.low, high: b.high, ray: ray, inverse: ray.inverse())
+            if inside.enter > inside.leave then return None
+            { from outside it is met where the ray enters, from inside where it leaves }
+            let distance := if inside.enter > least then inside.enter else inside.leave
+            return if distance > least and distance < most then distance
+
+{ The two answers of a quadratic equation, the nearer one first. }
+function distanceAlong(this: Ball, ray: Ray, least, most: Real): Option[Real]
+    let toOrigin := ray.origin - this.center
+    let half := dot(toOrigin, b: ray.direction)
+    let discriminant := half * half - (dot(toOrigin, b: toOrigin) - this.radius * this.radius)
+    if discriminant < 0.0 then return None
+    let root := sqrt(discriminant)
+    let nearer := -half - root
+    if nearer > least and nearer < most then return Some(nearer)
+    let farther := -half + root
+    return if farther > least and farther < most then farther
+
+{ By Möller and Trumbore: the point is found as a mix of the three corners, and is in the
+  triangle if no corner has a negative share. }
+function distanceAlong(this: Facet, ray: Ray, least, most: Real): Option[Real]
+    let p := cross(ray.direction, b: this.edgeC)
+    let determinant := dot(this.edgeB, b: p)
+    if abs(determinant) < 1.0e-12 then return None  { the ray runs along the triangle }
+    let toOrigin := ray.origin - this.corner
+    let shareB := dot(toOrigin, b: p) / determinant
+    if shareB < 0.0 or shareB > 1.0 then return None
+    let q := cross(toOrigin, b: this.edgeB)
+    let shareC := dot(ray.direction, b: q) / determinant
+    if shareC < 0.0 or shareB + shareC > 1.0 then return None
+    let distance := dot(this.edgeC, b: q) / determinant
+    return if distance > least and distance < most then distance
+
+{ The unit vector that points straight out of `this` at `point`, which is on its surface. }
+export function normalAt(this: Solid, point: Vec3): Vec3
+    case this of
+        Ball(b):
+            return (point - b.center) / b.radius
+        Facet(f):
+            return f.normal
+        Block(b):
+            { the side that the point is nearest to }
+            var best := Far
+            var normal := Zero
+            for axis in Axis do
+                let toLow := abs(point.along(axis) - b.low.along(axis))
+                if toLow < best then
+                    best := toLow
+                    normal := -axis.toVec3()
+                let toHigh := abs(point.along(axis) - b.high.along(axis))
+                if toHigh < best then
+                    best := toHigh
+                    normal := axis.toVec3()
+            return normal
+
+test "a ball is met from outside and from inside"
+    let ball: Solid := Ball(center: Vec3(x: 0.0, y: 0.0, z: -5.0), radius: 1.0)
+    let ahead := Ray(origin: Zero, direction: Vec3(x: 0.0, y: 0.0, z: -1.0))
+    assert ball.distanceAlong(ahead, least: Near, most: Far) = Some(4.0)
+    assert ball.distanceAlong(ahead, least: 4.5, most: Far) = Some(6.0)
+    assert ball.distanceAlong(ahead, least: Near, most: 3.0) is None
+    let aside := Ray(origin: Zero, direction: Vec3(x: 1.0, y: 0.0, z: 0.0))
+    assert ball.distanceAlong(aside, least: Near, most: Far) is None
+    assert ball.normalAt(ahead.at(4.0)) = Vec3(x: 0.0, y: 0.0, z: 1.0)
+    assert ball.bounds() = Bounds(low: Vec3(x: -1.0, y: -1.0, z: -6.0), high: Vec3(x: 1.0, y: 1.0, z: -4.0))
+
+test "a triangle is met inside its corners only"
+    let triangle: Solid := facet(
+        Vec3(x: -1.0, y: 0.0, z: -2.0),
+        b: Vec3(x: 1.0, y: 0.0, z: -2.0),
+        c: Vec3(x: 0.0, y: 2.0, z: -2.0),
+    )
+    let down := Vec3(x: 0.0, y: 0.0, z: -1.0)
+    assert triangle.distanceAlong(
+        Ray(origin: Vec3(x: 0.0, y: 0.5, z: 0.0), direction: down),
+        least: Near,
+        most: Far,
+    ) = Some(2.0)
+    assert triangle.distanceAlong(
+        Ray(origin: Vec3(x: 0.9, y: 1.5, z: 0.0), direction: down),
+        least: Near,
+        most: Far,
+    ) is None
+    assert triangle.distanceAlong(
+        Ray(origin: Zero, direction: Vec3(x: 1.0, y: 0.0, z: 0.0)),
+        least: Near,
+        most: Far,
+    ) is None
+    assert triangle.normalAt(Zero) = Vec3(x: 0.0, y: 0.0, z: 1.0)
+
+test "a block, and the bounds around things"
+    let block: Solid := Block(low: Vec3(x: -1.0, y: -1.0, z: -4.0), high: Vec3(x: 1.0, y: 1.0, z: -2.0))
+    let ahead := Ray(origin: Zero, direction: Vec3(x: 0.0, y: 0.0, z: -1.0))
+    assert block.distanceAlong(ahead, least: Near, most: Far) = Some(2.0)
+    assert block.normalAt(ahead.at(2.0)) = Vec3(x: 0.0, y: 0.0, z: 1.0)
+    let within := Ray(origin: Vec3(x: 0.0, y: 0.0, z: -3.0), direction: Vec3(x: 0.0, y: 1.0, z: 0.0))
+    assert block.distanceAlong(within, least: Near, most: Far) = Some(1.0)
+    assert block.normalAt(within.at(1.0)) = Vec3(x: 0.0, y: 1.0, z: 0.0)
+    let around := block.bounds().join(Bounds(low: Zero, high: Vec3(x: 5.0, y: 0.5, z: 0.5)))
+    assert around.low = Vec3(x: -1.0, y: -1.0, z: -4.0) and around.high = Vec3(x: 5.0, y: 1.0, z: 0.5)
+    assert around.longestAxis() = Axis.X and around.center().x = 2.0
+    assert block.bounds().meets(ahead, inverse: ahead.inverse(), least: Near, most: Far)
+    assert not block.bounds().meets(ahead, inverse: ahead.inverse(), least: Near, most: 1.5)
+    assert not block.bounds().meets(ahead, inverse: ahead.inverse(), least: 4.5, most: Far)

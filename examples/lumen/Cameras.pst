@@ -1,0 +1,88 @@
+unit Cameras
+
+{ The camera as the tracer uses it: a `Lens`, which gives the ray for a point of the picture.
+
+  In its own space a camera stands at the origin, looks down the negative z axis and has y
+  up. Where it stands in the scene is a `Matrix[4, 4]` that takes its space to the scene's:
+  the product of a turn and a move. A direction is a vector of four numbers that ends in 0,
+  which the move leaves alone, and a point one that ends in 1. }
+
+uses Geometry, Math, Matrices, Vectors
+
+type
+    { A direction or a point with a fourth number, for a `Matrix[4, 4]`. }
+    Vec4 = Array[Real, 4]
+
+    { Only `lens` makes one. }
+    export Lens = record
+        toScene: Matrix[4, 4]
+        { where the camera stands: the origin of its space, in the scene }
+        position: Vec3
+        { half the height of the picture, one unit away from the camera }
+        halfHeight: Real
+
+{ The camera at `position` that has `target` in the middle of its picture and `up` upward,
+  and sees `fieldOfView` degrees from the bottom of the picture to its top. `up` doesn't
+  point along the line from `position` to `target`. }
+export function lens(position, target, up: Vec3, fieldOfView: Real): Lens
+    requires position <> target and fieldOfView > 0.0 and fieldOfView < 180.0
+    requires cross(target - position, b: up) <> Zero
+    let back := (position - target).normalize()
+    let right := cross(up, b: back).normalize()
+    let above := cross(back, b: right)
+    let toScene := move(position) * turn(right, y: above, z: back)
+    let origin: Vec4 := [0.0, 0.0, 0.0, 1.0]
+    return Lens(
+        toScene: toScene,
+        position: (toScene * origin).toVec3(),
+        halfHeight: tan(fieldOfView * Pi / 360.0),
+    )
+
+{ The matrix that moves every point by `by`. }
+function move(by: Vec3): Matrix[4, 4]
+    var m: Matrix[4, 4] := identity()
+    m[0, 3] := by.x
+    m[1, 3] := by.y
+    m[2, 3] := by.z
+    return m
+
+{ The matrix that turns the three axes to `x`, `y` and `z`, which are its columns. }
+function turn(x, y, z: Vec3): Matrix[4, 4]
+    var m: Matrix[4, 4] := identity()
+    for column, axis in [x, y, z].indexed() do
+        m[0, column] := axis.x
+        m[1, column] := axis.y
+        m[2, column] := axis.z
+    return m
+
+function toVec3(this: Vec4): Vec3
+    return Vec3(x: this[0], y: this[1], z: this[2])
+
+{ The ray through the point of the picture that is `across` of the way from its left side to
+  its right and `down` of the way from its top to its bottom, both from 0 to 1. `aspect` is
+  the picture's width divided by its height. }
+export function ray(this: Lens, across, down, aspect: Real): Ray
+    let inCamera: Vec4 := [
+        (2.0 * across - 1.0) * aspect * this.halfHeight,
+        (1.0 - 2.0 * down) * this.halfHeight,
+        -1.0,
+        0.0,
+    ]
+    return Ray(origin: this.position, direction: (this.toScene * inCamera).toVec3().normalize())
+
+test "the middle of the picture is the target"
+    let from := Vec3(x: 3.0, y: 2.0, z: 5.0)
+    let camera := lens(from, target: Vec3(x: 3.0, y: 2.0, z: -1.0), up: Vec3(x: 0.0, y: 1.0, z: 0.0), fieldOfView: 90.0)
+    let middle := camera.ray(0.5, down: 0.5, aspect: 2.0)
+    assert middle.origin = from and middle.direction = Vec3(x: 0.0, y: 0.0, z: -1.0)
+    { 90 degrees: the top of the picture is as far up as the picture is away }
+    let top := camera.ray(0.5, down: 0.0, aspect: 2.0)
+    assert abs(top.direction.y + top.direction.z) < 1.0e-12 and top.direction.x = 0.0
+    let corner := camera.ray(1.0, down: 1.0, aspect: 2.0)
+    assert corner.direction.x > 0.0 and abs(corner.direction.x + 2.0 * corner.direction.y) < 1.0e-12
+
+test "a camera that looks along another axis"
+    let camera := lens(Zero, target: Vec3(x: 10.0, y: 0.0, z: 0.0), up: Vec3(x: 0.0, y: 0.0, z: 1.0), fieldOfView: 40.0)
+    let middle := camera.ray(0.5, down: 0.5, aspect: 1.0)
+    assert abs(middle.direction.x - 1.0) < 1.0e-12
+    assert camera.ray(0.5, down: 0.0, aspect: 1.0).direction.z > 0.0

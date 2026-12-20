@@ -1,0 +1,139 @@
+program Lumen
+
+{ A path tracer: renders the scene of a JSON file to a PNG file.
+
+      lumen scene.json -o out.png [--seed N] [--samples N] [--size WxH] [--jobs N]
+
+  The picture is rendered in tiles of 16 by 16 pixels, each a job, as many at once as the
+  machine has cores. A seed, a size and a number of samples always give the same picture,
+  whatever the number of jobs: the line that the program prints has the SHA-256 of its
+  pixels. README.md says where the parts are, and `c/lumen.c` is the same program in C. }
+
+uses Args, Clock, Encoding, Env, Files, Hashes, IO, Images, Paths, Png, Rendering, Strings, Tracer, Workers, Worlds
+
+type
+    { What the command line asks for. }
+    Request = record
+        scene: Path
+        output: Path
+        width: Integer
+        height: Integer
+        samples: Integer
+        seed: Integer
+        jobs: Integer
+        budget: Option[Integer]
+        timed: Boolean
+        compare: Option[Path]
+
+const
+    TileSize = 16
+
+function cli(): Command
+    return Command(
+        name: "lumen",
+        about: "Renders the scene of a JSON file to a PNG file, by path tracing.",
+        options: [
+            option("output", short: "o", value: "FILE", help: "The PNG file to write", default: "out.png"),
+            integerOption(
+                "seed",
+                help: "Where the random numbers start: the same seed, the same picture",
+                default: "1",
+            ),
+            integerOption(
+                "samples",
+                short: "s",
+                help: "Paths of light per pixel: more is slower, with less noise",
+                default: "16",
+            ),
+            option("size", value: "WxH", help: "The picture's width and height in pixels", default: "320x240"),
+            integerOption("jobs", short: "j", help: "Tiles rendered at once (default: one for each core)"),
+            integerOption("budget", value: "MS", help: "Stop after MS milliseconds, with the tiles done by then"),
+            flag("time", help: "Say how long rendering took"),
+            option("compare", value: "FILE", help: "Say how the picture differs from this PNG file"),
+        ],
+        arguments: [argument("scene", help: "The scene, a JSON file")],
+    )
+
+{ What `parsed` asks for, or what is wrong with it. }
+function request(parsed: Parsed): Result[Request, String]
+    let size := parsed.text("size").getOr("")
+    let sides := for side in size.toLowerCase().split("x") do parseInteger(side).getOr(0)
+    if sides.length() <> 2 or sides[0] < 1 or sides[1] < 1 then
+        return Err("--size is a width and a height, as in 320x240, not '{size}'")
+    let asked := Request(
+        scene: path(parsed.text("scene").getOr("")),
+        output: path(parsed.text("output").getOr("")),
+        width: sides[0],
+        height: sides[1],
+        samples: parsed.integer("samples").getOr(16),
+        seed: parsed.integer("seed").getOr(1),
+        jobs: parsed.integer("jobs").getOr(coreCount()),
+        budget: parsed.integer("budget"),
+        timed: parsed.flag("time"),
+        compare: if parsed.text("compare") is Some(file) then path(file),
+    )
+    if asked.samples < 1 then return Err("--samples is at least 1")
+    if asked.jobs < 1 then return Err("--jobs is at least 1")
+    return Ok(asked)
+
+function readBytes(file: Path): Result[List[Byte], String]
+    let opened := try open(file)
+    return opened.readAllBytes()
+
+procedure writeBytes(file: Path, bytes: List[Byte]): Err[String]
+    let created := try create(file)
+    try created.writeBytes(bytes)
+    try created.close()
+
+{ How the picture of `bytes` differs from the one in the PNG file `other`, in a sentence. }
+function difference(bytes: List[Byte], asked: Request, other: Path): Result[String, String]
+    let theirs := case decode(try readBytes(other)) of
+        Ok(picture): picture
+        Err(e): return Err("{other}: {e}")
+    if theirs.width <> asked.width or theirs.height <> asked.height then
+        return Ok("{other} is {theirs.width}x{theirs.height}: another size")
+    var differing := 0
+    var total := 0
+    for mine, their in zip(bytes, b: theirs.bytes) do
+        if mine <> their then inc(var differing)
+        inc(var total, abs(Integer(mine) - Integer(their)))
+    if differing = 0 then return Ok("{other} has the same pixels")
+    let mean := Real(total) / Real(bytes.length())
+    return Ok("{other} differs in {differing} of {bytes.length()} bytes, {mean:0:3} of 255 on average")
+
+procedure run(arguments: List[String]): Err[String]
+    let parsed := try cli().parse(arguments)
+    if parsed.help then
+        write(cli().usage())
+        return
+    let asked := try request(parsed)
+    let text := try ofUtf8(try readBytes(asked.scene))
+    let loaded := case parseWorld(text) of
+        Ok(world): world
+        Err(e): return Err("{asked.scene}: {e}")
+    { One copy of the world for all the jobs, which only read it. Without `frozen` each job
+      would get a copy of its own. }
+    frozen let world := loaded
+    let started := monotonicMilliseconds()
+    let rendered := renderTiles(
+        tiles(asked.width, height: asked.height, size: TileSize, seed: asked.seed),
+        width: asked.width,
+        height: asked.height,
+        atOnce: asked.jobs,
+        budget: asked.budget,
+        render: tile => world.render(tile, width: asked.width, height: asked.height, samples: asked.samples),
+    )
+    let elapsed := monotonicMilliseconds() - started
+    let bytes := rendered.image.toBytes()
+    try writeBytes(asked.output, bytes: encode(Picture(width: asked.width, height: asked.height, bytes: bytes)))
+    writeln("{asked.output}: {asked.width}x{asked.height}, {asked.samples} samples, seed {asked.seed}")
+    if rendered.tilesDone < rendered.tileCount then
+        writeln("out of time: {rendered.tilesDone} of {rendered.tileCount} tiles are rendered")
+    else
+        writeln("sha256 of the pixels: {bytes.toSha256Hex()}")
+    if asked.timed then writeln("rendered in {elapsed} ms, {asked.jobs} at once")
+    if asked.compare is Some(other) then writeln(try difference(bytes, asked: asked, other: other))
+
+if run(args()) is Err(e) then
+    writelnError("lumen: {e}")
+    halt(1)
