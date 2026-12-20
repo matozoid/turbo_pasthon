@@ -1404,6 +1404,68 @@ compiler · bug · filed 2026-12-20, found with #377
 `E0990` when the program is built: "type parameter 'N' as a value is not supported by the code generator yet". So are
 `return N + 1` and `"{N}"`. `pst check` says nothing.
 
+### #383 Freeing a large tree takes 4 times as long as in Nim: `rt_release` in Lindeboom's parsers
+
+runtime, code generator · speed · filed 2026-12-20, from Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
+
+Lindeboom's generated parsers, built with v0.17 `pst release`, against the Nim version's (`-d:release`), with the
+same algorithm. The best of five parses of the same input, in one program:
+
+| input | Pasthon | Nim | v0.12, Pasthon |
+|---|---|---|---|
+| 1.9 MB of Lua | 1.15 s | 0.73 s | 4.0 s |
+| 2.4 MB of JSON | 0.31 s | 0.15 s | 0.8 s |
+
+The gap went from 3 times to 1.6 to 2 since v0.12 (#155, #156, #167). The whole program (`perf stat`,
+five parses and freeing their trees): Lua 35.2 against 25.9 billion instructions and 19.5 against 13.1 billion
+cycles; JSON 9.2 against 5.3 billion instructions, 5.3 against 3.3 billion cycles. What is left is mostly letting
+go of blocks (`perf record`, share of the whole program):
+
+| | Lua | JSON |
+|---|---|---|
+| `rt_release` | 17% | 33% |
+| of that, freeing the parse trees at the end of each round | 7% | 25% |
+| `rt_memory` + `rt_free` | 9% | 10% |
+| `rt_unique` | 4% | 7% |
+| Nim: destroying its trees (`eqdestroy`) | 2.3% | 9.3% |
+| Nim: `rawAlloc` + `dealloc` | 12% | 15% |
+
+Allocating costs about what it does in Nim; freeing is the difference. The trees are `ParseNode` records with a
+`List` of sons (Lindeboom's `LindeboomParser`), one node a token or rule. Freeing them takes about 1.3 billion
+cycles for JSON against Nim's 0.31 (4.3 times), and 1.4 against 0.30 for Lua (share times cycles). Lua's other 10%
+of `rt_release` is the stacks and sets of prediction (`LindeboomPrediction.predictInContext`), made and dropped for
+each prediction.
+
+In `rt_release` 29% of the samples are the `dec` of the count, the first touch of the block, which Nim pays as
+well. The rest is the path of a block whose count reaches 0. Each such block, also one that an outer
+call will free, pushes and pops all caller-saved registers, links into `pending`, and its slots are walked by the
+descriptor, a kind compared for every slot, with a call to `rt_release` for each counted one.
+
+Suggested, in the order that seems cheapest:
+
+- A block that dies while `draining` is set goes on `pending` without saving all registers: only `pending` and
+  its count word are touched.
+- In the slot walk, decrement a child's count in place and call nothing when it stays above 0; when it reaches
+  0, link it into `pending` there.
+- The routine for each type of #346, which knows its counted slots, so it doesn't compare kinds: for a list of
+  records, a loop over the elements.
+
+Measured with Lindeboom's `pasthon/examples/lua` (the JSON one alike, with `parseJson`), built after
+`pasthon/build.sh`, and the Lua sample repeated to 1.9 MB:
+
+```pasthon
+program SLua
+
+uses Clock, Env, Files, IO, LuaParser from "<lindeboom>/pasthon/examples/lua",
+    LindeboomDiagnostics from "<lindeboom>/pasthon/runtime", LindeboomParser from "<lindeboom>/pasthon/runtime", Paths
+
+let source := open(path(args()[0])).value().readAllBytes().value()
+for i := 1 to 5 do
+    let start := monotonicMilliseconds()
+    let r := parseChunk(source)
+    writeln("{monotonicMilliseconds() - start} ms {r.tree.sons.length()} {errorCount(r.diagnostics)}")
+```
+
 ## Closed
 
 ### #376 One generic instance for places that see different routines
