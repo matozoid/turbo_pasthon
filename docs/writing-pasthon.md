@@ -22,6 +22,9 @@ reference; `pst query explain CODE` explains an error code.
   program do its main thing with words, and have a few commands beside it (`runner [TASK...]`,
   `runner list`)? Then it is one `Command` with both `arguments` and `commands`, not a look at the
   first word.
+- Does the program take the whole terminal, as an editor or a pager? Then it writes
+  `enterAlternateScreen()` of `Terminal` at its start and `leaveAlternateScreen()` in a `defer`, so that
+  the shell's lines come back; not escape codes of its own. A program that prints lines doesn't.
 - A file or directory is a `Path` (`uses Paths`), not a `String`: `open(path("data.txt"))`,
   `dir.resolve("a.txt")` to join, `p.name()` and `p.parent()` for its parts, and
   `"{p}"` or `p.toString()` to write one (`"{x}"` uses the `toString` of any type that has one;

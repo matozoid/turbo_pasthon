@@ -70,7 +70,7 @@ blanks (`Screens.pst`, `Editors.scroll`).
 
 | What | Where |
 |---|---|
-| `Terminal`: raw mode, keys, the size, styles, cursor movement; a screen drawn by the rows that changed | `Terminals.pst`, `KeyNames.pst` (`nameOf`) |
+| `Terminal`: raw mode, keys, the size, styles, cursor movement, the alternate screen; a screen drawn by the rows that changed | `Terminals.pst`, `KeyNames.pst` (`nameOf`) |
 | `Signals`: `WindowChanged` (SIGWINCH) read beside the keys with `wait`, and SIGTERM | `Terminals.pst` (`editOnTerminal`) |
 | `Unicode`: grapheme clusters, display widths, `fit` and `pad` | `Cells.pst`, `Screens.pst` (`statusLine`) |
 | unions of commands, and nested patterns that take them apart: `Change(Motion(WordForward))`, `Motion(ToLine(_))` | `Commands.pst`, `Editors.pst` (`perform`), `Motions.pst` (`isLinewise`) |

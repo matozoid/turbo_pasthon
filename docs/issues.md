@@ -2331,6 +2331,13 @@ language · library · diagnostics · filed 2026-12-20, from the sample Edit (#3
 pattern ("expected a name for the variant's value, '_', or a variant of it", which doesn't say that `to` is a word of
 the language), and a function named `until`.
 
+2026-12-21: the first point done, as decided: `enterAlternateScreen()` and `leaveAlternateScreen()` in `Terminal`,
+beside `clearScreen()`, text to write as the others are (SPEC §14). On Windows it is the same sequence, which the console
+takes for its alternate screen buffer once it processes escape sequences (`ENABLE_VIRTUAL_TERMINAL_PROCESSING`, which
+`colorEnabled` and `enterRawMode` turn on); `CreateConsoleScreenBuffer` would need the program's writes to go to another
+handle. examples/edit lost its escape codes; the guide says when. `pst query`, `pst lsp` and `pst mcp` checked: the two
+come with the unit's other routines, and nothing had to change. Left: the other points.
+
 ### #425 Edit takes 0.25 ms a key, nearly all of it making the screen: `Unicode` gives clusters as texts and measures each again
 
 library · speed · filed 2026-12-20, from the sample Edit (#388); see #400 and #423

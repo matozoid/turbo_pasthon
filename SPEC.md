@@ -5530,7 +5530,7 @@ if try raw.readKey() is Some(key) and key is Character(c) then
 | `style()` | a `Style`, with `bold`, `dim`, `italic`, `underline`, `foreground(color)` and `background(color)` |
 | `basic(c)`, `indexed(n)`, `rgb(r, g, b)`, `defaultColor()` | a `Color`; a `BasicColor` can be given as it is too |
 | `s.applyStyle(style, stream: s)` | the text in that style, if the stream shows colours |
-| `cursorTo(row, column: c)`, `cursorUp(n)`, `cursorDown(n)`, `cursorLeft(n)`, `cursorRight(n)`, `hideCursor()`, `showCursor()`, `clearScreen()`, `clearLine()`, `clearToEndOfLine()` | text that does so when it is written |
+| `cursorTo(row, column: c)`, `cursorUp(n)`, `cursorDown(n)`, `cursorLeft(n)`, `cursorRight(n)`, `hideCursor()`, `showCursor()`, `clearScreen()`, `clearLine()`, `clearToEndOfLine()`, `enterAlternateScreen()`, `leaveAlternateScreen()` | text that does so when it is written; the alternate screen is a page of its own, as an editor takes, and leaving it brings the lines before back |
 | `enterRawMode()` | a `ref RawMode`, in which keys come at once and aren't shown |
 | `r.readKey(timeout)` | the next `Key`: `Ok(None)` if none came in so many milliseconds |
 

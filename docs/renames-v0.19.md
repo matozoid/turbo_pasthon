@@ -33,6 +33,10 @@ program's own directory. A program on an older release first goes to v0.18
   argument after `--`. Nothing has to change. A program that looked at the first word itself, to choose
   between two `Command`s, can declare one with both; `--help` then lists the arguments and the commands.
 
+- **`Terminal` has `enterAlternateScreen()` and `leaveAlternateScreen()`** (SPEC §14), beside `clearScreen()`.
+  Nothing has to change; `"\u{1B}[?1049h"` and `"\u{1B}[?1049l"` written by hand can be these. A routine of the
+  program's own of one of these names goes first.
+
 ## The tools
 
 - **`pst fmt` breaks a chain of calls in parentheses before its dots** (SPEC §15.3), one call to a line, and keeps a
