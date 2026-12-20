@@ -1493,6 +1493,8 @@ language · library · questions for the user · filed 2026-12-20, by the agent 
   and nowhere else. std needs none, so only `System` may.
   Decided with the user 2026-12-20: it stays an error (`E0734`); each type has its own one line in its own unit.
 - `next`, which a `for` calls too, isn't among the names of #378. It can still be declared in any unit.
+  Decided with the user 2026-12-20: `next` joins the list: only in the unit of its type (`E0734`) and only in the forms
+  that `for` and `try for` call (`E0730`). Check the ports for a `next` that means something else, and tell them.
 
 ### #387 What the AI trials of 2026-12-20 found: gaps in the guide, and messages that don't name the repair
 
