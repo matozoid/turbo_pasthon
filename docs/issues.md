@@ -2042,6 +2042,10 @@ Proposed, as it stands and is tested in examples/vault/FileTrees.pst, which uses
 Not in it, and asked for by nobody yet: following links, a largest depth, giving a directory after its entries (which
 `removeTree` wants).
 
+**Decided with the user, 2026-12-20:** `Files` gets `walk`: each entry below a directory, one at a time, read with `try for`;
+symbolic links reported and not followed; the entries of one directory in the order of their names. To build from
+examples/vault/FileTrees.pst, which Vault then uses from std.
+
 ### #407 `Files` can't read or make a symbolic link, set a file's time, or say who owns it
 
 library · request · filed 2026-12-20, from the sample Vault (#388)
