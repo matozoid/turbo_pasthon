@@ -2048,7 +2048,10 @@ ends the whole group, the child and all that it started; a job object on Windows
 directory is `path("./tool")`. Not found is an `Err` that says so, in place of the status 127. 
 **Decided the same day, the second point:** `runForOutput` takes what `run` takes but `output` and `errors`, and gives a
 record with `status`, `output` and `errors`, the last two as `String`; output that isn't UTF-8 is an `Err`. `run` stays as
-it is. The handle for a running child is still a question.
+it is.
+
+**Decided the same day, the third point: no handle.** A program that runs beside this one is a `run` or `runForOutput`
+inside a job or worker, which gives the `source()`, the `stop()` (of the whole group) and the result. One way, not two.
 
 2026-12-20: the last point and the second are done: `run` and `runForOutput` look for a name in `PATH`
 (`programFor` in std/Processes.pst and Processes.windows.pst), and `runForOutput` gives a `ProgramOutput`, read
