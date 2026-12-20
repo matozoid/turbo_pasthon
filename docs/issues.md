@@ -2491,6 +2491,10 @@ build.c-null-size-lend has it). After the release:
   come, and cutting it to what came, was slower (5.55 s, 6.45 s of user time); it would need a list whose length can be
   set without filling it, which only `System` can do.
 
+2026-12-21: v0.18 is released and is the seed from now on, so this can be done. With it: `NullPointer` is known to the
+compiler by its unit and name, as `const export NullPointer = 0`, because v0.17 couldn't read more. Declare it in `C` as
+what it is, so that the compiler matches the declaration and not a name (as directives are declared in `System`).
+
 ### #429 A lambda without a value is taken for `function(...): R`, and the routine then has no value to return
 
 compiler · bug · filed 2026-12-20, met while building `lend` (#418)
