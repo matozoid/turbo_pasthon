@@ -264,33 +264,6 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
 
-### #86 More local improvements in the emitter, after #82
-
-code generator · low priority · reported 2026-12-07, from #82
-
-Matching C isn't a goal (SPEC §1: no optimization passes, only simple local
-improvements). Within that, #82's benchmark (`Cairo.blur`, now about 270 ms) still shows
-some waste that the emitter could avoid at the spot where it writes the code:
-
-- A constant operand is first loaded into a register (`mov ecx, 4; imul rax, rcx`);
-  `add`, `sub`, `imul` and `cmp` have forms that take it directly.
-- In `c + (i - r) * 4` the left side is pushed and popped around the right; when the
-  left is a variable or a constant, the right can be computed first, for `+`, `*` and
-  comparisons.
-- An element's address is four instructions (`shl`, `add`, `lea`, `mov`) where a
-  scaled-index load (`mov rax, [rax + rcx*8 + 32]`) is one; `X86` can't encode it yet.
-
-Not asked for: locals in registers across a routine, or bounds checks lifted out of
-loops. Both need knowledge of the whole routine, which is the kind of pass §1 leaves
-out; they would need a decision first. Measure with #82's benchmark and the compiler's
-own build time, and keep an improvement only where it is clearly simpler or faster.
-
-2026-12-19, found while designing #183, apart from it: `Resolve.checkCasing` takes 6% of the
-compiler's build of itself: for each file it goes through the references of all files. A list per
-file would end that. (The other point found there, that `=` on strings called `memcmp` also if the
-lengths differ, is done: 2.7% fewer instructions in that build, and a loop that compares 10,000
-strings with one took 75 ms instead of 120.)
-
 ### #89 Reflection, phase 2: what phase 1 showed the language needs
 
 language · request · medium priority · from #33, 2026-12-08
@@ -1403,6 +1376,39 @@ the guide lacked is in it now. Left, each to decide:
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
 ## Closed
+
+### #86 More local improvements in the emitter, after #82
+
+code generator · low priority · reported 2026-12-07, from #82
+
+Matching C isn't a goal (SPEC §1: no optimization passes, only simple local
+improvements). Within that, #82's benchmark (`Cairo.blur`, now about 270 ms) still shows
+some waste that the emitter could avoid at the spot where it writes the code:
+
+- A constant operand is first loaded into a register (`mov ecx, 4; imul rax, rcx`);
+  `add`, `sub`, `imul` and `cmp` have forms that take it directly.
+- In `c + (i - r) * 4` the left side is pushed and popped around the right; when the
+  left is a variable or a constant, the right can be computed first, for `+`, `*` and
+  comparisons.
+- An element's address is four instructions (`shl`, `add`, `lea`, `mov`) where a
+  scaled-index load (`mov rax, [rax + rcx*8 + 32]`) is one; `X86` can't encode it yet.
+
+Not asked for: locals in registers across a routine, or bounds checks lifted out of
+loops. Both need knowledge of the whole routine, which is the kind of pass §1 leaves
+out; they would need a decision first. Measure with #82's benchmark and the compiler's
+own build time, and keep an improvement only where it is clearly simpler or faster.
+
+2026-12-19, found while designing #183, apart from it: `Resolve.checkCasing` takes 6% of the
+compiler's build of itself: for each file it goes through the references of all files. A list per
+file would end that. (The other point found there, that `=` on strings called `memcmp` also if the
+lengths differ, is done: 2.7% fewer instructions in that build, and a loop that compares 10,000
+strings with one took 75 ms instead of 120.)
+Done 2026-12-20: `checkCasing` goes through the references once, for all files together: the compiler's build of
+itself takes 9,348 million instructions instead of 9,475 (1.3% fewer) and 6.10 thousand million cycles instead
+of 6.38. The three points above it no longer hold, seen in the code of a routine with
+`c + (i - r) * 4 + xs[i] * 1000`, as builds write it since #183 and #347: constants are operands
+(`cmp r12, 0x64`, `imul rax, rax, 0x3e8`), nothing is pushed around the right side (`lea r12, [r12+rax*4]`; checked operations in a debug build),
+and an element is one load (`mov rax, [rbx+r13*8+0x20]`).
 
 ### #371 In CI, Wine wrote a page fault beside a program with threads
 
