@@ -1490,6 +1490,7 @@ language · library · questions for the user · filed 2026-12-20, by the agent 
 - A `toString[T: Named](this: T): String` in the unit of the trait `Named`. The task said that this unit may have one,
   but a type that has its own routine for `Named` doesn't know that unit, so it would be found where `Named` is in `uses`
   and nowhere else. std needs none, so only `System` may.
+  Decided with the user 2026-12-20: it stays an error (`E0734`); each type has its own one line in its own unit.
 - `next`, which a `for` calls too, isn't among the names of #378. It can still be declared in any unit.
 
 ### #387 What the AI trials of 2026-12-20 found: gaps in the guide, and messages that don't name the repair
