@@ -1646,7 +1646,7 @@ attributes that nobody read should say so, naming the element, unless `skipUnkno
 
 ### #391 `try` doesn't pass an error union on to a wider union
 
-language · question for the user · filed 2026-12-20, from the sample Ledger (#388)
+language · decided · filed 2026-12-20, from the sample Ledger (#388)
 
 `try` converts an error that is a variant of the function's error type (SPEC §9.2). An error that is itself a union, all of
 whose variants are variants of the function's, isn't converted:
@@ -1665,6 +1665,10 @@ a variant: `LoadError = Unreadable | JournalError`, which `try` converts, at the
 wants a `SyntaxError` out of a `LoadError` (#348). Neither SPEC §4.7 nor the guide says that a union can be a variant, or
 that this is the way. To decide: convert a union to a wider one, in `try` and where a `Wide` is expected, or say in SPEC
 §9.2 and the guide to nest them.
+
+**Decided with the user, 2026-12-20:** a union converts by itself to a wider union that has all its variants: in `try`, in a
+`return`, as an argument and in an assignment. Where the small union is itself a variant of the wide one, that goes first, as
+today. Nothing converts from wide to small: that takes a `case`. To build after #348.
 
 ### #392 A constant can't say its type, so a `BitSet` constant needs a function around its literal
 
