@@ -2,7 +2,7 @@
 
 A photo catalogue: the Exif of JPEG files in a SQLite database, a GTK window with a grid of
 thumbnails by the time they were taken, and contact sheets in PDF. It is a sample of how a
-Pasthon program of some size is written (#388 in `docs/issues.md`): about 2,100 lines in fourteen
+Pasthon program of some size is written (#388 in `docs/issues.md`): about 2,000 lines in fourteen
 units, a quarter of them tests.
 
 ## Running it
@@ -90,13 +90,13 @@ them, on an i5-6500, best of three:
 
 | What | ms |
 |---|---|
-| making the 1,000 photos (`MakePhotos`) | 200 |
-| `import` into a new catalogue | 100 |
+| making the 1,000 photos (`MakePhotos`) | 170 |
+| `import` into a new catalogue | 110 |
 | `import` again, nothing changed | 30 |
 | `show`: the first thumbnails drawn, from the window's start | 80 |
-| `show`: all 1,000 thumbnails made and drawn | 480 |
-| `sheet` of 50 pages | 2,900 |
+| `show`: all 1,000 thumbnails made and drawn | 500 |
+| `sheet` of 50 pages | 3,000 |
 
 The window's worker makes the thumbnails one after another; the first screen is there after the
 first twenty or so. A contact sheet page is drawn as a picture of 1,190 by 1,684 pixels and
-compressed into the PDF file, nearly all of its time.
+compressed into the PDF file: half of its time is zlib's (#426).

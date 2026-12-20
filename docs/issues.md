@@ -1519,74 +1519,6 @@ change. Checked by hand: hover, completion, `pst query symbols` and `pst index` 
 Cases check.repair-hints, check.library-warnings and reflect.codecs. Still to do: the trial on a new AI session
 (docs/language-changes.md, rule 4).
 
-### #388 Sample projects that together need all of Pasthon
-
-examples · proposal · filed 2026-12-20, asked by the user; ideas by an agent that read the guide, SPEC, std and lib
-
-Eight programs of 1,200 to 3,000 lines, each with tests that need no person at the screen. Which to build is the user's.
-
-| | Program | What it is | Needs most |
-|---|---|---|---|
-| 1 | Ledger | bookkeeping in plain text; imports CSV and bank XML by rules in TOML | `Decimal`, operators of a `Money` record, distinct types, `Args`, `Csv`, `Toml`, `XmlCodec`, `Pcre2`, `embed`, `linkStatic` |
-| 2 | Lumen | a path tracer, a job per tile, PNG by its own encoder, a C twin for timing | `Vec3` operators, `Matrix[Rows, Cols]`, jobs, `frozen`, `JsonCodec`, `Zlib`, `Random` |
-| 3 | Vault | a backup that stores chunks once, in packed files | own streams and iterators, `try for`, makers, enums with fields, resource record, platform files, `Binary`, `Hashes`, `LibArchive` |
-| 4 | Runner | runs tasks from TOML that are out of date, several at once | workers, `wait`, `Signals`, `Processes`, `Weak`, `PriorityQueue` |
-| 5 | Wiki | a web server on `Net` for Markdown pages, with a JSON API | own directives and a generator, `uses X from`, `Reflect`'s `invoke`, `Md4c`, `Gumbo`, `Url`, `Curl` |
-| 6 | Synth | a score in text rendered to WAV through libsndfile | `external`, C records and callbacks, `unsafe`, own iterators, traits with fields |
-| 7 | Edit | a small modal text editor in the terminal, with replayed keys for tests | `Terminal`, `Unicode`, unions of commands, function types in records, own `iter` and `contains` |
-| 8 | Photos | a photo catalogue: SQLite, EXIF, a GTK grid, a contact sheet by Cairo | `Gtk`, `Cairo`, `Sqlite`, `Gexiv2`, a worker read beside the window |
-
-Proposed order: as numbered, the cheapest check of the guide first and the most C libraries last.
-
-Fits none of them: `runPath`, `deprecated`, `uses X from "https://..."`, `BigInt` itself, `EcmaScript`, `LibXml2`, UDP, and
-the units that did uses and that need a service or a desktop (`OAuth2`, `GeoClue`, `LibSecret`, `Mvt`, `Geos`).
-
-Expected to hurt, from reading only: #382 (`N` as a value, for `Matrix`), #386 (a trait that asks for `plus` and `Real`), #348
-(no pattern in a pattern), #383 and #346 (speed). New: `Files` has no walk through a directory tree, which four of them need;
-`Md4c` has no HTML writer; a connection of `Net` can't go to a job, and there is no HTTP server (#309, #56); a lambda is one
-expression, which key and GTK handlers will feel. A Lua plug-in host (#139) would be the best C sample, but `liblua5.4-dev`
-isn't installed.
-
-2026-12-20: Ledger is built, in examples/ledger with its README, and the case examples.ledger runs it. It needed no
-`BitSet[Char]`, which doesn't exist (#392), and found #389 to #395 and more of #348. Left: samples 2 to 8.
-
-2026-12-20: Lumen is built, in examples/lumen with its README, a twin in C (`c/lumen.c`) and `bench.sh`; the case
-examples.lumen renders with it. The C twin gives the same pixels, bit for bit. One job takes 1.8 times as long as
-`gcc -O1` (#400). It found a wrong code in `Zlib` (#397, repaired), repaired #382, and found #396 and #398 to #401. Its
-`Matrix` holds reals only (#386). Left: samples 3 to 8.
-
-2026-12-20: Vault is built, in examples/vault with its README; the case examples.vault runs it, stops a backup with a
-signal and damages a pack. It has every feature of its row but one in part: on Windows it only checks, as wine has no
-`icu.dll` and makes no symbolic links. It found #406 to #410, and more of #393, #395, #399 and #401. A tree of 300 MB
-takes 33 s with one job (#408). Left: samples 4 to 8.
-
-2026-12-20: Runner is built, in examples/runner with its README and `bench.sh`; the case examples.runner runs it on a
-small project and stops it with a signal. It has every feature of its row. It found #411 to #414, and more of #393 and
-#410. A task that does nothing costs 1.5 ms where `make` takes 0.8 ms (#411). Left: samples 5 to 8.
-
-2026-12-20: Synth is built, in examples/synth with its README, a score (`scores/evening.txt`) and `bench.sh`; the
-case examples.synth renders with it, and CI installs `libsndfile1-dev`. It has every feature of its row, and `Real32`,
-`Math`, `Random`, `Binary`, `Hashes`, `Args`, enums with fields, a pattern in a pattern and `requires` beside them. The
-C side worked at once; it found #416 to #419, and more of #400, #410 and #413. A minute of music with about nine
-voices takes 2.4 s. Left: samples 5, 7 and 8 (Wiki, Edit, Photos).
-
-2026-12-20: Wiki is built, in examples/wiki with its README and `bench.sh`; the case examples.wiki tests it, checks
-its two generated units, and serves the sample pages to `curl`. Its routes are a directive of its own, `route("GET",
-"/wiki/\{name}")`, with `query` and `form` on parameters, which its `tools/RouteTable.pst` reads to write the dispatch.
-It has every feature of its row but `Reflect`'s `invoke`, which doesn't fit: the routines need the wiki's state, which no
-`ReflectValue` holds. Its generator has the sample's `Routes` by `uses ... from ".."`, and the pages are found by
-`Files`' `walk` (#406). One worker
-serves all connections, as a connection can't go to another yet (#355). It repaired #421, and found #422 and #423 and
-more of #355, #398, #399 and #419. A rendered page is served about 4,500 times a second over one connection. Left:
-samples 7 and 8 (Edit, Photos).
-
-2026-12-20: Edit is built, in examples/edit with its README and `bench.sh`; the case examples.edit tests it, types key
-files with the debug and the release build, and runs it on a terminal that `script` makes, made smaller in the middle
-(SIGWINCH through `Signals`). Its text is a list of lines, and the screen moves sideways for a long line. It has every
-feature of its row, and `Signals`, typed constants, `compare`, `Files`, `Args` and `Snippets` beside them. It found #424
-and #425, and more of #414. A key costs about 0.25 ms on a file of 10 MB, nearly all of it making the screen, and opening
-that file 152 ms. Left: sample 8 (Photos).
-
 ### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
 
 library · shortcoming · filed 2026-12-20, from the sample Ledger (#388)
@@ -2327,6 +2259,11 @@ to the `)`. What is wrong is `pst fmt`, which joins such a chain into one line, 
 far too long: it keeps the lines of a chain in parentheses as they are written, one call per line, and breaks one that is
 too long so. (A first answer of the same day, a leading dot without parentheses, was taken back by the user.)
 
+2026-12-20, from Photos: `pst fmt` also fills a list of calls that doesn't fit one line into packed lines, so the
+thirteen values of a row (`values` in examples/photos/Catalogs.pst, one a line as the columns of the SQL beside it) are
+now four lines that have to be counted; and a `for` expression over a list literal that is too long breaks the literal,
+one item a line, with `do (if ...)` after its `]`. The sample names the list first.
+
 ### #418 Calling C from a program: the size of a C record, a null pointer, and a list as a buffer
 
 library · requests · filed 2026-12-20, from the sample Synth (#388)
@@ -2352,6 +2289,10 @@ says, the first time. Three things had to be made by hand:
 
 Small, with them: the constants of a C header are `Integer`s in Pasthon, so each call writes `CInt(ModeWrite)`;
 a constant that states its type (decided, being built) takes that away.
+
+2026-12-20, from Photos: a null pointer once more, for C's variadic `gdk_pixbuf_save(..., NULL)` in
+examples/photos/SamplePhotos.pst, written `cast[Pointer](0)` as 125 places of lib and std do; `Gtk` and `Icu` each have a
+private `nil()` for it.
 
 **Decided with the user, 2026-12-20:** `C` gets all three. `sizeOf[T]()` for the types that C has (its numbers, C records,
 pointers). `NullPointer`, for `Pointer`, `Ptr[T]` and `CString`, written without `unsafe`; reading through a pointer still
@@ -2488,6 +2429,10 @@ language · library · diagnostics · filed 2026-12-20, from the sample Edit (#3
   only after `=`). `to`, `then`, `do`, `pass` and the rest stay reserved, and a reserved word where a name is expected gets
   a message that says it is a word of the language, where it belongs, and offers another name.
 
+2026-12-20, from Photos: four more, before the decision was built: `let to :=` and `let of :=`, `Some(to)` in a
+pattern ("expected a name for the variant's value, '_', or a variant of it", which doesn't say that `to` is a word of
+the language), and a function named `until`.
+
 ### #425 Edit takes 0.25 ms a key, nearly all of it making the screen: `Unicode` gives clusters as texts and measures each again
 
 library · speed · filed 2026-12-20, from the sample Edit (#388); see #400 and #423
@@ -2515,7 +2460,129 @@ Opening: `Files.readAll` is 61% of the 152 ms, most of it checking that the 10 M
 `rt_from_bytes` 16%), about 170 MB a second; `toLines` is the rest, a string for each line. A check that goes over a run
 of ASCII several bytes at once would take most of it away, here and in `join` (#423).
 
+### #426 `Cairo` draws only into pictures: no PDF file of pages
+
+library · shortcoming · filed 2026-12-20, from the sample Photos (#388)
+
+A contact sheet, a report or a map to print is a PDF file. cairo writes one (`cairo_pdf_surface_create`,
+`cairo_show_page`, and SVG and PostScript beside it, all in `libcairo.so.2`), but `Cairo` makes a `Surface` only of an
+image in memory (`surface`, `sprite`), and its `cr` is private, so a program can't draw on another kind.
+examples/photos/PdfFiles.pst declares the C functions itself, draws each page with `Cairo` on an image of 1,190 by
+1,684 pixels and paints it whole onto a PDF page. So the text of a sheet can't be selected or searched, a page is a
+picture, and half the time of a sheet of 50 pages (2.9 s) is zlib compressing those pictures, where the thumbnails
+alone would be a fraction of it. Asked: a `Surface` whose drawing goes to the pages of a PDF file, with a routine for
+the next page and one that finishes the file, so that `PdfFiles.pst` goes; the names, and whether SVG comes with it, are
+the user's.
+
+### #427 Small things of the language, std, lib and the guide, met while writing Photos
+
+language · library · docs · diagnostics · filed 2026-12-20, from the sample Photos (#388); see #394, #401, #410, #414, #419, #422 and #424
+
+- The guide (*Values*, enums with fields) and SPEC §4.3 (the same line) show `for s in Status do if s.code = n then
+  return Some(s)`, and that is `E0049`: only a call, an assignment, `try`, `return`, `break` or `continue` goes on the
+  line of `do`. Written so from the guide in examples/photos/Exif.pst (`orientationOf`). Either the line or the rule;
+  which is the user's.
+- A pattern doesn't go down through a union in a union, where construction goes up through it. With `ImportError =
+  FileError | CatalogError` and `FileError = NotAPhoto | Unreadable`, `return Err(NotAPhoto(...))` is right where an
+  `ImportError` is expected, but the arm `Err(NotAPhoto(e)):` is `E0603`, "'NotAPhoto' is not a variant of
+  ImportError (variants: FileError, CatalogError)"; it takes `Err(FileError(NotAPhoto(e))):`. The sample handles the
+  two file errors alike, so it writes `Err(FileError(e)):` (examples/photos/Catalogs.pst, `importDirectory`), which reads
+  well; but the message could name the way down, `FileError(NotAPhoto(e))`, as it knows it.
+- A thumbnail made in a job or a worker: `Gtk`'s `decodePixels` decodes a whole picture from its bytes, so a photo of
+  24 megapixels becomes 96 MB of `Pixels` before it can be made small. GdkPixbuf decodes a JPEG at a size
+  (`gdk_pixbuf_new_from_file_at_size`, which leaves detail out in the decoder), and `GdkPixbuf` declares it, but the
+  `Pixels` of a pixbuf are made by `Gtk`'s private `pixelsOf`: examples/photos/Thumbnails.pst copies it. Asked: a
+  `Pixels` of a picture file at most so many pixels wide and high, beside `decodePixels`.
+- `Gexiv2` reads no size of the picture (`gexiv2_metadata_get_pixel_width` and `_height`, which read the image, not the
+  Exif tags that an edit leaves wrong). examples/photos/Exif.pst reads a JPEG's frame header with `Binary` for it, which
+  is fine for JPEG only.
+- The error of a `Result` as a value: there is `getOr` for the value but nothing for the error, so
+  `Err(NotAPhoto(path: file, reason: readFacts(bytes).errorOr("")))` became a `case` with two arms
+  (`hashAndFacts` in Catalogs.pst). Small; an `error()` that gives an `Option[E]` would do.
+
 ## Closed
+
+**Decided with the user, 2026-12-20, the pattern:** a pattern goes down through a union inside a union by itself, as a value
+goes up: `Err(NotAPhoto(p)):` on an `ImportError`. Two ways down are an error that names both, as for building; the check
+that a `case` covers everything works as if the levels were written out.
+
+### #388 Sample projects that together need all of Pasthon
+
+examples · proposal · filed 2026-12-20, asked by the user; ideas by an agent that read the guide, SPEC, std and lib
+
+Eight programs of 1,200 to 3,000 lines, each with tests that need no person at the screen. Which to build is the user's.
+
+| | Program | What it is | Needs most |
+|---|---|---|---|
+| 1 | Ledger | bookkeeping in plain text; imports CSV and bank XML by rules in TOML | `Decimal`, operators of a `Money` record, distinct types, `Args`, `Csv`, `Toml`, `XmlCodec`, `Pcre2`, `embed`, `linkStatic` |
+| 2 | Lumen | a path tracer, a job per tile, PNG by its own encoder, a C twin for timing | `Vec3` operators, `Matrix[Rows, Cols]`, jobs, `frozen`, `JsonCodec`, `Zlib`, `Random` |
+| 3 | Vault | a backup that stores chunks once, in packed files | own streams and iterators, `try for`, makers, enums with fields, resource record, platform files, `Binary`, `Hashes`, `LibArchive` |
+| 4 | Runner | runs tasks from TOML that are out of date, several at once | workers, `wait`, `Signals`, `Processes`, `Weak`, `PriorityQueue` |
+| 5 | Wiki | a web server on `Net` for Markdown pages, with a JSON API | own directives and a generator, `uses X from`, `Reflect`'s `invoke`, `Md4c`, `Gumbo`, `Url`, `Curl` |
+| 6 | Synth | a score in text rendered to WAV through libsndfile | `external`, C records and callbacks, `unsafe`, own iterators, traits with fields |
+| 7 | Edit | a small modal text editor in the terminal, with replayed keys for tests | `Terminal`, `Unicode`, unions of commands, function types in records, own `iter` and `contains` |
+| 8 | Photos | a photo catalogue: SQLite, EXIF, a GTK grid, a contact sheet by Cairo | `Gtk`, `Cairo`, `Sqlite`, `Gexiv2`, a worker read beside the window |
+
+Proposed order: as numbered, the cheapest check of the guide first and the most C libraries last.
+
+Fits none of them: `runPath`, `deprecated`, `uses X from "https://..."`, `BigInt` itself, `EcmaScript`, `LibXml2`, UDP, and
+the units that did uses and that need a service or a desktop (`OAuth2`, `GeoClue`, `LibSecret`, `Mvt`, `Geos`).
+
+Expected to hurt, from reading only: #382 (`N` as a value, for `Matrix`), #386 (a trait that asks for `plus` and `Real`), #348
+(no pattern in a pattern), #383 and #346 (speed). New: `Files` has no walk through a directory tree, which four of them need;
+`Md4c` has no HTML writer; a connection of `Net` can't go to a job, and there is no HTTP server (#309, #56); a lambda is one
+expression, which key and GTK handlers will feel. A Lua plug-in host (#139) would be the best C sample, but `liblua5.4-dev`
+isn't installed.
+
+2026-12-20: Ledger is built, in examples/ledger with its README, and the case examples.ledger runs it. It needed no
+`BitSet[Char]`, which doesn't exist (#392), and found #389 to #395 and more of #348. Left: samples 2 to 8.
+
+2026-12-20: Lumen is built, in examples/lumen with its README, a twin in C (`c/lumen.c`) and `bench.sh`; the case
+examples.lumen renders with it. The C twin gives the same pixels, bit for bit. One job takes 1.8 times as long as
+`gcc -O1` (#400). It found a wrong code in `Zlib` (#397, repaired), repaired #382, and found #396 and #398 to #401. Its
+`Matrix` holds reals only (#386). Left: samples 3 to 8.
+
+2026-12-20: Vault is built, in examples/vault with its README; the case examples.vault runs it, stops a backup with a
+signal and damages a pack. It has every feature of its row but one in part: on Windows it only checks, as wine has no
+`icu.dll` and makes no symbolic links. It found #406 to #410, and more of #393, #395, #399 and #401. A tree of 300 MB
+takes 33 s with one job (#408). Left: samples 4 to 8.
+
+2026-12-20: Runner is built, in examples/runner with its README and `bench.sh`; the case examples.runner runs it on a
+small project and stops it with a signal. It has every feature of its row. It found #411 to #414, and more of #393 and
+#410. A task that does nothing costs 1.5 ms where `make` takes 0.8 ms (#411). Left: samples 5 to 8.
+
+2026-12-20: Synth is built, in examples/synth with its README, a score (`scores/evening.txt`) and `bench.sh`; the
+case examples.synth renders with it, and CI installs `libsndfile1-dev`. It has every feature of its row, and `Real32`,
+`Math`, `Random`, `Binary`, `Hashes`, `Args`, enums with fields, a pattern in a pattern and `requires` beside them. The
+C side worked at once; it found #416 to #419, and more of #400, #410 and #413. A minute of music with about nine
+voices takes 2.4 s. Left: samples 5, 7 and 8 (Wiki, Edit, Photos).
+
+2026-12-20: Wiki is built, in examples/wiki with its README and `bench.sh`; the case examples.wiki tests it, checks
+its two generated units, and serves the sample pages to `curl`. Its routes are a directive of its own, `route("GET",
+"/wiki/\{name}")`, with `query` and `form` on parameters, which its `tools/RouteTable.pst` reads to write the dispatch.
+It has every feature of its row but `Reflect`'s `invoke`, which doesn't fit: the routines need the wiki's state, which no
+`ReflectValue` holds. Its generator has the sample's `Routes` by `uses ... from ".."`, and the pages are found by
+`Files`' `walk` (#406). One worker
+serves all connections, as a connection can't go to another yet (#355). It repaired #421, and found #422 and #423 and
+more of #355, #398, #399 and #419. A rendered page is served about 4,500 times a second over one connection. Left:
+samples 7 and 8 (Edit, Photos).
+
+2026-12-20: Edit is built, in examples/edit with its README and `bench.sh`; the case examples.edit tests it, types key
+files with the debug and the release build, and runs it on a terminal that `script` makes, made smaller in the middle
+(SIGWINCH through `Signals`). Its text is a list of lines, and the screen moves sideways for a long line. It has every
+feature of its row, and `Signals`, typed constants, `compare`, `Files`, `Args` and `Snippets` beside them. It found #424
+and #425, and more of #414. A key costs about 0.25 ms on a file of 10 MB, nearly all of it making the screen, and opening
+that file 152 ms. Left: sample 8 (Photos).
+
+2026-12-20: Photos is built, in examples/photos with its README and `bench.sh`; the case examples.photos tests it
+(the window on xvfb), imports forty photos that it makes, finds a moved, a copied, a changed and a removed one on a
+second import, and makes a contact sheet. It has every feature of its row, with `walk`, `Hashes`, `Time`, `Binary`,
+`Args`, jobs, error unions with nested patterns, typed constants and `compare` beside them. The window's thumbnails
+come from a worker, read beside GTK's events with `wait`. The test photos are made by the tests: GdkPixbuf encodes the
+pixels and `SamplePhotos.pst` writes their Exif with `Binary`. It found #426 and #427, and more of #417, #418 and #424.
+Importing 1,000 small photos takes 0.1 s, the window shows its first thumbnails after 80 ms and all 1,000 after 0.5 s,
+and a contact sheet of 50 pages takes 2.9 s, half of it compressing pages that are pictures (#426). All eight are built.
+Done 2026-12-20: all eight samples are built, each in examples/ with its README and a case examples.NAME; what they found is in #389 to #427.
 
 ### #380 Smaller differences in how names are found
 
