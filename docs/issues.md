@@ -2193,6 +2193,11 @@ Right". Commands.pst has `span(m: Motion): Span`, which only gives the type, and
 like twenty times, in the table of keys and in tests. The patterns go down the three levels without help:
 `Change(Motion(WordForward)):`. And `trimEnd` once more: Screens.pst has `withoutTrailingBlanks`.
 
+2026-12-20: the first point done: an exported type with the name of a type of `System` gets warning `W0819` at its
+declaration, not in `System` itself (SPEC §3.5, case check.type-beside-system). std, lib, tools and examples had none;
+two cases had one, renamed. Checked with `pst lsp`, `pst mcp` and `pst query`: the warning comes with the others, and
+nothing else had to change.
+
 ### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
 
 compiler · bug · filed 2026-12-20, found while building #391

@@ -674,6 +674,10 @@ Finding a name:
   first where two fit a call equally well (§6.7).
 - A name that two units in `uses` export is ambiguous without its unit (`E0110`). A `case`
   label is first looked up in the type of the value (§7.6).
+- `System` is in every file, so an exported type of another unit that has the name of a type of
+  `System`, such as `Order` or `Entry`, is ambiguous in each file that uses that unit, and has to
+  be written with its unit there. It gets warning `W0819` at its declaration, where its name is
+  chosen; in its own unit it goes first, as any declaration of the file.
 - After its unit a name is never hidden: `Paths::path` is the routine, also where a parameter
   is called `path`.
 - A routine that the language calls by itself for a value, such as `toString` for `"{x}"`, is
@@ -7233,6 +7237,7 @@ run` or `pst test`.
 | `W0816` | a `frozen let` in a loop, which takes new memory each time (§11.2); fix: load it before the loop |
 | `W0817` | a `case` label over a union that is never reached, as the labels before it, with patterns in them, take every value that it fits (§7.6) |
 | `W0818` | a routine of `this` with the name of a field that holds a function, of a record of another unit (§6.6): the call with the dot is the field's, and the routine is only reached as `name(b, ...)` |
+| `W0819` | an exported type with the name of a type of `System` (§3.5): each file that uses its unit has to write the unit before it |
 
 ---
 
