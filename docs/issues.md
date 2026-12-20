@@ -2321,6 +2321,10 @@ Rendering.pst), which names things that need no name.
 Asked: `pst fmt` breaks a chain that doesn't fit its line before each dot, one call a line, and keeps such breaks. To
 decide with it: whether a line that starts with a dot goes on the line before without parentheses.
 
+**Decided with the user, 2026-12-20:** an indented line that starts with `.` goes on with the expression of the line above,
+so a chain stands one call per line. `pst fmt` keeps a chain on one line while it fits, and else puts each call on a line of
+its own in that form. No other continuation: not an operator at the start of a line.
+
 ### #418 Calling C from a program: the size of a C record, a null pointer, and a list as a buffer
 
 library · requests · filed 2026-12-20, from the sample Synth (#388)
