@@ -2160,8 +2160,10 @@ ends the whole group, the child and all that it started; a job object on Windows
 
 **Decided the same day, the last point:** `run` looks for a name without a `/` (or a `\` on Windows) in the directories of
 `PATH`, on Windows also with `.exe` behind it; a name with a separator is a file, as it was, so a `tool` in the current
-directory is `path("./tool")`. Not found is an `Err` that says so, in place of the status 127. The output as a text and the
-handle for a running child are still questions.
+directory is `path("./tool")`. Not found is an `Err` that says so, in place of the status 127. 
+**Decided the same day, the second point:** `runForOutput` takes what `run` takes but `output` and `errors`, and gives a
+record with `status`, `output` and `errors`, the last two as `String`; output that isn't UTF-8 is an `Err`. `run` stays as
+it is. The handle for a running child is still a question.
 
 ### #412 `Toml`: a value doesn't know where it was written
 
