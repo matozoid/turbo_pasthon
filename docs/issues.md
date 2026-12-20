@@ -1484,6 +1484,50 @@ language · library · questions for the user · filed 2026-12-20, by the agent 
   and nowhere else. std needs none, so only `System` may.
 - `next`, which a `for` calls too, isn't among the names of #378. It can still be declared in any unit.
 
+### #387 What the AI trials of 2026-12-20 found: gaps in the guide, and messages that don't name the repair
+
+docs · compiler · lib · filed 2026-12-20, from the trials of #378, #374, #362, #335 and #330 (docs/language-changes.md, rule 4)
+
+Two new AI sessions with the guide and the compiler only wrote eight programs (sources in the trial's scratchpad, copied
+below where needed). All eight work. Chosen right at once: `toString`, `iter` and `equals` in the unit of the type and
+unexported (#378), `toTable(this: List[Order], width)` under a name of its own (#378), the own `describe` beside
+`Shapes::describe` (#374), a `Weak` parent in a tree, and after a leak made on purpose the report was called excellent (#335),
+`Json::parse` for JSON of unknown form (#330), and no `printf` as a value (#362). Not tried by them: a routine of the
+compiler as a value, as they wrote `for x in xs do sqrt(x)`, which is right too.
+
+What went wrong, to repair:
+
+The guide lacks:
+- **JSON by type** (#330): the one sentence promises `JsonCodec::decode[List[Item]](text)`, and nothing says that the record
+  stands in a unit with exported fields, that `procedure reflection()` with `reflect[Item]()` asks for the codecs, the command
+  of `tools/Reflect.pst` with `--pst`, and `uses JsonCodec, Items, ItemsReflect`. The AI had to read `std/Reflect.pst`. And one
+  line for which unit: `Json` and `parse` for an unknown form, `JsonCodec` for a known one.
+- **C**: no example of an `external "libc.so.6"` block, of `...`, of `uses C` and `"text".toCString()`.
+- Small: a real literal needs a `.` (`1.0e20`); a list, option and so on print with `writeln` as `[a, b]`; `sort(less:)` and
+  `sort(key:)`; `{x:-8}` pads after; `x.toRoundedString(maxDecimals: 2)` beside `{x:0:2}`; a program that ends with an error
+  (`writelnError`, `halt(1)`, `try` only in a routine); the body of an own `iter` (`return this.items.iter()`); that a list
+  assigned is a copy; that a parameter can be assigned (W0803 asks for it).
+- The guide's example record `Order` is also a type of `System`: in a unit each use is `E0110`. Another name in the guide.
+
+Messages that don't lead to the repair:
+- `E0700` for `Decodable` or `Encodable` says to write a `decode`; it should name `reflect[T]()` and `tools/Reflect.pst`.
+- `E0300` "expected CString, found String" doesn't name `.toCString()`.
+- `E0300` "expected procedure(Integer), found overloaded function" for `each(writeln)` doesn't say `x => writeln(x)`.
+- `E0320` "no function 'join' is visible" for a `List[Item]` doesn't say that `join` is in `Strings`, for a `List[String]`.
+- `E0300` "found Integer; convert with Real(...)" after `E0007` for `1e20`: a follow-on with wrong advice.
+- A label `Ok(Some(line)):` gives `E0040`, and `Ok(None):` gives `E0020` "'none', not 'None'", which would bind anything.
+  Patterns don't nest yet (#348): both should say so.
+- A lambda for a `procedure(T)` whose body calls a function: "expected no value, found Int32" names no repair, and
+  `x => _ := f(x)` is `E0104` "'_' is a discard and can't be read" with `E0040`. See the question below.
+- Every check of a program that uses `Json` prints five `W0812` of `lib/json/Json.pst` (`wrapper`). The seed is v0.17 now,
+  so `Json` can be written with `distinct` (#315), and a program shouldn't see warnings of a library at all.
+
+Questions for the user:
+- How a lambda drops the result of a function where a procedure is expected: allow `x => _ := f(x)`, or let such a lambda
+  drop it. The AI declared C's `printf` as a procedure to get on.
+- `pst query symbols` as text (#372): both AIs wrote a script to read its JSON.
+- A debug build that finds no leak says nothing, so one can't see that it looked.
+
 ## Closed
 
 ### #378 A routine of one's own for what the compiler does itself: `toString` of an `Integer`, `iter` of a `List`
