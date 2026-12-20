@@ -255,6 +255,7 @@ simple algebra, such as `mod 2 = 0` as a bit test:
 | `Params` | a block parameter that gets the same value along each edge is that value |
 | `Counts` | `Copy` with its `Drop`s goes where another reference lasts as long |
 | `Common` | what was computed, loaded or checked on every path here isn't again |
+| `Rotates` | `x shr n or x shl (32 - n)`, its mirror and those of 64 bits are one `Rotate`, with a `Select` for 0 if n is a variable that may be outside 0 to the width |
 | `Selects` | short branches without loads, calls or checks, at most 3 instructions a side, become `Select`. It can lose on a branch that predicts well |
 | `Dead` | what nothing uses goes |
 

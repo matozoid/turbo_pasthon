@@ -1090,10 +1090,10 @@ in ms, i5-6500, C at `gcc -O1`.
 
 Expected to pay most, in this order:
 
-1. **Rotations.** `x shr n or x shl (32 - n)` on a `UInt32` is two shifts, an `or` and a `narrow`, where C
-   has one `rol`. SHA-256 takes 723 against 276 in C, and 8,924 million instructions against 3,667: the
-   largest distance of all programs measured. A pattern in lowering or a small pass. How much of the
-   distance it closes isn't measured.
+1. **Rotations**: done 2026-12-20, by the pass `Rotates`. `x shr n or x shl (32 - n)` and its mirror are one
+   instruction, on `UInt32`, `UInt64` and `Integer` (64 bits). SHA-256 of 50 MB went from 707 to 589, and from 8,495
+   to 6,695 million instructions (C: 276, 3,667); a loop of xorshift-like rotations by constants and
+   variables from 515 to 215. docs/compiler-notes.md.
 2. **What doesn't change in a loop, out of it**: constants, and lengths of lists that the loop doesn't
    change. By hand: Mandelbrot 128 to 116 and nothing in the sieve; for `score` (44, C 22) the length
    of the string that is compared. It helps the most programs, each a little. A value that moves out

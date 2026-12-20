@@ -226,7 +226,7 @@ numbers below with "off" or "from the tree" are of.
 
   | switch | the compiler |
   |---|---|
-  | `no:PASS` | leaves out a pass: `params`, `counts`, `common`, `selects` or `dead` |
+  | `no:PASS` | leaves out a pass: `params`, `counts`, `common`, `rotates`, `selects` or `dead` |
   | `check` | checks the IR after each pass (uses after definitions, types, the values for blocks, ownership), and that each operand is still in its place when it is read. The cases run with this |
   | `few:N` | gives out only N registers of each kind: those that a call destroys, those that it keeps, and xmm ones. With 0 every value is in the frame |
   | `counts` | gives a release build the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
@@ -439,8 +439,21 @@ numbers below with "off" or "from the tree" are of.
   routine in the programs that takes it away.
   The tests of `lib` showed another, from step 2: an argument was borrowed from a box while a default
   value after it was still to be computed by a call. The programs now have that as well.
-- **What is left in SHA-256** is in its 64 rounds: each rotation is two shifts, an `or` and a
-  `narrow`, where C has one `rol`, and the nine values that go round the loop are moved at its end.
+- **Rotations** (#346, 2026-12-20, i5-6500, release builds, best of three, ms): two shifts and an `or` that turn
+  the bits of a number round become one instruction (the pass `Rotates`).
+
+  | program | without | with | C |
+  |---|---|---|---|
+  | SHA-256 of 50 MB | 707 | 589 | 276 |
+  | its instructions, in millions | 8,495 | 6,695 | 3,667 |
+  | 10^8 steps with two rotations by a variable and two by a constant | 515 | 215 | |
+
+  `Hashes` computes in `Integer`, where the bits above the lowest 32 count, so its `rotr32` now takes
+  the `UInt32` of its word first: without the pass that takes 787. If a rotation goes by a variable that
+  the pass can't tell to be from 0 to the width, a comparison and a conditional move stay, as the
+  language gives 0 there. What is left in SHA-256: a value has one place for its whole life, so
+  some are in the frame all through the rounds, and nine are moved at the end of each. The compiler's build of
+  itself takes 0.5% more instructions, with the pass.
 - **Very large routines** take no more than from the tree: one of 19,000 lines, 73,000 instructions in
   the IR, takes 0.64 s against 0.61 s, 75,000 lines 3.05 against 2.94, and the code is 32%
   smaller. So there is no limit above which values go to the frame, as the design had:

@@ -6,7 +6,7 @@ unit Passes
   Reals are never computed here, and their operands never change places: which NaN comes out
   depends on it. }
 
-uses Ir
+uses Ir, X86
 
 const
     { The most instructions of a branch that are done on both paths for a `Select`, and the
@@ -20,13 +20,14 @@ const
 
 type
     { The passes, in the order in which they run. `PST_IR` has their names. }
-    export Stage = (Params, Counts, Common, Selects, Dead)
+    export Stage = (Params, Counts, Common, Rotates, Selects, Dead)
 
 export procedure run(this: Stage, f: ref Fun)
     case this of
         Params: f.trivialParams()
         Counts: f.counts()
         Common: f.common()
+        Rotates: f.rotates()
         Selects: f.selects()
         Dead: f.dead()
 
@@ -322,6 +323,102 @@ function alike(this: Fun, u, v: Integer): Boolean
     if this.op[u] = Op.Check then return true
     return this.y[u] = this.y[v] and this.z[u] = this.z[v] and this.n[u] = this.n[v] and this.ty[u] = this.ty[v]
 
+type
+    { One side of an `Or` that may be half of a rotation: `x` shifted by the value `by`. }
+    Half = record
+        right: Boolean
+        x: Integer
+        by: Integer
+        { How many bits of `x` are turned round, if the other side does so too. }
+        width: Integer
+        { Whether it is 0 where `by` isn't from 0 to `width` - 1, as the language has it. }
+        guarded: Boolean
+
+{ `v` as half of a rotation. }
+function halfOf(this: Fun, v: Integer): Option[Half]
+    var guard := -1
+    if this.op[v] = Op.Select and this.isConst(this.zOf(v)) and this.n[this.zOf(v)] = 0 then
+        guard := this.xOf(v)
+        if this.op[guard] <> Op.Compare or this.n[guard] <> IfBelow or not this.isConst(this.yOf(guard)) then
+            return None
+        v := this.yOf(v)
+    let cut := this.op[v] = Op.Narrow
+    if cut then
+        if this.n[v] <> -32 then return None
+        v := this.xOf(v)
+    let right := this.op[v] = Op.Shr
+    if not right and this.op[v] <> Op.Shl then return None
+    let width := if (if right then this.n[v] = 32 else cut) then 32 else 64
+    if cut and width = 64 then return None  { it leaves out bits that a rotation moves }
+    let by := this.yOf(v)
+    if guard >= 0 and (this.xOf(guard) <> by or this.n[this.yOf(guard)] <> width) then return None
+    if guard < 0 and not this.isConst(by) then return None
+    return Some(Half(right: right, x: this.xOf(v), by: by, width: width, guarded: guard >= 0))
+
+{ Whether `v` is `width` - `u`. }
+function isRest(this: Fun, v, width, u: Integer): Boolean
+    return this.op[v] = Op.Sub and this.isConst(this.xOf(v)) and this.n[this.xOf(v)] = width and this.yOf(v) = u
+
+{ `x shr n or x shl (32 - n)` is a `Rotate`, and so are its mirror and those of 64 bits. If n isn't a
+  constant, both shifts give 0 for one that isn't from 0 to the width, so then a `Select` does. }
+procedure rotates(this: ref Fun)
+    var some := false
+    for op in this.op do
+        some := some or op = Op.Shr
+    if not some then return
+    var code: List[Int32] := []
+    for b in this.order do
+        let from := Integer(this.first[Integer(b)])
+        let last := Integer(this.last[Integer(b)])
+        this.first[Integer(b)] := Int32(code.length())
+        for i := from to last - 1 do
+            let v := Integer(this.code[i])
+            if this.op[v] = Op.Or and this.halfOf(this.xOf(v)) is Some(p) and this.halfOf(this.yOf(v)) is Some(q) then
+                this.rotate(v, p, q, var code)
+            code.add(Int32(v))
+        this.last[Integer(b)] := Int32(code.length())
+    this.code := code
+
+{ Makes the `Or` `v` of `p` and `q` a rotation if it is one; what that needs first goes in
+  `code`. }
+procedure rotate(this: ref Fun, v: Integer, p, q: Half, var code: List[Int32])
+    if p.right = q.right or p.x <> q.x or p.width <> q.width or p.guarded <> q.guarded then return
+    let width := p.width
+    let right := if p.right then p else q
+    let left := if p.right then q else p
+    if not p.guarded then
+        if this.n[right.by] + this.n[left.by] <> width then return
+        this.turn(v, p.x, right.by, width)
+        return
+    var by := right.by
+    var n := width
+    if this.isRest(right.by, width, left.by) then
+        by := left.by
+        n := -width
+    else if not this.isRest(left.by, width, right.by) then
+        return
+    { It is from 0 to the width - 1 already: `n and 31`. }
+    if this.op[by] = Op.And and this.isConst(this.yOf(by)) then
+        let most := this.n[this.yOf(by)]
+        if most >= 0 and most < width then
+            this.turn(v, p.x, by, n)
+            return
+    let there := this.row(Op.Compare, Ty.Int, x: by, y: this.constant(width), n: IfBelowEqual)
+    let turned := this.row(Op.Rotate, Ty.Int, x: p.x, y: by, n: n)
+    code.add(Int32(there))
+    code.add(Int32(turned))
+    this.op[v] := Op.Select
+    this.x[v] := Int32(there)
+    this.y[v] := Int32(turned)
+    this.z[v] := Int32(this.constant(0))
+
+{ Instruction `v` becomes `x` turned round by `by`; `n` is the `n` of `Rotate`. }
+procedure turn(var this: Fun, v, x, by, n: Integer)
+    this.op[v] := Op.Rotate
+    this.x[v] := Int32(x)
+    this.y[v] := Int32(by)
+    this.n[v] := n
+
 { Two short branches that meet again at once, or one that is left out, are done both, and a
   `Select` takes the value of the one that counts. }
 procedure selects(this: ref Fun)
@@ -511,3 +608,56 @@ test "a copy that is changed, or that keeps what a call may free, stays"
     assert counted(boxed: false, originalFirst: false, middle: Op.Unique) = ["Copy", "Drop", "Drop"]
     assert counted(boxed: false, originalFirst: false, middle: Op.Call) = ["Drop"]
     assert counted(boxed: true, originalFirst: false, middle: Op.Call) = ["Copy", "Drop"]
+
+{ What is left of `x shr n or x shl (width - n)`, with the operands the other way round if
+  `turned`, where the `Shr` says `known` of x. With `n` -1 the count is an argument, of which
+  only the lowest bits are taken if `cut`. }
+function turning(n, width, known: Integer, turned, cut: Boolean): List[String]
+    let f := newFun("f", Ty.Int)
+    let b := f.block()
+    f.open(b, 0)
+    let x := f.row(Op.Arg, Ty.Int)
+    let k := f.row(Op.Arg, Ty.Int, n: 1)
+    f.put(x)
+    f.put(k)
+    let zero := f.constant(0)
+    var by := if n >= 0 then f.constant(n) else k
+    if cut then
+        by := f.row(Op.And, Ty.Int, x: k, y: f.constant(width - 1))
+        f.put(by)
+    var rest := f.constant(width - n)
+    if n < 0 then
+        rest := f.row(Op.Sub, Ty.Int, x: f.constant(width), y: by)
+        f.put(rest)
+    var halves: List[Integer] := []
+    for op, count in [Op.Shr: by, Op.Shl: rest] do
+        var half := f.row(op, Ty.Int, x: x, y: count, n: if op = Op.Shr then known else 0)
+        f.put(half)
+        if width = 32 then
+            half := f.row(Op.Narrow, Ty.Int, x: half, n: -32)
+            f.put(half)
+        if n < 0 then
+            let there := f.row(Op.Compare, Ty.Int, x: count, y: f.constant(width), n: IfBelow)
+            f.put(there)
+            half := f.row(Op.Select, Ty.Int, x: there, y: half, z: zero)
+            f.put(half)
+        halves.add(half)
+    let y := f.row(Op.Or, Ty.Int, x: halves[if turned then 1 else 0], y: halves[if turned then 0 else 1])
+    f.put(y)
+    f.put(f.row(Op.Return, Ty.Nothing, x: y))
+    f.close(b)
+    assert f.check("before") = []
+    f.rotates()
+    assert f.check("between") = []
+    f.dead()
+    assert f.check("after") = []
+    return for v in f.code do if f.op[Integer(v)] <> Op.Arg then "{f.op[Integer(v)]}"
+
+test "two shifts that turn the bits round are one instruction"
+    for turned in [false, true] do
+        assert turning(7, 32, 32, turned, false) = ["Rotate", "Return"]
+        assert turning(7, 64, 0, turned, false) = ["Rotate", "Return"]
+        assert turning(-1, 32, 32, turned, true) = ["And", "Rotate", "Return"]
+        assert turning(-1, 64, 0, turned, false) = ["Compare", "Rotate", "Select", "Return"]
+        { There may be something above the lowest 32 bits. }
+        assert "Shr" in turning(7, 32, 0, turned, false)

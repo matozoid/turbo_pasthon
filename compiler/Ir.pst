@@ -45,10 +45,14 @@ type
         And,
         Or,
         Xor,
-        { By y bits, of which the machine takes the lowest six. }
+        { By y bits, of which the machine takes the lowest six. `n` of `Shr`: 32 if x has nothing
+          above its lowest 32 bits, as a `UInt32`; else 0. }
         Shl,
         Shr,
         Sar,
+        { x with its lowest |`n`| bits, 32 or 64, turned round by y places: to the right, or to
+          the left if `n` is below 0. Above those x has nothing. }
+        Rotate,
         { The high half of the signed product. }
         MulHigh,
         { Toward zero; y isn't 0. `n`: 1 if signed. }
@@ -775,10 +779,18 @@ procedure checkLine(var this: Checking, v, i: Integer)
         this.checkUse(u, i, v)
     if this.faults.length() > before then return
     case op of
-        And, Or, Xor, Shl, Shr, Sar, MulHigh, Div, Mod, Not, PopCount, Narrow, AddExact, SubExact, MulExact, DivExact:
+        And, Or, Xor, Shl, Shr, Sar, Rotate, MulHigh, Div, Mod, Not, PopCount, Narrow, AddExact, SubExact, MulExact, DivExact:
             for u in vs do
                 this.wants(v, u, Ty.Int)
             this.gives(v, Ty.Int)
+            let width := abs(f.n[v])
+            if op = Op.Shr and width <> 0 and width <> 32 then
+                this.fault(v, "the width is 32 or not given")
+            if op = Op.Rotate then
+                if width <> 32 and width <> 64 then
+                    this.fault(v, "the width is 32 or 64")
+                else if f.isConst(vs[1]) and (f.n[vs[1]] < 1 or f.n[vs[1]] >= width) then
+                    this.fault(v, "it turns by 1 to {width - 1} places")
         Add, Sub, Mul, Neg, Select:
             let values := if op = Op.Select then [vs[1], vs[2]] else vs
             if op = Op.Select then
@@ -971,3 +983,19 @@ test "uses, types and edges"
     f.x[r] := Int32(p)
     f.ty[n] := Ty.Real
     assert f.check("b").length() > 0
+
+test "a rotation by a constant turns, in 32 or 64 bits"
+    let f := newFun("f", Ty.Int)
+    let b := f.block()
+    f.open(b, 0)
+    let a := f.row(Op.Arg, Ty.Int)
+    f.put(a)
+    let r := f.row(Op.Rotate, Ty.Int, x: a, y: f.constant(31), n: -32)
+    f.put(r)
+    f.put(f.row(Op.Return, Ty.Nothing, x: r))
+    f.close(b)
+    assert f.check("a") = []
+    f.y[r] := Int32(f.constant(32))
+    assert f.check("a")[0].startsWith(prefix: "a: it turns by 1 to 31 places")
+    f.n[r] := 16
+    assert f.check("a")[0].startsWith(prefix: "a: the width is 32 or 64")
