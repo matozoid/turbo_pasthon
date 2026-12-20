@@ -2024,7 +2024,10 @@ The unit `C` has the types that C has, for calling C libraries (§10):
 
 | Written | Is | Only in `unsafe` (§10.4) |
 |---|---|---|
+| `NullPointer` | the null pointer, a `Pointer`, `Ptr[T]` or `CString` as expected | no |
 | `isNull(p)` | whether a `Ptr[T]`, `Pointer` or `CString` is null | no |
+| `sizeOf[T]()` | the bytes of a `T` in C, as `sizeof` | no |
+| `xs.lend(p => f(p))` | the elements of a list of numbers as a `Ptr[T]`, while the lambda runs | no |
 | `deref(p)` | what a pointer points to, to read and to write | yes |
 | `addr(var x)` | the address of a variable, a `Ptr[T]` | yes |
 | `cast[T](x)` | a pointer or an integer as another type | yes |
@@ -2034,6 +2037,23 @@ The unit `C` has the types that C has, for calling C libraries (§10):
 Pointers:
 
 - A `Ptr` or a `Pointer` can be null, and nothing keeps what it points to.
+- `NullPointer` is a constant of each pointer type: of the one that is expected, and a `Pointer`
+  where none is (`let p := NullPointer`). It is what C takes as "none", as an argument, a field
+  of a C record or the end of the arguments of `...`. `cast[Pointer](0)` outside `unsafe` is
+  `E0902`, which names it. Other pointers aren't constants (`E0819`).
+- `sizeOf[T]()` is the size of a `T` in C's memory: of a number of C's, a C record (§10.5) or a
+  pointer, for a C library that takes a struct with its size.
+
+Lists as C arrays:
+
+- `xs.lend(use)` gives C the elements of `xs`, a `var` list of `Byte` or of a number type of
+  C's, without a copy: `use` gets a `Ptr[T]` to the first, and gives what the call of C gave,
+  `let written := samples.lend(p => sfWritefFloat(sound, p, frames))`. The elements are packed
+  as in a C array (§4.1). C may read them and write others in their places; how many there are
+  stays the same. A list that another variable holds too is copied first, as for any change: so
+  `use` doesn't name the list itself.
+- The pointer is only good while `use` runs. Kept for later, it points to memory that may be
+  gone or another list's.
 - `addr` takes a variable, or a field of a C record that is in a variable (§10.5), of a type
   that C knows (§10.1). The pointer holds as long as the variable is in scope and isn't
   assigned: assigning a variable with a C record may move its bytes.
@@ -7240,7 +7260,7 @@ Directives, constants, enums and platform files.
 | Code | Meaning |
 |---|---|
 | `E0901` | a type that C doesn't have, in a declaration for C or a call to it, or `addr` of an `Array` that C lays out otherwise (§10.1, §4.13) |
-| `E0902` | something unsafe, such as `deref` of a pointer, in a routine that isn't marked `unsafe` (§10.4) |
+| `E0902` | something unsafe, such as `deref` of a pointer, in a routine that isn't marked `unsafe` (§10.4); `cast[Pointer](0)` there names `NullPointer` |
 | `E0903` | something in the `type` section of an `external` block that is no plain C record, such as a type parameter, a default, a `distinct` type, a `resource record`, a trait with members (§10.5, §3.6) |
 | `E0904` | `cast` between types other than pointers and integers (§10.4) |
 | `E0905` | `addr` of something other than a variable, or a field of a C record in one (§4.13) |

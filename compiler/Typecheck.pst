@@ -748,6 +748,15 @@ function fits(this: Lit, name: String): Boolean
 function castable(this: Type): Boolean
     return this.isInteger() or this = prim("Pointer") or this = prim("CString") or this.isBuiltin("Ptr")
 
+{ Whether `this` is a pointer: a `Pointer`, a `CString` or a `Ptr[T]`. }
+function isPointer(this: Type): Boolean
+    return this = prim("Pointer") or this = prim("CString") or this.isBuiltin("Ptr")
+
+{ Whether `this` is `NullPointer` of the unit `C`: a constant of each pointer type, through which
+  nothing can be changed (SPEC §4.13). }
+export function isNullPointer(this: Symbol): Boolean
+    return this.kind = Kind.ConstSym and this.unitName = "C" and this.name = "NullPointer"
+
 { The number of type arguments of a builtin generic; 0 for other builtin types. }
 export function arityOf(name: String): Integer
     if name = "List" or name = "Weak" or name = "Ptr" then return 1
@@ -1910,7 +1919,9 @@ export function constType(this: ref Env, sym: ref Symbol): Type
         return errorT()
     this.busy.add(sym.id)
     var t := errorT()
-    if sym.node is ConstDecl(cd) then
+    if sym.isNullPointer() then  { written 0, which the seed reads (#418) }
+        t := prim("Pointer")
+    else if sym.node is ConstDecl(cd) then
         if cd.declType is Some(dt) then
             t := this.typeOf(dt, sym.file)
             if cd.noValue then
@@ -2487,7 +2498,7 @@ procedure runDecl(this: ref TC, d: Decl)
             for cd in cs.decls do
                 if this.symAt(cd.name.span) is Some(s) then
                     let t := this.env.constType(s)
-                    if not t.hasError() and not this.builtinTrait(t, "Unchangeable") then
+                    if not t.hasError() and not this.builtinTrait(t, "Unchangeable") and not s.isNullPointer() then
                         this.fail(
                             cd.name.span,
                             "E0819",
@@ -6498,7 +6509,9 @@ function symValue(this: ref TC, syms: List[ref Symbol], span: Span, expected: Ty
     if k.isLocal() then
         this.noteCapture(s)
         return this.env.symTypes.getOr(s.id, default: errorT())
-    if k = Kind.ConstSym then return this.env.constType(s)
+    if k = Kind.ConstSym then
+        if s.isNullPointer() and expected.isPointer() then return expected
+        return this.env.constType(s)
     if k = Kind.EnumMember then
         case this.env.owner.get(s.id) of
             Some(o):
@@ -8072,7 +8085,21 @@ function cast(this: ref TC, e: Call, explicit: Option[List[Type]]): Type
         return errorT()
     let target := explicit.value()[0]
     let t := this.value(e.args[0].value, noType())
-    this.requireUnsafe(e.span, "'cast'")
+    let lit := e.args[0].value.literalValue()
+    if not this.inUnsafe and target.isPointer() and lit.kind = 1 and lit.mag = UInt64(0) then
+        { the one thing outside `unsafe` that a `cast` is written for (#418) }
+        this.fail(
+            e.span,
+            "E0902",
+            "'cast' is only allowed inside an 'unsafe' function or procedure; a null pointer is 'NullPointer' of unit C, which needs none",
+            fixes: (
+                if target = prim("Pointer")
+                then [Fix(description: "write 'NullPointer'", edits: [Edit(span: e.span, text: "NullPointer")])]
+                else []
+            ),
+        )
+    else
+        this.requireUnsafe(e.span, "'cast'")
     if not (t.hasError() or target.hasError() or (t.castable() and target.castable())) then
         this.fail(
             e.span,

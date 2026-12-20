@@ -2301,43 +2301,6 @@ thirteen values of a row (`values` in examples/photos/Catalogs.pst, one a line a
 now four lines that have to be counted; and a `for` expression over a list literal that is too long breaks the literal,
 one item a line, with `do (if ...)` after its `]`. The sample names the list first.
 
-### #418 Calling C from a program: the size of a C record, a null pointer, and a list as a buffer
-
-library · requests · filed 2026-12-20, from the sample Synth (#388)
-
-The unit `Sndfile` of examples/synth wraps libsndfile as a program would wrap a library that `lib/` doesn't have. The
-`external` block, the C records, the record of callbacks (`SF_VIRTUAL_IO`), `handle` and `ofHandle` worked as SPEC §10
-says, the first time. Three things had to be made by hand:
-
-- **The size of a C record.** `sf_command(sound, SFC_GET_FORMAT_INFO, &info, sizeof (info))`, as many C libraries
-  take a struct with its size. There is no `sizeOf`. `std/WorkerLines.pst` has a private one,
-  `cast[Integer](p + 1)` of a `Ptr[T]` that is 0, and `Sndfile.pst` now has the same lines. Asked: `sizeOf[T]()` in
-  `C`, for the types that C has.
-- **A null pointer.** `sf_strerror(NULL)` gives the error of the last `sf_open`, and a closed sound is a handle that is
-  null. `cast[Pointer](0)` needs an `unsafe` routine, so `Sndfile.pst` has `unsafe function nullPointer(): Pointer`,
-  and each routine that only passes a null on would be `unsafe` without it. `isNull` already needs none. Asked: a
-  null `Pointer` (and `Ptr[T]`, `CString`) that is written without `unsafe`, as it can't be read through.
-- **A list as a buffer.** `sf_writef_float` takes a `float *` to the samples and `sf_readf_float` fills one. A
-  `List[Real32]` doesn't go to C, so the sound keeps memory from `malloc` and copies each sample with
-  `deref(buffer + i) := samples[done + i]`, and back with `samples.add(deref(buffer + i))` (`write` and `read` in
-  Sndfile.pst; `writeBytes` and `read` of `Files` do the same for bytes, 2.6% of Vault's time in #408). From C
-  there is `p.toBytes(count)` for bytes only. Asked: a list of numbers as a `Ptr[T]` for the time of a call, to read
-  and to fill, or block copies both ways for all number types of C.
-
-Small, with them: the constants of a C header are `Integer`s in Pasthon, so each call writes `CInt(ModeWrite)`;
-a constant that states its type (decided, being built) takes that away.
-
-2026-12-20, from Photos: a null pointer once more, for C's variadic `gdk_pixbuf_save(..., NULL)` in
-examples/photos/SamplePhotos.pst, written `cast[Pointer](0)` as 125 places of lib and std do; `Gtk` and `Icu` each have a
-private `nil()` for it.
-
-**Decided with the user, 2026-12-20:** `C` gets all three. `sizeOf[T]()` for the types that C has (its numbers, C records,
-pointers). `NullPointer`, for `Pointer`, `Ptr[T]` and `CString`, written without `unsafe`; reading through a pointer still
-needs it. `lend`: a list of a C number type gives C a pointer into its own memory for the time of a lambda,
-`samples.lend(p => sfWritefFloat(sound, p, frames))`; C may read it and write numbers into it, not change its length; no
-copy. The doc says that the pointer is only good while the lambda runs. Then the 125 `cast[Pointer](0)` and the private
-`nil()`s go, and `Files`' byte copies use `lend`.
-
 ### #419 Small things of the language and its messages, met while writing Synth
 
 language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #394, #401, #410 and #414
@@ -2545,6 +2508,44 @@ language · library · docs · diagnostics · filed 2026-12-20, from the sample 
   (`hashAndFacts` in Catalogs.pst). Small; an `error()` that gives an `Option[E]` would do.
 
 ## Closed
+
+### #418 Calling C from a program: the size of a C record, a null pointer, and a list as a buffer
+
+library · requests · filed 2026-12-20, from the sample Synth (#388)
+
+The unit `Sndfile` of examples/synth wraps libsndfile as a program would wrap a library that `lib/` doesn't have. The
+`external` block, the C records, the record of callbacks (`SF_VIRTUAL_IO`), `handle` and `ofHandle` worked as SPEC §10
+says, the first time. Three things had to be made by hand:
+
+- **The size of a C record.** `sf_command(sound, SFC_GET_FORMAT_INFO, &info, sizeof (info))`, as many C libraries
+  take a struct with its size. There is no `sizeOf`. `std/WorkerLines.pst` has a private one,
+  `cast[Integer](p + 1)` of a `Ptr[T]` that is 0, and `Sndfile.pst` now has the same lines. Asked: `sizeOf[T]()` in
+  `C`, for the types that C has.
+- **A null pointer.** `sf_strerror(NULL)` gives the error of the last `sf_open`, and a closed sound is a handle that is
+  null. `cast[Pointer](0)` needs an `unsafe` routine, so `Sndfile.pst` has `unsafe function nullPointer(): Pointer`,
+  and each routine that only passes a null on would be `unsafe` without it. `isNull` already needs none. Asked: a
+  null `Pointer` (and `Ptr[T]`, `CString`) that is written without `unsafe`, as it can't be read through.
+- **A list as a buffer.** `sf_writef_float` takes a `float *` to the samples and `sf_readf_float` fills one. A
+  `List[Real32]` doesn't go to C, so the sound keeps memory from `malloc` and copies each sample with
+  `deref(buffer + i) := samples[done + i]`, and back with `samples.add(deref(buffer + i))` (`write` and `read` in
+  Sndfile.pst; `writeBytes` and `read` of `Files` do the same for bytes, 2.6% of Vault's time in #408). From C
+  there is `p.toBytes(count)` for bytes only. Asked: a list of numbers as a `Ptr[T]` for the time of a call, to read
+  and to fill, or block copies both ways for all number types of C.
+
+Small, with them: the constants of a C header are `Integer`s in Pasthon, so each call writes `CInt(ModeWrite)`;
+a constant that states its type (decided, being built) takes that away.
+
+2026-12-20, from Photos: a null pointer once more, for C's variadic `gdk_pixbuf_save(..., NULL)` in
+examples/photos/SamplePhotos.pst, written `cast[Pointer](0)` as 125 places of lib and std do; `Gtk` and `Icu` each have a
+private `nil()` for it.
+
+**Decided with the user, 2026-12-20:** `C` gets all three. `sizeOf[T]()` for the types that C has (its numbers, C records,
+pointers). `NullPointer`, for `Pointer`, `Ptr[T]` and `CString`, written without `unsafe`; reading through a pointer still
+needs it. `lend`: a list of a C number type gives C a pointer into its own memory for the time of a lambda,
+`samples.lend(p => sfWritefFloat(sound, p, frames))`; C may read it and write numbers into it, not change its length; no
+copy. The doc says that the pointer is only good while the lambda runs. Then the 125 `cast[Pointer](0)` and the private
+`nil()`s go, and `Files`' byte copies use `lend`.
+Done 2026-12-20 (the day it is): `C` has `NullPointer`, `sizeOf[T]()` and `lend` (SPEC §4.13). `NullPointer` is a constant that the compiler knows by its unit and name (`isNullPointer` in compiler/Typecheck.pst): it has the pointer type that is expected, `Pointer` where none is, and E0819 doesn't hold for it. It is written `NullPointer = 0` in std/C.pst, as v0.17 builds C.pst and knows no constant of a pointer; a generic function would have needed parentheses and fits only `Ptr[T]`, and three constants three names. `sizeOf[T]()` is plain Pasthon in C. `lend` is ten overloads in C, for `Byte` and each number type of C, around a private builtin `elementsOf` that makes the list the variable's own (a copy only if another holds it) and gives the address of its first element (`addressIn` in compiler/Lower.pst); the test "a list lent to C..." of std/C.pst sees the same address twice in a release build. `cast[Pointer](0)` outside `unsafe` is E0902 with a hint, and a fix for a `Pointer`. 133 casts of std (outside the compiler's units), lib and the examples became `NullPointer`, the private `nil()` of Gtk and Icu and `nullPointer()` and `sizeOf` of Sndfile and WorkerLines went, and 32 routines that were `unsafe` only for a cast no longer are. Sndfile's `write` and `read` lend their lists, without the buffer of `malloc`. Left for after the release (#428): the 73 casts of the compiler's std units and Files' `writeBytes` with `lend`, which v0.17 can't build; Files' `read` doesn't fit, as a list can't be given a length outside System. Vault's backup of a tree of 60 MB with one job, best of three: 5.43 s before, 5.37 s with `writeBytes` lending (5.78 and 5.66 s of user time). `pst lsp`, `pst mcp`, `query` and `index`: hover and completion said `const NullPointer = 0`, now `const NullPointer: Pointer` (`headOf` in compiler/Lsp.pst; case build.c-null-size-lend); the rest needed nothing.
 
 **Decided with the user, 2026-12-20, the pattern:** a pattern goes down through a union inside a union by itself, as a value
 goes up: `Err(NotAPhoto(p)):` on an `ImportError`. Two ways down are an error that names both, as for building; the check

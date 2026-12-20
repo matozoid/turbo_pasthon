@@ -37,9 +37,6 @@ const
     SeekCurrent = 1
     SeekEnd = 2
 
-    { How many frames go to the library, or come from it, in one call. }
-    BlockFrames = 4096
-
 type
     { How a sample is stored in a file that this unit writes. `code` is the library's
       number for it, `SF_FORMAT_PCM_16` and so on. }
@@ -73,12 +70,10 @@ type
         bytes: List[Byte]
         position: Integer
 
-    { An open sound. `buffer` is memory of C for one block of samples, as the library
-      takes them from a pointer. `memory` is there for a sound in memory: the library has
-      its address as the user data of the callbacks, so it lives as long as the sound. }
+    { An open sound. `memory` is there for a sound in memory: the library has its address
+      as the user data of the callbacks, so it lives as long as the sound. }
     export SoundFile = resource record
         handle: Pointer
-        buffer: Ptr[CFloat]
         memory: Option[ref Memory]
         export name: String
         export channels: Integer
@@ -174,22 +169,14 @@ unsafe function onTell(userData: Pointer): Int64
 
 { --------------------------------------------------------------- opening }
 
-{ C's `NULL`: a sound that is closed, and "no sound" where the library takes that. }
-unsafe function nullPointer(): Pointer
-    return cast[Pointer](0)
-
 { The library's message for the last sound that couldn't be opened. }
 function openError(): String
-    return ofCString(sfStrerror(nullPointer()))
+    return ofCString(sfStrerror(NullPointer))
 
-{ The sound behind `handle`, with a buffer for its blocks. }
-unsafe function sound(handle: Pointer, name: String, info: SfInfo, memory: Option[ref Memory]): ref SoundFile
-    let size := BlockFrames * Integer(info.channels) * 4
-    let buffer := malloc(CSize(size))
-    assert not isNull(buffer), "out of memory"
+{ The sound behind `handle`. }
+function sound(handle: Pointer, name: String, info: SfInfo, memory: Option[ref Memory]): ref SoundFile
     return new(SoundFile(
         handle: handle,
-        buffer: cast[Ptr[CFloat]](buffer),
         memory: memory,
         name: name,
         channels: Integer(info.channels),
@@ -215,8 +202,8 @@ function infoFor(format: Format): Result[SfInfo, String]
 
 { Makes a new sound the same for the same samples: a file of floats would get a chunk
   `PEAK` with the time at which it was written, and now gets one of padding. The size is the answer here, `SF_FALSE`. }
-unsafe procedure leaveOutPeak(handle: Pointer)
-    _ := sfCommand(handle, command: CInt(CommandSetAddPeakChunk), data: nullPointer(), size: 0)
+procedure leaveOutPeak(handle: Pointer)
+    _ := sfCommand(handle, command: CInt(CommandSetAddPeakChunk), data: NullPointer, size: 0)
 
 { An `SF_INFO` for a sound to read: the library fills it in. }
 function emptyInfo(): SfInfo
@@ -262,17 +249,16 @@ export unsafe function openSoundInMemory(bytes: List[Byte]): Result[ref SoundFil
 
 { --------------------------------------------------------------- an open sound }
 
-{ Closes the sound, if `close` didn't, and frees its buffer. }
-unsafe procedure destroy(var this: SoundFile)
+{ Closes the sound, if `close` didn't. }
+procedure destroy(var this: SoundFile)
     if not isNull(this.handle) then
         _ := sfClose(this.handle)
-    free(cast[Pointer](this.buffer))
 
 { Closes the sound: what was written is whole only after it. A second call does nothing. }
 export procedure close(this: ref SoundFile): Err[String]
     if isNull(this.handle) then return
     let code := sfClose(this.handle)
-    this.handle := nullPointer()
+    this.handle := NullPointer
     if code <> 0 then return Err("{this.name}: closing it failed (libsndfile's error {code})")
 
 { The library's message for what went wrong with `this` last. }
@@ -282,46 +268,35 @@ function lastError(this: ref SoundFile): String
 { Writes `samples` after what was written: a value for each channel of the first frame,
   then of the second, and so on. They are from -1 to 1; what is outside is cut off there
   in a file of whole numbers. }
-export unsafe procedure write(this: ref SoundFile, samples: List[Real32]): Err[String]
+export procedure write(this: ref SoundFile, samples: List[Real32]): Err[String]
     requires samples.length() mod this.channels = 0
     if isNull(this.handle) then return Err("{this.name}: it is closed")
-    let perBlock := BlockFrames * this.channels
-    var done := 0
-    while done < samples.length() do
-        let count := min(perBlock, samples.length() - done)
-        for i := 0 to count - 1 do
-            deref(this.buffer + i) := samples[done + i]
-        let frames := count div this.channels
-        if Integer(sfWritefFloat(this.handle, this.buffer, frames: Int64(frames))) <> frames then
-            return Err(this.lastError())
-        done := done + count
-        this.frames := this.frames + frames
+    let handle := this.handle
+    let frames := samples.length() div this.channels
+    if Integer(samples.lend(p => sfWritefFloat(handle, p, frames: Int64(frames)))) <> frames then
+        return Err(this.lastError())
+    this.frames := this.frames + frames
 
 { Reads the next frames of the sound, at most `frames` of them, as `write` takes them. At
   the end of the sound the list is shorter, or empty. }
-export unsafe function read(this: ref SoundFile, frames: Integer): Result[List[Real32], String]
+export function read(this: ref SoundFile, frames: Integer): Result[List[Real32], String]
     requires frames >= 0
     if isNull(this.handle) then return Err("{this.name}: it is closed")
-    var samples: List[Real32] := []
-    while samples.length() < frames * this.channels do
-        let wanted := min(BlockFrames, frames - samples.length() div this.channels)
-        let got := Integer(sfReadfFloat(this.handle, this.buffer, frames: Int64(wanted)))
-        if got < 0 then return Err(this.lastError())
-        for i := 0 to got * this.channels - 1 do
-            samples.add(deref(this.buffer + i))
-        if got < wanted then break
+    { as long as all of them, for the library to fill }
+    var samples: List[Real32] := for i := 1 to frames * this.channels do 0.0
+    let handle := this.handle
+    let got := Integer(samples.lend(p => sfReadfFloat(handle, p, frames: Int64(frames))))
+    if got < 0 then return Err(this.lastError())
+    while samples.length() > got * this.channels do
+        samples.removeLast()
     return Ok(samples)
-
-{ The size of what `p` points to: the address after it, counted from 0. }
-unsafe function sizeOf[T](p: Ptr[T]): Integer
-    return cast[Integer](p + 1)
 
 { The library's name for the part `format` of a format, a container or an encoding. }
 unsafe function formatName(format: Integer): String
-    var info := SfFormatInfo(format: CInt(format), name: cast[CString](0), extension: cast[CString](0))
-    let size := sizeOf(cast[Ptr[SfFormatInfo]](0))
+    var info := SfFormatInfo(format: CInt(format), name: NullPointer, extension: NullPointer)
+    let size := sizeOf[SfFormatInfo]()
     let failed := sfCommand(
-        nullPointer(),
+        NullPointer,
         command: CInt(CommandGetFormatInfo),
         data: cast[Pointer](addr(var info)),
         size: CInt(size),

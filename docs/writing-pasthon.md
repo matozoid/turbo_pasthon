@@ -297,6 +297,17 @@ that gets hard to read, write the statement.
 
   A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
   directive `symbol` before the declaration: `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`.
+- Does C take null for "none"? Then pass `NullPointer`, which is a `Pointer`, a `Ptr[T]` or a
+  `CString` as needed and needs no `unsafe`; not `cast[Pointer](0)`. A struct with its size? Then
+  `sizeOf[SfInfo]()`. Numbers that C reads or fills, as samples or bytes? Does C use them only
+  during the call? Then lend it a list, no memory of `malloc` with a loop that copies:
+
+  ```pascal
+  let written := samples.lend(p => sfWritefFloat(sound, p, frames: frames))
+  ```
+
+  Does C keep the pointer after the call, as a buffer it fills later? Then it gets memory of its
+  own (`malloc`), as the list's may move once the lambda has returned.
 
 - Check arguments with `requires cond` (the first lines of the body) or
   `assert cond, message`. `requires` is for a mistake in how the program is written: only

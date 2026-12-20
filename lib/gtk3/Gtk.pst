@@ -809,9 +809,6 @@ const
 
 { Callbacks: GTK calls these. `hook` is the `handle` of a `ref Hook`. }
 
-unsafe function nil(): Pointer
-    return cast[Pointer](0)
-
 unsafe function hookOf(hook: Pointer): ref Hook
     return ofHandle[Hook](hook)
 
@@ -1100,7 +1097,7 @@ unsafe procedure onDragData(
             let uri := deref(cast[Ptr[Pointer]](uris) + i)
             if isNull(uri) then
                 break
-            let file := gFilenameFromUri(uri, hostname: cast[Pointer](0), error: cast[Pointer](0))
+            let file := gFilenameFromUri(uri, hostname: NullPointer, error: NullPointer)
             if not isNull(file) then
                 paths.add(path(ofCString(cast[CString](file))))
                 gFree(cast[CString](file))
@@ -1166,7 +1163,7 @@ unsafe procedure pushKey(this: ref Hook, event: Pointer)
     var keycode: UInt16 := 0
     _ := gdkEventGetKeycode(event, addr(var keycode))
     var base: CUInt := 0
-    let none := cast[Ptr[CInt]](0)
+    let none: Ptr[CInt] := NullPointer
     if keycode <> 0 then
         _ := gdkKeymapTranslateKeyboardState(
             keymap,
@@ -1176,7 +1173,7 @@ unsafe procedure pushKey(this: ref Hook, event: Pointer)
             keyval: addr(var base),
             effectiveGroup: none,
             level: none,
-            consumed: cast[Ptr[CUInt]](0),
+            consumed: NullPointer,
         )
     this.push(
         if gdkEventGetEventType(event) = 9 then EventKind.KeyUp else EventKind.Key,
@@ -1241,12 +1238,12 @@ unsafe function onDelete(widget: Pointer, event: Pointer, hook: Pointer): CInt
 
 { GTK calls this when a signal's handler goes, with its widget or by `destroy` below:
   the hook is no longer connected, and lets go of its surface. }
-unsafe procedure released(hook: Pointer, closure: Pointer)
+procedure released(hook: Pointer, closure: Pointer)
     let h := hookOf(hook)
     h.connected := false
     if not isNull(h.surface) then
         releaseHandle(h.surface)
-        h.surface := nil()
+        h.surface := NullPointer
 
 { Disconnects the signals that are still connected, when the last `Ui` goes: their
   hooks go with the widgets. }
@@ -1262,16 +1259,16 @@ procedure destroy(var this: Widgets)
   then nothing moves by itself: no blinking cursor, no animations, and no accessibility
   bridge (`NO_AT_BRIDGE`), whose timers and retries would wake `source` with no one
   to see it. }
-export unsafe function ui(offscreen: Boolean): Result[Ui, String]
+export function ui(offscreen: Boolean): Result[Ui, String]
     assert isMainThread(), "`ui` in a job or a worker: GTK works only in the main thread"
     if offscreen then
         _ := gSetenv("NO_AT_BRIDGE".toCString(), value: "1".toCString(), overwrite: 1)
-    if gtkInitCheck(nil(), nil()) = 0 then
+    if gtkInitCheck(NullPointer, NullPointer) = 0 then
         return Err("can't open the display")
     if offscreen then
         let settings := gtkSettingsGetDefault()
-        gObjectSet(settings, "gtk-cursor-blink".toCString(), CInt(0), nil())
-        gObjectSet(settings, "gtk-enable-animations".toCString(), CInt(0), nil())
+        gObjectSet(settings, "gtk-cursor-blink".toCString(), CInt(0), NullPointer)
+        gObjectSet(settings, "gtk-enable-animations".toCString(), CInt(0), NullPointer)
     return Ok(Ui(
         queue: new(Queue(events: [], muted: false)),
         widgets: new(Widgets(
@@ -1313,12 +1310,12 @@ function plain(this: Ui, handle: Pointer, kind: WidgetKind): Integer
     return this.register(handle, inner: handle, kind: kind, style: LabelStyle.Normal)
 
 { A hook for widget `id`, not connected. }
-unsafe function looseHook(this: Ui, id: Integer): ref Hook
+function looseHook(this: Ui, id: Integer): ref Hook
     return new(Hook(
         queue: this.queue,
         widget: id,
-        surface: nil(),
-        object: nil(),
+        surface: NullPointer,
+        object: NullPointer,
         handler: 0,
         connected: false,
     ))
@@ -1443,7 +1440,7 @@ export function scroller(
     height: Option[Integer] := None,
     fixedWidth: Boolean := false,
 ): Integer
-    let s := gtkScrolledWindowNew(nil(), nil())
+    let s := gtkScrolledWindowNew(NullPointer, NullPointer)
     { with `fixedWidth`, the width stays `width` whatever the content asks (no
       horizontal scroll bar either: GTK_POLICY_EXTERNAL) }
     let h: CInt := if fixedWidth then 3 else 2
@@ -1544,16 +1541,16 @@ export unsafe procedure setBounds(this: Ui, widget: Integer, bounds: Bounds)
         gtkWidgetSetSizeRequest(c, CInt(bounds.width), CInt(bounds.height))
     var x: CInt := 0
     var y: CInt := 0
-    gtkContainerChildGet(board, asChild(c), "x".toCString(), addr(var x), "y".toCString(), addr(var y), nil())
+    gtkContainerChildGet(board, asChild(c), "x".toCString(), addr(var x), "y".toCString(), addr(var y), NullPointer)
     if Integer(x) <> bounds.x or Integer(y) <> bounds.y then
         gtkFixedMove(board, asChild(c), CInt(bounds.x), CInt(bounds.y))
 
 { The board that `widget` is on, null if it isn't on one. }
-unsafe function boardOf(this: Ui, widget: Integer): Pointer
+function boardOf(this: Ui, widget: Integer): Pointer
     let board := gtkWidgetGetParent(this.widgets.outer[widget])
     if not isNull(board) and gTypeCheckInstanceIsA(board, gtkFixedGetType()) <> 0 then
         return board
-    return nil()
+    return NullPointer
 
 { Removes everything from a container. The widgets that were in it are gone, as after
   `remove`: their numbers can't be used any more. }
@@ -1616,12 +1613,12 @@ unsafe function holder(p: Pointer): Pointer
 { Lets go of what the unit keeps for the widgets `gone`, which GTK destroyed: their
   numbers can't be used any more, the hooks of their signals went with them, and their
   events that `poll` hasn't given are dropped. }
-unsafe procedure forget(this: Ui, gone: Set[Integer])
+procedure forget(this: Ui, gone: Set[Integer])
     let w := this.widgets
     let q := this.queue
     for id in gone do
-        w.outer[id] := nil()
-        w.inner[id] := nil()
+        w.outer[id] := NullPointer
+        w.inner[id] := NullPointer
         w.options.remove(id)
         if id in w.providers then
             gObjectUnref(w.providers[id])
@@ -2000,8 +1997,8 @@ export function markupEscape(this: String): String
   label's links itself and gives the rest to Pango: so does this, with each link as a
   span. }
 unsafe function checkedMarkup(markup: String): String
-    var error := cast[Pointer](0)
-    let none := cast[Pointer](0)
+    var error := NullPointer
+    let none := NullPointer
     let ok := pangoParseMarkup(
         linksAsSpans(markup).toCString(),
         length: CInt(-1),
@@ -2142,7 +2139,7 @@ export procedure setMixed(this: Ui, widget: Integer, on: Boolean)
 { Radio buttons, one for each of `options`, in a column (a row if not `vertical`), with
   option `selected` on, or none for -1. Choosing one gives a `Commit` with its `index`;
   `selected` says which is on, and `setSelected` turns one on. }
-export unsafe function radios(
+export function radios(
     this: Ui,
     options: List[String],
     selected: Integer,
@@ -2151,7 +2148,7 @@ export unsafe function radios(
     let box := gtkBoxNew(if vertical then 1 else 0, CInt(if vertical then 0 else 12))
     let id := this.plain(box, WidgetKind.Radios)
     { a button of the group that isn't shown: on when none of the others is }
-    let none := gObjectRefSink(gtkRadioButtonNewWithLabelFromWidget(nil(), "".toCString()))
+    let none := gObjectRefSink(gtkRadioButtonNewWithLabelFromWidget(NullPointer, "".toCString()))
     var buttons: List[Pointer] := [none]
     for o in options do
         let b := gtkRadioButtonNewWithLabelFromWidget(none, o.toCString())
@@ -2468,7 +2465,7 @@ export unsafe procedure popup(this: Ui, menu: Integer, at: Integer, x, y: Real)
         addr(var rect),
         1,
         1,
-        event: nil(),
+        event: NullPointer,
     )
 
 { A line of text to edit, holding `text`, with a list of `options` to choose from. Typing
@@ -2664,14 +2661,14 @@ export unsafe function isOpen(this: Ui, widget: Integer): Boolean
         this.widgets.outer[widget],
         "popup-shown".toCString(),
         addr(var shown),
-        cast[Pointer](0),
+        NullPointer,
     )
     return shown <> 0
 
 { A drop-down's list opened or closed; closed by Escape, it gives a `Cancel` too. }
 unsafe procedure onPopupShown(combo: Pointer, spec: Pointer, hook: Pointer)
     var shown: CInt := 0
-    gObjectGet(combo, "popup-shown".toCString(), addr(var shown), cast[Pointer](0))
+    gObjectGet(combo, "popup-shown".toCString(), addr(var shown), NullPointer)
     let h := hookOf(hook)
     h.push(if shown <> 0 then EventKind.Opened else EventKind.Closed, 0, 0, 0.0, 0.0, 0.0)
     if shown = 0 and escaping() then
@@ -2709,8 +2706,8 @@ export unsafe function hasSelectedText(this: Ui, window: Integer): Boolean
 
 { Takes the keyboard focus from whatever widget in `window` has it, so that no widget
   has it: a text field stops taking keys, and `windowKeys` gets them all. }
-export unsafe procedure dropFocus(this: Ui, window: Integer)
-    gtkWindowSetFocus(this.widgets.inner[window], focus: cast[Pointer](0))
+export procedure dropFocus(this: Ui, window: Integer)
+    gtkWindowSetFocus(this.widgets.inner[window], focus: NullPointer)
 
 { Shows `widget` as if the pointer were over it, or not (GTK's PRELIGHT state), as a
   list marks the row of what is hovered elsewhere. GTK takes the state away again when
@@ -2729,10 +2726,10 @@ export unsafe procedure setOpacity(this: Ui, widget: Integer, opacity: Real)
     gtkWidgetSetOpacity(this.widgets.outer[widget], CDouble(opacity))
 
 { Files of the desktop may be dropped on `widget`: each drop gives a `FileDrop` event. }
-export unsafe procedure acceptFileDrops(this: Ui, widget: Integer)
+export procedure acceptFileDrops(this: Ui, widget: Integer)
     let w := this.widgets.inner[widget]
     { GTK_DEST_DEFAULT_ALL, GDK_ACTION_COPY }
-    gtkDragDestSet(w, CInt(7), targets: cast[Pointer](0), count: CInt(0), actions: CInt(1))
+    gtkDragDestSet(w, CInt(7), targets: NullPointer, count: CInt(0), actions: CInt(1))
     gtkDragDestAddUriTargets(w)
     let h := newHook(this, widget)
     h.connected(w, connectDragData(
@@ -2830,8 +2827,8 @@ export unsafe procedure trackHover(this: Ui, widget: Integer)
         _ := this.onEvent(w, "enter-notify-event", onEnter, widget)
     _ := this.onEvent(w, "leave-notify-event", onLeave, widget)
 
-unsafe function cast0(): CString
-    return cast[CString](0)
+function cast0(): CString
+    return NullPointer
 
 { Several lines of text to edit, in a fixed-width font; Ctrl+Enter in it gives a Key
   event of Return. `placeholder` shows, dim, while it is empty and doesn't have the
@@ -3038,14 +3035,14 @@ function shownText(this: Ui, widget: Integer): String
   highlighted one: the entry then holds it, and a `Commit` gives its `index`. Enter
   without a highlighted suggestion is the entry's own `Commit`, with `index` -1. Escape
   gives a `Cancel`, whether the list was open or not. }
-export unsafe function completingEntry(this: Ui, text: String, placeholder: String := ""): Integer
+export function completingEntry(this: Ui, text: String, placeholder: String := ""): Integer
     let id := this.entry(text, placeholder: placeholder)
     let e := this.widgets.inner[id]
     let list := gtkListBoxNew()
     gtkListBoxSetSelectionMode(list, 1)  { GTK_SELECTION_SINGLE }
     gtkWidgetSetCanFocus(list, 0)  { the focus stays in the entry }
     gtkWidgetAddEvents(list, $4)  { pointer motion }
-    let scroller := gtkScrolledWindowNew(cast[Pointer](0), v: cast[Pointer](0))
+    let scroller := gtkScrolledWindowNew(NullPointer, v: NullPointer)
     gtkScrolledWindowSetPolicy(scroller, 2, v: 1)  { never across, down when needed }
     gtkScrolledWindowSetMaxContentHeight(scroller, 240)
     gtkScrolledWindowSetPropagateNaturalHeight(scroller, 1)
@@ -3698,7 +3695,7 @@ unsafe function chooseFile(
         CInt(-6),
         accept.toCString(),
         CInt(-3),
-        nil(),
+        NullPointer,
     )
     for f in filters do
         let filter := gtkFileFilterNew()
@@ -3826,13 +3823,13 @@ export function loadImage(path: Path): Result[ref Image, String]
     return Ok(image)
 
 { Saves a picture of an offscreen window as a PNG file. }
-export unsafe procedure snapshot(this: Ui, window: Integer, path: Path): Err[String]
+export procedure snapshot(this: Ui, window: Integer, path: Path): Err[String]
     if not this.offscreen then
         return Err("only an offscreen window can be saved")
     let pixbuf := gtkOffscreenWindowGetPixbuf(this.widgets.outer[window])
     if isNull(pixbuf) then
         return Err("the window has no picture yet")
-    let ok := gdkPixbufSave(pixbuf, path.toString().toCString(), "png".toCString(), 0, nil())
+    let ok := gdkPixbufSave(pixbuf, path.toString().toCString(), "png".toCString(), 0, NullPointer)
     gObjectUnref(pixbuf)
     if ok = 0 then
         return Err("can't write the picture to {path}")
@@ -3919,7 +3916,7 @@ export unsafe procedure simulateKey(this: Ui, window: Integer, keyval: Integer, 
 unsafe procedure keyIn(w: Pointer, keyval: Integer, state: Integer)
     { the hardware key that gives `keyval`, as a keyboard sends it }
     let keymap := gdkKeymapGetForDisplay(gdkDisplayGetDefault())
-    var keys := cast[Pointer](0)
+    var keys := NullPointer
     var count: CInt := 0
     var keycode := 0
     var group := 0
@@ -3979,7 +3976,7 @@ export unsafe procedure simulateTouch(
     deref(words + 7) := cast[Pointer](finger)  { its sequence, at byte 56: any pointer that isn't null }
     gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
     _ := gtkWidgetEvent(w, event)
-    deref(words + 7) := cast[Pointer](0)
+    deref(words + 7) := NullPointer
     gdkEventFree(event)
 
 { For tests: a mouse event of `kind` (`MouseDown`, `MouseMove` or `MouseUp`, with the
@@ -4024,7 +4021,7 @@ export unsafe procedure simulateWheel(this: Ui, widget: Integer, x, y: Real)
 unsafe procedure clickCalendar(this: Ui, widget: Integer, arrow: Boolean)
     let c := this.widgets.inner[widget]
     let list := gdkWindowGetChildrenWithUserData(gtkWidgetGetWindow(c), data: c)
-    var target := nil()
+    var target := NullPointer
     var node := list
     while not isNull(node) do
         let w := deref(cast[Ptr[Pointer]](node))
@@ -4550,7 +4547,7 @@ test "an image button has the picture of a file and a text"
 
 unsafe function spinning(this: Ui, widget: Integer): Boolean
     var active: CInt := 0
-    gObjectGet(this.widgets.inner[widget], "active".toCString(), addr(var active), cast[Pointer](0))
+    gObjectGet(this.widgets.inner[widget], "active".toCString(), addr(var active), NullPointer)
     return active <> 0
 
 test "a window's title can change"
