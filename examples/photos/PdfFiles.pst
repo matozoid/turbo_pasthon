@@ -1,0 +1,63 @@
+unit PdfFiles
+
+{ A PDF file of pages drawn with `Cairo`. `Cairo` draws into images in memory only, and has
+  no PDF surface (#ISSUE-PDF), so each page is drawn on a `Surface` of `Cairo` and painted
+  here, whole, onto a page of a PDF surface of cairo's own, through its C functions
+  (cairo.h, cairo-pdf.h). The pages are pictures then: their text can't be selected. }
+
+uses C, Cairo, Paths
+
+external "libcairo.so.2"
+    symbol("cairo_pdf_surface_create") function cairoPdfSurfaceCreate(filename: CString, width, height: Real): Pointer
+    symbol("cairo_surface_status") function cairoSurfaceStatus(surface: Pointer): CInt
+    symbol("cairo_surface_finish") procedure cairoSurfaceFinish(surface: Pointer)
+    symbol("cairo_surface_destroy") procedure cairoSurfaceDestroy(surface: Pointer)
+    symbol("cairo_create") function cairoCreate(target: Pointer): Pointer
+    symbol("cairo_status") function cairoStatus(cr: Pointer): CInt
+    symbol("cairo_status_to_string") function cairoStatusToString(status: CInt): CString
+    symbol("cairo_set_source_surface") procedure cairoSetSourceSurface(cr: Pointer, surface: Pointer, x, y: Real)
+    symbol("cairo_paint") procedure cairoPaint(cr: Pointer)
+    symbol("cairo_show_page") procedure cairoShowPage(cr: Pointer)
+    symbol("cairo_destroy") procedure cairoDestroy(cr: Pointer)
+
+type
+    { A PDF file being written, its pages `width` by `height` points (1/72 inch). A
+      resource record: the file is finished when the last reference goes, if `finish`
+      wasn't called. }
+    export PdfFile = resource record
+        surface: Pointer
+        cr: Pointer
+        export width: Real
+        export height: Real
+        export pages: Integer := 0
+
+{ Finishes and frees the file. }
+procedure destroy(var this: PdfFile)
+    cairoDestroy(this.cr)
+    cairoSurfaceDestroy(this.surface)
+
+{ What cairo says of `status`, 0 being success. }
+unsafe function failure(status: CInt): Option[String]
+    return if status <> 0 then ofCString(cairoStatusToString(status))
+
+{ A new PDF file at `file`, of pages `width` by `height` points. }
+export unsafe function createPdf(file: Path, width, height: Real): Result[ref PdfFile, String]
+    let surface := cairoPdfSurfaceCreate(file.toString().toCString(), width, height: height)
+    if failure(cairoSurfaceStatus(surface)) is Some(e) then
+        cairoSurfaceDestroy(surface)
+        return Err("{file}: {e}")
+    return Ok(new(PdfFile(surface: surface, cr: cairoCreate(surface), width: width, height: height)))
+
+{ Adds a page with `page` on it, its top left corner at the page's, a unit of `page` a
+  point. }
+export unsafe procedure addPage(this: ref PdfFile, page: ref Surface): Err[String]
+    cairoSetSourceSurface(this.cr, surface: page.handle, x: 0.0, y: 0.0)
+    cairoPaint(this.cr)
+    cairoShowPage(this.cr)
+    inc(var this.pages)
+    if failure(cairoStatus(this.cr)) is Some(e) then return Err(e)
+
+{ Writes what is left of the file; an error if it can't be written. }
+export unsafe procedure finish(this: ref PdfFile): Err[String]
+    cairoSurfaceFinish(this.surface)
+    if failure(cairoSurfaceStatus(this.surface)) is Some(e) then return Err(e)

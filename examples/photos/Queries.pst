@@ -1,0 +1,182 @@
+unit Queries
+
+{ The search of the window's box and of `photos list` and `photos sheet`: words that the
+  file's name must hold, and keys for the rest.
+
+      beach camera:canon from:2024-05 to:2024-06-15 "new year"
+
+  - a word, or words in double quotes: the file's name holds it, in either case;
+  - `camera:TEXT`: the camera's maker or model holds it, in either case;
+  - `from:DATE` and `to:DATE`: taken on that day or after it, on it or before it. A date is
+    a year (`2024`), a month (`2024-05`) or a day (`2024-05-17`): `from` takes its first
+    day, `to` its last.
+
+  All of them must hold. A photo without a date taken is left out by `from` and `to`. }
+
+uses Strings, Time
+
+type
+    { What a search asks for. `parseQuery` makes one; the empty query asks for every photo. }
+    export Query = record
+        export words: List[String] := []
+        export camera: Option[String] := None
+        export from: Option[LocalDate] := None
+        export to: Option[LocalDate] := None
+
+    { A key before a colon that isn't one of the keys. }
+    export UnknownKey = record
+        export key: String
+
+    { A date after `from:` or `to:` that isn't a year, a month or a day. }
+    export BadDate = record
+        export key: String
+        export text: String
+
+    { A key without anything after its colon. }
+    export EmptyValue = record
+        export key: String
+
+    { A double quote that isn't closed, at character `at` (from 0). }
+    export Unclosed = record
+        export at: Integer
+
+    { `from` after `to`: no photo can be taken in between. }
+    export Backwards = record
+        export from: LocalDate
+        export to: LocalDate
+
+    export QueryError = UnknownKey | BadDate | EmptyValue | Unclosed | Backwards
+
+    { A word of a query, `key:value` or a value alone (`key` ""), where it starts. }
+    Token = record
+        key: String
+        value: String
+        at: Integer
+
+    { Which end of a period a date of `from` or `to` stands for. }
+    End = (First, Last)
+
+const
+    Keys = ["camera", "from", "to"]
+
+{ What is wrong, for the person who typed it. }
+export function toString(this: QueryError): String
+    return case this of
+        UnknownKey(e): "'{e.key}:' isn't a key: there are {Keys.join(separator: ", ")}"
+        BadDate(e): "{e.key}:{e.text} isn't a date: write 2024, 2024-05 or 2024-05-17"
+        EmptyValue(e): "{e.key}: has nothing after it"
+        Unclosed(e): "the quote at {e.at + 1} isn't closed"
+        Backwards(e): "from:{e.from} is after to:{e.to}"
+
+{ The words of `text`, split at blanks outside double quotes, each with the key before
+  its first colon if it has one. }
+function tokens(text: String): Result[List[Token], QueryError]
+    var found: List[Token] := []
+    var key := ""
+    var word := ""
+    var start := -1
+    var quoteAt := -1
+    var at := 0
+    for c in text do
+        if c = '"' then
+            quoteAt := if quoteAt < 0 then at else -1
+            if start < 0 then start := at
+        else if quoteAt < 0 and c.isWhiteSpace() then
+            if start >= 0 then found.add(Token(key: key, value: word, at: start))
+            key := ""
+            word := ""
+            start := -1
+        else if c = ':' and quoteAt < 0 and key = "" and word <> "" then
+            key := word.toLowerCase()
+            word := ""
+        else
+            word := "{word}{c}"
+            if start < 0 then start := at
+        inc(var at)
+    if quoteAt >= 0 then return Err(Unclosed(at: quoteAt))
+    if start >= 0 then found.add(Token(key: key, value: word, at: start))
+    return Ok(found)
+
+{ The day that `text` (`2024`, `2024-05` or `2024-05-17`) begins or ends with, as `end`
+  says; `None` if it is none of them. }
+function dayOf(text: String, end: End): Option[LocalDate]
+    let parts := for p in text.split("-") do if parseInteger(p) is Ok(n) then n
+    if parts.length() <> text.split("-").length() or parts[0] < 1 or parts[0] > 9999 then return None
+    let year := parts[0]
+    if parts.length() = 1 then
+        return Some(if end = End.First then localDate(year, month: 1, day: 1) else localDate(year, month: 12, day: 31))
+    let month := parts[1]
+    if month < 1 or month > 12 then return None
+    if parts.length() = 2 then
+        let day := if end = End.First then 1 else monthLength(year, month: month)
+        return Some(localDate(year, month: month, day: day))
+    if parts.length() = 3 and isValidDate(year, month: month, day: parts[2]) then
+        return Some(localDate(year, month: month, day: parts[2]))
+    return None
+
+{ The query that `text` writes; an error for a key it doesn't know, a date it can't read, or
+  a quote that isn't closed. }
+export function parseQuery(text: String): Result[Query, QueryError]
+    var query := Query()
+    for t in try tokens(text) do
+        if t.key <> "" and t.value = "" then return Err(EmptyValue(key: t.key))
+        case t.key of
+            "":
+                query.words.add(t.value.toLowerCase())
+            "camera":
+                query.camera := Some(t.value.toLowerCase())
+            "from", "to":
+                let end := if t.key = "from" then End.First else End.Last
+                let day := case dayOf(t.value, end: end) of
+                    Some(d): d
+                    None: return Err(BadDate(key: t.key, text: t.value))
+                if end = End.First then
+                    query.from := Some(day)
+                else
+                    query.to := Some(day)
+            else:
+                return Err(UnknownKey(key: t.key))
+    if query.from is Some(first) and query.to is Some(last) and compare(first, last) = Order.Greater then
+        return Err(Backwards(from: first, to: last))
+    return Ok(query)
+
+{ Whether `this` asks for nothing, so that every photo is found. }
+export function isEmpty(this: Query): Boolean
+    return this = Query()
+
+{ The query written back, as `parseQuery` reads it: for a title. }
+export function toString(this: Query): String
+    var parts := for w in this.words do if w.find(" ") is Some(_) then "\"{w}\"" else w
+    if this.camera is Some(c) then parts.add("camera:{c}")
+    if this.from is Some(d) then parts.add("from:{d}")
+    if this.to is Some(d) then parts.add("to:{d}")
+    return parts.join(separator: " ")
+
+test "words, keys, quotes and periods"
+    let q := parseQuery("Beach  camera:Canon from:2024-05 to:2024 \"New Year\"").value()
+    assert q.words = ["beach", "new year"] and q.camera = Some("canon")
+    assert q.from = Some(localDate(2024, month: 5, day: 1)) and q.to = Some(localDate(2024, month: 12, day: 31))
+    assert "{q}" = "beach \"new year\" camera:canon from:2024-05-01 to:2024-12-31"
+    assert parseQuery("camera:\"EOS 80D\"").value().camera = Some("eos 80d")
+    assert parseQuery("to:2024-02").value().to = Some(localDate(2024, month: 2, day: 29))
+    assert parseQuery("from:2023-02-28").value().from = Some(localDate(2023, month: 2, day: 28))
+    assert parseQuery("").value().isEmpty() and parseQuery("   ").value().isEmpty()
+    assert not q.isEmpty()
+
+test "what is wrong in a query"
+    assert parseQuery("lens:50mm") = Err(UnknownKey(key: "lens"))
+    assert parseQuery("from:2024-13") = Err(BadDate(key: "from", text: "2024-13"))
+    assert parseQuery("to:2023-02-29") = Err(BadDate(key: "to", text: "2023-02-29"))
+    assert parseQuery("from:yesterday") = Err(BadDate(key: "from", text: "yesterday"))
+    assert parseQuery("camera:") = Err(EmptyValue(key: "camera"))
+    assert parseQuery("beach \"sea") = Err(Unclosed(at: 6))
+    let backwards := parseQuery("from:2024-06 to:2024-05")
+    assert backwards = Err(Backwards(from: localDate(2024, month: 6, day: 1), to: localDate(2024, month: 5, day: 31)))
+    let wrong := ["lens:50mm", "from:2024-13", "beach \"sea", "from:2024-06 to:2024-05"]
+    let messages := for text in wrong do if parseQuery(text) is Err(e) then "{e}"
+    assert messages = [
+        "'lens:' isn't a key: there are camera, from, to",
+        "from:2024-13 isn't a date: write 2024, 2024-05 or 2024-05-17",
+        "the quote at 7 isn't closed",
+        "from:2024-06-01 is after to:2024-05-31",
+    ]

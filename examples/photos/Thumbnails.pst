@@ -1,0 +1,101 @@
+unit Thumbnails
+
+{ Small pictures of photos, the right way up, as `Pixels`: a plain value, so that a job or
+  a worker makes them and the window or the contact sheet draws them (`image(pixels)` of
+  `Cairo`). GdkPixbuf decodes a JPEG at the size it is asked for, which its decoder does by
+  leaving detail out, so that a thumbnail of a large photo costs little more than one of a
+  small one. }
+
+uses C, Cairo, Exif, GdkPixbuf, GObject, Paths, Workers
+
+type
+    { A thumbnail to make: of the photo `id` of the catalogue. }
+    export Request = record
+        export id: Integer
+        export file: Path
+        export orientation: Orientation
+
+    { A thumbnail made, `None` if the file can't be read as a picture any more. }
+    export Thumbnail = record
+        export id: Integer
+        export pixels: Option[Pixels]
+
+{ The pixels of a pixbuf, as cairo has them: blue, green, red and alpha, premultiplied. }
+unsafe function pixelsOf(pixbuf: Pointer): Pixels
+    let width := Integer(gdkPixbufGetWidth(pixbuf))
+    let height := Integer(gdkPixbufGetHeight(pixbuf))
+    let first := gdkPixbufGetPixels(pixbuf)
+    let stride := Integer(gdkPixbufGetRowstride(pixbuf))
+    let channels := Integer(gdkPixbufGetNChannels(pixbuf))
+    let hasAlpha := gdkPixbufGetHasAlpha(pixbuf) <> 0
+    var bytes: List[Byte] := []
+    for y := 0 to height - 1 do
+        for x := 0 to width - 1 do
+            let p := first + y * stride + x * channels
+            let alpha := if hasAlpha then Integer(deref(p + 3)) else 255
+            for c := 2 downto 0 do
+                bytes.add(Byte((Integer(deref(p + c)) * alpha + 127) div 255))
+            bytes.add(Byte(alpha))
+    return Pixels(width: width, height: height, bytes: bytes)
+
+{ `this` mirrored left to right. }
+function mirrored(this: Pixels): Pixels
+    var bytes: List[Byte] := []
+    for y := 0 to this.height - 1 do
+        for x := this.width - 1 downto 0 do
+            let at := (y * this.width + x) * 4
+            for i := 0 to 3 do bytes.add(this.bytes[at + i])
+    return Pixels(width: this.width, height: this.height, bytes: bytes)
+
+{ `this` turned a quarter clockwise: its left column becomes the top row. }
+function turnedRight(this: Pixels): Pixels
+    var bytes: List[Byte] := []
+    for y := 0 to this.width - 1 do
+        for x := 0 to this.height - 1 do
+            let at := ((this.height - 1 - x) * this.width + y) * 4
+            for i := 0 to 3 do bytes.add(this.bytes[at + i])
+    return Pixels(width: this.height, height: this.width, bytes: bytes)
+
+{ `this` as `orientation` says to show it. }
+export function upright(this: Pixels, orientation: Orientation): Pixels
+    var shown := if orientation.mirrored then this.mirrored() else this
+    for turn := 1 to orientation.turns do shown := shown.turnedRight()
+    return shown
+
+{ A thumbnail of the photo in `file` that fits in `size` by `size` pixels, the right way
+  up; `None` if it can't be read. }
+export unsafe function thumbnail(file: Path, orientation: Orientation, size: Integer): Option[Pixels]
+    let pixbuf := gdkPixbufNewFromFileAtSize(file.toString().toCString(), CInt(size), height: CInt(size), error: 0)
+    if isNull(pixbuf) then return None
+    let pixels := pixelsOf(pixbuf)
+    gObjectUnref(pixbuf)
+    return Some(pixels.upright(orientation))
+
+{ A worker's work: a thumbnail of `size` for each request, in the order they come, until
+  the window closes the inbox or stops the worker. }
+export procedure makeThumbnails(inbox: Receiver[Request], out: Sender[Thumbnail], size: Integer): Err[Stopped]
+    for r in inbox do
+        try out.send(Thumbnail(id: r.id, pixels: thumbnail(r.file, orientation: r.orientation, size: size)))
+
+{ A pixel of `p` as `$AARRGGBB`, for the tests. }
+function pixelAt(p: Pixels, x, y: Integer): Integer
+    let at := (y * p.width + x) * 4
+    return (Integer(p.bytes[at + 3]) shl 24) or (Integer(p.bytes[at + 2]) shl 16) or (Integer(p.bytes[at + 1]) shl 8) or Integer(p.bytes[at])
+
+test "a picture turned and mirrored as each orientation says"
+    { 3 by 2: red, green, blue above, white, grey, black below }
+    let colors := [$FFFF0000, $FF00FF00, $FF0000FF, $FFFFFFFF, $FF808080, $FF000000]
+    let bytes: List[Byte] := for c in colors for shift in [0, 8, 16, 24] do Byte(c shr shift and $FF)
+    let p := Pixels(width: 3, height: 2, bytes: bytes)
+    assert p.upright(Orientation.Upright) = p
+    let right := p.upright(Orientation.TurnedRight)
+    assert right.width = 2 and right.height = 3
+    assert pixelAt(right, 0, y: 0) = $FFFFFFFF and pixelAt(right, 1, y: 0) = $FFFF0000
+    let left := p.upright(Orientation.TurnedLeft)
+    assert pixelAt(left, 0, y: 0) = $FF0000FF and pixelAt(left, 1, y: 2) = $FFFFFFFF
+    assert pixelAt(p.upright(Orientation.Mirrored), 0, y: 0) = $FF0000FF
+    assert p.upright(Orientation.UpsideDown) = p.upright(Orientation.TurnedRight).upright(Orientation.TurnedRight)
+    assert pixelAt(p.upright(Orientation.MirroredUpsideDown), 0, y: 0) = $FFFFFFFF
+    var round := p
+    for turn := 1 to 4 do round := round.upright(Orientation.TurnedRight)
+    assert round = p

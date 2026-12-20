@@ -1,0 +1,93 @@
+unit BrowserTests
+
+{ The window on an X display (`xvfb-run` in the case `examples.photos`): it opens, shows the
+  grid as the thumbnails come, selects by key and by mouse, searches, and closes. And the
+  contact sheet of the same photos, checked by its size and pages. Without a display the
+  window's test has nothing to check, as `Gtk`'s own tests. }
+
+uses Browser, Catalogs, Exif, Files, Grids, Gtk, Paths, Queries, SamplePhotos, Sheets, Strings, Time
+
+{ A catalogue of `count` photos, a day apart from 1 May 2024, the third of each four by a
+  Fujifilm, the rest by a Canon; with the directory they are in. }
+function catalogOf(count: Integer): Pair[Catalog, Path]
+    let samples := for n := 1 to count do Sample(
+        name: "photo{n:02}.jpg",
+        color: $102030 * n,
+        taken: Some(localDateTime(localDate(2024, month: 5, day: n), time: noon())),
+        make: if n mod 4 = 3 then "FUJIFILM" else "Canon",
+        model: if n mod 4 = 3 then "X-T4" else "Canon EOS R6",
+        orientation: if n = 2 then Orientation.TurnedLeft else Orientation.Upright,
+    )
+    let dir := sampleDirectory(samples).value()
+    let catalog := memoryCatalog()
+    _ := catalog.importDirectory(dir).value()
+    return Pair(first: catalog, second: dir)
+
+{ Turns the window's loop until `done` holds, at most 200 times. }
+function turnedUntil(var b: Browser, done: function(Browser): Boolean): Boolean
+    for round := 1 to 200 do
+        if done(b) then return true
+        assert b.turn(20) is Ok(_)
+    return done(b)
+
+test "the window opens, shows the grid, selects and closes"
+    if ui(offscreen: true) is Ok(ui) then
+        let made := catalogOf(12)
+        var b := browser(ui, catalog: made.first).value()
+        assert turnedUntil(var b, done: w => w.complete() and w.grid.width > 0 and w.firstShown is Some(_))
+        assert b.photos.length() = 12 and b.selected = Some(0)
+        assert b.details() = [
+            "photo01.jpg",
+            "Wednesday 1 May 2024, 12:00:00",
+            "Canon EOS R6",
+            "64 × 48 pixels, {kilobytes(b.photos[0].bytes)} kB",
+            "as it is",
+            "not known",
+            "{made.second.realPath().value()}/photo01.jpg",
+            "12 photos",
+        ]
+        ui.simulateKey(b.window, keyval: $FF53)  { Right }
+        assert turnedUntil(var b, done: w => w.selected = Some(1))
+        assert b.details()[3].startsWith("48 × 64 pixels") and b.details()[4] = "turned left"
+        ui.simulateKey(b.window, keyval: $FF57)  { End }
+        assert turnedUntil(var b, done: w => w.selected = Some(11))
+        let cell := b.grid.corner(2)
+        ui.simulatePointer(b.canvas, kind: EventKind.MouseDown, x: Real(cell.first + 20), y: Real(cell.second + 20))
+        assert turnedUntil(var b, done: w => w.selected = Some(2))
+        ui.simulateTyping(b.search, text: "camera:fuji")
+        assert turnedUntil(var b, done: w => w.photos.length() = 3)
+        assert b.details()[0] = "photo03.jpg" and b.details()[7] = "3 photos"
+        ui.simulateTyping(b.search, text: "from:2024-13")
+        assert turnedUntil(
+            var b,
+            done: w => w.details()[7] = "from:2024-13 isn't a date: write 2024, 2024-05 or 2024-05-17",
+        )
+        assert b.photos.length() = 3
+        ui.simulateTyping(b.search, text: "")
+        assert turnedUntil(var b, done: w => w.photos.length() = 12 and w.complete())
+        ui.simulateKey(b.window, keyval: Integer('q'), state: 4)  { Ctrl+Q }
+        assert turnedUntil(var b, done: w => not w.open)
+        let fuji := browser(ui, catalog: made.first, query: parseQuery("camera:fuji").value()).value()
+        assert fuji.photos.length() = 3 and ui.text(fuji.search) = "camera:fuji"
+        assert made.second.removeTree() is Ok(_)
+
+test "a contact sheet has a page for each twenty photos"
+    let made := catalogOf(25)
+    let file := made.second.resolve("sheet.pdf")
+    assert writeSheet(made.first.find(Query()).value(), title: "Photos", file: file) = Ok(2)
+    let bytes := open(file).value().readAllBytes().value()
+    assert ofBytes(bytes.take(5).collect()) = "%PDF-"
+    assert bytes.length() > 20_000 and bytes.length() < 2_000_000, "{bytes.length()} bytes"
+    assert pictures(bytes) = 2
+    assert writeSheet([], title: "Nothing", file: file) = Ok(1)
+    assert pictures(open(file).value().readAllBytes().value()) = 1
+    assert made.second.removeTree() is Ok(_)
+
+{ How many pictures a PDF file of `PdfFiles` has, one a page: cairo writes the page objects
+  themselves compressed, but a picture's head as text. }
+function pictures(bytes: List[Byte]): Integer
+    let marker := "/Subtype /Image".toBytes()
+    var count := 0
+    for i := 0 to bytes.length() - marker.length() do
+        if bytes[i] = marker[0] and bytes.skip(i).take(marker.length()).collect() = marker then inc(var count)
+    return count

@@ -1,0 +1,139 @@
+unit Exif
+
+{ What a JPEG file says about itself: when it was taken, by which camera, how large it is,
+  which way up it goes and where it was taken. The tags are read with `Gexiv2` from the
+  bytes that the import has read anyway to hash them; the size comes from the JPEG's own
+  frame header, which is what a viewer shows, where the Exif size tags are what the camera
+  wrote and are often missing after an edit. }
+
+uses Binary, Gexiv2, Strings, Time
+
+type
+    { How to turn a picture to show it the right way up, as Exif numbers it
+      (`Exif.Image.Orientation`): mirror it left to right if `mirrored`, then turn it
+      clockwise a quarter `turns` times. A camera held on its side writes `TurnedRight`. }
+    export Orientation = enum
+        export code: Integer
+        export turns: Integer
+        export mirrored: Boolean
+        { what is done to show it, for a person }
+        export label: String
+    of
+        Upright(code: 1, turns: 0, mirrored: false, label: "as it is")
+        Mirrored(code: 2, turns: 0, mirrored: true, label: "mirrored")
+        UpsideDown(code: 3, turns: 2, mirrored: false, label: "turned upside down")
+        MirroredUpsideDown(code: 4, turns: 2, mirrored: true, label: "mirrored, turned upside down")
+        MirroredTurnedLeft(code: 5, turns: 3, mirrored: true, label: "mirrored, turned left")
+        TurnedRight(code: 6, turns: 1, mirrored: false, label: "turned right")
+        MirroredTurnedRight(code: 7, turns: 1, mirrored: true, label: "mirrored, turned right")
+        TurnedLeft(code: 8, turns: 3, mirrored: false, label: "turned left")
+
+    { Where a photo was taken, in decimal degrees: north and east positive. }
+    export Place = record
+        export latitude: Real
+        export longitude: Real
+
+    { What a photo file says about itself. Each tag that the file hasn't is `None`, or ""
+      for the camera. }
+    export Facts = record
+        export taken: Option[LocalDateTime]
+        export make: String
+        export model: String
+        { in pixels, as stored: before the orientation turns it }
+        export width: Integer
+        export height: Integer
+        export orientation: Orientation
+        export place: Option[Place]
+
+const
+    { The markers of a JPEG's segments that matter here: the start of the image, and the
+      frame headers (`SOF0` to `SOF15`) that hold its size, but for the three that aren't. }
+    StartOfImage: List[Byte] = [$FF, $D8]
+    NotFrames: BitSet[Byte] = [$C4, $C8, $CC]
+
+{ The orientation that Exif numbers `code`; `Upright` for a number it doesn't have. }
+export function orientationOf(code: Integer): Orientation
+    for o in Orientation do
+        if o.code = code then return o
+    return Orientation.Upright
+
+{ The camera as one text: `Canon EOS 80D`, without the maker twice where the model already
+  starts with its name, as many makers write it (`Canon` and `Canon EOS 80D`, `NIKON
+  CORPORATION` and `NIKON Z 6`). "" for none. }
+export function camera(this: Facts): String
+    if this.model.startsWith(this.make.split(" ")[0]) then return this.model
+    return "{this.make} {this.model}".trim()
+
+{ The width and the height as the picture is shown, after the orientation has turned it. }
+export function shownSize(this: Facts): Pair[Integer, Integer]
+    if this.orientation.turns mod 2 = 1 then return Pair(first: this.height, second: this.width)
+    return Pair(first: this.width, second: this.height)
+
+{ The width and height of the JPEG in `bytes`, from its frame header: the segments are read
+  one after another from the start of the image until the first `SOF`. }
+export function frameSize(bytes: List[Byte]): Result[Pair[Integer, Integer], String]
+    var r := byteReader(bytes)
+    if try r.readBytes(2) <> StartOfImage then return Err("not a JPEG: it doesn't start with FF D8")
+    while not r.atEnd() do
+        if try r.readByte() <> $FF then return Err("not a JPEG: no marker at byte {r.position() - 1}")
+        let marker := try r.readByte()
+        if marker = $FF then  { padding before a marker }
+            try r.seek(r.position() - 1)
+            continue
+        let length := Integer(try r.readUInt16Be())
+        if marker >= $C0 and marker <= $CF and not (marker in NotFrames) then
+            try r.skip(1)  { the bits of a sample }
+            let height := Integer(try r.readUInt16Be())
+            let width := Integer(try r.readUInt16Be())
+            return Ok(Pair(first: width, second: height))
+        try r.skip(length - 2)
+    return Err("not a JPEG: no frame header")
+
+{ The facts of the JPEG in `bytes`. An error if it isn't a JPEG; a JPEG without Exif has
+  facts all the same, with the tags `None`. }
+export function readFacts(bytes: List[Byte]): Result[Facts, String]
+    let size := try frameSize(bytes)
+    let photo := try openPhotoBytes(bytes)
+    let place := if photo.latitude() is Some(latitude) and photo.longitude() is Some(longitude) then Place(
+        latitude: latitude,
+        longitude: longitude,
+    )
+    return Ok(Facts(
+        taken: photo.takenAt(),
+        make: photo.tag("Exif.Image.Make").getOr("").trim(),
+        model: photo.tag("Exif.Image.Model").getOr("").trim(),
+        width: size.first,
+        height: size.second,
+        orientation: orientationOf(photo.orientation().getOr(1)),
+        place: place,
+    ))
+
+test "an orientation by its number, and the size it shows"
+    assert orientationOf(6) = Orientation.TurnedRight and orientationOf(9) = Orientation.Upright
+    let facts := Facts(
+        taken: None,
+        make: "Canon",
+        model: "Canon EOS 80D",
+        width: 60,
+        height: 40,
+        orientation: Orientation.TurnedLeft,
+        place: None,
+    )
+    assert facts.shownSize() = Pair(first: 40, second: 60)
+    assert facts.camera() = "Canon EOS 80D"
+    var other := facts
+    other.model := "X100V"
+    other.make := "FUJIFILM"
+    assert other.camera() = "FUJIFILM X100V"
+    other.make := "NIKON CORPORATION"
+    other.model := "NIKON Z 6"
+    assert other.camera() = "NIKON Z 6"
+
+test "a frame header gives the size, past other segments and padding"
+    { SOI, an APP0 of 4 bytes, a padding byte, SOF0 of 40 by 30 }
+    let jpeg: List[Byte] := [
+        $FF, $D8, $FF, $E0, $00, $04, $01, $02, $FF, $FF, $C0, $00, $11, $08, $00, $1E, $00, $28,
+    ]
+    assert frameSize(jpeg) = Ok(Pair(first: 40, second: 30))
+    assert frameSize([Byte($89), Byte($50)]) = Err("not a JPEG: it doesn't start with FF D8")
+    assert frameSize([Byte($FF), Byte($D8), Byte($FF), Byte($C4), Byte($00)]) is Err(_)

@@ -1,0 +1,94 @@
+program Photos
+
+{ A photo catalogue in SQLite: the Exif of JPEG files, a window to look through them, and
+  contact sheets in PDF.
+
+      photos import DIRECTORY [--catalog FILE]
+      photos list [QUERY...] [--catalog FILE]
+      photos duplicates [--catalog FILE]
+      photos show [--timing] [QUERY...] [--catalog FILE]
+      photos sheet --out FILE [QUERY...] [--catalog FILE]
+
+  README.md says what a query can ask, and where to look for what. }
+
+uses Args, Browser, Catalogs, Env, Exif, IO, Paths, Queries, Sheets, Strings
+
+function cli(): Command
+    let query := arguments("query", help: "What to find: words of the name, camera:TEXT, from:DATE, to:DATE")
+    return Command(
+        name: "photos",
+        about: "A catalogue of photos: their Exif in SQLite, a window over them, contact sheets in PDF.",
+        options: [option(
+            "catalog",
+            short: "c",
+            value: "FILE",
+            default: "photos.db",
+            help: "The catalogue, made if there is none",
+        )],
+        commands: [
+            Command(
+                name: "import",
+                about: "Brings the JPEG files below a directory into the catalogue.",
+                arguments: [argument("directory")],
+            ),
+            Command(name: "list", about: "Writes the photos a query finds, one a line.", arguments: [query]),
+            Command(name: "duplicates", about: "Writes the photos that are there more than once."),
+            Command(
+                name: "show",
+                about: "Opens a window over the catalogue.",
+                options: [flag("timing", help: "Closes once every thumbnail is shown, and says how long it took")],
+                arguments: [query],
+            ),
+            Command(
+                name: "sheet",
+                about: "Writes a contact sheet of the photos a query finds, as a PDF file.",
+                options: [option("out", short: "o", value: "FILE", default: "sheet.pdf", help: "The PDF file")],
+                arguments: [query],
+            ),
+        ],
+    )
+
+{ A photo as a line of `list`: when, the camera, the size as shown, and the path. }
+function line(photo: Photo): String
+    let f := photo.facts
+    let taken := if f.taken is Some(t) then "{t}" else "-"
+    let size := f.shownSize()
+    let camera := if f.camera() = "" then "-" else f.camera()
+    return "{taken:-19}  {camera:-16}  {size.first:5}x{size.second:-5}  {photo.path}"
+
+{ The query that the words of `p` write. }
+function queryOf(p: Parsed): Result[Query, String]
+    return case parseQuery(p.texts("query").join(separator: " ")) of
+        Ok(q): Ok(q)
+        Err(e): Err("{e}")
+
+procedure run(arguments: List[String]): Err[String]
+    let p := try cli().parse(arguments)
+    if p.help or p.command = "" then
+        writeln(cli().usage(p.command).trim())
+        return
+    let catalog := try openCatalog(path(p.text("catalog").value()))
+    case p.command of
+        "import":
+            writeln(try catalog.importDirectory(path(p.text("directory").value())))
+        "list":
+            for photo in try catalog.find(try queryOf(p)) do writeln(line(photo))
+        "duplicates":
+            for group in try catalog.duplicates() do
+                writeln(group[0].hash.slice(0, 12))
+                for photo in group do writeln("    {photo.path}")
+        "show":
+            try show(catalog, query: try queryOf(p), timing: p.flag("timing"))
+        "sheet":
+            let query := try queryOf(p)
+            let photos := try catalog.find(query)
+            let title := if query.isEmpty() then "Photos" else "Photos: {query}"
+            let file := path(p.text("out").value())
+            let pages := try writeSheet(photos, title: title, file: file)
+            writeln("{file}: {photos.length()} photos on {pages} page{if pages = 1 then "" else "s"}")
+        else:
+            return Err("no command {p.command}")
+
+if run(args()) is Err(e) then
+    writelnError("photos: {e}")
+    halt(1)

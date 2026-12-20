@@ -1,0 +1,285 @@
+unit Browser
+
+{ The window of `photos show`: a search box above a grid of thumbnails by the time they
+  were taken, and beside it what the selected photo's Exif says.
+
+  GTK runs in the main thread only, and decoding a few hundred JPEGs would keep the window
+  from answering for seconds. So a worker beside the window makes the thumbnails: the
+  window sends it a `Request` for each photo it has no thumbnail of, and goes on. The main
+  loop waits for both with `wait`, on the window's source and the worker's, and draws each
+  thumbnail as it comes, or a red square for a file that can't be read any more. A new
+  search sends only what the worker hasn't had yet.
+
+  Keys: the arrows, Page Up and Down, Home and End move the selection; `/` and Ctrl+F go
+  to the search box, Enter in it back to the grid; Ctrl+Q closes the window. }
+
+uses Cairo, Captions, Catalogs, Clock, Exif, Grids, Gtk, IO, Paths, Queries, Sources, Strings, Thumbnails, Time, Workers
+
+type
+    { The labels of the side panel, by what they show. }
+    Panel = record
+        name: Integer
+        taken: Integer
+        camera: Integer
+        size: Integer
+        orientation: Integer
+        place: Integer
+        file: Integer
+
+    { An open window over a catalogue. }
+    export Browser = record
+        export ui: Ui
+        catalog: Catalog
+        export window: Integer
+        export search: Integer
+        { the canvas of the grid }
+        export canvas: Integer
+        status: Integer
+        panel: Panel
+        export photos: List[Photo] := []
+        { the place in `photos` of the one selected; `None` while there are none }
+        export selected: Option[Integer] := None
+        export grid: Grid := Grid()
+        { the thumbnails that came, by the photo's id }
+        images: Map[Integer, ref Image] := [:]
+        { the ids of the photos whose file couldn't be read as a picture, gone or broken }
+        unreadable: Set[Integer] := []
+        { the ids the worker was asked for }
+        requested: Set[Integer] := []
+        thumbnails: Worker[Request, Thumbnail]
+        export open: Boolean := true
+        { whether the grid is to be drawn again }
+        dirty: Boolean := true
+        { when the window was made, and when it first showed a thumbnail, in ms }
+        started: Integer
+        export firstShown: Option[Integer] := None
+
+const
+    Background = $2B2B2B
+    Empty = $454545
+    Unreadable = $803030
+    Selection = $3584E4
+    Caption = $E0E0E0
+
+{ A label of the side panel under a dim heading, in `box`. }
+function field(ui: Ui, box: Integer, heading: String): Integer
+    ui.put(box, child: ui.label(heading, style: LabelStyle.Dim))
+    let value := ui.label("")
+    ui.setSelectable(value)
+    ui.put(box, child: value)
+    return value
+
+{ A window over `catalog`, with the photos that `query` finds, and a worker that makes their
+  thumbnails. }
+export function browser(ui: Ui, catalog: Catalog, query: Query := Query()): Result[Browser, String]
+    let window := ui.window("Photos", width: 1100, height: 720)
+    let all := ui.row()
+    let left := ui.column(spacing: 6, margin: 6)
+    let search := ui.searchEntry("beach camera:canon from:2024-05 to:2024")
+    let canvas := ui.canvas()
+    let status := ui.label("")
+    ui.singleLine(status)
+    ui.put(left, child: search)
+    ui.put(left, child: canvas, expand: true)
+    ui.put(left, child: status)
+    let side := ui.column(spacing: 2, margin: 12)
+    ui.setSize(side, width: 280, height: -1)
+    let panel := Panel(
+        name: field(ui, box: side, heading: "Name"),
+        taken: field(ui, box: side, heading: "Taken"),
+        camera: field(ui, box: side, heading: "Camera"),
+        size: field(ui, box: side, heading: "Size"),
+        orientation: field(ui, box: side, heading: "Orientation"),
+        place: field(ui, box: side, heading: "Place"),
+        file: field(ui, box: side, heading: "File"),
+    )
+    ui.put(all, child: left, expand: true)
+    ui.put(all, child: ui.separator(vertical: true))
+    ui.put(all, child: side)
+    ui.put(window, child: all)
+    ui.windowKeys(window)
+    ui.show(window)
+    ui.focus(canvas)
+    var b := Browser(
+        ui: ui,
+        catalog: catalog,
+        window: window,
+        search: search,
+        canvas: canvas,
+        status: status,
+        panel: panel,
+        thumbnails: worker[Request, Thumbnail]((inbox, out) => makeThumbnails(inbox, out: out, size: ThumbnailSize)),
+        started: monotonicMilliseconds(),
+    )
+    ui.setText(search, "{query}")
+    try b.load(query)
+    return Ok(b)
+
+{ Shows the photos that `query` finds, the first selected, and asks for the thumbnails that
+  aren't there yet: those in sight first. }
+procedure load(var this: Browser, query: Query): Err[String]
+    this.photos := try this.catalog.find(query)
+    this.grid.count := this.photos.length()
+    this.grid.top := 0
+    this.select(if this.photos.length() > 0 then Some(0) else None)
+    let s := if this.photos.length() = 1 then "" else "s"
+    this.ui.setText(this.status, "{this.photos.length()} photo{s}")
+    let title := if query.isEmpty() then "Photos" else "Photos: {query}"
+    this.ui.setTitle(this.window, title: title)
+    for p in this.photos do
+        if not (p.id in this.requested) then
+            this.thumbnails.send(Request(id: p.id, file: p.path, orientation: p.facts.orientation))
+            this.requested.add(p.id)
+    this.dirty := true
+
+{ Selects the photo at `index`, scrolls the grid to it, and shows its Exif in the panel. }
+procedure select(var this: Browser, index: Option[Integer])
+    this.selected := index
+    this.dirty := true
+    let ui := this.ui
+    let p := this.panel
+    case index of
+        Some(i):
+            this.grid := this.grid.showing(i)
+            let photo := this.photos[i]
+            let f := photo.facts
+            let size := f.shownSize()
+            ui.setText(p.name, photo.path.name())
+            ui.setText(p.taken, if f.taken is Some(t) then t.format("EEEE d MMMM yyyy, HH:mm:ss") else "not known")
+            ui.setText(p.camera, if f.camera() = "" then "not known" else f.camera())
+            ui.setText(p.size, "{size.first} × {size.second} pixels, {kilobytes(photo.bytes)} kB")
+            ui.setText(p.orientation, f.orientation.label)
+            ui.setText(
+                p.place,
+                if f.place is Some(place) then "{place.latitude:0:5}, {place.longitude:0:5}" else "not known",
+            )
+            ui.setText(p.file, "{photo.path}")
+        None:
+            for label in [p.name, p.taken, p.camera, p.size, p.orientation, p.place, p.file] do ui.setText(label, "")
+
+{ `bytes` in kilobytes, with one decimal. }
+export function kilobytes(bytes: Integer): String
+    return "{Real(bytes) / 1000.0:0:1}"
+
+{ Reads the search box: the photos it finds, or what is wrong with it under the grid. }
+procedure searchChanged(var this: Browser): Err[String]
+    case parseQuery(this.ui.text(this.search)) of
+        Ok(query):
+            this.ui.setError(this.search, on: false)
+            try this.load(query)
+        Err(e):
+            this.ui.setError(this.search, on: true)
+            this.ui.setText(this.status, "{e}")
+
+{ Does what a key asks; a key that moves nothing is left alone. }
+procedure keyPressed(var this: Browser, e: Event)
+    if e.ctrl and e.key = Integer('q') then
+        this.open := false
+    else if (e.ctrl and e.key = Integer('f')) or e.key = Integer('/') then
+        this.ui.focus(this.search)
+    else if Moves.get(e.key) is Some(move) and this.selected is Some(i) then
+        this.select(Some(this.grid.moved(i, move: move)))
+
+{ Does what an event of the window asks. }
+export procedure handle(var this: Browser, e: Event): Err[String]
+    case e.kind of
+        Quit:
+            this.open := false
+        Resize:
+            this.grid.width := trunc(e.x)
+            this.grid.height := trunc(e.y)
+            this.grid := this.grid.scrolled(0)
+            if this.selected is Some(i) then this.grid := this.grid.showing(i)
+            this.dirty := true
+        Change:
+            if e.widget = this.search then try this.searchChanged()
+        Commit:
+            if e.widget = this.search then this.ui.focus(this.canvas)
+        MouseDown:
+            if e.widget = this.canvas and this.grid.cellAt(e.x, y: e.y) is Some(i) then
+                this.ui.focus(this.canvas)
+                this.select(Some(i))
+        Scroll:
+            this.grid := this.grid.scrolled(round(e.delta))
+            this.dirty := true
+        Key:
+            this.keyPressed(e)
+        else:
+            pass
+
+{ Takes the thumbnails the worker has made. }
+procedure takeThumbnails(var this: Browser)
+    for t in this.thumbnails.ready() do
+        if t.pixels is Some(p) then
+            this.images[t.id] := image(p)
+        else
+            this.unreadable.add(t.id)
+        this.dirty := true
+
+{ Draws the cells in sight: each thumbnail in the middle of its cell, a grey square for one
+  that hasn't come, and the date (or the name) under it; the selected cell on blue. }
+procedure draw(var this: Browser)
+    let ui := this.ui
+    let g := this.grid
+    let s := surface(max(g.width, 1), height: max(g.height, 1), scale: ui.scaleFactor(this.canvas))
+    s.paint(Background)
+    s.setFont(12.0)
+    let shown := g.shown()
+    var drawn := false
+    for i := shown.first to shown.second do
+        let photo := this.photos[i]
+        let at := g.corner(i)
+        let x := Real(at.first)
+        let y := Real(at.second)
+        if this.selected = Some(i) then
+            s.setColor(Selection)
+            s.roundedRect(x + 2.0, y + 2.0, w: Real(CellWidth - 4), h: Real(CellHeight - 4), r: 6.0)
+            s.fill()
+        let middle := x + Real(CellWidth) / 2.0
+        case this.images.get(photo.id) of
+            Some(image):
+                let w := Real(image.width)
+                let h := Real(image.height)
+                s.drawImage(image, middle - w / 2.0, y: y + 8.0 + (Real(ThumbnailSize) - h) / 2.0, w: w, h: h)
+                drawn := true
+            None:
+                s.setColor(if photo.id in this.unreadable then Unreadable else Empty)
+                s.rectangle(middle - 40.0, y + 48.0, w: 80.0, h: 80.0)
+                s.fill()
+        let caption := fitted(s, shortCaption(photo), width: Real(CellWidth - 12))
+        s.setColor(Caption)
+        s.drawText(middle - s.textWidth(caption) / 2.0, y: y + Real(CellHeight) - 18.0, text: caption)
+    ui.present(this.canvas, surface: s)
+    if drawn and this.firstShown is None then this.firstShown := Some(monotonicMilliseconds() - this.started)
+    this.dirty := false
+
+{ Waits at most `milliseconds` for the window or the worker, and does what came. }
+export procedure turn(var this: Browser, milliseconds: Integer): Err[String]
+    let ready := case wait([this.ui.source(), this.thumbnails.source(), after(milliseconds)]) of
+        Ok(r): r
+        Err(_): return Err("stopped")
+    if 0 in ready then
+        for e in this.ui.poll() do try this.handle(e)
+    if 1 in ready then this.takeThumbnails()
+    if this.dirty and this.grid.width > 0 then this.draw()
+
+{ What the side panel and the line under the grid say, a line each. }
+export function details(this: Browser): List[String]
+    let p := this.panel
+    let labels := [p.name, p.taken, p.camera, p.size, p.orientation, p.place, p.file, this.status]
+    return for label in labels do this.ui.text(label)
+
+{ Whether every photo found has its thumbnail, or is known to have none. }
+export function complete(this: Browser): Boolean
+    return this.photos.all(p => p.id in this.images or p.id in this.unreadable)
+
+{ The window over `catalog`, searching for `query` at first, until it is closed. With
+  `timing`, it closes by itself once every thumbnail is shown, and says how long that took. }
+export procedure show(catalog: Catalog, query: Query, timing: Boolean): Err[String]
+    let ui := try ui(offscreen: false)
+    var b := try browser(ui, catalog: catalog, query: query)
+    while b.open do
+        try b.turn(1000)
+        if timing and b.complete() and not b.dirty then
+            writeln("{b.photos.length()} photos; the first thumbnails after {b.firstShown.getOr(0)} ms, all after {monotonicMilliseconds() - b.started} ms")
+            b.open := false

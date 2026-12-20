@@ -1,0 +1,108 @@
+unit Sheets
+
+{ A contact sheet: the photos a search found, as thumbnails with their names, dates and
+  cameras, twenty to a page of A4, in a PDF file. The thumbnails of a page are made in jobs,
+  one per core, and the page is drawn with `Cairo` when they are all there; so only one
+  page's pictures are in memory at a time. }
+
+uses Cairo, Captions, Catalogs, Exif, Paths, PdfFiles, Thumbnails, Time, Workers
+
+const
+    { A4 in points }
+    PageWidth = 595
+    PageHeight = 842
+    Margin = 36.0
+    { the room above the grid, for the title }
+    Head = 28.0
+    Columns = 4
+    Rows = 5
+    { pixels of a drawn page to a point: 144 dots an inch }
+    Scale = 2
+    { the size of the thumbnails that are drawn, in pixels }
+    Detail = 240
+    Text = $202020
+    Dim = $707070
+    Frame = $D0D0D0
+
+{ How many pages `count` photos take: one at least, which says that there are none. }
+export function pageCount(count: Integer): Integer
+    return max(1, (count + Columns * Rows - 1) div (Columns * Rows))
+
+{ `image` as large as fits in the box at (`x`, `y`) of `w` by `h`, in its middle. }
+procedure drawFitted(s: ref Surface, image: ref Image, x, y, w, h: Real)
+    let scale := min(w / Real(image.width), h / Real(image.height))
+    let iw := Real(image.width) * scale
+    let ih := Real(image.height) * scale
+    s.drawImage(image, x + (w - iw) / 2.0, y: y + (h - ih) / 2.0, w: iw, h: ih)
+
+{ Draws page `page` (from 0) of `pages`, with `photos` and their `images`, on `s`. }
+procedure drawPage(
+    s: ref Surface,
+    title: String,
+    photos: List[Photo],
+    images: Map[Integer, ref Image],
+    page,
+    pages: Integer,
+)
+    s.paint($FFFFFF)
+    let width := Real(PageWidth) - 2.0 * Margin
+    s.setColor(Text)
+    s.setFont(14.0, bold: true)
+    s.drawText(Margin, y: Margin + 14.0, text: fitted(s, title, width: width - 90.0))
+    s.setFont(9.0)
+    s.setColor(Dim)
+    let numbers := "page {page + 1} of {pages}"
+    s.drawText(Margin + width - s.textWidth(numbers), y: Margin + 14.0, text: numbers)
+    if photos.length() = 0 then
+        s.drawText(Margin, y: Margin + Head + 20.0, text: "No photo was found.")
+    let cellWidth := width / Real(Columns)
+    let cellHeight := (Real(PageHeight) - 2.0 * Margin - Head) / Real(Rows)
+    for i, photo in photos.indexed() do
+        let x := Margin + Real(i mod Columns) * cellWidth
+        let y := Margin + Head + Real(i div Columns) * cellHeight
+        let boxWidth := cellWidth - 10.0
+        let boxHeight := cellHeight - 40.0
+        if images.get(photo.id) is Some(image) then
+            drawFitted(s, image: image, x: x + 5.0, y: y, w: boxWidth, h: boxHeight)
+        else
+            s.setColor(Frame)
+            s.rectangle(x + 5.0, y, w: boxWidth, h: boxHeight)
+            s.stroke()
+        s.setColor(Text)
+        s.setFont(8.0, bold: true)
+        s.drawText(x + 5.0, y: y + boxHeight + 11.0, text: fitted(s, photo.path.name(), width: boxWidth))
+        s.setFont(7.5)
+        s.setColor(Dim)
+        let taken := if photo.facts.taken is Some(t) then t.format("d MMM yyyy HH:mm") else "date not known"
+        s.drawText(x + 5.0, y: y + boxHeight + 21.0, text: taken)
+        s.drawText(x + 5.0, y: y + boxHeight + 30.0, text: fitted(s, photo.facts.camera(), width: boxWidth))
+
+{ The thumbnails of `photos`, made in jobs, by the photos' ids. }
+function thumbnailsOf(photos: List[Photo]): Map[Integer, ref Image]
+    let made := jobs[Thumbnail](atOnce: coreCount())
+    for p in photos do
+        let file := p.path
+        let id := p.id
+        let orientation := p.facts.orientation
+        made.add(() => Thumbnail(id: id, pixels: thumbnail(file, orientation: orientation, size: Detail)))
+    var images: Map[Integer, ref Image] := [:]
+    for t in made.awaited() do
+        if t.pixels is Some(pixels) then images[t.id] := image(pixels)
+    return images
+
+{ Writes the contact sheet of `photos` to `file`, `title` above each page; gives the number
+  of pages. }
+export function writeSheet(photos: List[Photo], title: String, file: Path): Result[Integer, String]
+    let pdf := try createPdf(file, width: Real(PageWidth), height: Real(PageHeight))
+    let pages := pageCount(photos.length())
+    let perPage := Columns * Rows
+    for page := 0 to pages - 1 do
+        let these := photos.skip(page * perPage).take(perPage).collect()
+        let s := surface(PageWidth, height: PageHeight, scale: Scale)
+        drawPage(s, title: title, photos: these, images: thumbnailsOf(these), page: page, pages: pages)
+        try pdf.addPage(s)
+    try pdf.finish()
+    return Ok(pages)
+
+test "pages for so many photos"
+    assert pageCount(0) = 1 and pageCount(1) = 1 and pageCount(20) = 1 and pageCount(21) = 2

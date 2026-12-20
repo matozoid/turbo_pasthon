@@ -1,0 +1,368 @@
+unit Catalogs
+
+{ The catalogue: a SQLite database with a row for each photo file, what its Exif says and
+  a SHA-256 hash of its bytes. `importDirectory` brings a directory tree into it. A file
+  whose path, size and time are as the catalogue has them isn't read again; any other is
+  read and hashed (in jobs, several at once), and then:
+
+  - its path is in the catalogue: the row is `Updated`;
+  - its hash is there, at a path that has no file any more: the photo was moved or renamed,
+    and the row follows it (`Moved`);
+  - its hash is there, at a file that still exists: a `Duplicate`, which gets a row too;
+  - else it is `Added`.
+
+  A file that isn't a JPEG, or can't be read, is reported and passed over; an error of the
+  database stops the import, and nothing of it is kept (one transaction). }
+
+uses Exif, Files, Hashes, Paths, Queries, Sqlite, Strings, Time, Workers
+
+type
+    { A photo of the catalogue. }
+    export Photo = record
+        export id: Integer
+        export path: Path
+        { SHA-256 of the file's bytes, in hexadecimal }
+        export hash: String
+        export bytes: Integer
+        export facts: Facts
+
+    { An open catalogue. }
+    export Catalog = record
+        database: ref Database
+
+    { What SQLite said when it failed. }
+    export CatalogError = distinct String
+
+    { A file that isn't a JPEG with a frame header. }
+    export NotAPhoto = record
+        export path: Path
+        export reason: String
+
+    { A file that can't be read. }
+    export Unreadable = record
+        export path: Path
+        export reason: String
+
+    { What goes wrong with one file: the import passes it over. }
+    export FileError = NotAPhoto | Unreadable
+
+    { What goes wrong in an import: a file, which is passed over, or the catalogue, which
+      stops it. }
+    export ImportError = FileError | CatalogError
+
+    { What `importDirectory` did, with the paths relative to the directory. }
+    export ImportReport = record
+        export added: Integer := 0
+        export updated: Integer := 0
+        export unchanged: Integer := 0
+        { where each moved photo was, and where it is now }
+        export moved: List[Pair[Path, Path]] := []
+        { each duplicate, and the photo it is a copy of }
+        export duplicates: List[Pair[Path, Path]] := []
+        { the photos of the catalogue below the directory whose file is gone }
+        export missing: List[Path] := []
+        export problems: List[FileError] := []
+
+    { A file the walk found that has to be read: as `fileInfo` gave it. }
+    Found = record
+        path: Path
+        bytes: Integer
+        modified: Integer
+
+    { What a job read of a file: its hash and its facts. }
+    Scan = record
+        found: Found
+        read: Result[Pair[String, Facts], FileError]
+
+const
+    Version = 1
+    Schema = """
+        CREATE TABLE photos (
+            id INTEGER PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            hash TEXT NOT NULL,
+            bytes INTEGER NOT NULL,
+            modified INTEGER NOT NULL,
+            taken TEXT,
+            make TEXT NOT NULL,
+            model TEXT NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            orientation INTEGER NOT NULL,
+            latitude REAL,
+            longitude REAL
+        );
+        CREATE INDEX photos_hash ON photos (hash);
+        CREATE INDEX photos_taken ON photos (taken);
+        PRAGMA user_version = 1;
+        """
+    Columns = "id, path, hash, bytes, taken, make, model, width, height, orientation, latitude, longitude"
+    { the extensions of the files that are imported, in lower case }
+    Extensions: Set[String] = [".jpg", ".jpeg"]
+    { files read at once by an import }
+    Readers = 4
+
+{ ------------------------------------------------------------------ opening }
+
+{ `r` with SQLite's message as a `CatalogError`. }
+function stored[T](r: Result[T, String]): Result[T, CatalogError]
+    return case r of
+        Ok(x): Ok(x)
+        Err(e): Err(CatalogError(e))
+
+{ The catalogue in `database`, with its schema made if it is new. }
+function catalogOf(database: ref Database): Result[Catalog, String]
+    let version := case try database.queryRow("PRAGMA user_version") of
+        Some(row): if row[0] is SqlInteger(v) then v else 0
+        None: 0
+    if version = 0 then try database.executeScript(Schema)
+    else if version <> Version then return Err("a catalogue of version {version}, not {Version}")
+    return Ok(Catalog(database: database))
+
+{ The catalogue in the file `file`, made if there is none. }
+export function openCatalog(file: Path): Result[Catalog, String]
+    let database := try openDatabase(file)
+    try database.executeScript("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 2000")
+    return catalogOf(database)
+
+{ A new catalogue in memory, for the tests. }
+export function memoryCatalog(): Catalog
+    return catalogOf(openMemoryDatabase().value()).value()
+
+{ ------------------------------------------------------------------ reading }
+
+function text(this: Row, column: String): String
+    return if this[column] is SqlText(t) then t else ""
+
+function integer(this: Row, column: String): Integer
+    return if this[column] is SqlInteger(n) then n else 0
+
+function real(this: Row, column: String): Option[Real]
+    return if this[column] is SqlReal(x) then x
+
+{ The photo of a row that selects `Columns`. }
+function photoOf(row: Row): Photo
+    let taken := if row["taken"] is SqlText(t) and parseLocalDateTime(t) is Ok(time) then time
+    let place := if row.real("latitude") is Some(latitude) and row.real("longitude") is Some(longitude) then Place(
+        latitude: latitude,
+        longitude: longitude,
+    )
+    return Photo(
+        id: row.integer("id"),
+        path: path(row.text("path")),
+        hash: row.text("hash"),
+        bytes: row.integer("bytes"),
+        facts: Facts(
+            taken: taken,
+            make: row.text("make"),
+            model: row.text("model"),
+            width: row.integer("width"),
+            height: row.integer("height"),
+            orientation: orientationOf(row.integer("orientation")),
+            place: place,
+        ),
+    )
+
+{ `word` for `LIKE`, found anywhere: `%` and `_` in it stand for themselves (`ESCAPE '\'`). }
+function anywhere(word: String): SqlValue
+    let escaped := word.replace("\\", replacement: "\\\\").replace("%", replacement: "\\%").replace("_", replacement: "\\_")
+    return SqlText("%{escaped}%")
+
+{ The `WHERE` of `query`, and its parameters. }
+function whereOf(query: Query): Pair[String, List[SqlValue]]
+    var conditions: List[String] := []
+    var parameters: List[SqlValue] := []
+    for word in query.words do
+        conditions.add("lower(name) LIKE ? ESCAPE '\\'")
+        parameters.add(anywhere(word))
+    if query.camera is Some(camera) then
+        conditions.add("(lower(make) LIKE ? ESCAPE '\\' OR lower(model) LIKE ? ESCAPE '\\')")
+        parameters.append([anywhere(camera), anywhere(camera)])
+    if query.from is Some(day) then
+        conditions.add("taken >= ?")
+        parameters.add(SqlText("{day}"))
+    if query.to is Some(day) then
+        conditions.add("taken < ?")
+        parameters.add(SqlText("{day.plusDays(1)}"))
+    let sql := if conditions.length() = 0 then "" else "WHERE {conditions.join(separator: " AND ")}"
+    return Pair(first: sql, second: parameters)
+
+{ The photos that `query` finds, by the time they were taken and then by path; those
+  without a time last. }
+export function find(this: Catalog, query: Query): Result[List[Photo], String]
+    let where := whereOf(query)
+    let sql := "SELECT {Columns} FROM photos {where.first} ORDER BY taken IS NULL, taken, path"
+    let rows := try this.database.query(sql, parameters: where.second)
+    return Ok(for row in rows do photoOf(row))
+
+{ The photo `id`, if there is one. }
+export function photo(this: Catalog, id: Integer): Result[Option[Photo], String]
+    let row := try this.database.queryRow("SELECT {Columns} FROM photos WHERE id = ?", parameters: [SqlInteger(id)])
+    return Ok(if row is Some(r) then photoOf(r))
+
+{ The photos that have the same bytes as another, in groups, each by path. }
+export function duplicates(this: Catalog): Result[List[List[Photo]], String]
+    let sql := """
+        SELECT {Columns} FROM photos
+        WHERE hash IN (SELECT hash FROM photos GROUP BY hash HAVING count(*) > 1)
+        ORDER BY hash, path
+        """
+    var groups: List[List[Photo]] := []
+    for row in try this.database.query(sql) do
+        let p := photoOf(row)
+        if groups.last() is Some(group) and group[0].hash = p.hash then
+            groups[groups.length() - 1].add(p)
+        else
+            groups.add([p])
+    return Ok(groups)
+
+{ How many photos the catalogue has. }
+export function count(this: Catalog): Result[Integer, String]
+    let row := try this.database.queryRow("SELECT count(*) FROM photos")
+    return Ok(if row is Some(r) and r[0] is SqlInteger(n) then n else 0)
+
+{ ------------------------------------------------------------------ importing }
+
+{ The JPEG files below `root`, by the order of their paths. }
+function jpegsBelow(root: Path): Result[List[Found], String]
+    var found: List[Found] := []
+    try for entry in root.walk() do
+        if entry.info.kind = FileKind.RegularFile and entry.path.extension().toLowerCase() in Extensions then
+            found.add(Found(path: entry.path, bytes: entry.info.size, modified: entry.info.modified.epochSecond()))
+    return Ok(found)
+
+{ The hash and facts of the file `found`, read whole once. }
+function scan(found: Found): Scan
+    return Scan(found: found, read: hashAndFacts(found.path))
+
+function hashAndFacts(file: Path): Result[Pair[String, Facts], FileError]
+    let read := case open(file) of
+        Ok(f): f.readAllBytes()
+        Err(e): Err(e)
+    let bytes := case read of
+        Ok(b): b
+        Err(e): return Err(Unreadable(path: file, reason: e))
+    return case readFacts(bytes) of
+        Ok(facts): Ok(Pair(first: sha256(bytes).toSha256Hex(), second: facts))
+        Err(e): Err(NotAPhoto(path: file, reason: e))
+
+{ The parameters of a row for `found` with `hash` and `facts`, in the order of `insert`'s
+  columns. }
+function values(found: Found, hash: String, facts: Facts): List[SqlValue]
+    let taken: SqlValue := if facts.taken is Some(t) then SqlText("{t}") else SqlNull
+    let latitude: SqlValue := if facts.place is Some(p) then SqlReal(p.latitude) else SqlNull
+    let longitude: SqlValue := if facts.place is Some(p) then SqlReal(p.longitude) else SqlNull
+    return [
+        SqlText("{found.path}"), SqlText(found.path.name()), SqlText(hash), SqlInteger(found.bytes),
+        SqlInteger(found.modified), taken, SqlText(facts.make), SqlText(facts.model), SqlInteger(facts.width),
+        SqlInteger(facts.height), SqlInteger(facts.orientation.code), latitude, longitude,
+    ]
+
+{ Stores what `s` read, as its outcome says, into `report`. }
+procedure store(this: Catalog, s: Scan, root: Path, var report: ImportReport): Err[ImportError]
+    let db := this.database
+    let f := s.found
+    let read := case s.read of
+        Ok(r): r
+        Err(e): return Err(e)
+    let columns := "path, name, hash, bytes, modified, taken, make, model, width, height, orientation, latitude, longitude"
+    let marks := "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+    let row := values(f, hash: read.first, facts: read.second)
+    let atPath := try stored(db.queryRow("SELECT id FROM photos WHERE path = ?", parameters: [SqlText("{f.path}")]))
+    if atPath is Some(r) then
+        _ := try stored(db.execute(
+            "UPDATE photos SET ({columns}) = ({marks}) WHERE id = ?",
+            parameters: concat(row, b: [r[0]]),
+        ))
+        inc(var report.updated)
+        return
+    let same := try stored(db.query(
+        "SELECT id, path FROM photos WHERE hash = ? ORDER BY path",
+        parameters: [SqlText(read.first)],
+    ))
+    for other in same do
+        let was := path(other.text("path"))
+        if not was.isFile() then
+            _ := try stored(db.execute(
+                "UPDATE photos SET ({columns}) = ({marks}) WHERE id = ?",
+                parameters: concat(row, b: [other[0]]),
+            ))
+            report.moved.add(Pair(
+                first: was.relativeTo(root).getOr(was),
+                second: f.path.relativeTo(root).getOr(f.path),
+            ))
+            return
+    _ := try stored(db.execute("INSERT INTO photos ({columns}) VALUES ({marks})", parameters: row))
+    if same.first() is Some(original) then
+        let copied := path(original.text("path"))
+        report.duplicates.add(Pair(
+            first: f.path.relativeTo(root).getOr(f.path),
+            second: copied.relativeTo(root).getOr(copied),
+        ))
+    else
+        inc(var report.added)
+
+{ Whether the catalogue has `found` as it is: the same path, size and time. }
+function isKnown(this: Catalog, found: Found): Result[Boolean, CatalogError]
+    let row := try stored(this.database.queryRow(
+        "SELECT 1 FROM photos WHERE path = ? AND bytes = ? AND modified = ?",
+        parameters: [SqlText("{found.path}"), SqlInteger(found.bytes), SqlInteger(found.modified)],
+    ))
+    return Ok(row is Some(_))
+
+{ Brings the JPEG files below `directory` into the catalogue, as the unit's description
+  says; an error if the directory can't be walked or the database fails. }
+export function importDirectory(this: Catalog, directory: Path): Result[ImportReport, String]
+    let root := try directory.realPath()
+    let files := try jpegsBelow(root)
+    var report := ImportReport()
+    let transaction := try this.database.begin(mode: TransactionMode.Immediate)
+    let scans := jobs[Scan](atOnce: Readers)
+    for f in files do
+        case this.isKnown(f) of
+            Ok(known):
+                if known then
+                    inc(var report.unchanged)
+                else
+                    scans.add(() => scan(f))
+            Err(e): return Err(e.value)
+    { the jobs end in any order: by path, the first of two copies is the one kept }
+    var scanned := for s in scans.awaited() do s
+    scanned.sort(key: s => "{s.found.path}")
+    for s in scanned do
+        case this.store(s, root: root, report: var report) of
+            Ok(_): pass
+            Err(FileError(e)): report.problems.add(e)
+            Err(CatalogError(e)): return Err(e)
+    let seen := (for f in files do "{f.path}").toSet()
+    let below := try this.database.query(
+        "SELECT path FROM photos WHERE path LIKE ? ESCAPE '\\'",
+        parameters: [anywhere("{root}/")],
+    )
+    for row in below do
+        let p := path(row.text("path"))
+        if p.relativeTo(root) is Some(relative) and not ("{p}" in seen) and not p.isFile() then
+            report.missing.add(relative)
+    try transaction.commit()
+    report.problems.sort(key: e => "{e}")
+    return Ok(report)
+
+{ What went wrong with a file, with its path. }
+export function toString(this: FileError): String
+    return case this of
+        NotAPhoto(e): "{e.path}: not a photo: {e.reason}"
+        Unreadable(e): "{e.path}: {e.reason}"
+
+{ The report as lines: the counts, then what was moved, the duplicates, what is missing
+  and the files that were passed over. }
+export function toString(this: ImportReport): String
+    let total := this.added + this.updated + this.unchanged + this.moved.length() + this.duplicates.length()
+    var lines := [
+        "{total} photos: {this.added} new, {this.updated} changed, {this.unchanged} unchanged, {this.moved.length()} moved, {this.duplicates.length()} duplicates",
+    ]
+    for m in this.moved do lines.add("moved: {m.first} -> {m.second}")
+    for d in this.duplicates do lines.add("duplicate: {d.first} of {d.second}")
+    for p in this.missing do lines.add("missing: {p}")
+    for e in this.problems do lines.add("passed over: {e}")
+    return lines.join(separator: "\n")

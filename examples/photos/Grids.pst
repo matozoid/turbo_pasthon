@@ -1,0 +1,118 @@
+unit Grids
+
+{ The grid of thumbnails of the window, without the window: how many cells fit, which cell
+  is at a point, where a key moves the selection, and which row is at the top so that the
+  selection stays in sight. All in pixels of the canvas and places in the list of photos. }
+
+uses Gtk
+
+type
+    { A grid `count` cells long in a canvas `width` by `height`, scrolled so that row `top`
+      is the first one shown. }
+    export Grid = record
+        export width: Integer := 0
+        export height: Integer := 0
+        export count: Integer := 0
+        export top: Integer := 0
+
+    { Where a key moves the selection. }
+    export Move = (Left, Right, Up, Down, PageUp, PageDown, First, Last)
+
+const
+    { the size of a cell: a thumbnail with a margin, and a line of text under it }
+    export CellWidth = 176
+    export CellHeight = 200
+    export ThumbnailSize = 160
+    { the keys that move, as `Gtk` gives them }
+    export Moves: Map[Integer, Move] = [
+        KeyLeft: Move.Left,
+        KeyRight: Move.Right,
+        KeyUp: Move.Up,
+        KeyDown: Move.Down,
+        KeyPageUp: Move.PageUp,
+        KeyPageDown: Move.PageDown,
+        KeyHome: Move.First,
+        KeyEnd: Move.Last,
+    ]
+
+{ How many cells there are in a row: at least one, however narrow the canvas. }
+export function columns(this: Grid): Integer
+    return max(1, this.width div CellWidth)
+
+{ How many rows are wholly in sight: at least one. }
+export function rows(this: Grid): Integer
+    return max(1, this.height div CellHeight)
+
+{ How many rows the cells fill. }
+export function rowCount(this: Grid): Integer
+    return (this.count + this.columns() - 1) div this.columns()
+
+{ The cells that are in sight, partly or wholly, from the first to the last. }
+export function shown(this: Grid): Pair[Integer, Integer]
+    let first := this.top * this.columns()
+    let last := min(this.count, (this.top + this.rows() + 1) * this.columns()) - 1
+    return Pair(first: first, second: last)
+
+{ The top left corner of cell `index` in the canvas. }
+export function corner(this: Grid, index: Integer): Pair[Integer, Integer]
+    let column := index mod this.columns()
+    let row := index div this.columns() - this.top
+    return Pair(first: column * CellWidth, second: row * CellHeight)
+
+{ The cell at (`x`, `y`) of the canvas, `None` where there is none. }
+export function cellAt(this: Grid, x, y: Real): Option[Integer]
+    if x < 0.0 or y < 0.0 then return None
+    let column := trunc(x) div CellWidth
+    if column >= this.columns() then return None
+    let index := (this.top + trunc(y) div CellHeight) * this.columns() + column
+    return if index < this.count then index
+
+{ Where `move` takes the selection from `index`: it stops at the ends. }
+export function moved(this: Grid, index: Integer, move: Move): Integer
+    if this.count = 0 then return 0
+    let page := this.rows() * this.columns()
+    let target := case move of
+        Left: index - 1
+        Right: index + 1
+        Up: if index >= this.columns() then index - this.columns() else index
+        Down: if index + this.columns() < this.count then index + this.columns() else index
+        PageUp: index - page
+        PageDown: index + page
+        First: 0
+        Last: this.count - 1
+    return min(max(target, 0), this.count - 1)
+
+{ `this` scrolled as little as it takes to show cell `index` wholly. }
+export function showing(this: Grid, index: Integer): Grid
+    let row := index div this.columns()
+    if row < this.top then this.top := row
+    else if row >= this.top + this.rows() then this.top := row - this.rows() + 1
+    return this
+
+{ `this` scrolled by `rows`, down for more than 0, kept between the first row and the one
+  that shows the last row at the bottom. }
+export function scrolled(this: Grid, rows: Integer): Grid
+    this.top := min(max(this.top + rows, 0), max(this.rowCount() - this.rows(), 0))
+    return this
+
+test "cells, rows and what is in sight"
+    let g := Grid(width: 600, height: 450, count: 10)
+    assert g.columns() = 3 and g.rows() = 2 and g.rowCount() = 4
+    assert g.shown() = Pair(first: 0, second: 8)
+    assert g.corner(4) = Pair(first: 176, second: 200)
+    assert g.cellAt(180.0, y: 210.0) = Some(4) and g.cellAt(590.0, y: 10.0) is None
+    assert g.cellAt(10.0, y: 900.0) is None
+    let narrow := Grid(width: 50, height: 50, count: 3)
+    assert narrow.columns() = 1 and narrow.rows() = 1 and narrow.shown() = Pair(first: 0, second: 1)
+
+test "keys move the selection, which stays in sight"
+    let g := Grid(width: 600, height: 450, count: 10)
+    assert g.moved(0, move: Move.Left) = 0 and g.moved(0, move: Move.Right) = 1
+    assert g.moved(4, move: Move.Up) = 1 and g.moved(1, move: Move.Up) = 1
+    assert g.moved(7, move: Move.Down) = 7 and g.moved(6, move: Move.Down) = 9
+    assert g.moved(1, move: Move.PageDown) = 7 and g.moved(9, move: Move.PageUp) = 3
+    assert g.moved(5, move: Move.First) = 0 and g.moved(5, move: Move.Last) = 9
+    assert Moves[KeyEnd] = Move.Last
+    assert g.showing(9).top = 2 and g.showing(9).showing(0).top = 0 and g.showing(4).top = 0
+    assert g.scrolled(5).top = 2 and g.scrolled(-1).top = 0
+    assert Grid(count: 0).moved(0, move: Move.Down) = 0

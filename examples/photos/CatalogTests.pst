@@ -1,0 +1,123 @@
+unit CatalogTests
+
+{ The tests of the catalogue: its schema, an import of sample photos, and what a second
+  import finds after files were changed, moved, copied and removed. }
+
+uses Catalogs, Exif, Files, Paths, Queries, SamplePhotos, Sqlite, Strings, Time
+
+const
+    { three photos of two cameras, one without tags, in two directories }
+    Samples = [
+        Sample(
+            name: "2024/beach.jpg",
+            color: $2080FF,
+            taken: Some(localDateTime(localDate(2024, month: 7, day: 14), time: localTime(16, minute: 5))),
+            make: "Canon",
+            model: "Canon EOS 80D",
+            place: Some(Place(latitude: 52.37, longitude: 4.89)),
+        ),
+        Sample(
+            name: "2024/dinner.jpg",
+            color: $FF8020,
+            taken: Some(localDateTime(localDate(2024, month: 12, day: 31), time: localTime(20, minute: 30))),
+            make: "FUJIFILM",
+            model: "X100V",
+            orientation: Orientation.TurnedRight,
+        ),
+        Sample(name: "scan.jpg", color: $808080),
+    ]
+
+{ The names of `photos`, in their order. }
+function names(photos: List[Photo]): List[String]
+    return for p in photos do p.path.name()
+
+{ The photos that `text` finds in `catalog`. }
+function found(catalog: Catalog, text: String): List[String]
+    return names(catalog.find(parseQuery(text).value()).value())
+
+test "a new catalogue has its schema, and a catalogue of another version is refused"
+    let dir := tempDirectory().value()
+    let file := dir.resolve("photos.db")
+    let catalog := openCatalog(file).value()
+    assert catalog.count() = Ok(0)
+    let reopened := openCatalog(file).value()
+    assert reopened.count() = Ok(0)
+    let db := openDatabase(file).value()
+    let columns := for row in db.query("PRAGMA table_info(photos)").value() do if row["name"] is SqlText(name) then name
+    assert columns.join(separator: " ") = "id path name hash bytes modified taken make model width height orientation latitude longitude"
+    assert db.executeScript("PRAGMA user_version = 2") is Ok(_)
+    assert openCatalog(file) = Err("a catalogue of version 2, not 1")
+    assert dir.removeTree() is Ok(_)
+
+test "an import reads each photo, and passes over what isn't one"
+    let dir := sampleDirectory(Samples).value()
+    assert create(dir.resolve("notes.jpg")).value().writeAll("not a photo") is Ok(_)
+    assert create(dir.resolve("notes.txt")).value().writeAll("not a photo either") is Ok(_)
+    let catalog := memoryCatalog()
+    let report := catalog.importDirectory(dir).value()
+    let root := dir.realPath().value()
+    assert "{report}" = """
+        3 photos: 3 new, 0 changed, 0 unchanged, 0 moved, 0 duplicates
+        passed over: {root}/notes.jpg: not a photo: not a JPEG: it doesn't start with FF D8
+        """.trim()
+    let all := catalog.find(Query()).value()
+    assert names(all) = ["beach.jpg", "dinner.jpg", "scan.jpg"]
+    let beach := all[0]
+    assert beach.facts.camera() = "Canon EOS 80D" and beach.facts.width = 64 and beach.hash.byteLength() = 64
+    assert beach.facts.place.value().latitude = 52.37 and beach.path = root.resolve("2024/beach.jpg")
+    assert all[1].facts.orientation = Orientation.TurnedRight and all[2].facts.taken is None
+    assert catalog.photo(beach.id) = Ok(Some(beach)) and catalog.photo(-1) = Ok(None)
+    assert dir.removeTree() is Ok(_)
+
+test "a second import finds nothing new"
+    let dir := sampleDirectory(Samples).value()
+    let catalog := memoryCatalog()
+    _ := catalog.importDirectory(dir).value()
+    let again := catalog.importDirectory(dir).value()
+    assert "{again}" = "3 photos: 0 new, 0 changed, 3 unchanged, 0 moved, 0 duplicates"
+    assert catalog.count() = Ok(3)
+    assert dir.removeTree() is Ok(_)
+
+test "a moved file is found by its hash, a copy is a duplicate, a changed one is read again"
+    let dir := sampleDirectory(Samples).value()
+    let catalog := memoryCatalog()
+    _ := catalog.importDirectory(dir).value()
+    let before := catalog.find(Query()).value()
+    assert makeDirectory(dir.resolve("old")) is Ok(_)
+    assert dir.resolve("2024/beach.jpg").rename(dir.resolve("old/sea.jpg")) is Ok(_)
+    assert dir.resolve("2024/dinner.jpg").copyFile(dir.resolve("dinner copy.jpg")) is Ok(_)
+    assert writeSample(dir, sample: Sample(name: "scan.jpg", color: $000000, make: "Epson")) is Ok(_)
+    assert dir.resolve("scan.jpg").setModified(ofEpochSecond(1_000_000_000)) is Ok(_)
+    let report := catalog.importDirectory(dir).value()
+    assert "{report}" = """
+        4 photos: 0 new, 1 changed, 1 unchanged, 1 moved, 1 duplicates
+        moved: 2024/beach.jpg -> old/sea.jpg
+        duplicate: dinner copy.jpg of 2024/dinner.jpg
+        """.trim()
+    let after := catalog.find(Query()).value()
+    assert names(after) = ["sea.jpg", "dinner.jpg", "dinner copy.jpg", "scan.jpg"]
+    assert after[0].id = before[0].id and after[0].hash = before[0].hash
+    assert after[3].facts.make = "Epson"
+    let groups := catalog.duplicates().value()
+    assert groups.length() = 1 and names(groups[0]) = ["dinner.jpg", "dinner copy.jpg"]
+    assert dir.resolve("dinner copy.jpg").removeFile() is Ok(_)
+    assert "{catalog.importDirectory(dir).value()}" = """
+        3 photos: 0 new, 0 changed, 3 unchanged, 0 moved, 0 duplicates
+        missing: dinner copy.jpg
+        """.trim()
+    assert dir.removeTree() is Ok(_)
+
+test "a query finds by name, camera and date"
+    let dir := sampleDirectory(Samples).value()
+    let catalog := memoryCatalog()
+    _ := catalog.importDirectory(dir).value()
+    assert found(catalog, "") = ["beach.jpg", "dinner.jpg", "scan.jpg"]
+    assert found(catalog, "BEACH") = ["beach.jpg"]
+    assert found(catalog, "camera:fuji") = ["dinner.jpg"]
+    assert found(catalog, "camera:\"eos 80\"") = ["beach.jpg"]
+    assert found(catalog, "from:2024-08") = ["dinner.jpg"]
+    assert found(catalog, "to:2024-07-14") = ["beach.jpg"]
+    assert found(catalog, "from:2024-12-31 to:2024-12-31") = ["dinner.jpg"]
+    assert found(catalog, "from:2025") = []
+    assert found(catalog, "_") = [] and found(catalog, "%") = []
+    assert dir.removeTree() is Ok(_)
