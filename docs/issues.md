@@ -1625,6 +1625,11 @@ Related, to decide with it: a distinct type takes `=` and the hash from what it 
 `compare` it has to have a `hash` too, three routines for "ordered as its text". A way to say "ordered as what it holds"
 would take them all away.
 
+**Decided with the user, 2026-12-20:** `System` gets `compare(a, b): Order` for every type of its own that has `<`: the
+numbers, `String`, `Char`, `Boolean` and enums. `<` doesn't start to call it. `Time`'s private `sign` and Ledger's long lines
+then go. To build after #348 is merged (it moves `System`'s lines). The distinct type that is ordered as what it holds is
+still a question.
+
 ### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
 
 library · shortcoming · filed 2026-12-20, from the sample Ledger (#388)
