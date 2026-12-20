@@ -1528,6 +1528,34 @@ Questions for the user:
 - `pst query symbols` as text (#372): both AIs wrote a script to read its JSON.
 - A debug build that finds no leak says nothing, so one can't see that it looked.
 
+### #388 Sample projects that together need all of Pasthon
+
+examples · proposal · filed 2026-12-20, asked by the user; ideas by an agent that read the guide, SPEC, std and lib
+
+Eight programs of 1,200 to 3,000 lines, each with tests that need no person at the screen. Which to build is the user's.
+
+| | Program | What it is | Needs most |
+|---|---|---|---|
+| 1 | Ledger | bookkeeping in plain text; imports CSV and bank XML by rules in TOML | `Decimal`, operators of a `Money` record, distinct types, `Args`, `Csv`, `Toml`, `XmlCodec`, `Pcre2`, `embed`, `linkStatic` |
+| 2 | Lumen | a path tracer, a job per tile, PNG by its own encoder, a C twin for timing | `Vec3` operators, `Matrix[Rows, Cols]`, jobs, `frozen`, `JsonCodec`, `Zlib`, `Random` |
+| 3 | Vault | a backup that stores chunks once, in packed files | own streams and iterators, `try for`, makers, enums with fields, resource record, platform files, `Binary`, `Hashes`, `LibArchive` |
+| 4 | Runner | runs tasks from TOML that are out of date, several at once | workers, `wait`, `Signals`, `Processes`, `Weak`, `PriorityQueue` |
+| 5 | Wiki | a web server on `Net` for Markdown pages, with a JSON API | own directives and a generator, `uses X from`, `Reflect`'s `invoke`, `Md4c`, `Gumbo`, `Url`, `Curl` |
+| 6 | Synth | a score in text rendered to WAV through libsndfile | `external`, C records and callbacks, `unsafe`, own iterators, traits with fields |
+| 7 | Edit | a small modal text editor in the terminal, with replayed keys for tests | `Terminal`, `Unicode`, unions of commands, function types in records, own `iter` and `contains` |
+| 8 | Photos | a photo catalogue: SQLite, EXIF, a GTK grid, a contact sheet by Cairo | `Gtk`, `Cairo`, `Sqlite`, `Gexiv2`, a worker read beside the window |
+
+Proposed order: as numbered, the cheapest check of the guide first and the most C libraries last.
+
+Fits none of them: `runPath`, `deprecated`, `uses X from "https://..."`, `BigInt` itself, `EcmaScript`, `LibXml2`, UDP, and
+the units that did uses and that need a service or a desktop (`OAuth2`, `GeoClue`, `LibSecret`, `Mvt`, `Geos`).
+
+Expected to hurt, from reading only: #382 (`N` as a value, for `Matrix`), #386 (a trait that asks for `plus` and `Real`), #348
+(no pattern in a pattern), #383 and #346 (speed). New: `Files` has no walk through a directory tree, which four of them need;
+`Md4c` has no HTML writer; a connection of `Net` can't go to a job, and there is no HTTP server (#309, #56); a lambda is one
+expression, which key and GTK handlers will feel. A Lua plug-in host (#139) would be the best C sample, but `liblua5.4-dev`
+isn't installed.
+
 ## Closed
 
 ### #378 A routine of one's own for what the compiler does itself: `toString` of an `Integer`, `iter` of a `List`
