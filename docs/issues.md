@@ -1335,7 +1335,7 @@ the guide lacked is in it now. Left, each to decide:
 
 ### #378 A routine of one's own for what the compiler does itself: `toString` of an `Integer`, `iter` of a `List`
 
-language · question · high · filed 2026-12-20, from the review of name resolution
+language · decided · high · filed 2026-12-20, from the review of name resolution
 
 The text of numbers, strings and enums without a `toString`, and a loop over a `List`, are built in. Another routine for them
 can be declared, and is then used in some places and not in others, without a message:
@@ -1359,9 +1359,21 @@ the same rule as a record: its `toString` is in its own unit, and without one it
 that a trait asks for and that code calls by its name (`size`, `decode`) stays free. So `"{names}"` no longer depends on
 where it stands.
 
-To decide: whether these names only take the form that the language calls, so that `toString(x, maxDecimals: 2)`,
-`compare(x, y: List[Integer]): Integer` or `destroy(ui, widget: w)` need another name. `E0730` asks it already of the operator
-routines in the unit of the record (SPEC §4.4).
+**Decided with the user, 2026-12-20, too:** these names only take the exact form that the language calls, everywhere: no other
+parameters, also not with a default, and no other result. `E0730` asked it only of the operator routines in the unit of the
+record (SPEC §4.4). A wrong form is an error at the declaration that shows the right one. So `toString(x, maxDecimals: 2)`,
+`compare(x, y: List[Integer]): Integer` and `destroy(ui, widget: w)` need another name.
+
+The exported routines that this takes the name of, with the names proposed to the user (not decided yet):
+
+| Now | Proposed |
+|---|---|
+| `x.toString(maxDecimals: 2)` of a `Real` (`Strings`) | `x.toRoundedString(maxDecimals: 2)` |
+| `n.toString(base: 16)` of a `BigInt` (`Numbers`) | `n.toBase(16)` |
+| `rows.toString(separator: ';')` (`Csv`) | `rows.toCsv(separator: ';')` |
+| `e.toString(indent: "  ")` and `doc.toString(indent, declaration)` (`Xml`) | `toXml` with the same parameters, and `toString()` without any |
+| `s.toString(format)` (`Snippets`) | `s.toText(format)`, and `toString()` without any |
+| `ui.destroy(widget)` (`Gtk`) | `ui.remove(widget)` |
 
 ### #380 Smaller differences in how names are found
 
