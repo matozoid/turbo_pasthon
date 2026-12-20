@@ -2233,6 +2233,10 @@ children, 0.21 s in the kernel. `make` starts its children with `vfork` or `posi
 threads, and waits with `poll` on a pidfd and two `wait4`. Low priority: it is half a millisecond for each program
 started, which no task that does anything notices.
 
+**Decided with the user, 2026-12-20, the first point:** `run` puts the child in a group of its own, and a stop or a timeout
+ends the whole group, the child and all that it started; a job object on Windows; always, no option. The other three points
+are still questions.
+
 ### #412 `Toml`: a value doesn't know where it was written
 
 library · request · filed 2026-12-20, from the sample Runner (#388)
