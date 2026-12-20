@@ -1699,6 +1699,9 @@ procedure directives(var this: Resolver, list: List[Directive], owner: Option[Id
                         this.c.dotAfterUnit(this.cur, sep, unitName: un.name, name: a.name.name)
                     if this.directiveIn(u, a.name.name) is Some(s) then
                         found.add(s)
+                    else if a.name.name in u.directives then
+                        this.notExported(a.name, u)
+                        continue
                 else
                     this.unknownUnit(un, a.separator, name: a.name.name, isDirective: true)
                     continue
@@ -1724,6 +1727,10 @@ procedure directives(var this: Resolver, list: List[Directive], owner: Option[Id
                 this.deprecate(o, a)
         for arg in a.args do
             this.expr(arg.value)
+
+{ E0109 for `name`, which the unit `u` has for itself. }
+procedure notExported(this: Resolver, name: Ident, u: ref Unit)
+    this.fail("E0109", name.span, message: "'{name.name}' is not exported by unit {u.name}")
 
 { Marks the declaration of `owner` deprecated, with the message `a` gives, for W0804
   at its uses. }
@@ -1921,6 +1928,21 @@ function unitNamesText(this: List[ref Unit]): String
     let names := for u in this do u.name
     return "unit{if names.length() = 1 then "" else "s"} {names.join(separator: " and ")}"
 
+{ What hides the `name` of the resolver's own unit here, for which nothing can be written before it
+  then: the variable, parameter or type parameter of that name, if there is one. }
+function hiding(this: Resolver, name: String): Option[ref Symbol]
+    if name in this.cur.top and this.lookup(name).symbols.first() is Some(s) and (s.kind.isLocal() or s.kind = Kind.TypeParamSym) then
+        return Some(s)
+    return None
+
+{ The hint for `unit::name` in that unit itself. }
+function inOwnUnit(this: Resolver, name: String): String
+    return (
+        if this.hiding(name) is Some(s)
+        then "; this is unit {this.cur.name} itself, whose '{name}' the {s.kind.name()} '{name}' hides here: give that another name"
+        else "; this is unit {this.cur.name} itself: write '{name}' alone"
+    )
+
 { What `qualifier::name` may have meant, with the separator `sep`, where no unit
   `qualifier` is in use: the hint for the end of a message ("" if there is none), and fixes
   that replace the qualifier. }
@@ -1934,6 +1956,13 @@ export function qualifierHint(
 ): Pair[String, List[Fix]]
     var fixes: List[Fix] := []
     let holders := user.unitsWith(name, types: types)
+    if sep is Some(s) and not s.isUnit then  { `Item.read`, with a type of a unit that isn't in `uses` }
+        let having := for u in user.unitsBehind() do if u.hasExport(qualifier.name, types: true) then u
+        if having.length() > 0 and holders.all(u => u.name <> qualifier.name) and this.placeOf(qualifier.name, user: user).path = "" then
+            return Pair(
+                first: "; a type '{qualifier.name}' is in {having.unitNamesText()}, which this file doesn't use",
+                second: fixes,
+            )
     if qualifier.name = user.name then
         return Pair(first: "; this is unit {user.name} itself: write '{name}' alone", second: fixes)
     if this.placeOf(qualifier.name, user: user).path <> "" then
@@ -1967,7 +1996,9 @@ procedure unknownUnit(
     types: Boolean := true,
 )
     var hint: Pair[String, List[Fix]] := Pair(first: "", second: [])
-    if not isDirective then
+    if qualifier.name = this.cur.name then
+        hint.first := this.inOwnUnit(name)
+    else if not isDirective then
         hint := this.c.qualifierHint(this.cur, qualifier, sep, name, types: types)
     if hint.first = "" then
         var names := for n, _ in this.unitNames do n
@@ -2031,11 +2062,7 @@ function unitMember(this: Resolver, unitSym: ref Symbol, ident: Ident): List[ref
             let syms := u.exports(ident.name)
             if syms.length() = 0 then
                 if ident.name in u.top then
-                    this.fail(
-                        "E0109",
-                        ident.span,
-                        message: "'{ident.name}' is not exported by unit {u.name}",
-                    )
+                    this.notExported(ident, u)
                 else
                     this.fail("E0100", ident.span, message: "unit {u.name} has no '{ident.name}'")
                 return []

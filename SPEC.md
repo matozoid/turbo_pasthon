@@ -6319,8 +6319,9 @@ Completion:
 - After `X::` it offers what the unit exports. After `x.` it offers the members of an enum, the
   functions that give a type (§4.10) after its name, but not those that give any type, the
   makers that the bounds of a type parameter ask for (§8.2), or the fields of the value's record
-  and then the routines whose first parameter takes the value (§6.6), without those of `var this`
-  where the value can't be changed. Typing the `.` or `::` starts it.
+  (of a value of a type parameter, the fields and routines that its bounds ask for) and then the
+  routines whose first parameter takes the value (§6.6), without those of `var this` where the value
+  can't be changed. Typing the `.` or `::` starts it.
 - Elsewhere it offers the local variables declared above in the routine or the program's body,
   the top-level names of the document, the units in `uses` and their exports, and keywords.
 - Where a label of a `case` or the variant after `is` is written, the members or variants of

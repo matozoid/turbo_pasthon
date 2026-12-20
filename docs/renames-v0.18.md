@@ -17,6 +17,11 @@ program's own directory. A program on an older release first goes to v0.17
 - **A routine of the file goes before an imported one that fits a call as well** (SPEC §6.7). That was `E0510`, so
   nothing has to change. A routine that got another name for it can have the one that it should have; the imported
   one is called as `Unit::name(...)`.
+- **The name of a constant in a `case` label is looked up as it is anywhere else** (SPEC §7.6). A type parameter of its
+  name hides it, which is `E0605`: give one of them another name.
+- **What a bound of an own `equals`, `compare` or `hash` asks for is looked up where two are compared** (SPEC §4.4), and
+  not in the unit of the record. So a routine for it that this unit doesn't export no longer counts elsewhere: `=` is
+  `E0305` there until it is exported.
 
 ## The libraries
 

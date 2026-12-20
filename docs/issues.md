@@ -1364,6 +1364,33 @@ compiler · tools · filed 2026-12-20, from the review of name resolution
   The advice there has to be another name for the parameter.
 - `E0836`, a field and a routine that are called alike, is only given if one unit has both.
 
+2026-12-20: done, but for the last point. An operator that two routines fit equally well is `E0510` again (case
+build.own-routine). Completion after `x.` gives what the bounds ask for (case query.bound-members). `D1::name` of an
+unexported directive is `E0109`; without its unit it stays `E0100`, as for any other name. A call with the dot says that
+the routine isn't exported, or which unit has it, `Item.read` which unit has the type, and `Ways::way` in `Ways` what
+hides the name (case check.out-of-sight).
+
+Left: `E0836`. SPEC §6.6 has it on purpose only where the field and the routine are in one unit (decided 2026-12-18). If
+the field is of another unit, `b.onClick(1)` calls it and never the own routine, without a message. An error there too
+would mean that a new field in a library can break a program that has a routine of that name. To decide with the user.
+
+### #381 `x in xs` doesn't ask that the items are `Equatable`
+
+compiler · bug · high · filed 2026-12-20, found with #379
+
+`f in [f]` for a function value, and `x in xs` in `function has[T](x: T, xs: List[T]): Boolean` without a bound on `T`,
+pass the check and compare the blocks. SPEC §4.10 says that `x in xs` asks for `Equatable`, as `xs.indexOf(x)` does.
+`inOp` in compiler/Typecheck.pst only checks the type of `x` for a `List` and an `Array`. So a record whose `equals` has a
+bound that isn't met is compared by its fields there, where `=` is `E0305`.
+
+### #382 A constant type parameter can't be used as a value
+
+compiler · bug · filed 2026-12-20, found with #377
+
+`for i := 0 to N - 1 do` in `function upTo[N: Integer](xs: Array[Integer, N]): Integer` is the example of SPEC §8, and is
+`E0990` when the program is built: "type parameter 'N' as a value is not supported by the code generator yet". So are
+`return N + 1` and `"{N}"`. `pst check` says nothing.
+
 ## Closed
 
 ### #376 One generic instance for places that see different routines
