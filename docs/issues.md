@@ -1644,6 +1644,13 @@ recording of build.workers' Ends). `pst mcp`'s `pst_run` keeps the lines in its 
 Ledger, Synth). Left, to decide with the user: a text for every record, made of its fields as `=` is, so that a record
 without `toString` is shown too (Lumen's paragraph above); now it isn't shown.
 
+**Decided with the user, 2026-12-20, the part for records:** in the panic of a failed `assert`, and only there, a value
+without a `toString` is written as its type and its fields, `Point(x: 3, y: 5)`; inside it a value with a `toString` uses
+that, the rest goes the same way; records, unions, lists and maps. `"{p}"` and `writeln(p)` stay `E0421`. The user added:
+no massive nested structures. So with limits, to be chosen when building and stated in SPEC: a few levels deep, then `…`; a
+list or map shows its first items and how many more there are; a whole side stays within some lines. Where the two sides
+differ deep inside, showing the path to the first difference may say more than both values whole.
+
 ### #394 Messages that don't name the repair, met while writing Ledger
 
 diagnostics · filed 2026-12-20, from the sample Ledger (#388); after #387
