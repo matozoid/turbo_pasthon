@@ -1189,8 +1189,9 @@ Equality, order and hash:
 The other operators:
 
 - The operator chooses among the overloads of the name in the units of the operands, whether
-  they are visible or not (§4.10), as a call does: `2 * m` and `m * 2` need a `times` each. The
-  routines can be called by their names too.
+  they are visible or not (§4.10), as a call does: `2 * m` and `m * 2` need a `times` each. Two that
+  fit equally well are `E0510`, also if one is of the file itself. The routines can be called by
+  their names too.
 - An arithmetic operator on a record means only its own routine: `a - b` isn't `a + (-b)`.
 - `c[k]` is one element, to read and to write: if there are an `elementAt` and a `setElementAt`
   for the same keys, what the one gives is what the other takes (`E0732`). Without a
@@ -2840,8 +2841,9 @@ fits for what it refers to (§6.6).
 - One of a unit in `uses` that fits better, as it takes an `Integer` as it is where that of the file is
   generic, goes before that of the file.
 - The routine of the file also goes first as a value, where the function type that is expected fits both
-  (§4.11). It doesn't where a type has to have a routine, for a trait or in a string: there two that fit
-  equally well are an error (§4.10).
+  (§4.11). It doesn't where the code doesn't name it. Two that fit equally well are an error where a type
+  has to have a routine, for a trait or in a string (§4.10), and for an operator: `a + b` is the same in
+  each unit (§4.4).
 - What is expected of the result doesn't choose. Functions that only differ in what they give are
   called with the type before the dot, `Item.read(text)` (§4.10).
 - The conversion to a union also counts inside a list or map literal, which is checked against
