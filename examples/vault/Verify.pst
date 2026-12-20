@@ -1,0 +1,158 @@
+unit Verify
+
+{ Checking a repository: every chunk of every pack is read, decompressed and compared with
+  its id. For a chunk that is damaged, the report says which pack it is in, and which files
+  of which snapshots need it: those are the files that a restore can't give back.
+
+  A disk that loses a few bytes of a pack damages the chunks that those bytes were in, and
+  no others, as each chunk is compressed on its own. }
+
+uses Backup, Files, Ids, Packs, Paths, Repositories, Strings, TestTrees, Time
+
+type
+    { What is wrong with a pack: how many of its chunks, and what reading the first of them
+      said. }
+    export PackDamage = record
+        export pack: Integer
+        export damagedCount: Integer
+        export chunkCount: Integer
+        export reason: String
+
+    { The files of a snapshot that need a chunk that is damaged or not there. }
+    export SnapshotDamage = record
+        export snapshot: String
+        export files: List[String]
+
+    export Report = record
+        export packCount: Integer := 0
+        export chunkCount: Integer := 0
+        export snapshotCount: Integer := 0
+        export packs: List[PackDamage] := []
+        export snapshots: List[SnapshotDamage] := []
+
+{ Reports nothing: the default of `verify`'s `advance`. }
+procedure quiet(byteCount: Integer)
+    pass
+
+{ Whether nothing is wrong. }
+export function isSound(this: Report): Boolean
+    return this.packs.length() = 0 and this.snapshots.length() = 0
+
+{ Reads every chunk of pack `number`, and puts the ids of those that are damaged into `bad`. }
+function checkPack(
+    this: Repository,
+    number: Integer,
+    var bad: Set[ChunkId],
+    advance: procedure(Integer),
+): Result[Option[PackDamage], String]
+    let records := try this.indexOf(number)
+    var reader := this.reader()
+    var damage := PackDamage(pack: number, damagedCount: 0, chunkCount: records.length(), reason: "")
+    for found in records do
+        if reader.chunk(found.id, at: found.location(number)) is Err(reason) then
+            bad.add(found.id)
+            inc(var damage.damagedCount)
+            if damage.reason = "" then damage.reason := reason
+        advance(found.length)
+    return Ok(if damage.damagedCount > 0 then damage)
+
+{ Checks all packs of `this`, and says which files of which snapshots are hurt. `advance`
+  is called with the stored size of each chunk that was read. The result is an error only
+  if the check itself can't be done. }
+export function verify(this: Repository, advance: procedure(Integer) := quiet): Result[Report, String]
+    var report := Report()
+    var bad: Set[ChunkId] := []
+    for number in try this.packNumbers() do
+        if try this.checkPack(number, bad: var bad, advance: advance) is Some(damage) then report.packs.add(damage)
+        inc(var report.packCount)
+    report.chunkCount := this.index.length()
+    for snapshot in try this.snapshots() do
+        inc(var report.snapshotCount)
+        let hurt := (
+            for entry in snapshot.entries
+            do if entry.chunks.any(id => id in bad or not (id in this.index)) then entry.path
+        )
+        if hurt.length() > 0 then report.snapshots.add(SnapshotDamage(snapshot: snapshot.name, files: hurt))
+    return Ok(report)
+
+{ "1 file", "3 files". }
+export function counted(count: Integer, what: String): String
+    return if count = 1 then "1 {what}" else "{count} {what}s"
+
+{ The report as text, a line for each pack and each file that is hurt, and one that sums up. }
+export function toString(this: Report): String
+    var lines: List[String] := []
+    for damage in this.packs do
+        lines.add("pack {damage.pack:06}: {damage.damagedCount} of {counted(damage.chunkCount, what: "chunk")} damaged ({damage.reason})")
+    for damage in this.snapshots do
+        lines.add("snapshot {damage.snapshot}: {counted(damage.files.length(), what: "file")} can't be restored")
+        for file in damage.files do lines.add("    {file}")
+    let checked := "{counted(this.packCount, what: "pack")}, {counted(this.chunkCount, what: "chunk")}, {counted(this.snapshotCount, what: "snapshot")}"
+    lines.add(if this.isSound() then "checked {checked}: all is well" else "checked {checked}: damage found")
+    return lines.join(separator: "\n")
+
+{ ------------------------------------------------------------------------ tests }
+
+{ A repository in `dir` with two snapshots of the sample tree, the second with one more
+  file. }
+function sampleRepository(dir: Path): Result[Repository, String]
+    try initRepository(dir.resolve("repo"), settings: smallSettings())
+    try makeSampleTree(dir.resolve("tree"))
+    var repo := try openRepository(dir.resolve("repo"))
+    _ := try repo.backup(dir.resolve("tree"), name: Some("monday"), at: ofEpochSecond(1_767_355_200))
+    try writeFile(dir.resolve("tree/new.txt"), data: "more\n".toBytes())
+    _ := try repo.backup(dir.resolve("tree"), name: Some("tuesday"), at: ofEpochSecond(1_767_441_600))
+    return Ok(repo)
+
+{ Changes the byte at `offset` of `file`. }
+procedure damage(file: Path, offset: Integer): Err[String]
+    let source := try open(file)
+    var bytes := try source.readAllBytes()
+    bytes[offset] := bytes[offset] xor $55
+    let target := try create(file)
+    try target.writeBytes(bytes)
+    try target.close()
+
+test "a whole repository is sound"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let repo := sampleRepository(dir).value()
+    let report := repo.verify().value()
+    assert report.isSound() and report.snapshotCount = 2 and report.packCount = repo.nextPack - 1
+    assert "{report}" = "checked {report.packCount} packs, {repo.index.length()} chunks, 2 snapshots: all is well"
+
+test "a damaged pack is found, with the files that it hurts"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let repo := sampleRepository(dir).value()
+    { The walk comes to big.bin first, so pack 3 holds chunks of it, and of again.bin which
+      has the same bytes. The last pack holds new.txt of the second snapshot only. }
+    let last := repo.nextPack - 1
+    assert damage(repo.packFile(3), offset: 9000) is Ok(_) and damage(repo.packFile(last), offset: 10) is Ok(_)
+    let report := repo.verify().value()
+    assert not report.isSound()
+    assert (for d in report.packs do "{d.pack} {d.damagedCount}") = ["3 1", "{last} 1"]
+    assert report.packs[0].chunkCount > 10 and report.packs[0].reason <> ""
+    assert report.snapshots = [
+        SnapshotDamage(snapshot: "monday", files: ["big.bin", "sub/deep/again.bin"]),
+        SnapshotDamage(snapshot: "tuesday", files: ["big.bin", "new.txt", "sub/deep/again.bin"]),
+    ]
+    let lines := "{report}".toLines()
+    assert lines[0].startsWith("pack 000003: 1 of ") and lines[2] = "snapshot monday: 2 files can't be restored"
+    assert lines[3] = "    big.bin" and lines.last() = Some(
+        "checked {last} packs, {repo.index.length()} chunks, 2 snapshots: damage found",
+    )
+
+test "a pack that is cut short or gone is damage, not an error"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let repo := sampleRepository(dir).value()
+    let whole := open(repo.packFile(2)).value().readAllBytes().value()
+    let cut := create(repo.packFile(2)).value()
+    assert cut.writeBytes(whole.take(5000).collect()) is Ok(_) and cut.close() is Ok(_)
+    assert repo.packFile(4).removeFile() is Ok(_)
+    let report := repo.verify().value()
+    assert (for d in report.packs do d.pack) = [2, 4]
+    assert report.packs[0].damagedCount < report.packs[0].chunkCount
+    assert report.packs[1].damagedCount = report.packs[1].chunkCount
+    assert report.snapshots.length() = 2

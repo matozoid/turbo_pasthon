@@ -1,0 +1,57 @@
+unit Contents
+
+{ The bytes of a file in a snapshot, as a stream: an `InStream` of `Streams` that takes one
+  chunk after the other out of the packs. So a restore is `copy(var contents, var file)`, and
+  never has more than a chunk of a file in memory.
+
+  The `PackReader` behind it keeps the packs open that it read from, and all files of a
+  restore want that one reader, not each a copy with its own open packs. So it is a `ref`:
+  what several places see change (the guide's rule for `ref`). }
+
+uses Ids, Packs, Repositories, Snapshots, Streams
+
+type
+    export Contents = record
+        reader: ref PackReader
+        { The path of the file, for an error. }
+        path: String
+        { The chunks of the file with their places, and which of them comes next. }
+        ids: List[ChunkId]
+        places: List[Location]
+        next: Integer
+        { The chunk that is being given, and how much of it was given. }
+        chunk: List[Byte]
+        at: Integer
+
+{ The places of the chunks `ids` in `this`; an error for one that it doesn't have. }
+export function places(this: Repository, ids: List[ChunkId]): Result[List[Location], String]
+    var found: List[Location] := []
+    for id in ids do
+        let place := case this.index.get(id) of
+            Some(location): location
+            None: return Err("chunk {id.short()} isn't in the repository")
+        found.add(place)
+    return Ok(found)
+
+{ The bytes of the file `entry` of a snapshot of `this`, read through `reader`. }
+export function contents(this: Repository, reader: ref PackReader, entry: SnapshotEntry): Result[Contents, String]
+    let places := case this.places(entry.chunks) of
+        Ok(found): found
+        Err(e): return Err("{entry.path}: {e}")
+    return Ok(Contents(reader: reader, path: entry.path, ids: entry.chunks, places: places, next: 0, chunk: [], at: 0))
+
+{ The next bytes of the file, at most `max`; 0 at its end. }
+export function read(var this: Contents, var into: List[Byte], max: Integer): Result[Integer, String]
+    while this.at = this.chunk.length() and this.next < this.ids.length() do
+        let place := this.places[this.next]
+        this.chunk := case this.reader.chunk(this.ids[this.next], at: place) of
+            Ok(bytes): bytes
+            Err(e): return Err(
+                "{this.path}: its chunk {this.ids[this.next].short()} in pack {place.pack:06} is damaged ({e})",
+            )
+        this.at := 0
+        inc(var this.next)
+    let count := min(max, this.chunk.length() - this.at)
+    into.fill(this.chunk, start: this.at, count: count)
+    inc(var this.at, count)
+    return Ok(count)

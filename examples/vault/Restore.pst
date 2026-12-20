@@ -1,0 +1,147 @@
+unit Restore
+
+{ Putting a snapshot back: every directory, file and symbolic link as it was, with its
+  permissions and the time at which it was last changed. The bytes of a file come out of the
+  packs as a stream (`Contents`), and `copy` of `Streams` writes them into the new file.
+
+  Who owned a file is in the snapshot, but a restore can't give a file to someone else
+  unless it runs as the administrator. So the files become those of who restores, and the
+  result says how many belonged to another. }
+
+uses (
+    Backup, Contents, FileExtras, Files, Ids, Owner, Packs, Paths, Repositories, Snapshots, Streams, TestTrees, Time,
+    Workers
+)
+
+type
+    { What a restore did. }
+    export Restored = record
+        export fileCount: Integer := 0
+        export byteCount: Integer := 0
+        { How many entries belonged to someone else than who restored them. }
+        export foreignCount: Integer := 0
+
+{ Reports nothing: the default of `restore`'s `advance`. }
+procedure quiet(byteCount: Integer)
+    pass
+
+{ Whether something is at `this`, be it a link that points nowhere. }
+function isThere(this: Path): Boolean
+    return this.fileInfo() is Ok(_)
+
+{ Writes the file `entry` of `repo` to `target`. }
+function restoreFile(
+    repo: Repository,
+    reader: ref PackReader,
+    entry: SnapshotEntry,
+    target: Path,
+): Result[Integer, String]
+    var source := try repo.contents(reader, entry: entry)
+    var file := try create(target, mode: entry.mode)
+    let size := try copy(var source, var file)
+    try file.close()
+    { `create` leaves out the bits that the user's umask forbids }
+    try target.setPermissions(entry.mode)
+    try target.setModified(entry.modified)
+    return Ok(size)
+
+{ Restores `snapshot` of `this` into the directory `into`, which isn't there yet or is
+  empty. `advance` is called with the size of each file that was written. }
+export function restore(
+    this: Repository,
+    snapshot: Snapshot,
+    into: Path,
+    advance: procedure(Integer) := quiet,
+): Result[Restored, String]
+    if into.isThere() then
+        if not into.isDirectory() then return Err("{into}: not a directory")
+        if (try into.listDirectory()).length() > 0 then return Err("{into}: there is something here already")
+    else
+        try makeDirectories(into)
+    let reader := new(this.reader())
+    let user := currentUser()
+    var done := Restored()
+    var directories: List[SnapshotEntry] := []
+    for entry in snapshot.entries do
+        let target := into.resolve(entry.path)
+        if entry.owner <> user then inc(var done.foreignCount)
+        case entry.kind of
+            Directory:
+                try makeDirectory(target)
+                directories.add(entry)
+            RegularFile:
+                let size := try restoreFile(this, reader: reader, entry: entry, target: target)
+                inc(var done.fileCount)
+                inc(var done.byteCount, size)
+                advance(size)
+            SymbolicLink:
+                try target.makeSymlink(entry.target)
+                try target.setModified(entry.modified)
+    { A directory gets its time last, the deepest first, as each file made in it changed it;
+      and its permissions too, as they may forbid writing in it. }
+    for i := directories.length() - 1 downto 0 do
+        let target := into.resolve(directories[i].path)
+        try target.setPermissions(directories[i].mode)
+        try target.setModified(directories[i].modified)
+    return Ok(done)
+
+{ ------------------------------------------------------------------------ tests }
+
+{ Backs up `tree` into a new repository in `dir`, as the snapshot "all", and restores it
+  into `dir/back`. Gives what the restore did. }
+function roundTrip(dir: Path, tree: Path, atOnce: Integer): Result[Restored, String]
+    try initRepository(dir.resolve("repo"), settings: smallSettings())
+    var repo := try openRepository(dir.resolve("repo"))
+    _ := try repo.backup(tree, name: Some("all"), at: ofEpochSecond(1_767_355_200), atOnce: atOnce)
+    return repo.restore(try repo.snapshot("all"), into: dir.resolve("back"))
+
+test "a tree comes back as it was"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let tree := dir.resolve("tree")
+    assert makeSampleTree(tree) is Ok(_)
+    let done := roundTrip(dir, tree: tree, atOnce: 2).value()
+    assert done.fileCount = 10 and done.byteCount = 600_066 and done.foreignCount = 0
+    assert tree.differences(dir.resolve("back")) = Ok([])
+    assert dir.resolve("back/sub/hollow").listDirectory() = Ok([])
+
+test "an empty directory, and a file of several megabytes"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let nothing := dir.resolve("nothing")
+    assert makeDirectory(nothing) is Ok(_)
+    assert roundTrip(dir.resolve("a"), tree: nothing, atOnce: 1) = Ok(Restored())
+    assert dir.resolve("a/back").listDirectory() = Ok([])
+    { 3 MB of which the last third is the first again: more than a pack, and than the jobs
+      may hold at once }
+    var large := noise(2_000_000, seed: 5)
+    large.append(noise(1_000_000, seed: 5))
+    let tree := dir.resolve("tree")
+    assert makeDirectory(tree) is Ok(_) and writeFile(tree.resolve("large.bin"), data: large) is Ok(_)
+    assert roundTrip(dir.resolve("b"), tree: tree, atOnce: coreCount()) = Ok(Restored(fileCount: 1, byteCount: 3_000_000))
+    assert tree.differences(dir.resolve("b/back")) = Ok([])
+    let repo := openRepository(dir.resolve("b/repo")).value()
+    assert repo.index.length() < 2300
+
+test "a restore writes only into a directory that is empty"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let tree := dir.resolve("tree")
+    assert makeSampleTree(tree) is Ok(_) and roundTrip(dir, tree: tree, atOnce: 1) is Ok(_)
+    let repo := openRepository(dir.resolve("repo")).value()
+    let snapshot := repo.snapshot("all").value()
+    assert repo.restore(snapshot, into: tree) = Err("{tree}: there is something here already")
+    assert repo.restore(snapshot, into: tree.resolve("notes.txt")) = Err("{tree.resolve("notes.txt")}: not a directory")
+    assert repo.restore(snapshot, into: dir.resolve("new/deeper")) is Ok(_)
+
+test "a file whose chunk is gone isn't restored"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let tree := dir.resolve("tree")
+    assert makeSampleTree(tree) is Ok(_) and roundTrip(dir, tree: tree, atOnce: 1) is Ok(_)
+    var repo := openRepository(dir.resolve("repo")).value()
+    let snapshot := repo.snapshot("all").value()
+    let notes := snapshot.entries.find(e => e.path = "notes.txt").value()
+    repo.index.remove(notes.chunks[0])
+    let message := "notes.txt: chunk {notes.chunks[0].short()} isn't in the repository"
+    assert repo.restore(snapshot, into: dir.resolve("again")) = Err(message)

@@ -1,0 +1,104 @@
+unit TestTrees
+
+{ For the tests of the other units: a directory with everything in it that a backup has to
+  get right, and a comparison of two directories that says what differs. }
+
+uses FileExtras, FileTrees, Files, Paths, Random, Strings, Time
+
+const
+    { When the files of the sample tree were last changed: 2026-01-02 03:04:05.25 UTC. }
+    SampleSecond = 1_767_323_045
+
+{ `count` bytes that look random, the same for the same `seed`. }
+export function noise(count: Integer, seed: Integer): List[Byte]
+    var g := generator(seed)
+    return for i := 1 to count do Byte(g.random(256))
+
+{ Makes the file `file` with the bytes `data`, the permissions `mode`, and last changed at
+  `second`. }
+export procedure writeFile(
+    file: Path,
+    data: List[Byte],
+    mode: Integer := $1A4,
+    second: Integer := SampleSecond,
+): Err[String]
+    let f := try create(file)
+    try f.writeBytes(data)
+    try f.close()
+    try file.setPermissions(mode)
+    try file.setModified(ofEpochSecond(second, nanoseconds: 250_000_000))
+
+{ Fills the new directory `root`:
+
+      empty.txt                    no bytes
+      notes.txt                    a line of text
+      big.bin                      300,000 random bytes
+      script.sh                    may be run (755); secret.key: only its owner reads it (600)
+      odd names/                   a space in a directory's name
+      odd names/-dash, 'ünï cödé.txt', 'two\nlines', '  spaces  '
+      sub/deep/again.bin           the bytes of big.bin once more
+      sub/hollow/                  an empty directory
+      sub/to-notes -> ../notes.txt     sub/nowhere -> missing     symbolic links }
+export procedure makeSampleTree(root: Path): Err[String]
+    for directory in ["odd names", "sub/deep", "sub/hollow"] do try makeDirectories(root.resolve(directory))
+    let big := noise(300_000, seed: 11)
+    try writeFile(root.resolve("empty.txt"), data: [])
+    try writeFile(root.resolve("notes.txt"), data: "milk, eggs\n".toBytes())
+    try writeFile(root.resolve("big.bin"), data: big)
+    try writeFile(root.resolve("script.sh"), data: "echo hello\n".toBytes(), mode: $1ED)
+    try writeFile(root.resolve("secret.key"), data: [0, 255, 0, 255], mode: $180)
+    for i, name in ["-dash", "ünï cödé.txt", "two\nlines", "  spaces  "].indexed() do
+        try writeFile(root.resolve("odd names").resolve(name), data: name.toBytes(), second: SampleSecond + i)
+    try writeFile(root.resolve("sub/deep/again.bin"), data: big)
+    for name, target in ["sub/to-notes": "../notes.txt", "sub/nowhere": "missing"] do
+        try root.resolve(name).makeSymlink(target)
+        try root.resolve(name).setModified(ofEpochSecond(SampleSecond))
+    for directory in ["sub/hollow", "sub/deep", "sub", "odd names"] do
+        try root.resolve(directory).setModified(ofEpochSecond(SampleSecond - 60))
+
+function bytesOf(file: Path): Result[List[Byte], String]
+    let f := try open(file)
+    return f.readAllBytes()
+
+{ What an entry is, without its bytes: kind, permissions, time, and for a file its size. }
+function description(this: TreeEntry): String
+    let size := if this.info.kind = FileKind.RegularFile then this.info.size else 0
+    return "{this.info.kind} {this.info.permissions.toHex()} {this.info.modified} {size}"
+
+{ In what the directory `other` differs from `this`: a line for each entry that is missing,
+  is there too many, or isn't the same. Nothing if they hold the same. The times of symbolic
+  links aren't compared, nor those of the two directories themselves. }
+export function differences(this: Path, other: Path): Result[List[String], String]
+    var found: List[String] := []
+    var theirs: Map[String, TreeEntry] := [:]
+    try for entry in other.walk() do theirs[entry.relative.toString()] := entry
+    try for mine in this.walk() do
+        let name := mine.relative.toString()
+        if not (name in theirs) then
+            found.add("{name}: missing")
+            continue
+        let their := theirs[name]
+        theirs.remove(name)
+        if mine.info.kind = FileKind.SymbolicLink and their.info.kind = FileKind.SymbolicLink then
+            if try mine.path.linkTarget() <> try their.path.linkTarget() then found.add("{name}: points elsewhere")
+        else if mine.description() <> their.description() then
+            found.add("{name}: {mine.description()}, not {their.description()}")
+        else if mine.info.kind = FileKind.RegularFile and try bytesOf(mine.path) <> try bytesOf(their.path) then
+            found.add("{name}: other bytes")
+    for name in theirs do found.add("{name}: too many")
+    return Ok(found)
+
+test "the sample tree is the same as itself, and differences are told"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let a := dir.resolve("a")
+    let b := dir.resolve("b")
+    assert makeSampleTree(a) is Ok(_) and makeSampleTree(b) is Ok(_)
+    assert a.differences(b) = Ok([])
+    assert writeFile(b.resolve("notes.txt"), data: "milk, eggs!".toBytes()) is Ok(_)
+    assert b.resolve("empty.txt").removeFile() is Ok(_)
+    assert writeFile(b.resolve("sub/new"), data: []) is Ok(_)
+    assert b.resolve("script.sh").setPermissions($1A4) is Ok(_)
+    assert b.resolve("sub/nowhere").removeFile() is Ok(_) and b.resolve("sub/nowhere").makeSymlink("gone") is Ok(_)
+    assert a.differences(b).value().length() = 6
+    assert a.differences(b).value().take(2).collect() = ["empty.txt: missing", "notes.txt: other bytes"]

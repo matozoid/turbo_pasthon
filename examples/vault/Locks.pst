@@ -1,0 +1,54 @@
+unit Locks
+
+{ One program at a time in a repository. Two backups that write at once would give two packs
+  one number; so each command first locks the file `lock` in the repository, and a second one
+  that finds it locked says so and ends.
+
+  The lock is a resource record (SPEC §11.1): it is held as long as a `ref RepoLock` to it is
+  somewhere, and its `destroy` gives it up when the last one goes, however the routine that
+  held it was left. The system gives it up too when the program ends, also when it is killed,
+  so no lock is ever left behind. }
+
+uses Files, Paths
+
+type
+    export RepoLock = resource record
+        file: ref File
+
+const
+    LockName = "lock"
+
+procedure destroy(var this: RepoLock)
+    _ := this.file.unlock()
+
+{ Locks the repository in `directory`: `None` if another program, or another part of this
+  one, has it locked. }
+export function tryLock(directory: Path): Result[Option[ref RepoLock], String]
+    let file := try openToWrite(directory.resolve(LockName))
+    return Ok(if try file.tryLock() then Some(new(RepoLock(file: file))) else None)
+
+{ Locks the repository in `directory`, or says that it is in use. }
+export function lock(directory: Path): Result[ref RepoLock, String]
+    return case try tryLock(directory) of
+        Some(held): Ok(held)
+        None: Err("{directory}: another vault is at work in this repository")
+
+{ Whether the repository can be locked now, for the test. The lock that this takes goes at
+  its end. }
+function isFree(this: Path): Boolean
+    return tryLock(this) is Ok(Some(_))
+
+{ Locks `directory` and then once more, while the first lock is held: whether the two are
+  the same lock. The first goes when this routine ends. }
+function lockedTwice(directory: Path): Result[Boolean, String]
+    let held := try lock(directory)
+    let again := try lock(directory)
+    return Ok(again = held)
+
+test "a second lock isn't given until the first is gone"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    assert dir.isFree()
+    assert lockedTwice(dir) = Err("{dir}: another vault is at work in this repository")
+    assert dir.isFree()
+    assert lock(dir.resolve("nowhere")) is Err(_)

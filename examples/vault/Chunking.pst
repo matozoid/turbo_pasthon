@@ -1,0 +1,126 @@
+unit Chunking
+
+{ Cutting data into chunks by what it holds. A file that is cut every 64 KiB changes all its
+  later chunks when one byte is put in near its start. Here a chunk ends where the bytes just
+  before the cut say so, so after such a change the cuts fall on the same bytes again, and
+  only the chunk with the change is new.
+
+  What says so is a *rolling hash*: a number that follows from the last 64 bytes only, and
+  that is brought up to date with each byte. `hash shl 1 xor Gear[byte]` is one: every byte
+  moves what the earlier bytes gave one bit up, so after 64 bytes nothing of it is left. A
+  chunk ends where the highest bits of the hash are all zero, which random bytes do once in
+  `2 ^ bits` places. No chunk is shorter than `least` or longer than `most`.
+
+  A `Chunker` is an iterator that can fail, as reading can: `try for chunk in
+  chunks(file, sizes) do`. It reads any `InStream` of `Streams`. }
+
+uses Random, Streams
+
+type
+    { How long chunks get: none shorter than `least` but the last, a cut once in `2 ^ bits`
+      places after that, and none longer than `most`. }
+    export ChunkSizes = record
+        export least: Integer
+        export bits: Integer
+        export most: Integer
+
+    { The chunks of what `source` gives. }
+    export Chunker[I: InStream] = record
+        source: I
+        sizes: ChunkSizes
+        gear: List[UInt64]
+        { What was read from the source, and the place in it of the next byte to take. }
+        piece: List[Byte]
+        at: Integer
+        ended: Boolean
+
+const
+    { Chunks of 64 KiB or so: 16 KiB at least, then a cut once in 64 KiB, 256 KiB at most. }
+    export DefaultSizes = ChunkSizes(least: 16384, bits: 16, most: 262144)
+
+    { How many bytes back the hash sees: a byte's part of it is shifted out after 64. }
+    Window = 64
+    { The seed of the table. Changing it changes every cut, so a repository would store all
+      its files again. }
+    GearSeed = 20261220
+
+{ The number that each byte value adds to the hash: 256 of them, the same in every run. }
+function gearTable(): List[UInt64]
+    var g := generator(GearSeed)
+    return for i := 0 to 255 do g.nextBits()
+
+{ Whether `this` can be used: a chunk has a byte at least, and its longest is no shorter
+  than its shortest. }
+export function isValid(this: ChunkSizes): Boolean
+    return this.least >= 1 and this.most >= this.least and this.bits >= 1 and this.bits <= 32
+
+{ The chunks of `source`, of the sizes `sizes`. }
+export function chunks[I: InStream](source: I, sizes: ChunkSizes := DefaultSizes): Chunker[I]
+    requires sizes.isValid()
+    return Chunker(source: source, sizes: sizes, gear: gearTable(), piece: [], at: 0, ended: false)
+
+{ The next chunk, `None` after the last. A source without bytes has no chunks. }
+export function next[I: InStream](var this: Chunker[I]): Result[Option[List[Byte]], String]
+    let shift := 64 - this.sizes.bits
+    { Up to this many bytes the hash can't matter: a cut needs `least` bytes, and the hash
+      sees only the last `Window`. }
+    let quiet := this.sizes.least - Window
+    var chunk: List[Byte] := []
+    var hash: UInt64 := 0
+    while not this.ended do
+        if this.at = this.piece.length() then
+            this.at := 0
+            if try this.source.read(into: var this.piece, max: PieceSize) = 0 then
+                this.ended := true
+        while this.at < this.piece.length() do
+            let byte := this.piece[this.at]
+            inc(var this.at)
+            chunk.add(byte)
+            if chunk.length() > quiet then
+                hash := hash shl 1 xor this.gear[Integer(byte)]
+                let isCut := chunk.length() >= this.sizes.least and hash shr shift = 0
+                if isCut or chunk.length() = this.sizes.most then return Ok(Some(chunk))
+    return Ok(if chunk.length() > 0 then Some(chunk) else None)
+
+{ ------------------------------------------------------------------------ tests }
+
+const
+    { Small chunks, so that a test needs little data: 1 KiB or so. }
+    Small = ChunkSizes(least: 256, bits: 10, most: 4096)
+
+{ `count` bytes that look random, the same for the same `seed`. }
+function noise(count: Integer, seed: Integer): List[Byte]
+    var g := generator(seed)
+    return for i := 1 to count do Byte(g.random(256))
+
+function cut(data: List[Byte], sizes: ChunkSizes): List[List[Byte]]
+    return (for chunk in chunks(memoryStream(data), sizes) do chunk).value()
+
+test "the chunks together are the data, within the sizes"
+    let data := noise(200000, seed: 1)
+    let parts := cut(data, sizes: Small)
+    var whole: List[Byte] := []
+    for part in parts do whole.append(part)
+    assert whole = data
+    assert parts.length() > 100 and parts.length() < 400, "{parts.length()}"
+    for i, part in parts.indexed() do
+        assert part.length() <= Small.most
+        assert part.length() >= Small.least or i = parts.length() - 1
+
+test "no data gives no chunks, and little data one"
+    assert cut([], sizes: Small).length() = 0
+    assert cut([1, 2, 3], sizes: Small) = [[1, 2, 3]]
+
+test "bytes put in near the start change the first chunks only"
+    let data := noise(200000, seed: 2)
+    var changed: List[Byte] := [9, 9, 9]
+    changed.append(data)
+    let before := cut(data, sizes: Small).toSet()
+    let after := cut(changed, sizes: Small)
+    let fresh := after.count(part => not (part in before))
+    assert fresh >= 1 and fresh <= 2, "{fresh} of {after.length()}"
+
+test "data that never cuts is cut at the longest"
+    let zeros: List[Byte] := for i := 1 to 10000 do 0
+    let parts := cut(zeros, sizes: Small)
+    assert (for part in parts do part.length()) = [4096, 4096, 1808]

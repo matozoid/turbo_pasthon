@@ -1,0 +1,272 @@
+unit Commands
+
+{ The commands of `vault`: what the command line is, and what each command does with it.
+  `run` takes the arguments and gives the text to print and the status to end with, so that
+  the tests call it as the program does; the files in `golden/` each hold some command lines
+  and what they print.
+
+  While a command works it shows how far it is on standard error, with a bar of `Display` if
+  that is a terminal. A backup can be stopped with Ctrl-C (`Signals`): it then finishes the
+  pack that it is writing, and the repository is as good as before. }
+
+uses (
+    Args, Backup, Chunking, Display, FileTrees, Files, Owner, Paths, Repositories, Restore, Signals, Snapshots,
+    Snippets, Strings, Tar, TestTrees, Time, Verify, Workers
+)
+
+type
+    { What a command gives: the text for standard output, and the status of the program. }
+    export Outcome = record
+        export text: String
+        export status: Integer := 0
+
+const
+    { The status of a program that Ctrl-C ended, as a shell has it: 128 and the signal's number. }
+    Interrupted = 130
+
+{ The command line, from which `Args` reads the arguments and writes the usage. }
+export function cli(): Command
+    let repo := argument("repo", help: "The directory of the repository")
+    let snapshot := argument("snapshot", help: "The name of a snapshot, or 'latest'")
+    return Command(
+        name: "vault",
+        about: "Backups that store every piece of a file once.",
+        commands: [
+            Command(
+                name: "init",
+                about: "Makes a new, empty repository.",
+                options: [
+                    integerOption(
+                        "chunk",
+                        value: "KIB",
+                        default: "64",
+                        help: "The usual size of a chunk, a power of two",
+                    ),
+                    integerOption("pack", value: "KIB", default: "16384", help: "The size at which a pack is full"),
+                    integerOption("level", default: "6", help: "How hard to compress, from 0 to 9"),
+                ],
+                arguments: [repo],
+            ),
+            Command(
+                name: "backup",
+                about: "Stores a snapshot of a directory.",
+                options: [
+                    option("name", short: "n", value: "NAME", help: "The name of the snapshot; without it, the time"),
+                    integerOption(
+                        "jobs",
+                        short: "j",
+                        help: "How many chunks to work on at once; without it, one for each core",
+                    ),
+                ],
+                arguments: [repo, argument("directory", help: "The directory to back up")],
+            ),
+            Command(name: "snapshots", about: "Shows the snapshots of a repository.", arguments: [repo]),
+            Command(name: "list", about: "Shows what a snapshot holds.", arguments: [repo, snapshot]),
+            Command(
+                name: "restore",
+                about: "Writes a snapshot into a new or empty directory.",
+                arguments: [repo, snapshot, argument("directory", help: "Where the files go")],
+            ),
+            Command(
+                name: "verify",
+                about: "Reads every chunk, and says which files damage hurts.",
+                arguments: [repo],
+            ),
+            Command(
+                name: "export",
+                about: "Writes a snapshot as a tar archive.",
+                arguments: [repo, snapshot, argument("archive", help: "The tar file to write")],
+            ),
+        ],
+    )
+
+{ ---------------------------------------------------------------- what was asked }
+
+{ The path given as argument `name`. }
+function pathOf(this: Parsed, name: String): Path
+    return path(this.text(name).value())
+
+{ The repository of the command line, locked and opened. }
+function repository(this: Parsed): Result[Repository, String]
+    return openRepository(this.pathOf("repo"))
+
+{ The settings that the options of `init` give. }
+function settings(this: Parsed): Result[Settings, String]
+    let chunk := this.integer("chunk").getOr(64)
+    var bits := 10
+    while bits < 30 and 1 shl (bits - 10) < chunk do inc(var bits)
+    if 1 shl (bits - 10) <> chunk then return Err("--chunk: {chunk} is no power of two from 1 to {1 shl 20}")
+    let average := chunk * 1024
+    return Settings(
+        sizes: ChunkSizes(least: average div 4, bits: bits, most: average * 4),
+        packSize: this.integer("pack").getOr(16384) * 1024,
+        level: this.integer("level").getOr(6),
+    ).check()
+
+{ ---------------------------------------------------------------------- commands }
+
+function initialize(p: Parsed): Result[Outcome, String]
+    let directory := p.pathOf("repo")
+    try initRepository(directory, settings: try p.settings())
+    return Ok(Outcome(text: "made the repository {directory}\n"))
+
+{ The bytes of all files below `root`, for the total of the bar. What can't be read counts
+  for nothing here; the backup says what is wrong with it. }
+function treeSize(root: Path): Integer
+    var total := 0
+    var walk := root.walk()
+    while walk.next() is Ok(found) and found is Some(entry) do
+        if entry.info.kind = FileKind.RegularFile then inc(var total, entry.info.size)
+    return total
+
+function back(p: Parsed, at: Instant): Result[Outcome, String]
+    let jobCount := p.integer("jobs").getOr(coreCount())
+    if jobCount < 1 then return Err("--jobs: {jobCount} is less than 1")
+    { before the jobs start their threads, which is what `interceptSignals` asks }
+    let signals := try interceptSignals([Signal.Interrupt, Signal.Terminate])
+    var repo := try p.repository()
+    let root := p.pathOf("directory")
+    let bars := progress()
+    let bar := bars.addTask("backup", total: Some(treeSize(root)))
+    let done := try repo.backup(
+        root,
+        name: p.text("name"),
+        at: at,
+        atOnce: jobCount,
+        stop: signals.source(),
+        advance: n => bars.advance(bar, amount: n),
+    )
+    bars.removeTask(bar)
+    { The signal is read, as one that still waits when `signals` goes would end the program
+      before it could say what it did. }
+    _ := signals.poll()
+    let stored := "{done.newChunkCount} of {done.chunkCount} chunks were new: {done.storedByteCount.formatBytes()} in packs"
+    let skipped := (for name in done.skipped do "left out, as it is no file, directory or link: {name}\n").join()
+    if done.interrupted then
+        return Ok(Outcome(
+            text: "{skipped}stopped: no snapshot was stored\n{stored}, kept for the next backup\n",
+            status: Interrupted,
+        ))
+    let files := "{counted(done.fileCount, what: "file")}, {done.byteCount.formatBytes()}"
+    return Ok(Outcome(text: "{skipped}snapshot {done.name}: {files}\n{stored}\n"))
+
+{ The lines of a table as one text. }
+function toReport(this: Table): String
+    return (for line in this.toText() do "{line}\n").join()
+
+function showSnapshots(p: Parsed): Result[Outcome, String]
+    let repo := try p.repository()
+    var shown := table(borders: Borders.Spaces)
+    shown.addColumn("Snapshot")
+    shown.addColumn("Taken (UTC)")
+    shown.addColumn("Files", align: Align.Right)
+    shown.addColumn("Size", align: Align.Right)
+    shown.addColumn("Of")
+    for s in try repo.snapshots() do
+        let taken := s.taken.toLocalDateTime().format("yyyy-MM-dd HH:mm")
+        shown.addRow([s.name, taken, "{s.fileCount()}", s.totalSize().formatBytes(), s.root])
+    if shown.rows.length() = 0 then return Ok(Outcome(text: "no snapshots yet\n"))
+    return Ok(Outcome(text: shown.toReport()))
+
+function list(p: Parsed): Result[Outcome, String]
+    let repo := try p.repository()
+    let snapshot := try repo.snapshot(p.text("snapshot").value())
+    return Ok(Outcome(text: (for entry in snapshot.entries do "{entry}\n").join()))
+
+function restoreSnapshot(p: Parsed): Result[Outcome, String]
+    let repo := try p.repository()
+    let snapshot := try repo.snapshot(p.text("snapshot").value())
+    let into := p.pathOf("directory")
+    let bars := progress()
+    let bar := bars.addTask("restore", total: Some(snapshot.totalSize()))
+    let done := try repo.restore(snapshot, into: into, advance: n => bars.advance(bar, amount: n))
+    bars.removeTask(bar)
+    let foreign := (
+        if done.foreignCount = 0 then ""
+        else "{done.foreignCount} entries belonged to someone else, and are now of {currentUser()}\n"
+    )
+    return Ok(Outcome(
+        text: "restored {snapshot.name} into {into}: {counted(done.fileCount, what: "file")}, {done.byteCount.formatBytes()}\n{foreign}",
+    ))
+
+function verifyRepository(p: Parsed): Result[Outcome, String]
+    let repo := try p.repository()
+    let bars := progress()
+    let total := (for place in repo.index.values() do place.length).sum()
+    let bar := bars.addTask("verify", total: Some(total))
+    let report := try repo.verify(advance: n => bars.advance(bar, amount: n))
+    bars.removeTask(bar)
+    return Ok(Outcome(text: "{report}\n", status: if report.isSound() then 0 else 1))
+
+function exportSnapshot(p: Parsed): Result[Outcome, String]
+    let repo := try p.repository()
+    let snapshot := try repo.snapshot(p.text("snapshot").value())
+    let archive := p.pathOf("archive")
+    let count := try repo.exportTar(snapshot, target: archive)
+    return Ok(Outcome(text: "wrote {count} entries of {snapshot.name} to {archive}\n"))
+
+{ Does what the arguments `arguments` ask at the time `at`, which a new snapshot gets. }
+export function run(arguments: List[String], at: Instant): Result[Outcome, String]
+    if arguments.length() = 0 then return Ok(Outcome(text: cli().usage()))
+    let p := try cli().parse(arguments)
+    if p.help then return Ok(Outcome(text: cli().usage(p.command)))
+    return case p.command of
+        "init": initialize(p)
+        "backup": back(p, at: at)
+        "snapshots": showSnapshots(p)
+        "list": list(p)
+        "restore": restoreSnapshot(p)
+        "verify": verifyRepository(p)
+        "export": exportSnapshot(p)
+        else: Ok(Outcome(text: cli().usage()))
+
+{ ------------------------------------------------------------------------ tests }
+
+{ Runs the command lines of a golden file, each as `vault` would, and gives all that they
+  print, each after its own line. They run in a new directory with the sample tree in
+  `tree`; `TMP` in a line stands for that directory, and stands in its place in what is
+  printed, as `USER` does for who runs the test. The first command runs at noon of
+  2026-01-02, and each next one an hour later. A line that starts with `!` isn't a command
+  of vault: `!damage FILE OFFSET` changes a byte of a file. }
+function golden(name: String, input: String): Result[String, String]
+    let dir := try tempDirectory()
+    defer _ := dir.removeTree()
+    try makeSampleTree(dir.resolve("tree"))
+    var shown := ""
+    var hour := 0
+    for line in input.toLines() do
+        let words := for word in line.replace("TMP", replacement: dir.toString()).split(" ") do if word <> "" then word
+        if words.length() = 0 then continue
+        var printed := ""
+        if words[0] = "!damage" then
+            try damage(path(words[1]), offset: try parseInteger(words[2]))
+        else
+            printed := case run(words, at: ofEpochSecond(1_767_355_200 + hour * 3600)) of
+                Ok(outcome): if outcome.status = 0 then outcome.text else "{outcome.text}status {outcome.status}\n"
+                Err(e): "vault: {e}\n"
+            inc(var hour)
+        shown := "{shown}$ {line}\n{printed}"
+    return Ok(shown.replace(dir.toString(), replacement: "TMP").replace("{currentUser():-8}", replacement: "USER    "))
+
+{ Changes the byte at `offset` of `file`. }
+procedure damage(file: Path, offset: Integer): Err[String]
+    let source := try open(file)
+    var bytes := try source.readAllBytes()
+    if offset >= bytes.length() then return Err("{file} has {bytes.length()} bytes")
+    bytes[offset] := bytes[offset] xor $55
+    let target := try create(file)
+    try target.writeBytes(bytes)
+    try target.close()
+
+test "the golden files"
+    let tally := runSnippets(path("golden"), run: golden).value()
+    assert tally.failed = 0 and tally.passed > 0
+
+test "the usage, and what the command line gets wrong"
+    let noon := ofEpochSecond(1_767_355_200)
+    assert run([], at: noon).value().text.startsWith("Usage: vault [options] <command> ...")
+    assert run(["backup", "--help"], at: noon).value().text.find("--name NAME") is Some(_)
+    assert run(["backup", "repo"], at: noon) = Err("missing argument 'directory'")
+    assert run(["init", "repo", "--chunk", "48"], at: noon) = Err("--chunk: 48 is no power of two from 1 to 1048576")
+    assert run(["init", "repo", "--level", "10"], at: noon) = Err("level 10 isn't from 0 to 9")
+    assert run(["snapshots", "nowhere"], at: noon) = Err("nowhere: no repository here ('vault init' makes one)")

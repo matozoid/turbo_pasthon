@@ -1,0 +1,200 @@
+unit Snapshots
+
+{ A snapshot: what a directory held when it was backed up. It is a list of entries, one for
+  each file, directory and symbolic link, with its mode, its time and its owner; a file has
+  the ids of its chunks, in order. The bytes themselves are in the packs (`Packs`), so a
+  second snapshot of the same files costs little more than this list.
+
+  `Snapshot` and `SnapshotEntry` are `Stored` (`Records`): each has a `read` and a `write`. }
+
+uses Binary, Files, Ids, Records, Strings, Time
+
+type
+    { What an entry is, with the number that stands for it in a snapshot file and the letter
+      that a listing starts its line with. The numbers are the file format: a new kind gets
+      a new number, and none is ever used again. }
+    export EntryKind = enum
+        export code: Byte
+        export letter: String
+    of
+        RegularFile(code: 1, letter: "-")
+        Directory(code: 2, letter: "d")
+        SymbolicLink(code: 3, letter: "l")
+
+    export SnapshotEntry = record
+        { From the directory that was backed up, with `/` between the names: `sub/a.txt`. }
+        export path: String
+        export kind: EntryKind
+        { The permission bits, as `Files` has them: `$1A4` is `rw-r--r--`. }
+        export mode: Integer
+        export modified: Instant
+        { The name of who owned it. }
+        export owner: String
+        { Of a file, in bytes; else 0. }
+        export size: Integer := 0
+        { Of a symbolic link, what it holds; else empty. }
+        export target: String := ""
+        { Of a file, its chunks in order. }
+        export chunks: List[ChunkId] := []
+
+    export Snapshot = record
+        export name: String
+        { When the backup started. }
+        export taken: Instant
+        { The directory that was backed up, as it was given. }
+        export root: String
+        export entries: List[SnapshotEntry]
+
+const
+    { What a snapshot file starts with. }
+    export SnapshotMagic = "VLTS"
+
+{ The kind with the number `code`. }
+function kindOf(code: Byte): Result[EntryKind, String]
+    for kind in EntryKind do
+        if kind.code = code then return Ok(kind)
+    return Err("no kind of entry has the number {code}")
+
+{ The kind of entry that a `FileKind` of `Files` becomes; `None` for what isn't backed up,
+  such as a socket or a device. }
+export function entryKind(this: FileKind): Option[EntryKind]
+    return case this of
+        RegularFile: Some(EntryKind.RegularFile)
+        Directory: Some(EntryKind.Directory)
+        SymbolicLink: Some(EntryKind.SymbolicLink)
+        Other: None
+
+{ Whether `this` can be the path of an entry: names with `/` between them, none of them
+  empty, `.` or `..`. A snapshot file that someone made by hand could name `../../etc/passwd`,
+  and a restore would write there. }
+export function isSafePath(this: String): Boolean
+    return this.split("/").all(name => name <> "" and name <> "." and name <> "..")
+
+export function read(var reader: ByteReader): Result[SnapshotEntry, String]
+    let path := try reader.readSizedString()
+    if not path.isSafePath() then return Err("'{path}' is no path inside a snapshot")
+    return Ok(SnapshotEntry(
+        path: path,
+        kind: try kindOf(try reader.readByte()),
+        mode: try reader.readVarInt(),
+        modified: ofEpochSecond(try reader.readVarZigzag(), nanoseconds: try reader.readVarInt()),
+        owner: try reader.readSizedString(),
+        size: try reader.readVarInt(),
+        target: try reader.readSizedString(),
+        chunks: try List[ChunkId].read(var reader),
+    ))
+
+export procedure write(this: SnapshotEntry, var writer: ByteWriter)
+    writer.writeSizedString(this.path)
+    writer.writeByte(this.kind.code)
+    writer.writeVarInt(this.mode)
+    writer.writeVarZigzag(this.modified.epochSecond())
+    writer.writeVarInt(this.modified.nanosecond())
+    writer.writeSizedString(this.owner)
+    writer.writeVarInt(this.size)
+    writer.writeSizedString(this.target)
+    this.chunks.write(var writer)
+
+export function read(var reader: ByteReader): Result[Snapshot, String]
+    return Ok(Snapshot(
+        name: try reader.readSizedString(),
+        taken: ofEpochSecond(try reader.readVarZigzag()),
+        root: try reader.readSizedString(),
+        entries: try List[SnapshotEntry].read(var reader),
+    ))
+
+export procedure write(this: Snapshot, var writer: ByteWriter)
+    writer.writeSizedString(this.name)
+    writer.writeVarZigzag(this.taken.epochSecond())
+    writer.writeSizedString(this.root)
+    this.entries.write(var writer)
+
+{ How many files `this` has, not counting directories and links. }
+export function fileCount(this: Snapshot): Integer
+    return this.entries.count(entry => entry.kind = EntryKind.RegularFile)
+
+{ The bytes of all its files together. }
+export function totalSize(this: Snapshot): Integer
+    return (for entry in this.entries do entry.size).sum()
+
+{ The mode as `ls -l` writes it: `drwxr-xr-x`. }
+export function modeText(this: SnapshotEntry): String
+    let letters := "rwxrwxrwx".toBytes()
+    let shown := for i := 0 to 8 do if (this.mode shr (8 - i) and 1) = 1 then letters[i] else Byte('-')
+    return "{this.kind.letter}{ofBytes(shown)}"
+
+{ A line of a listing: mode, owner, size, time and path, and where a link points. }
+export function toString(this: SnapshotEntry): String
+    let time := this.modified.toLocalDateTime().format("yyyy-MM-dd HH:mm:ss")
+    let pointsTo := if this.kind = EntryKind.SymbolicLink then " -> {this.target}" else ""
+    return "{this.modeText()} {this.owner:-8} {this.size:10} {time} {this.path}{pointsTo}"
+
+{ Whether `name` can be the name of a snapshot: letters, digits, `.`, `_` and `-`, as it
+  becomes the name of a file. }
+export function isSnapshotName(name: String): Boolean
+    if name = "" or name.startsWith(".") then return false
+    return name.all(c => c.isAsciiLetter() or c.isDigit() or c = '.' or c = '_' or c = '-')
+
+{ The name of a snapshot taken at `time` that was given none: `20261220-140322`, in UTC. }
+export function nameAt(time: Instant): String
+    return time.toLocalDateTime().format("yyyyMMdd-HHmmss")
+
+{ ------------------------------------------------------------------------ tests }
+
+function sample(): Snapshot
+    let time := parseInstant("2026-12-20T14:03:22.5Z").value()
+    return Snapshot(
+        name: "first",
+        taken: ofEpochSecond(time.epochSecond()),
+        root: "/home/ada/notes",
+        entries: [
+            SnapshotEntry(path: "sub", kind: EntryKind.Directory, mode: $1ED, modified: time, owner: "ada"),
+            SnapshotEntry(
+                path: "sub/a b.txt",
+                kind: EntryKind.RegularFile,
+                mode: $1A4,
+                modified: ofEpochSecond(-5),
+                owner: "ada",
+                size: 70000,
+                chunks: [idOf([1]), idOf([2])],
+            ),
+            SnapshotEntry(
+                path: "sub/latest",
+                kind: EntryKind.SymbolicLink,
+                mode: $1FF,
+                modified: time,
+                owner: "root",
+                target: "a b.txt",
+            ),
+        ],
+    )
+
+test "a snapshot comes back from its bytes"
+    let snapshot := sample()
+    assert ofBytes[Snapshot](snapshot.toBytes()) = Ok(snapshot)
+    assert snapshot.fileCount() = 1 and snapshot.totalSize() = 70000
+
+test "a kind that isn't known and a path that leaves the snapshot are errors"
+    var writer := byteWriter()
+    sample().entries[0].write(var writer)
+    var bytes := writer.bytes()
+    assert bytes[4] = EntryKind.Directory.code
+    bytes[4] := 9
+    assert ofBytes[SnapshotEntry](bytes) = Err("no kind of entry has the number 9")
+    var outside := sample().entries[0]
+    outside.path := "sub/../../etc"
+    assert ofBytes[SnapshotEntry](outside.toBytes()) = Err("'sub/../../etc' is no path inside a snapshot")
+    assert not "/etc".isSafePath() and not "".isSafePath() and "a/..b/c".isSafePath()
+
+test "an entry as a line of a listing"
+    let lines := for entry in sample().entries do "{entry}"
+    assert lines = [
+        "drwxr-xr-x ada               0 2026-12-20 14:03:22 sub",
+        "-rw-r--r-- ada           70000 1969-12-31 23:59:55 sub/a b.txt",
+        "lrwxrwxrwx root              0 2026-12-20 14:03:22 sub/latest -> a b.txt",
+    ]
+
+test "names of snapshots"
+    assert isSnapshotName("2026-12_a.1") and not isSnapshotName("a/b") and not isSnapshotName("")
+    assert not isSnapshotName(".hidden") and not isSnapshotName("a b")
+    assert nameAt(sample().taken) = "20261220-140322"

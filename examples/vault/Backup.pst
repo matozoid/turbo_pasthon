@@ -1,0 +1,356 @@
+unit Backup
+
+{ Taking a snapshot of a directory. The tree is walked (`FileTrees`), every file is cut into
+  chunks (`Chunking`), and each chunk that the repository doesn't have yet is compressed and
+  put into a pack (`Packs`). At the end the snapshot is stored.
+
+  Hashing and compressing are what takes the time, and one chunk needs nothing of another.
+  So each is a job (`Workers`, SPEC §11.2), `atOnce` of them at a time. The jobs share
+  nothing with the code here: a job gets the bytes of a chunk and gives an `Answer`, and
+  only the code here touches the repository. The answers come in any order, so each says
+  which chunk it is about.
+
+      the walk ── a chunk ──> job: hash it ── Hashed ──> known already? then done
+                                                         new? ──> job: compress it ── Packed ──> into a pack
+
+  A backup can be stopped: `stop` is a `Source` (`Sources`) that is ready when it should end,
+  for the program the Ctrl-C of `Signals`, for a test anything. It then ends the pack that
+  it was writing and stores no snapshot. What it stored stays, so the next backup of the same
+  files finds their chunks there. }
+
+uses (
+    Chunking, FileExtras, FileTrees, Files, Ids, Owner, Packs, Paths, Repositories, Signals, Snapshots, Sources,
+    Strings, TestTrees, Time, Workers
+)
+
+type
+    { What a backup did. }
+    export Summary = record
+        { The name of the snapshot. }
+        export name: String
+        export fileCount: Integer := 0
+        { The bytes of all files together. }
+        export byteCount: Integer := 0
+        export chunkCount: Integer := 0
+        { How many chunks the repository didn't have, and their bytes as they were stored. }
+        export newChunkCount: Integer := 0
+        export storedByteCount: Integer := 0
+        { What was left out, as it is no file, directory or link: a socket, a device. }
+        export skipped: List[String] := []
+        { Whether it was stopped. Then there is no snapshot. }
+        export interrupted: Boolean := false
+
+    { A chunk with its id: the chunk at `place` of the file that is entry `file`. }
+    Hashed = record
+        file: Integer
+        place: Integer
+        id: ChunkId
+        data: List[Byte]
+
+    { A chunk as it goes into a pack. }
+    Packed = record
+        id: ChunkId
+        stored: List[Byte]
+        plainLength: Integer
+
+    { What a job gives. }
+    Answer = Hashed | Packed
+
+    { A backup that is going on. }
+    Run = record
+        work: Jobs[Answer]
+        { How many jobs haven't given their answer yet, and how many there may be: each holds
+          a chunk, so this is what keeps a large file from being in memory whole. }
+        running: Integer
+        most: Integer
+        level: Integer
+        entries: List[SnapshotEntry]
+        packs: PackWriter
+        { The new chunks that are being compressed: a second one with the same bytes isn't. }
+        underway: Set[ChunkId]
+        summary: Summary
+
+{ Reports nothing: the default of `backup`'s `advance`. }
+procedure quiet(byteCount: Integer)
+    pass
+
+{ ------------------------------------------------------------------------ jobs }
+
+{ What the first job of a chunk does. It runs in another thread. }
+function hashed(file: Integer, place: Integer, data: List[Byte]): Answer
+    return Hashed(file: file, place: place, id: idOf(data), data: data)
+
+{ What the job of a new chunk does. }
+function compressed(id: ChunkId, data: List[Byte], level: Integer): Answer
+    return Packed(id: id, stored: packed(data, level: level), plainLength: data.length())
+
+{ Takes an answer: the id of a chunk goes into its entry, and if the chunk is new it is
+  given to a job that compresses it; a compressed chunk goes into the pack. }
+procedure take(var this: Run, var repo: Repository, answer: Answer): Err[String]
+    dec(var this.running)
+    case answer of
+        Hashed(chunk):
+            this.entries[chunk.file].chunks[chunk.place] := chunk.id
+            inc(var this.summary.chunkCount)
+            if chunk.id in repo.index or chunk.id in this.underway then return
+            this.underway.add(chunk.id)
+            let level := this.level
+            this.work.add(() => compressed(chunk.id, data: chunk.data, level: level))
+            inc(var this.running)
+        Packed(chunk):
+            repo.index[chunk.id] := try this.packs.add(chunk.id, stored: chunk.stored, plainLength: chunk.plainLength)
+            this.underway.remove(chunk.id)
+            inc(var this.summary.newChunkCount)
+            inc(var this.summary.storedByteCount, chunk.stored.length())
+
+{ Waits until a job has an answer, and takes all that are there. }
+procedure takeReady(var this: Run, var repo: Repository): Err[String]
+    { `wait` fails only in a job that was asked to stop, which this isn't }
+    _ := wait([this.work.source()])
+    for answer in this.work.ready() do try this.take(var repo, answer: answer)
+
+{ Whether `stop` is ready, without waiting for it. }
+function isReady(this: Source): Boolean
+    return 0 in wait([this, after(0)]).getOr([])
+
+{ --------------------------------------------------------------------- the walk }
+
+{ Cuts the file `from`, which is entry `file`, into chunks and gives each to a job. False
+  if `stop` came before its end. }
+function readFile(
+    var this: Run,
+    var repo: Repository,
+    file: Integer,
+    from: Path,
+    stop: Source,
+    advance: procedure(Integer),
+): Result[Boolean, String]
+    let source := try open(from)
+    var place := 0
+    var size := 0
+    try for data in chunks(source, sizes: repo.settings.sizes) do
+        if stop.isReady() then return Ok(false)
+        while this.running >= this.most do try this.takeReady(var repo)
+        this.entries[file].chunks.add(unknownId())
+        inc(var size, data.length())
+        advance(data.length())
+        let at := place
+        this.work.add(() => hashed(file, place: at, data: data))
+        inc(var this.running)
+        inc(var place)
+    { what was read, should the file have grown since the walk saw it }
+    this.entries[file].size := size
+    inc(var this.summary.fileCount)
+    inc(var this.summary.byteCount, size)
+    return Ok(true)
+
+{ The entry for what the walk found, without the chunks of a file. }
+function entryOf(found: TreeEntry): Result[SnapshotEntry, String]
+    let kind := case found.info.kind.entryKind() of
+        Some(k): k
+        None: return Err("{found.path}: neither a file, a directory nor a link")
+    return Ok(SnapshotEntry(
+        path: found.relative.names().join(separator: "/"),
+        kind: kind,
+        mode: found.info.permissions,
+        modified: found.info.modified,
+        owner: try found.path.owner(),
+        target: if kind = EntryKind.SymbolicLink then try found.path.linkTarget() else "",
+    ))
+
+{ Walks `root` and gives its files to the jobs, until the end or `stop`. }
+procedure walkTree(
+    var this: Run,
+    var repo: Repository,
+    root: Path,
+    stop: Source,
+    advance: procedure(Integer),
+): Err[String]
+    try for found in root.walk() do
+        if stop.isReady() then
+            this.summary.interrupted := true
+            return
+        { asked here and again in `entryOf`: an arm of a `case` can't note it and go on (#410) }
+        if found.info.kind.entryKind() is None then
+            this.summary.skipped.add(found.relative.toString())
+            continue
+        let entry := try entryOf(found)
+        this.entries.add(entry)
+        if entry.kind = EntryKind.RegularFile then
+            let whole := try this.readFile(
+                var repo,
+                file: this.entries.length() - 1,
+                from: found.path,
+                stop: stop,
+                advance: advance,
+            )
+            if not whole then
+                this.summary.interrupted := true
+                return
+    while this.running > 0 do
+        if stop.isReady() then
+            this.summary.interrupted := true
+            return
+        try this.takeReady(var repo)
+
+{ Backs up the directory `root` into `this` as the snapshot `name`, or one named after the
+  time `at` without a name, with `atOnce` jobs at a time. `advance` is called with the
+  number of bytes of each chunk that was read, for who shows how far it is.
+
+  When `stop` is ready the backup ends early: the summary says `interrupted`, and no snapshot
+  was stored. `this` knows the new chunks after it, in either case. }
+export function backup(
+    var this: Repository,
+    root: Path,
+    name: Option[String],
+    at: Instant,
+    atOnce: Integer := 1,
+    stop: Source := nothing(),
+    advance: procedure(Integer) := quiet,
+): Result[Summary, String]
+    requires atOnce >= 1
+    if not root.isDirectory() then return Err("{root}: not a directory")
+    let snapshotName := name.getOr(nameAt(at))
+    try this.checkNewName(snapshotName)
+    var run := Run(
+        work: jobs[Answer](atOnce: atOnce),
+        running: 0,
+        most: atOnce * 4,
+        level: this.settings.level,
+        entries: [],
+        packs: this.writer(),
+        underway: [],
+        summary: Summary(name: snapshotName),
+    )
+    try run.walkTree(var this, root: root, stop: stop, advance: advance)
+    if run.summary.interrupted then
+        { the jobs that still run end by themselves; their chunks are read again next time }
+        run.work.stop()
+    try run.packs.seal()
+    this.nextPack := run.packs.nextNumber()
+    if not run.summary.interrupted then
+        try this.saveSnapshot(Snapshot(name: snapshotName, taken: at, root: root.toString(), entries: run.entries))
+    return Ok(run.summary)
+
+{ ------------------------------------------------------------------------ tests }
+
+const
+    { 2026-01-02 12:00:00 UTC. }
+    Noon = 1_767_355_200
+
+{ A repository with small chunks in a new directory, and a sample tree beside it. }
+function sampleSetup(): Result[Path, String]
+    let dir := try tempDirectory()
+    try initRepository(dir.resolve("repo"), settings: smallSettings())
+    try makeSampleTree(dir.resolve("tree"))
+    return Ok(dir)
+
+{ Backs up the sample tree in `dir` as the snapshot `name`, a `second` after noon. }
+function backupSample(
+    var this: Repository,
+    dir: Path,
+    name: String,
+    second: Integer := 0,
+    atOnce: Integer := 1,
+): Summary
+    return this.backup(
+        root: dir.resolve("tree"),
+        name: Some(name),
+        at: ofEpochSecond(Noon + second),
+        atOnce: atOnce,
+    ).value()
+
+procedure count(total: ref Integer, byteCount: Integer)
+    inc(var deref(total), byteCount)
+
+test "a backup stores every file, and each chunk once"
+    let dir := sampleSetup().value()
+    defer _ := dir.removeTree()
+    var repo := openRepository(dir.resolve("repo")).value()
+    let seen := new(0)
+    let first := repo.backup(
+        root: dir.resolve("tree"),
+        name: None,
+        at: ofEpochSecond(Noon),
+        advance: n => count(seen, byteCount: n),
+    ).value()
+    assert first.name = "20260102-120000" and first.fileCount = 10 and not first.interrupted and first.skipped = []
+    assert first.byteCount = 600_000 + 11 + 11 + 4 + 5 + 16 + 9 + 10 and deref(seen) = first.byteCount
+    { big.bin and again.bin have the same bytes, so half of the chunks are new; random
+      bytes don't get smaller }
+    assert first.chunkCount > 400 and first.newChunkCount * 2 < first.chunkCount + 16
+    assert first.storedByteCount > 300_000 and first.storedByteCount < 310_000
+    assert repo.index.length() = first.newChunkCount and repo.nextPack > 10
+    let snapshot := repo.snapshot(Latest).value()
+    assert snapshot.fileCount() = 10 and snapshot.totalSize() = first.byteCount and snapshot.entries.length() = 16
+    let links := for e in snapshot.entries do if e.kind = EntryKind.SymbolicLink then "{e.path} -> {e.target}"
+    assert links = ["sub/nowhere -> missing", "sub/to-notes -> ../notes.txt"]
+    assert snapshot.entries.all(e => e.chunks.all(id => id in repo.index))
+    assert snapshot.entries.all(e => e.owner = currentUser())
+    assert repo.backup(
+        root: dir.resolve("tree"),
+        name: None,
+        at: ofEpochSecond(Noon),
+    ) = Err("there is a snapshot '20260102-120000' already")
+    assert repo.backup(root: dir.resolve("nowhere"), name: None, at: ofEpochSecond(Noon)) is Err(_)
+
+test "a second backup of the same tree stores nothing new, with any number of jobs"
+    let dir := sampleSetup().value()
+    defer _ := dir.removeTree()
+    var repo := openRepository(dir.resolve("repo")).value()
+    let first := repo.backupSample(dir, name: "first", atOnce: 3)
+    let packCount := repo.nextPack
+    let second := repo.backupSample(dir, name: "second", second: 60, atOnce: coreCount())
+    assert second.newChunkCount = 0 and second.storedByteCount = 0 and second.chunkCount = first.chunkCount
+    assert repo.nextPack = packCount
+    assert repo.snapshot("first").value().entries = repo.snapshot("second").value().entries
+
+test "bytes put into the middle of a file cost a chunk or two"
+    let dir := sampleSetup().value()
+    defer _ := dir.removeTree()
+    var repo := openRepository(dir.resolve("repo")).value()
+    _ := repo.backupSample(dir, name: "before")
+    var changed: List[Byte] := []
+    for i, byte in noise(300_000, seed: 11).indexed() do
+        if i = 150_000 then changed.append([1, 2, 3, 4, 5])
+        changed.add(byte)
+    assert writeFile(dir.resolve("tree/big.bin"), data: changed) is Ok(_)
+    let after := repo.backupSample(dir, name: "after", second: 1)
+    assert after.newChunkCount >= 1 and after.newChunkCount <= 2, "{after.newChunkCount}"
+    assert after.storedByteCount < 10_000
+
+{ Sends this program a Ctrl-C once `total` is past 200,000 bytes. }
+procedure interruptLate(total: ref Integer, byteCount: Integer)
+    inc(var deref(total), byteCount)
+    if deref(total) > 200_000 then raise(Signal.Interrupt)
+
+{ Starts a backup of the sample tree in `dir` and stops it with Ctrl-C a third of the way.
+  Gives how many chunks the repository had by then. }
+function interruptedBackup(dir: Path): Result[Integer, String]
+    let signals := try interceptSignals([Signal.Interrupt])
+    var repo := try openRepository(dir.resolve("repo"))
+    let total := new(0)
+    let stopped := try repo.backup(
+        root: dir.resolve("tree"),
+        name: Some("stopped"),
+        at: ofEpochSecond(Noon),
+        atOnce: 2,
+        stop: signals.source(),
+        advance: n => interruptLate(total, byteCount: n),
+    )
+    { the signal is read here: one that is still waiting when `signals` goes ends the program }
+    if signals.poll() <> [Signal.Interrupt] then return Err("no Ctrl-C came")
+    if not stopped.interrupted or repo.hasSnapshot("stopped") then return Err("it wasn't stopped")
+    return Ok(repo.index.length())
+
+test "Ctrl-C leaves the repository whole, and the next backup goes on from it"
+    let dir := sampleSetup().value()
+    defer _ := dir.removeTree()
+    let known := interruptedBackup(dir).value()
+    { every file is committed: nothing for `openRepository` to take away }
+    let files := for found in dir.resolve("repo").walk() do found.relative.toString()
+    assert files.value().all(name => not name.endsWith(".part"))
+    var repo := openRepository(dir.resolve("repo")).value()
+    assert repo.index.length() = known and known > 50 and repo.snapshots() = Ok([])
+    let whole := repo.backupSample(dir, name: "whole")
+    assert whole.newChunkCount > 0 and whole.newChunkCount + known = repo.index.length()

@@ -1,0 +1,66 @@
+unit FileExtras
+
+{ What a restore needs and `Files` of std doesn't have (#407 in docs/issues.md): where a
+  symbolic link points to, making one, and setting the time at which a file was last changed.
+  On Linux they are three calls of the C library; `FileExtras.windows.pst` has the same
+  routines for Windows. `readlink` is in `LibC`; the other two are declared here, as a
+  program does for what std has no unit for (SPEC §10.1). }
+
+uses C, Files, LibC, Paths, Time
+
+const
+    { From <fcntl.h>: "relative to the current directory", and "the link itself". }
+    CurrentDirectory = CInt(-100)
+    NoFollow = CInt($100)
+    { From <bits/stat.h>: a time that is to stay as it is. }
+    Omit = $3FFFFFFE
+    { The longest path, with its end (`PATH_MAX`, <linux/limits.h>). }
+    PathLength = 4096
+
+external "libc.so.6"
+    type
+        { What `utimensat` takes: the times of the last read and the last change. }
+        FileTimes = record
+            accessed: Timespec
+            modified: Timespec
+
+    function symlink(target: CString, linkPath: CString): CInt
+    function utimensat(directory: CInt, path: CString, times: Ptr[FileTimes], flags: CInt): CInt
+
+{ The message for C's `errno`. }
+unsafe function lastError(): String
+    return ofCString(strerror(deref(errnoLocation())))
+
+{ The text that the symbolic link `this` holds: the path it points to, as it was written. }
+export unsafe function linkTarget(this: Path): Result[String, String]
+    let buffer := calloc(CSize(PathLength), 1)
+    defer free(buffer)
+    if readlink(this.toString().toCString(), buffer, size: CSize(PathLength - 1)) < 0 then
+        return Err("{this}: {lastError()}")
+    return Ok(ofCString(cast[CString](buffer)))
+
+{ Makes `this` a symbolic link that holds `target`. Whether anything is there isn't asked. }
+export unsafe procedure makeSymlink(this: Path, target: String): Err[String]
+    if symlink(target.toCString(), linkPath: this.toString().toCString()) <> 0 then return Err("{this}: {lastError()}")
+
+{ Sets the time at which `this` was last changed. For a symbolic link it is the link's. }
+export unsafe procedure setModified(this: Path, time: Instant): Err[String]
+    var times := FileTimes(
+        accessed: Timespec(sec: 0, nsec: Omit),
+        modified: Timespec(sec: time.epochSecond(), nsec: time.nanosecond()),
+    )
+    if utimensat(CurrentDirectory, this.toString().toCString(), addr(var times), flags: NoFollow) <> 0 then
+        return Err("{this}: {lastError()}")
+
+test "a link holds its text, and a time that was set is the time"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let link := dir.resolve("link")
+    assert link.makeSymlink("../no such file") is Ok(_)
+    assert link.linkTarget() = Ok("../no such file") and dir.linkTarget() is Err(_)
+    assert link.makeSymlink("again") is Err(_)
+    let once := ofEpochSecond(1_000_000_000, nanoseconds: 123_456_789)
+    assert link.setModified(once) is Ok(_) and dir.setModified(once + ofSeconds(1)) is Ok(_)
+    assert link.fileInfo().value().modified = once
+    assert dir.fileInfo().value().modified = ofEpochSecond(1_000_000_001, nanoseconds: 123_456_789)
+    assert dir.resolve("nothing").setModified(once) is Err(_)

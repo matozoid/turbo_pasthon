@@ -1,0 +1,57 @@
+unit Owner
+
+{ Who owns a file. `Files` doesn't say (#407 in docs/issues.md), as the answer is another
+  thing on each system: here, on Linux, a user number that the user database has a name for;
+  in `Owner.windows.pst` a security identifier that Windows has an account for. Each file
+  starts with `unit Owner`, and the compiler takes the one of the target. They export the
+  same two routines, so the rest of the program doesn't know which it got. }
+
+uses C, LibC, Paths
+
+{ The message for C's `errno`. }
+unsafe function lastError(): String
+    return ofCString(strerror(deref(errnoLocation())))
+
+{ The name of user number `uid`, or the number as text if the user database has none, as
+  for a file from another machine. }
+unsafe function userName(uid: CUInt): String
+    { A `struct passwd *` (<pwd.h>), whose first field is `char *pw_name`. }
+    let entry := getpwuid(uid)
+    if isNull(entry) then return "{uid}"
+    return ofCString(deref(cast[Ptr[CString]](entry)))
+
+{ The name of the user who owns `this`: of a symbolic link, the owner of the link. }
+export unsafe function owner(this: Path): Result[String, String]
+    var st := Stat(
+        w0: 0,
+        w1: 0,
+        w2: 0,
+        w3: 0,
+        w4: 0,
+        w5: 0,
+        w6: 0,
+        w7: 0,
+        w8: 0,
+        w9: 0,
+        w10: 0,
+        w11: 0,
+        w12: 0,
+        w13: 0,
+        w14: 0,
+        w15: 0,
+        w16: 0,
+        w17: 0,
+    )
+    if cLstat(this.toString().toCString(), addr(var st)) <> 0 then return Err("{this}: {lastError()}")
+    { `st_mode` is the low half of the fourth word of glibc's `struct stat` on x86-64, and
+      `st_uid` its high half (<bits/struct_stat.h>). }
+    return Ok(userName(CUInt(st.w3 shr 32)))
+
+{ The name of the user that the program runs as. }
+export unsafe function currentUser(): String
+    return userName(getuid())
+
+test "a new file is owned by who runs the program"
+    assert path(".").owner() = Ok(currentUser())
+    assert currentUser() <> ""
+    assert path("no such file").owner() is Err(_)

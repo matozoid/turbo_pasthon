@@ -1,0 +1,112 @@
+unit Records
+
+{ The files of a repository that hold records: an index of the chunks in a pack, a snapshot.
+  A type is `Stored` when it can be read from bytes and written as bytes. Reading is a
+  *maker* (SPEC §4.10): a function without `this` that gives the type, so that a routine
+  for any `T: Stored` can write `T.read(reader)` and gets the `read` of the type it was
+  called for. `load[Snapshot](file)` and `load[List[IndexRecord]](file)` are one routine.
+
+  A file is four bytes that say what it is, and then the records compressed by `Zlib`,
+  whose check at the end tells a damaged file from a whole one. It is written as a
+  `SafeFile`, so it is there whole or not at all. }
+
+uses Binary, Files, Paths, SafeFiles, Streams, Strings, Zlib
+
+type
+    export Stored = trait
+        { The value that `reader` is at. }
+        function read(var reader: ByteReader): Result[This, String]
+        { Adds `this` to `writer`, as `read` reads it. }
+        procedure write(this, var writer: ByteWriter)
+
+const
+    { How many bytes say what a file is. }
+    export MagicLength = 4
+
+{ A list is `Stored` if its items are: their number, and then each. It stands here, beside
+  the trait, where it is found for every `List[T]` without a `uses` for it. }
+export function read[T: Stored](var reader: ByteReader): Result[List[T], String]
+    let count := try reader.readVarInt()
+    if count < 0 or count > reader.remaining() then return Err("{count} records in {reader.remaining()} bytes")
+    return Ok(for i := 1 to count do try T.read(var reader))
+
+export procedure write[T: Stored](this: List[T], var writer: ByteWriter)
+    writer.writeVarInt(this.length())
+    for item in this do item.write(var writer)
+
+{ `this` as the bytes that `write` gives. }
+export function toBytes[T: Stored](this: T): List[Byte]
+    var writer := byteWriter()
+    this.write(var writer)
+    return writer.bytes()
+
+{ The `T` that `data` is, all of it. }
+export function ofBytes[T: Stored](data: List[Byte]): Result[T, String]
+    var reader := byteReader(data)
+    let value := try T.read(var reader)
+    if not reader.atEnd() then return Err("{reader.remaining()} bytes too many")
+    return Ok(value)
+
+{ Writes `this` to `file`, which starts with the four bytes of `magic`. }
+export procedure save[T: Stored](this: T, file: Path, magic: String): Err[String]
+    requires magic.byteLength() = MagicLength
+    let safe := try createSafely(file)
+    try safe.write(magic.toBytes())
+    var packed := deflating(safe)
+    try packed.write(this.toBytes())
+    try packed.finish()
+    try safe.commit()
+
+{ The `T` in `file`, which must start with `magic`. The error names the file. }
+export function load[T: Stored](file: Path, magic: String): Result[T, String]
+    let source := try open(file)
+    var start: List[Byte] := []
+    _ := try source.read(into: var start, max: MagicLength)
+    if start <> magic.toBytes() then return Err("{file}: not a file of this kind ('{magic}')")
+    var plain := inflating(source)
+    let data := case plain.readToEnd() of
+        Ok(bytes): bytes
+        Err(e): return Err("{file}: damaged ({e})")
+    return case ofBytes[T](data) of
+        Ok(value): Ok(value)
+        Err(e): Err("{file}: damaged ({e})")
+
+{ ------------------------------------------------------------------------ tests }
+
+type
+    Pair = record
+        name: String
+        count: Integer
+
+function read(var reader: ByteReader): Result[Pair, String]
+    return Ok(Pair(name: try reader.readSizedString(), count: try reader.readVarInt()))
+
+procedure write(this: Pair, var writer: ByteWriter)
+    writer.writeSizedString(this.name)
+    writer.writeVarInt(this.count)
+
+test "a record and a list of records come back from their bytes"
+    let one := Pair(name: "pen", count: 3)
+    assert ofBytes[Pair](one.toBytes()) = Ok(one)
+    let many := [one, Pair(name: "", count: -70000), Pair(name: "ïnk", count: 0)]
+    assert ofBytes[List[Pair]](many.toBytes()) = Ok(many)
+    assert ofBytes[List[List[Pair]]]([many, []].toBytes()) = Ok([many, []])
+    assert ofBytes[Pair]([3, 65]) is Err(_)
+    assert ofBytes[List[Pair]]([200, 1]) = Err("200 records in 0 bytes")
+
+test "a file of records is read back, and a damaged one is told"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let file := dir.resolve("pairs")
+    let many := for i := 1 to 500 do Pair(name: "item {i}", count: i * i)
+    assert many.save(file, magic: "PAIR") is Ok(_)
+    assert load[List[Pair]](file, magic: "PAIR") = Ok(many)
+    assert load[List[Pair]](file, magic: "SNAP") = Err("{file}: not a file of this kind ('SNAP')")
+    assert file.fileInfo().value().size < 4000
+    { one byte of it changed }
+    let whole := open(file).value().readAllBytes().value()
+    var broken := whole
+    broken[100] := broken[100] xor 1
+    let again := create(file).value()
+    assert again.writeBytes(broken) is Ok(_) and again.close() is Ok(_)
+    assert load[List[Pair]](file, magic: "PAIR") is Err(_)

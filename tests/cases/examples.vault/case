@@ -1,0 +1,35 @@
+# Vault, the third sample project of #388: the tests of its units, which run the golden
+# files in examples/vault/golden too, in a debug and in a release build.
+cd $ROOT/examples/vault && $PST test .
+cd $ROOT/examples/vault && $PST test --release . | tail -n 1
+# It checks for Windows as well, without a warning: `Owner`, `FileExtras` and `Tar` each
+# have a file for it.
+$PST check --target windows $ROOT/examples/vault/Vault.pst
+# The debug build: two backups of a small tree, of which the second stores nothing new. It
+# ends without a leak report. With one job the chunks go into the packs in the order of the
+# files, which the damage further on counts on; the second backup has a job for each core.
+mkdir -p tree/sub && seq 1 60000 > tree/sub/numbers.txt && printf 'milk, eggs\n' > tree/notes.txt && : > tree/empty && ln -s ../notes.txt tree/sub/link && chmod 600 tree/notes.txt
+$PST build $ROOT/examples/vault/Vault.pst -o vault-debug 2>/dev/null && ./vault-debug init repo --chunk 4 --pack 128
+./vault-debug backup repo tree --name first --jobs 1
+./vault-debug backup repo tree --name second
+./vault-debug snapshots repo | sed 's/20[0-9][0-9]-[0-9-]* [0-9:]*/TIME            /'
+# The restored tree is the same, the link is a link, and the mode of a file is back.
+./vault-debug restore repo latest back && diff -r tree back && readlink back/sub/link && stat -c %a back/notes.txt
+./vault-debug export repo first first.tar && tar -tf first.tar | sort
+# While another program holds the lock, nothing is done.
+flock repo/lock ./vault-debug snapshots repo
+# Ctrl-C after a second, in a backup of 30 MB that takes several: status 130, no snapshot,
+# and what was stored is whole. How far it got differs. The next backup finds those chunks.
+mkdir big && seq 1 4000000 > big/numbers.txt && timeout --preserve-status -s INT 1 ./vault-debug backup repo big --name stopped --jobs 1 > stopped.txt; echo "status $?"; sed 's/[0-9][0-9]* of [0-9]* chunks were new: [0-9.]* [kM]*B/N of M chunks were new: SIZE/' stopped.txt
+find repo -name '*.part' | wc -l && ./vault-debug verify repo | sed 's/[0-9][0-9]* packs, [0-9]* chunks/N packs, M chunks/'
+./vault-debug backup repo big --name whole | sed 's/^[0-9][0-9]* of/N of/; s/: [0-9.]* [kM]*B in packs/: SIZE in packs/'
+# The release build reads what the debug build wrote. A byte of a pack changes: verify
+# names the files that it hurts and ends with status 1, and a restore says which file.
+$PST release $ROOT/examples/vault/Vault.pst -o vault && ./vault verify repo | sed 's/[0-9][0-9]* packs, [0-9]* chunks/N packs, M chunks/'
+printf 'X' | dd of=repo/packs/000001.pack bs=1 seek=50000 conv=notrunc 2>/dev/null; ./vault verify repo > damage.txt; echo "status $?"; sed 's/[0-9][0-9]* packs, [0-9]* chunks/N packs, M chunks/; s/damaged (.*)/damaged (REASON)/' damage.txt
+./vault restore repo first again 2>&1 | sed 's/damaged (.*)/damaged (REASON)/'
+# Errors go to standard error, with status 1.
+./vault restore repo first tree
+./vault backup nowhere tree
+./vault backup repo tree --name first
+./vault --help | head -n 3

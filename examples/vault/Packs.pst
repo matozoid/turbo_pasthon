@@ -1,0 +1,232 @@
+unit Packs
+
+{ Where the chunks are. A *pack* is a file of many chunks, each compressed, one after the
+  other: a repository of a million chunks is a few hundred files, not a million. Beside each
+  pack stands its *index*, a file of records that say which chunk is where in it.
+
+  A pack is written as a `SafeFile` and its index after it, so a pack with an index is
+  whole. A pack without one is what a program that was killed left, and nothing refers to
+  it.
+
+  Reading a chunk shows streams of one's own: a `Section` is an `InStream` (`Streams`) that
+  gives one part of a file, which `inflating` of `Zlib` then reads as if it were a file. }
+
+uses Binary, Files, Ids, Paths, Records, SafeFiles, Streams, Strings, Zlib
+
+type
+    { Where a chunk is: in which pack, from which byte, how many bytes compressed, and how
+      many it is itself. }
+    export Location = record
+        export pack: Integer
+        export offset: Integer
+        export length: Integer
+        export plainLength: Integer
+
+    { A record of an index: a chunk of the pack that the index is of. }
+    export IndexRecord = record
+        export id: ChunkId
+        export offset: Integer
+        export length: Integer
+        export plainLength: Integer
+
+    { `left` bytes of `file` from `at` on, as a stream. It moves the file to its place before
+      each read, so several can read one file in turn. }
+    Section = record
+        file: ref File
+        at: Integer
+        left: Integer
+
+    { Writes chunks into packs, a new one whenever the last has `limit` bytes. }
+    export PackWriter = record
+        packs: Path
+        indexes: Path
+        limit: Integer
+        { The number of the pack that is open, or of the next. }
+        number: Integer
+        open: Option[ref SafeFile]
+        records: List[IndexRecord]
+
+    { Reads chunks out of packs, keeping the packs open that it read from. }
+    export PackReader = record
+        packs: Path
+        files: Map[Integer, ref File]
+
+const
+    { What a pack and an index start with. }
+    PackMagic = "VLTP"
+    IndexMagic = "VLTI"
+    PackExtension = ".pack"
+    IndexExtension = ".index"
+
+{ The file of pack `number` in directory `packs`: `000012.pack`. }
+export function packFile(packs: Path, number: Integer): Path
+    return packs.resolve("{number:06}{PackExtension}")
+
+{ The file of the index of pack `number` in directory `indexes`. }
+export function indexFile(indexes: Path, number: Integer): Path
+    return indexes.resolve("{number:06}{IndexExtension}")
+
+{ The number in the name of a pack or of an index, if `name` is one. }
+export function packNumber(name: String): Option[Integer]
+    for extension in [PackExtension, IndexExtension] do
+        if name.endsWith(extension) then
+            let digits := name.slice(0, stop: name.byteLength() - extension.byteLength())
+            if parseInteger(digits) is Ok(number) and number >= 0 then return Some(number)
+    return None
+
+export function read(var reader: ByteReader): Result[IndexRecord, String]
+    return Ok(IndexRecord(
+        id: try ChunkId.read(var reader),
+        offset: try reader.readVarInt(),
+        length: try reader.readVarInt(),
+        plainLength: try reader.readVarInt(),
+    ))
+
+export procedure write(this: IndexRecord, var writer: ByteWriter)
+    this.id.write(var writer)
+    writer.writeVarInt(this.offset)
+    writer.writeVarInt(this.length)
+    writer.writeVarInt(this.plainLength)
+
+{ Where the chunk of `this` is, in pack `pack`. }
+export function location(this: IndexRecord, pack: Integer): Location
+    return Location(pack: pack, offset: this.offset, length: this.length, plainLength: this.plainLength)
+
+{ The records of the index of pack `number`. }
+export function loadIndex(indexes: Path, number: Integer): Result[List[IndexRecord], String]
+    return load[List[IndexRecord]](indexFile(indexes, number), magic: IndexMagic)
+
+{ ---------------------------------------------------------------------- writing }
+
+{ A chunk as it is stored: compressed, at `level` from 0 (not at all) to 9 (smallest). }
+export function packed(data: List[Byte], level: Integer): List[Byte]
+    return data.compress(level)
+
+{ A writer of packs into `packs` and of their indexes into `indexes`, the first with the
+  number `first`. Nothing is made until the first chunk. }
+export function packWriter(packs: Path, indexes: Path, first: Integer, limit: Integer): PackWriter
+    requires limit > 0
+    return PackWriter(packs: packs, indexes: indexes, limit: limit, number: first, open: None, records: [])
+
+{ Adds the chunk `id`, whose bytes are `stored` when compressed and `plainLength` long
+  themselves, and says where it is. It can be read once its pack is sealed. }
+export function add(
+    var this: PackWriter,
+    id: ChunkId,
+    stored: List[Byte],
+    plainLength: Integer,
+): Result[Location, String]
+    let pack := case this.open of
+        Some(file): file
+        None: try this.start()
+    let offset := pack.written()
+    try pack.write(stored)
+    this.records.add(IndexRecord(id: id, offset: offset, length: stored.length(), plainLength: plainLength))
+    let number := this.number
+    if pack.written() >= this.limit then try this.seal()
+    return Ok(Location(pack: number, offset: offset, length: stored.length(), plainLength: plainLength))
+
+function start(var this: PackWriter): Result[ref SafeFile, String]
+    let pack := try createSafely(packFile(this.packs, this.number))
+    try pack.write(PackMagic.toBytes())
+    this.open := Some(pack)
+    return Ok(pack)
+
+{ The number that the next new pack gets. }
+export function nextNumber(this: PackWriter): Integer
+    return if this.open is Some(_) then this.number + 1 else this.number
+
+{ Ends the pack that is open, if one is: first the pack, then its index. The next chunk
+  starts a new one. }
+export procedure seal(var this: PackWriter): Err[String]
+    let pack := case this.open of
+        Some(file): file
+        None: return
+    try pack.commit()
+    try this.records.save(indexFile(this.indexes, this.number), magic: IndexMagic)
+    this.open := None
+    this.records := []
+    inc(var this.number)
+
+{ ---------------------------------------------------------------------- reading }
+
+{ The next bytes of the section, at most `max`; 0 at its end. }
+function read(var this: Section, var into: List[Byte], max: Integer): Result[Integer, String]
+    if this.left = 0 then
+        into := []
+        return Ok(0)
+    try this.file.seek(this.at)
+    let count := try this.file.read(into: var into, max: min(max, this.left))
+    if count = 0 then return Err("the pack ends {this.left} bytes too early")
+    inc(var this.at, count)
+    dec(var this.left, count)
+    return Ok(count)
+
+{ A reader of the packs in `packs`. }
+export function packReader(packs: Path): PackReader
+    return PackReader(packs: packs, files: [:])
+
+function fileOf(var this: PackReader, pack: Integer): Result[ref File, String]
+    if this.files.get(pack) is Some(file) then return Ok(file)
+    let file := try open(packFile(this.packs, pack))
+    this.files[pack] := file
+    return Ok(file)
+
+{ The bytes of the chunk `id`, which is at `at`: read, decompressed, and checked against
+  its id. The error says what is wrong with it. }
+export function chunk(var this: PackReader, id: ChunkId, at: Location): Result[List[Byte], String]
+    let file := try this.fileOf(at.pack)
+    var plain := inflating(Section(file: file, at: at.offset, left: at.length), maxSize: Some(at.plainLength))
+    let data := try plain.readToEnd()
+    if data.length() <> at.plainLength then return Err("{data.length()} bytes where {at.plainLength} were stored")
+    if idOf(data) <> id then return Err("its bytes aren't those of {id.short()}")
+    return Ok(data)
+
+{ ------------------------------------------------------------------------ tests }
+
+{ `count` bytes that compress a little: runs of a few values. }
+function sampleData(count: Integer, seed: Integer): List[Byte]
+    return for i := 1 to count do Byte(i * seed div 7 mod 251)
+
+test "names of packs and indexes"
+    assert "{packFile(path("r/packs"), number: 12)}" = "r/packs/000012.pack"
+    assert packNumber("000012.pack") = Some(12) and packNumber("000003.index") = Some(3)
+    assert packNumber("1234567.pack") = Some(1234567)
+    assert packNumber("000012.pack.part") is None and packNumber("x.pack") is None and packNumber("lock") is None
+
+test "chunks come back from their packs, which are as long as the limit says"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    var writer := packWriter(dir, indexes: dir, first: 1, limit: 3000)
+    let chunks := for seed := 1 to 12 do sampleData(1000 * seed, seed: seed)
+    var places: List[Location] := []
+    for data in chunks do
+        let stored := packed(data, level: 6)
+        assert stored.length() < data.length()
+        places.add(writer.add(idOf(data), stored: stored, plainLength: data.length()).value())
+    assert writer.seal() is Ok(_) and writer.seal() is Ok(_)
+    let last := places[11].pack
+    assert places[0].pack = 1 and last > 2 and last < 12
+    assert (for name in dir.listDirectory().value() do if name.endsWith(".part") then name) = []
+    assert loadIndex(dir, number: 1).value()[0].location(1) = places[0]
+    var reader := packReader(dir)
+    for i := 11 downto 0 do
+        assert reader.chunk(idOf(chunks[i]), at: places[i]) = Ok(chunks[i])
+    assert reader.files.length() = last
+
+test "a chunk that isn't what its id says is an error"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    var writer := packWriter(dir, indexes: dir, first: 7, limit: 1_000_000)
+    let data := sampleData(5000, seed: 3)
+    let place := writer.add(idOf(data), stored: packed(data, level: 6), plainLength: 5000).value()
+    assert packFile(dir, number: 7).isFile() = false
+    assert writer.seal() is Ok(_)
+    var reader := packReader(dir)
+    assert reader.chunk(idOf([1]), at: place) = Err("its bytes aren't those of 4bf5122f")
+    var short := place
+    dec(var short.length, 10)
+    assert reader.chunk(idOf(data), at: short) is Err(_)
+    var beyond := place
+    beyond.offset := 100_000
+    assert reader.chunk(idOf(data), at: beyond) = Err("the pack ends {place.length} bytes too early")

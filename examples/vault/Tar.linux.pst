@@ -1,0 +1,53 @@
+unit Tar
+
+{ A snapshot as a tar archive, for where no vault is: `tar -xf` unpacks it. The archive is
+  written by libarchive, through the unit `LibArchive`.
+
+  This is a platform file (SPEC §3.1): `LibArchive` names its C library for Linux only, so
+  `Tar.windows.pst` has the same routine without it, and the rest of the program is the same
+  on both. }
+
+uses Backup, Contents, Files, LibArchive, Paths, Repositories, Snapshots, Streams, Strings, TestTrees, Time
+
+{ Writes `snapshot` of `this` to the tar file `target`, and gives the number of entries. }
+export function exportTar(this: Repository, snapshot: Snapshot, target: Path): Result[Integer, String]
+    { `Zlib` has a `Format` too: the unit says which one is meant }
+    let archive := try createArchive(target, format: LibArchive::Format.Tar)
+    let reader := new(this.reader())
+    for entry in snapshot.entries do
+        let second := Some(entry.modified.epochSecond())
+        case entry.kind of
+            Directory:
+                try archive.addDirectory(entry.path, mode: entry.mode, mtime: second)
+            RegularFile:
+                { `addFile` takes a file whole (#409), so here a file is in memory at once }
+                var source := try this.contents(reader, entry: entry)
+                try archive.addFile(entry.path, data: try source.readToEnd(), mode: entry.mode, mtime: second)
+            SymbolicLink:
+                try archive.addSymlink(entry.path, target: entry.target, mtime: second)
+    try archive.close()
+    return Ok(snapshot.entries.length())
+
+{ What the archive `file` holds, a line for each entry. }
+function listing(file: Path): Result[List[String], String]
+    let archive := try openArchive(file)
+    return for e in archive.entries() do "{e.kind} {e.path} {e.mode.toHex()} {e.mtime} {e.data.length()} {e.link}"
+
+test "a snapshot becomes a tar archive with the same files"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    assert initRepository(dir.resolve("repo"), settings: smallSettings()) is Ok(_)
+    assert makeSampleTree(dir.resolve("tree")) is Ok(_)
+    var repo := openRepository(dir.resolve("repo")).value()
+    assert repo.backup(dir.resolve("tree"), name: Some("all"), at: ofEpochSecond(0)) is Ok(_)
+    let target := dir.resolve("all.tar")
+    assert repo.exportTar(repo.snapshot("all").value(), target: target) = Ok(16)
+    let lines := listing(target).value()
+    assert lines.length() = 16
+    assert lines[0] = "RegularFile big.bin 1A4 1767323045 300000 "
+    assert "Directory sub/hollow/ 1ED 1767322985 0 " in lines
+    assert "RegularFile odd names/ünï cödé.txt 1A4 1767323046 16 " in lines
+    assert "RegularFile script.sh 1ED 1767323045 11 " in lines
+    assert "SymbolicLink sub/to-notes 1FF 1767323045 0 ../notes.txt" in lines
+    let again := readArchive(target).value().find(e => e.path = "sub/deep/again.bin").value()
+    assert again.data = noise(300_000, seed: 11)

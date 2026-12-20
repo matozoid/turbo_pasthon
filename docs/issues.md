@@ -1587,6 +1587,11 @@ examples.lumen renders with it. The C twin gives the same pixels, bit for bit. O
 `gcc -O1` (#400). It found a wrong code in `Zlib` (#397, repaired), repaired #382, and found #396 and #398 to #401. Its
 `Matrix` holds reals only (#386). Left: samples 3 to 8.
 
+2026-12-20: Vault is built, in examples/vault with its README; the case examples.vault runs it, stops a backup with a
+signal and damages a pack. It has every feature of its row but one in part: on Windows it only checks, as wine has no
+`icu.dll` and makes no symbolic links. It found #406 to #410, and more of #393, #395, #399 and #401. A tree of 300 MB
+takes 33 s with one job (#408). Left: samples 4 to 8.
+
 ### #389 The order of two texts or numbers as an `Order`: an own `compare` has nothing to pass on to
 
 library · request · filed 2026-12-20, from the sample Ledger (#388)
@@ -1708,6 +1713,11 @@ text unless it declares a `toString` (`E0421`). For `assert decode(file) = Ok(pi
 test was taken apart into a `case` to see that the error was "incorrect data check" (#397). A text for every record,
 made of its fields as `=` is, would let the panic show any two values.
 
+2026-12-20, from Vault: three more times, among them `assert first.byteCount = 600_000 + 11 + 11 + 4 + 5 + 14 + 9 +
+10 and deref(seen) = first.byteCount`, where the two numbers differed by 2 and the panic showed neither, and a list of
+16 lines of a tar archive compared with its first line, shown by adding `, lines.join(separator: "\n")` to the
+`assert` and taking it out again.
+
 ### #394 Messages that don't name the repair, met while writing Ledger
 
 diagnostics · filed 2026-12-20, from the sample Ledger (#388); after #387
@@ -1749,6 +1759,10 @@ library · requests · filed 2026-12-20, from the sample Ledger (#388)
 
 2026-12-20, from Lumen: the first of these again, for bytes: `readBytes(file)` and `writeBytes(file, bytes)` are two
 routines of examples/lumen/Lumen.pst, around `open` and `readAllBytes`, and `create`, `writeBytes` and `close`.
+
+2026-12-20, from Vault: `readText` and the same for bytes once more, as private functions `textOf` and `bytesOf` in
+examples/vault/SafeFiles.pst, Repositories.pst and TestTrees.pst, and a write of a whole file in three steps (`create`,
+`writeBytes`, `close`) in TestTrees.pst, Verify.pst and Commands.pst.
 
 ### #396 Constant type parameters: an expression as an argument stays text, and a field doesn't tell `filled` its length
 
@@ -1802,6 +1816,9 @@ library · requests · filed 2026-12-20, from the sample Lumen (#388); see #395 
 - `Random` has no generator that follows from another one, for streams that mustn't overlap (xoshiro's `jump`, or a
   `split`). Lumen draws a seed for each tile from a first generator (`tiles` in `Images.pst`), which is good enough
   for a picture and proves nothing.
+
+2026-12-20, from Vault: a part of a list again, `whole.take(5000).collect()` in examples/vault/Verify.pst, and the
+bytes of a chunk moved one by one in `Chunking.next` (#408).
 
 ### #400 Lumen takes 1.8 times as long as its C twin at `gcc -O1`: 39% of it is counting and freeing small records
 
@@ -1978,6 +1995,184 @@ Mcp; `Stmt(s):` and `Expr(e):` with a `case` or an `is` in Typecheck and Resolve
 `m is StringLit(sl)` in Lower. Once the seed has #348, write those as one pattern, and look again in the std units that the
 seed builds (System, C, Encoding, Env, Files, IO, LibC, PathSystem, Paths, Processes, Sources, Strings, Time), where the
 search found none.
+
+### #406 `Files`: a walk through a directory tree
+
+library · request · filed 2026-12-20, from the sample Vault (#388)
+
+`listDirectory` gives the names of one directory. Every file below a directory, however deep, is what a backup, a search,
+a build tool and a catalogue of photos want, and each writes the loop with a list of directories still to do: Vault did,
+and three of the later samples of #388 need it too (Runner, Wiki, Photos), as `removeTree` of `Files` itself does.
+
+Proposed, as it stands and is tested in examples/vault/FileTrees.pst, which uses nothing of the sample and can move into
+`Files` as it is:
+
+    type
+        export TreeEntry = record
+            export path: Path           { starts with the root that `walk` was given }
+            export relative: Path       { from the root on: `sub/a.txt` }
+            export depth: Integer       { 1 for what is in the root itself }
+            export info: FileInfo
+
+        export TreeWalk = record        { private fields }
+
+    export function walk(this: Path): TreeWalk
+    export function next(var this: TreeWalk): Result[Option[TreeEntry], String]
+    export procedure skip(var this: TreeWalk)
+
+`try for entry in root.walk() do` reads it: a `TreeWalk` is a `FallibleIterator`. What it does, each to be confirmed:
+
+- A directory comes before what is in it, and the names of one directory in the order of their text, so that two walks
+  of one tree give the same order. `listDirectory` gives them "in no particular order", so the walk sorts; a caller
+  that doesn't care pays for it.
+- The root itself isn't given. A symbolic link is given as a link and never followed, so there is no circle.
+- `skip()` after a directory leaves out what is in it (`.git`, `node_modules`); after another entry it does nothing.
+- After an `Err` (a directory that can't be listed, an entry that went meanwhile) `next` can be called again and goes on
+  with what follows. `try for` ends at the first, so a program that wants to go on writes the `while` itself.
+- Each entry has its `FileInfo`, which every caller so far wanted, at the price of an `lstat` each; `readdir`'s
+  `d_type` could save it for callers who only want the kind.
+
+Not in it, and asked for by nobody yet: following links, a largest depth, giving a directory after its entries (which
+`removeTree` wants).
+
+### #407 `Files` can't read or make a symbolic link, set a file's time, or say who owns it
+
+library · request · filed 2026-12-20, from the sample Vault (#388)
+
+`fileInfo` says that an entry is a `SymbolicLink`, when it was changed and what its permissions are. Putting a file back
+as it was needs the other direction, and `Files` has `setPermissions` only. Vault declares the C functions itself, in
+platform files of its own (examples/vault/FileExtras.linux.pst and `.windows.pst`, `Owner.linux.pst` and `.windows.pst`),
+which is what a program can do, but each is a few lines that every program that copies, syncs, unpacks or installs
+files writes again, with the layouts of `struct stat` and of Windows' calls:
+
+- `linkTarget(this: Path): Result[String, String]`, the text that a link holds. `LibC` has `readlink`, which nothing
+  of std calls. On Windows it is a reparse buffer (`DeviceIoControl`), which Vault left out.
+- `makeSymlink(this: Path, target: String): Err[String]`. `LibArchive` can unpack a link only into its `link` field for
+  the same reason.
+- `setModified(this: Path, time: Instant): Err[String]` (`utimensat` with `AT_SYMLINK_NOFOLLOW`; `SetFileTime` through
+  a handle). Without it a restored or copied file is as new as the copy, and `copyFile` of `Files` leaves it so.
+- `owner(this: Path): Result[String, String]`, the name of the user, and `currentUser()`. Perhaps the number too
+  (`FileInfo` has room for `owner` and `group`), which is what `chown` would take; Vault only shows the name.
+
+Also met: `FileInfo` of a symbolic link made by `CreateSymbolicLinkW` under wine 9 is "File not found"; wine makes no
+link there, so this says nothing of Windows, where it wasn't run.
+
+### #408 Vault backs up 300 MB in 33 s with one job: 69% of it is `Zlib`'s deflate, 1.4 times `gzip -6`
+
+libraries · speed · filed 2026-12-20, from the sample Vault (#388); see #346, #400
+
+A tree of 300 MB (4,024 files: 120 MB of random bytes, 180 MB of pieces of SPEC.md) into a new repository of
+examples/vault, release build, i5-6500 with 4 cores; `examples/vault/bench.sh` makes the tree and times it. The machine
+was busy with other work all the while (load 5 to 8), so the elapsed times of more than one job say little; processor
+time is steadier.
+
+| | elapsed | processor time |
+|---|---|---|
+| backup, 1 job | 33.3 s | 34.3 s |
+| backup, 2 jobs | 18.6 s | 34.7 s |
+| backup, 4 jobs | 15.3 s to 27.6 s, in five runs | 34.6 s to 40.3 s |
+| the same tree again (cut and hashed, nothing stored), 1 job | 7.5 s | 7.1 s |
+| `verify` (inflate and hash 186 MB of packs) | 11.2 s | 9.6 s |
+| `restore` | 13.0 s | 11.5 s |
+| `tar cf - tree \| gzip -6` | 19.0 s | 16.6 s |
+| `tar cf - tree \| sha256sum` | 1.2 s | 1.1 s |
+
+It never held more than 23 MB. Where the time of one job goes (`pst release --profile`, `perf record`, 11,005 samples):
+
+| | |
+|---|---|
+| `Zlib.longest`, the search for the longest match | 36.2% |
+| `Zlib.filePosition` | 11.1% |
+| `Zlib.gather` | 7.8% |
+| `Zlib.deflater`, making one for each chunk: tables of 32,768 entries filled by `add` | 3.3% |
+| the rest of `Zlib` (`literal`, `writeBlock`, `put`, `writeSymbols`, `adlerOf`) | 10.7% |
+| `Hashes.sha256Block` | 8.4% |
+| `Chunking.next`, the rolling hash, a byte at a time into a list | 4.5% |
+| `memmove`: 1.6% for `rt_unshare` in `Zlib.filePosition`, 0.5% for handing chunks to jobs | 3.9% |
+| `Files.fillFrom`, `Files.writeBytes` | 2.6% |
+| `rt_list_resize`, `rt_extend`, `rt_memory`, `rt_release`, `rt_grow`, `removeLast[Byte]` | 3.7% |
+| the kernel | 4.2% |
+
+The thread of the program itself, which reads, cuts and writes, has 12% of it and the job 88%, so on a free machine
+four jobs should come to 10 s or so; here they shared the processors with other programs.
+
+What it says:
+
+- Deflate is 69%, about 23.5 s for 300 MB where `gzip -6` takes 16.6 s for the same bytes: 1.4 times. `longest` is
+  where both spend their time. Half of the data is random, which no level compresses; zlib gives up early on such data
+  and `Zlib` could too.
+- A `deflater` costs 0.16 ms to make, which doesn't matter for a file and is 3% for chunks of 64 KiB. A `reset`, or
+  tables that are cleared instead of made, would take it away for everyone who compresses many small things (`Png` of
+  Lumen, a zip writer).
+- SHA-256 is 2.9 s for 300 MB, 100 MB/s, where `sha256sum` takes 1.1 s with the processor's own instructions for it. Good
+  enough.
+- The rolling hash goes at 200 MB/s although it adds each byte to a list with `add`. A `List` has no way to take a
+  part of another list at once (#399), so the bytes of a chunk are moved one by one, in `Chunking.next` and in
+  `Streams.fill`.
+- `Files.read` allocates a buffer, reads into it and then copies it into the list (`fillFrom`), and a list that gets
+  shorter is cut by `removeLast` one item at a time (`Files.fillFrom`, `Streams.fill`): 2% and 1%.
+- `Zlib.filePosition` changes a list that something else still holds, so each call copies it first (`rt_unshare`,
+  1.6% in `memmove` alone). The code doesn't show that there are two holders; a profile does.
+- A chunk goes to its job by a copy (`rt_copy` in `rt_hand_over`, 0.5%), as the loop that cut it still holds it when
+  the lambda takes it: `for data in chunks(...) do ... work.add(() => hashed(file, place: at, data: data))`. SPEC §11.2
+  hands over a buffer with one reference; nothing in the code says that here there are two.
+
+### #409 `LibArchive`: a file goes in and comes out whole, and the unit names its library for Linux only
+
+library · shortcoming · filed 2026-12-20, from the sample Vault (#388)
+
+- `addFile(path, data: List[Byte], ...)` takes the bytes of a file at once, and `nextEntry` gives them at once in
+  `ArchiveEntry.data`. A file of some gigabytes has to be in memory to be archived or unpacked, though libarchive
+  itself writes and reads in pieces (`archive_write_data`, `archive_read_data`). Vault never has more than a chunk of
+  a file in memory, except in `vault export` (`exportTar` in examples/vault/Tar.linux.pst), which reads each file to
+  its end first. Asked: an entry written from an `InStream` of `Streams` with its size given, and read as one:
+  `w.addFile(path, source: var contents, size: n, ...)`, and an entry whose data is a stream until the next entry.
+- `addFile` and `addDirectory` take a `mode` and an `mtime` in seconds; `addSymlink` takes no mode, and none of them an
+  owner, which tar has a field for. Vault knows who owned each file and can't put it in the archive.
+- The `external` block names `libarchive.so.13` only, so `pst check --target windows` of a program that uses the unit
+  gives `W0805`, and such a program can't be built there. Vault has a platform file for its one use
+  (`Tar.windows.pst`, which says that it can't). libarchive exists for Windows (`libarchive-13.dll` of MSYS2); to
+  decide whether lib names it.
+- `Format` is the name of a type in `LibArchive` and in `Zlib`, which a program that packs things uses together:
+  `LibArchive::Format.Tar` (`E0110` says so well). SPEC §2.5 lets it be; noted as it is the first such pair met.
+
+### #410 Small things of the language, std and their messages, met while writing Vault
+
+language · library · diagnostics · filed 2026-12-20, from the sample Vault (#388); see #394, #395, #399 and #401
+
+- An arm of a `case` expression is one expression, so one that leaves can't first do something:
+
+      let entry := case try entryOf(found) of
+          Some(e): e
+          None:
+              this.summary.skipped.add(found.relative.toString())     { E0040 }
+              continue
+
+  "an arm of a case expression takes one expression on the same line" is right and names no repair. What is left is to
+  ask twice, an `if x is None then` with the two statements before the `case` (`walkTree` in
+  examples/vault/Backup.pst, `differences` in TestTrees.pst), or `.value()` after it. To decide: a block as the arm of a
+  `case` or `if` expression when its last statement leaves (`return`, `continue`, `break`).
+- A unit in `uses` that nothing of the file needs gets no word. Three of Vault's files had one after their code moved
+  (found by taking each out and checking again). A warning with a fix would keep `uses` true; `W0805` is already
+  given there.
+- A signal that came and was never read with `poll` acts when the `Signals` goes, as its unit says. For a program that
+  ends its work on Ctrl-C and then says what it did, that is at the end of the routine that holds the `Signals`: it is
+  killed before its last line, with nothing to see why. The test of a stopped backup died with "exit status -2"
+  (`interruptedBackup` in Backup.pst). The guide has no word on `Signals`; a line there, "read the signal with `poll()`
+  before you go on", and the same in the unit's example, would have saved the search.
+- A keyword as a name: `let to := toWide(target)` is `E0040` "expected variable name, found 'to'", and `let then :=`
+  the same. As #401 has it for `unit`: say that it is a keyword.
+- `W0809` for a call whose arguments go over several lines says "it is called with the dot: '...'", with three dots
+  where the repaired call should be.
+- `writeln(wait([...]))` is `E0700`: `Stopped` has no `toString`, so a `Result` of `wait` can't be printed while
+  looking for a mistake.
+- `toHex` of an `Integer` (`Strings`) gives capitals, `1A4`, and `toHex` of bytes (`Encoding`) small letters, with
+  `upper: Boolean := false`. One of the two surprises.
+- Permissions are octal everywhere else, and Pasthon has no octal: `Files` writes `$1A4 (octal 644)` in each comment,
+  and so does Vault. `mode.toString(base: 8)` or an octal literal would let 644 be written as 644.
+- `pst test A.pst B.pst` is a usage error: one path a call, where a file or a directory is all there is to choose.
+- A new golden file for `Snippets` must have no `^^^` line. With one and nothing under it the message is "The
+  expectations don't end with a line 'vvv'", which doesn't say that leaving the line out gets them written.
 
 ## Closed
 

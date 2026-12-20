@@ -1,0 +1,277 @@
+unit Repositories
+
+{ A repository: the directory that the backups are in.
+
+      config            how chunks are cut and packed, as text
+      lock              what a program locks while it is at work (`Locks`)
+      packs/            000001.pack, 000002.pack, ...: the chunks (`Packs`)
+      index/            000001.index, ...: which chunk is where in each pack
+      snapshots/        NAME.snapshot: what a directory held (`Snapshots`)
+
+  Opening it locks it, and reads every index into one map from the id of a chunk to its
+  place. That map is what makes a backup store a chunk once: a chunk whose id is in it is
+  there already.
+
+  Files are only ever added, each whole or not at all (`SafeFiles`), and in this order: a
+  pack, then its index, then the snapshot that refers to its chunks. So whenever a program
+  stops, what is there is right: at worst a pack has no index yet, and `openRepository`
+  takes such a pack away. }
+
+uses Chunking, Files, Ids, Locks, Packs, Paths, Records, SafeFiles, Snapshots, Strings, Time
+
+type
+    { What `init` writes into `config`, and every later backup goes by. }
+    export Settings = record
+        export sizes: ChunkSizes := DefaultSizes
+        { How many bytes a pack gets before the next one starts. }
+        export packSize: Integer := 16 * 1024 * 1024
+        { How hard `Zlib` tries, from 0 to 9. }
+        export level: Integer := 6
+
+    export Repository = record
+        export directory: Path
+        export settings: Settings
+        { Where each chunk is. }
+        export index: Map[ChunkId, Location]
+        { The number that the next pack gets. }
+        export nextPack: Integer
+        { Held as long as this value, or a copy of it, is somewhere. }
+        lock: ref RepoLock
+
+const
+    { The version of the layout, the first line of `config`. }
+    Version = 1
+    ConfigName = "config"
+    PacksName = "packs"
+    IndexName = "index"
+    SnapshotsName = "snapshots"
+    SnapshotExtension = ".snapshot"
+    { The name that stands for the snapshot that was taken last. }
+    export Latest = "latest"
+
+{ ----------------------------------------------------------------------- config }
+
+function toConfig(this: Settings): String
+    return """
+        vault {Version}
+        least {this.sizes.least}
+        bits {this.sizes.bits}
+        most {this.sizes.most}
+        pack {this.packSize}
+        level {this.level}
+
+        """
+
+{ Whether a repository can be made with `this`. }
+export function check(this: Settings): Result[Settings, String]
+    if not this.sizes.isValid() then
+        return Err("chunks can't be cut so: at least {this.sizes.least} bytes, at most {this.sizes.most}, a cut once in 2^{this.sizes.bits}")
+    if this.packSize < 1 then return Err("a pack of {this.packSize} bytes")
+    if this.level < 0 or this.level > 9 then return Err("level {this.level} isn't from 0 to 9")
+    return Ok(this)
+
+{ The settings that the text of a `config` file gives. }
+function parseSettings(text: String): Result[Settings, String]
+    var numbers: Map[String, Integer] := [:]
+    for line in text.toLines() do
+        let words := line.trim().split(" ")
+        if words.length() <> 2 then return Err("'{line}' isn't a name and a number")
+        numbers[words[0]] := case parseInteger(words[1]) of
+            Ok(number): number
+            Err(_): return Err("'{line}' isn't a name and a number")
+    if numbers.get("vault") <> Some(Version) then return Err("not a repository of version {Version}")
+    for name in ["least", "bits", "most", "pack", "level"] do
+        if not (name in numbers) then return Err("'{name}' is missing")
+    let settings := Settings(
+        sizes: ChunkSizes(least: numbers["least"], bits: numbers["bits"], most: numbers["most"]),
+        packSize: numbers["pack"],
+        level: numbers["level"],
+    )
+    return settings.check()
+
+{ ------------------------------------------------------------ making and opening }
+
+{ Makes a repository in `directory`, which isn't there yet or is empty. }
+export procedure initRepository(directory: Path, settings: Settings := Settings()): Err[String]
+    _ := try settings.check()
+    if directory.isDirectory() then
+        if (try directory.listDirectory()).length() > 0 then return Err("{directory}: there is something here already")
+    else
+        try makeDirectories(directory)
+    for name in [PacksName, IndexName, SnapshotsName] do try makeDirectory(directory.resolve(name))
+    let config := try createSafely(directory.resolve(ConfigName))
+    try config.write(settings.toConfig().toBytes())
+    try config.commit()
+
+function textOf(file: Path): Result[String, String]
+    let f := try open(file)
+    return f.readAll()
+
+{ The numbers of the packs or indexes in `directory`, in order, after taking away what a
+  `SafeFile` left that was never committed. }
+function numbersIn(directory: Path): Result[List[Integer], String]
+    var numbers: List[Integer] := []
+    for name in try directory.listDirectory() do
+        if directory.resolve(name).isPart() then
+            try directory.resolve(name).removeFile()
+        else if packNumber(name) is Some(number) then
+            numbers.add(number)
+    numbers.sort()
+    return Ok(numbers)
+
+{ Locks and opens the repository in `directory`. A pack without an index, which only a
+  program that was killed between the two leaves, is taken away. }
+export function openRepository(directory: Path): Result[Repository, String]
+    let config := directory.resolve(ConfigName)
+    if not config.isFile() then return Err("{directory}: no repository here ('vault init' makes one)")
+    let held := try lock(directory)
+    let settings := case parseSettings(try textOf(config)) of
+        Ok(s): s
+        Err(e): return Err("{config}: {e}")
+    let packs := directory.resolve(PacksName)
+    let indexes := directory.resolve(IndexName)
+    let indexed := try numbersIn(indexes)
+    var last := 0
+    for number in try numbersIn(packs) do
+        if number in indexed then
+            last := number
+        else
+            try packFile(packs, number).removeFile()
+    var index: Map[ChunkId, Location] := [:]
+    for number in indexed do
+        for found in try loadIndex(indexes, number) do index[found.id] := found.location(number)
+    return Ok(Repository(directory: directory, settings: settings, index: index, nextPack: last + 1, lock: held))
+
+{ ------------------------------------------------------------- packs and snapshots }
+
+{ The numbers of the packs that have an index, in order. }
+export function packNumbers(this: Repository): Result[List[Integer], String]
+    return numbersIn(this.directory.resolve(IndexName))
+
+{ The records of the index of pack `number`. }
+export function indexOf(this: Repository, number: Integer): Result[List[IndexRecord], String]
+    return loadIndex(this.directory.resolve(IndexName), number)
+
+{ The file of pack `number`. }
+export function packFile(this: Repository, number: Integer): Path
+    return packFile(this.directory.resolve(PacksName), number)
+
+{ A writer of new packs. The chunks that it stores are to be put into `index` by who
+  calls it, and `nextPack` set to its `number` when it is done. }
+export function writer(this: Repository): PackWriter
+    return packWriter(
+        this.directory.resolve(PacksName),
+        indexes: this.directory.resolve(IndexName),
+        first: this.nextPack,
+        limit: this.settings.packSize,
+    )
+
+export function reader(this: Repository): PackReader
+    return packReader(this.directory.resolve(PacksName))
+
+function snapshotFile(this: Repository, name: String): Path
+    return this.directory.resolve(SnapshotsName).resolve("{name}{SnapshotExtension}")
+
+{ Whether there is a snapshot `name`. }
+export function hasSnapshot(this: Repository, name: String): Boolean
+    return isSnapshotName(name) and this.snapshotFile(name).isFile()
+
+{ Whether a new snapshot can be named `name`: an error that says why not. A backup asks
+  before it starts, not after an hour of work. }
+export procedure checkNewName(this: Repository, name: String): Err[String]
+    if not isSnapshotName(name) or name = Latest then
+        return Err("'{name}' can't be the name of a snapshot: letters, digits, '.', '_' and '-', and not '{Latest}'")
+    if this.hasSnapshot(name) then return Err("there is a snapshot '{name}' already")
+
+{ Stores `snapshot` under its name, which no other has yet. }
+export procedure saveSnapshot(this: Repository, snapshot: Snapshot): Err[String]
+    try this.checkNewName(snapshot.name)
+    try snapshot.save(this.snapshotFile(snapshot.name), magic: SnapshotMagic)
+
+{ All snapshots, the oldest first. }
+export function snapshots(this: Repository): Result[List[Snapshot], String]
+    var all: List[Snapshot] := []
+    for file in try this.directory.resolve(SnapshotsName).listDirectory() do
+        if file.endsWith(SnapshotExtension) then
+            all.add(try load[Snapshot](this.directory.resolve(SnapshotsName).resolve(file), magic: SnapshotMagic))
+    all.sort(less: (a, b) => a.taken < b.taken or (a.taken = b.taken and a.name < b.name))
+    return Ok(all)
+
+{ The snapshot `name`, or the one taken last for `latest`. }
+export function snapshot(this: Repository, name: String): Result[Snapshot, String]
+    if name = Latest then
+        return case (try this.snapshots()).last() of
+            Some(newest): Ok(newest)
+            None: Err("{this.directory}: there are no snapshots yet")
+    if not this.hasSnapshot(name) then return Err("{this.directory}: no snapshot '{name}'")
+    return load[Snapshot](this.snapshotFile(name), magic: SnapshotMagic)
+
+{ ------------------------------------------------------------------------ tests }
+
+{ Settings for the tests: chunks of 1 KiB or so and packs of 20 KiB, so that a few hundred
+  kilobytes make many of both. }
+export function smallSettings(): Settings
+    return Settings(sizes: ChunkSizes(least: 256, bits: 10, most: 4096), packSize: 20000, level: 6)
+
+test "settings come back from the text of config"
+    assert parseSettings(Settings().toConfig()) = Ok(Settings())
+    assert parseSettings(smallSettings().toConfig()) = Ok(smallSettings())
+    assert parseSettings("vault 2\n") = Err("not a repository of version 1")
+    assert parseSettings("vault 1\nleast 5\n") = Err("'bits' is missing")
+    assert parseSettings("vault one\n") = Err("'vault one' isn't a name and a number")
+    assert Settings(level: 12).check() = Err("level 12 isn't from 0 to 9")
+
+test "a repository is made once, and opened by one at a time"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let home := dir.resolve("repo")
+    assert openRepository(home) = Err("{home}: no repository here ('vault init' makes one)")
+    assert initRepository(home, settings: smallSettings()) is Ok(_)
+    assert initRepository(home) = Err("{home}: there is something here already")
+    let repo := openRepository(home).value()
+    assert repo.settings = smallSettings() and repo.index.length() = 0 and repo.nextPack = 1
+    assert openRepository(home) = Err("{home}: another vault is at work in this repository")
+
+function sampleSnapshot(name: String, second: Integer): Snapshot
+    return Snapshot(name: name, taken: ofEpochSecond(second), root: "/data", entries: [])
+
+test "snapshots are kept by name, and the latest is the one taken last"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    assert initRepository(dir) is Ok(_)
+    let repo := openRepository(dir).value()
+    assert repo.snapshot(Latest) = Err("{dir}: there are no snapshots yet")
+    assert repo.saveSnapshot(sampleSnapshot("b", second: 300)) is Ok(_)
+    assert repo.saveSnapshot(sampleSnapshot("c", second: 100)) is Ok(_)
+    assert repo.saveSnapshot(sampleSnapshot("a", second: 200)) is Ok(_)
+    assert repo.saveSnapshot(sampleSnapshot("a", second: 500)) = Err("there is a snapshot 'a' already")
+    assert repo.saveSnapshot(sampleSnapshot("x/y", second: 1)) is Err(_)
+    assert repo.saveSnapshot(sampleSnapshot(Latest, second: 1)) is Err(_)
+    assert (for s in repo.snapshots().value() do s.name) = ["c", "a", "b"]
+    assert repo.snapshot(Latest).value().name = "b" and repo.snapshot("c").value().taken = ofEpochSecond(100)
+    assert repo.snapshot("d") = Err("{dir}: no snapshot 'd'")
+
+{ Leaves the repository in `dir` as a program that was killed might: a pack that is sealed,
+  one that is still being written, a pack whose index was never written, and an index that
+  was never committed. }
+procedure leaveHalfDone(dir: Path): Err[String]
+    let repo := try openRepository(dir)
+    var packs := repo.writer()
+    let data: List[Byte] := for i := 1 to 30000 do Byte(i mod 7)
+    _ := try packs.add(idOf(data), stored: data, plainLength: 30000)
+    _ := try packs.add(idOf([1]), stored: [1], plainLength: 1)
+    { the first pack is past the limit and sealed; the second is still open }
+    if not repo.packFile(1).isFile() or repo.packFile(2).isFile() then return Err("the packs aren't as expected")
+    try repo.packFile(1).copyFile(repo.packFile(5))
+    try repo.packFile(1).copyFile(dir.resolve("index/000009.index.part"))
+    if (try dir.resolve("packs").listDirectory()).length() <> 3 then return Err("three files were expected in packs")
+
+test "opening takes away what a killed program left"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    assert initRepository(dir, settings: smallSettings()) is Ok(_)
+    assert leaveHalfDone(dir) is Ok(_)
+    let repo := openRepository(dir).value()
+    assert dir.resolve("packs").listDirectory() = Ok(["000001.pack"])
+    assert dir.resolve("index").listDirectory() = Ok(["000001.index"])
+    assert repo.index.length() = 1 and repo.nextPack = 2 and repo.packNumbers() = Ok([1])
