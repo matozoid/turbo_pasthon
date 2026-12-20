@@ -37,14 +37,14 @@ reference; `pst query explain CODE` explains an error code.
   `divide`, `negate`, `contains`, `elementAt` and `setElementAt` (SPEC §4.10). Then it stands in the
   unit of its type, in the one form that is called, and works in each unit, also without
   `uses Paths` and unexported. Does it take another parameter, give something else, or is the type
-  of another unit, as `List[Order]` is of `System`? Then it gets another name:
+  of another unit, as `List[Purchase]` is of `System`? Then it gets another name:
 
   ```pascal
-  function toString(this: Order): String                  { beside Order: for "{order}" }
+  function toString(this: Purchase): String               { beside Purchase: for "{purchase}" }
       return "{this.item}: {this.count}"
 
-  function toTable(this: List[Order], width: Integer): String     { a name of its own }
-      return (for o in this do "{o.item:width} {o.count}").join(separator: "\n")
+  function toTable(this: List[Purchase], width: Integer): String  { a name of its own }
+      return (for p in this do "{p.item:width} {p.count}").join(separator: "\n")
   ```
 
   A callback for C's `qsort` is `byCount`, not `compare`. A call by name, `p.toString()` or
@@ -91,7 +91,18 @@ reference; `pst query explain CODE` explains an error code.
   function that checks and gives a `Result`, as `level` does: no other unit can make a `Level`
   (`E0330`). There are no types such as `1..5`. The field of a distinct type is never private, so
   anyone can write its values.
-- A program's top-level statements are its main code; there is no `main` routine.
+- A program's top-level statements are its main code; there is no `main` routine. `try` stands
+  only in a routine, so the work that can fail is a procedure, and the main code ends on its error:
+
+  ```pascal
+  procedure run(): Err[String]
+      let file := try open(path(args()[0]))
+      write(try file.readAll())
+
+  if run() is Err(e) then
+      writelnError(e)
+      halt(1)
+  ```
 - A unit in another directory: `uses Sprites from "gfx"`, a path relative to the file it is
   written in (`"../gfx"` from a sibling directory). There is no search through
   subdirectories: every file names where its units are.
@@ -135,7 +146,8 @@ that gets hard to read, write the statement.
 - Comments are `{ ... }` only. `#` and `//` are errors. They nest, so a comment that
   mentions a lone opening brace runs on to some later closing one: write braces in pairs in
   a comment (`` `{ ... }` ``), or name them in words.
-- `let` can't be assigned again; `var` can. `var x := 0` infers the type.
+- `let` can't be assigned again; `var` can. `var x := 0` infers the type. A parameter can be
+  assigned too, and the caller's value stays: `n := n div 2`, not a `var` that copies it (`W0803`).
 - An unused `let`, `var` or loop variable is an error (`E0206`): name it `_`, as in
   `for _ in xs do`. A counting loop is the exception: it always names its variable, used or
   not (`for i := 1 to 3 do`). An ignored function result is an error too (`E0502`):
@@ -211,7 +223,7 @@ that gets hard to read, write the statement.
 
   The unit of the trait is searched for the routines too, so a `read` for `List[T]` stands there,
   beside `Readable`, and a program needn't name that unit in `uses` for it. `Reflect` has such a
-  trait for what is read from JSON and XML: `try JsonCodec::decode[List[Item]](text)`.
+  trait for what is read from JSON and XML (*JSON*, below).
 
   Should the caller choose how, as where two calls for one type may make it differently? Then
   take a function:
@@ -245,9 +257,21 @@ that gets hard to read, write the statement.
   `change: procedure(var Integer)`, `change(var xs[i])`, `(var n) => inc(var n)`, always with the
   parentheses. Each parameter has its own: in `(var a, b) => ...` `b` can't be changed (`E0837` if
   the type has it otherwise). Not for a callback from C: that takes a `Ptr[T]`.
-- A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
-  directive `symbol` before the declaration in the `external` block: `symbol("SDL_Init")
-  function sdlInit(flags: CUInt): CInt`.
+- Does a unit of std or lib have it (`pst query symbols Files`)? Use that. Is it only in a C
+  library? Then declare what you call in an `external` block with the library's file name
+  (`uses C`, SPEC §10). A `String` goes to C as `s.toCString()`, and `...` takes any more:
+
+  ```pascal
+  external "libc.so.6"
+      function puts(text: CString): CInt
+      function printf(format: CString, ...): CInt
+
+  _ := puts("hello".toCString())
+  _ := printf("%ld of %s\n".toCString(), count, name.toCString())
+  ```
+
+  A C function whose name isn't a Pasthon one gets a Pasthon name, and its C symbol in the
+  directive `symbol` before the declaration: `symbol("SDL_Init") function sdlInit(flags: CUInt): CInt`.
 
 - Check arguments with `requires cond` (the first lines of the body) or
   `assert cond, message`. `requires` is for a mistake in how the program is written: only
@@ -261,9 +285,14 @@ that gets hard to read, write the statement.
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
   literal brace). `length` doesn't take a String: use `charCount` (characters) or
   `byteLength`. To search, use `s.find("x")` from `Strings`, not `in`. Pad with zeros
-  as `{cents:02}`, and write decimals as `{price:0:2}`. Text of several lines (HTML, SQL, help) is a text block, not a list of
+  as `{cents:02}`, with spaces before as `{count:8}` and after as `{name:-8}`. `{price:0:2}` always
+  writes two decimals, `price.toRoundedString(maxDecimals: 2)` at most two (`2.5`, `3`).
+  `writeln(x)` and `"{x}"` write a list, map, set or `Option` too: `[3, 14]`, `[a: 1]`, `Some(3)`.
+  Text of several lines (HTML, SQL, help) is a text block, not a list of
   lines: `"""` ends its line, and the closing `"""` on its own line says how much
   indentation the lines lose (SPEC §2.8).
+- A real number has a digit on both sides of its point: `2.0`, `0.5`, `1.0e20`, not `2.`, `.5`
+  or `1e20`.
 - Enum members are qualified, `Color.Red`, except where the enum is known: `case` labels
   (`Red:`) and `BitSet` literals (`[Red, Blue]`), where `Color.Red` is an error (`E0604`).
 - Numbers or text that belong to each member (a protocol's codes, a label) are the enum's
@@ -359,7 +388,10 @@ that gets hard to read, write the statement.
 
 - `List[T]` is `[1, 2]`, `Map[K, V]` is `["a": 1]` (empty: `[:]`), `Set[T]` is `[1, 2]`
   (empty: `[]`). A Set keeps the order in which its elements came.
-- Change them through `var`: `xs.add(x)`, `m.remove(key)`, `xs[0] := 5`.
+- Change them through `var`: `xs.add(x)`, `m.remove(key)`, `xs[0] := 5`. `var ys := xs` is a
+  copy, as of any value: a change of `ys` leaves `xs` as it is.
+- A list is sorted in place: `xs.sort()`, by something of each item `people.sort(key: p => p.age)`,
+  or in an order of your own `people.sort(less: (a, b) => a.age > b.age)`.
 - What has to be there once goes in a `Set`, which looks an element up at once, not in a `List`
   with `if not (x in out) then out.add(x)`, which goes through the whole list for each item:
   `let names := xs.toSet()`, `let cities := (for p in people do p.city).toSet()`, or
@@ -381,7 +413,8 @@ that gets hard to read, write the statement.
   `prices.sum()`, `lines.skip(1).take(10)`. No `.iter()` before them, nor
   in a `for` (`W0814`, with a fix). (`it.count()` without a test is for an iterator only; a
   collection has `length()`.) A type of your own joins in with a
-  `function iter(this: Team): ListIterator[String]` (`Iterable`, SPEC §4.14).
+  `function iter(this: Team): ListIterator[String]`, whose body is `return this.members.iter()`
+  (`Iterable`, SPEC §4.14).
 - A routine of your own for anything with items is
   `function f[T, J: Iterator[T], C: Iterable[J]](this: C)`, with `for x in this do` in it. For a
   `List` only, write `this: List[T]`.
@@ -394,6 +427,35 @@ that gets hard to read, write the statement.
 - Several bounds on one type parameter are joined with `+`: `[T: Hashable + Ordered]`.
 - `+`, `*` and `-` on two sets are union, intersection and difference. `<=` and `>=` test
   subset and superset.
+
+## JSON
+
+- Is the form of the JSON known, as a list of purchases? Then it is read into your types, by code
+  that `tools/Reflect.pst` writes. The types stand in a unit with their fields exported, and a
+  procedure that nothing calls names them:
+
+  ```pascal
+  unit Orders
+
+  uses Reflect
+
+  type
+      export Purchase = record
+          export item: String
+          export count: Integer
+
+  procedure reflection()
+      reflect[Purchase]()
+  ```
+
+  `pst run tools/Reflect.pst -- Orders.pst`, with the `tools` of the Pasthon checkout, writes
+  `OrdersReflect.pst` beside it; run it again after a change of the types. The program has
+  `uses JsonCodec, Orders, OrdersReflect`, and then `try decode[List[Purchase]](text)` and
+  `encode(purchase)`. A field that may be missing is an `Option`.
+- Is the form not known, or are only the keys of interest? Then `uses Json`: `try parse(text)`
+  gives a `JsonValue`, taken apart with `case`: `JsonObject(members):` (each has a `key` and a
+  `value`), `JsonArray(items):`, `JsonString(s):`, `JsonNumber(digits):` (as written:
+  `parseReal(digits)`), `JsonBoolean(b):` and `JsonNull:`.
 
 ## Several things at once
 

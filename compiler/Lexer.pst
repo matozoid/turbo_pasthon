@@ -530,22 +530,43 @@ procedure number(var this: State)
         this.pos := tail
         let t := this.text(start, end: this.pos)
         var hint := ""
+        var meant := ""  { what was meant, if that is sure }
         if not prefixed and not real and t.looksLikeExponent() then
-            hint := "; a real literal must contain '.', e.g. 1.0e5"
+            let e := t.toLowerCase().find(part: "e").getOr(0)
+            if e + 1 < t.byteLength() then
+                meant := "{t.slice(0, e)}.0{t.slice(e, t.byteLength())}"
+            hint := "; a real literal must contain '.', e.g. {if meant = "" then "1.0e5" else meant}"
         else if (t.startsWith(prefix: "0x") or t.startsWith(prefix: "0X")) and this.at(start + 2).isDigitIn(
             base: 16,
         ) then
-            hint := "; hexadecimal is written with '$', e.g. ${t.slice(2, t.byteLength())}"
+            meant := "${t.slice(2, t.byteLength())}"
+            hint := "; hexadecimal is written with '$', e.g. {meant}"
         else if (t.startsWith(prefix: "0b") or t.startsWith(prefix: "0B")) and this.at(start + 2).isDigitIn(
             base: 2,
         ) then
-            hint := "; binary is written with '%', e.g. %{t.slice(2, t.byteLength())}"
+            meant := "%{t.slice(2, t.byteLength())}"
+            hint := "; binary is written with '%', e.g. {meant}"
         else if t.startsWith(prefix: "0o") or t.startsWith(prefix: "0O") then
             hint := "; there are no octal literals, write it in hexadecimal ($1ED) or decimal"
         else if t.find(part: "__") is Some(_) or t.endsWith(suffix: "_") then
             hint := "; '_' may only appear between two digits"
-        this.error("E0007", start, end: this.pos, message: "malformed number literal '{t}'{hint}")
-        this.emit(TokenKind.IntLit, start, end: this.pos, value: IntValue(value: 0))
+        { Whether the rest of the word is of that base too: `0x1G` has no one repair. }
+        var whole := meant <> ""
+        if whole and not t.looksLikeExponent() then
+            whole := this.digitsEnd(start + 2, base: if meant.startsWith(prefix: "$") then 16 else 2) = this.pos
+        this.errorWith(
+            "E0007",
+            start,
+            end: this.pos,
+            message: "malformed number literal '{t}'{hint}",
+            fixes: (if whole then [Fix(
+                description: "write '{meant}'",
+                edits: [Edit(span: this.src.span(start, end: this.pos), text: meant)],
+            )] else []),
+        )
+        { Without a value: the parser makes no expression of it, so nothing follows from a
+          type it doesn't have. }
+        this.emitPlain(TokenKind.IntLit, start, end: this.pos)
         return
 
     let t := this.text(start, end: this.pos)

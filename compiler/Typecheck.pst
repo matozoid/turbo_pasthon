@@ -2235,6 +2235,85 @@ function varAdvice(actual, expected: Type): String
                 return "; it has no 'var' there: call it in a lambda, '(var x) => f(x)'"
     return ""
 
+{ Whether the unit being checked has the unit `name` in its `uses`. }
+function usesUnit(this: TC, name: String): Boolean
+    return this.home.usedUnits().any(u => u.name = name)
+
+{ Every word in the text of the unit being checked: a name that isn't among them is new anywhere
+  in it. }
+function words(this: TC): Set[String]
+    var out: Set[String] := []
+    var word: List[Char] := []
+    for c in this.home.text do
+        if c.isAsciiLetter() or c.isDigit() or c = '_' then
+            word.add(c)
+        else if word.length() > 0 then
+            out.add((for w in word do w.toString()).join())
+            word := []
+    return out
+
+{ Names for the `count` parameters of a lambda that the unit being checked doesn't have yet; none
+  if it has them all. }
+function lambdaNames(this: TC, count: Integer): List[String]
+    let had := this.words()
+    let letters := ["a", "b", "c", "d", "e", "f", "g", "h"]
+    if count > letters.length() then return []
+    let tries := (if count = 1 then [["x"], ["item"], ["value"], ["x1"]] else [
+        letters.take(count).collect(),
+        for i := 1 to count do "x{i}",
+        for i := 1 to count do "arg{i}",
+    ])
+    for names in tries do
+        if not names.any(n => n in had) then return names
+    return []
+
+{ What an error adds, with its fix, where `e` of type `have` (an argument of the kind `flex`, if
+  it is one) doesn't fit `want` and one repair is right: a `String` for C, and a routine with
+  several of its name where a function is expected, which only a call chooses from. }
+function repair(this: TC, e: Expr, have, want: Type, flex: Type): Pair[String, List[Fix]]
+    let span := e.exprSpan()
+    if have = stringT() and want = prim("CString") then
+        if not this.usesUnit("C") then
+            return Pair(first: "; 'toCString' of unit C gives one: 'text.toCString()'", second: [])
+        let whole := case e of
+            Name(_), StringLit(_), InterpString(_), Call(_), FieldAccess(_), Index(_), Paren(_): true
+            else: false
+        let edits := (if whole then [Edit(span: this.src.span(span.end, end: span.end), text: ".toCString()")] else [
+            Edit(span: span.point(), text: "("),
+            Edit(span: this.src.span(span.end, end: span.end), text: ").toCString()"),
+        ])
+        return Pair(
+            first: "; write '.toCString()' after it",
+            second: [Fix(description: "write '.toCString()'", edits: edits)],
+        )
+    if flex is OverloadsT(o) and want is FuncT(f) and o.any(sym => this.callable(this.env.sig(sym), f)) then
+        let names := this.lambdaNames(f.params.length())
+        if names.length() = 0 then return Pair(first: "", second: [])
+        let params := for i, n in names.indexed() do "{if f.isVar[i] then "var " else ""}{n}"
+        let listed := params.join(separator: ", ")
+        let head := if names.length() = 1 and not f.isVar[0] then names[0] else "({listed})"
+        let lambda := "{head} => {this.text(span)}({listed})"
+        return Pair(
+            first: "; a routine with several of its name is called in a lambda: '{lambda}'",
+            second: [Fix(description: "write '{lambda}'", edits: [Edit(span: span, text: lambda)])],
+        )
+    return Pair(first: "", second: [])
+
+{ Whether a call of `g` in a lambda for `f`, with the lambda's parameters as its arguments, can
+  be right: as many parameters, `var` at the same ones, a procedure for a procedure, and for a
+  `g` that isn't generic the types. }
+function callable(this: TC, g: Sig, f: FuncT): Boolean
+    let n := f.params.length()
+    if g.isFunction <> f.isFunction or g.fails or g.params.length() < n then return false
+    for i, p in g.params.indexed() do
+        if p.varargs then return false
+        if i >= n then
+            if not p.hasDefault then return false
+            continue
+        if p.isVar <> f.isVar[i] or not f.params[i].known() then return false
+        if g.tparams.length() = 0 and not this.assignable(f.params[i], p.ty) then return false
+    return true
+
 { ------------------------------------------------------------------------ units }
 
 procedure run(this: ref TC)
@@ -5895,7 +5974,8 @@ function asValue(this: ref TC, t: Type, e: Expr): Type
 function check(this: ref TC, e: Expr, expected: Type): Type
     let t := this.value(e, expected)
     if expected.known() and not this.assignable(t, expected) then
-        this.mismatch(e.exprSpan(), t, expected, advice: this.elseAdvice(e))
+        let how := this.repair(e, t, expected, flex: this.flex(e))
+        this.mismatch(e.exprSpan(), t, expected, fixes: how.second, advice: "{this.elseAdvice(e)}{how.first}")
     return t
 
 { An index or type argument: type expressions have no value. }
@@ -7631,7 +7711,26 @@ function outOfSight(this: TC, t: Type, name: String): String
                     if s.exported then "; it is in unit {u.name}, which this file doesn't use"
                     else "; that of unit {u.name} isn't exported"
                 )
-    return ""
+    { One that the program has, through another unit, and this file doesn't use: for this type, or
+      else for the same type of other things, as the `join` of `Strings` for a `List[String]`. }
+    var names := for n, u in this.c.units do if u <> this.home and not this.home.usedUnits().any(v => v = u) then n
+    names.sort()
+    var near := ""
+    for n in names do
+        for s in this.c.units[n].top.getOr(name, default: []) do
+            if not (s.kind.isRoutine() and s.takesThis() and s.exported) then continue
+            let g := this.env.sig(s)
+            if [Cand(sig: g, pre: [:])].takes(t.unref()) then
+                return "; it is in unit {n}, which this file doesn't use"
+            if near = "" and g.params.length() > 0 and g.params[0].ty.sameHead(t.unref()) then
+                near := "; the '{name}' of unit {n}, which this file doesn't use, takes {g.params[0].ty.show()}"
+    return near
+
+{ Whether `this` and `other` are the same generic type, of whatever. }
+function sameHead(this: Type, other: Type): Boolean
+    if this is BuiltinT(a) and other is BuiltinT(b) then return a.name = b.name and a.args.length() > 0
+    if this is NamedT(a) and other is NamedT(b) then return a.sym = b.sym and a.args.length() > 0
+    return false
 
 { `cast[T](x)`: reinterprets a pointer or integer as another (SPEC §10.4). }
 function cast(this: ref TC, e: Call, explicit: Option[List[Type]]): Type
@@ -8594,11 +8693,13 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         ) then
             tier := maxInt(tier, 1)
             continue
-        return failure(
-            a.span,
-            "E0300",
-            "{g.what(p.name)}: expected {want.show()}, found {a.ty.show()}{varAdvice(a.ty, expected: want)}",
-            true,
+        let how := this.repair(a.expr, a.ty, want, flex: noType())
+        return Fail(
+            code: "E0300",
+            span: a.span,
+            message: "{g.what(p.name)}: expected {want.show()}, found {a.ty.show()}{varAdvice(a.ty, expected: want)}{how.first}",
+            bound: true,
+            fixes: how.second,
         )
     if r.expected.known() and not r.expected.hasError() and result.mentionsUnbound(vars, s) then
         _ := this.inferResult(result, r.expected, var s, vars)
@@ -8617,11 +8718,13 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         let want := p.ty.subst(s)
         let t := this.flexFit(a, want, var s, vars)
         if t < 0 then
-            return failure(
-                a.span,
-                "E0300",
-                "{g.what(p.name)}: expected {want.show()}, found {a.argDesc()}{a.expr.unfitElse(want)}",
-                true,
+            let how := this.repair(a.expr, a.ty, want, flex: a.flex)
+            return Fail(
+                code: "E0300",
+                span: a.span,
+                message: "{g.what(p.name)}: expected {want.show()}, found {a.argDesc()}{a.expr.unfitElse(want)}{how.first}",
+                bound: true,
+                fixes: how.second,
             )
         tier := maxInt(tier, t)
         this.fromBounds(tparams, var s, vars, 0)
@@ -9884,13 +9987,47 @@ function structural(
         this.depth := depth
         if not this.provides(t, m, wanted, var s, vars) then
             if this.why = "" then
+                let reflected := this.reflected(t, wanted, m.name)
                 this.why := (
-                    if m.isMaker() then "it needs a '{this.toWrite(m, sub)}', and none is visible"
+                    if reflected <> "" then reflected
+                    else if m.isMaker() then "it needs a '{this.toWrite(m, sub)}', and none is visible"
                     else if m.name.isLanguageName() then this.without(m.name, t)
                     else "no visible function '{m.name}' takes {t.show()} as required"
                 )
             return false
     return true
+
+{ Why `t`, a type of a unit that isn't the compiler's, lacks the routine `name` of `wanted`, if
+  that is `Decodable` or `Encodable` of `Reflect`: nobody writes those by hand, `tools/Reflect.pst`
+  does. "" for another trait or type. }
+function reflected(this: TC, t: Type, wanted: TraitT, name: String): String
+    if wanted.sym.unitName <> "Reflect" or not (wanted.sym.name = "Decodable" or wanted.sym.name = "Encodable") then
+        return ""
+    if t is NamedT(n) and this.env.units.get(n.sym.unitName) is Some(u) and not u.std and u.libPath = "" then
+        let made := "{u.name}Reflect"
+        let mark := "'reflect[{n.sym.name}]()' in a 'procedure reflection()'"
+        if u.parsed.file.kind = "program" then
+            return "tools/Reflect.pst writes its '{name}', for a type of a unit: declare '{n.sym.name}' in a unit with its fields exported, write {mark} there, and run 'pst run tools/Reflect.pst -- UNIT.pst'"
+        { What is still to do: it is marked where the unit says so, and written where the file is. }
+        let marked := (
+            u.text.find(part: "reflect[{n.sym.name}]") is Some(_)
+            or u.text.find(part: "::{n.sym.name}]") is Some(_)
+        )
+        let written := marked and path(u.path).parent().resolve(rest: "{made}.pst").isFile()
+        var steps: List[String] := []
+        if not marked then
+            steps.add("write {mark} of unit {u.name}")
+        if not written or this.usesUnit(made) then
+            steps.add("run 'pst run tools/Reflect.pst -- {path(u.path).name()}'")
+        if not this.usesUnit(made) then
+            steps.add("add '{made}' to 'uses'")
+        if written and not this.usesUnit(made) then
+            return "tools/Reflect.pst wrote its '{name}' in unit {made}: add that to 'uses'"
+        let last := steps[steps.length() - 1]
+        steps.removeLast()
+        let before := if steps.length() = 0 then "" else "{steps.join(separator: ", ")}, and "
+        return "tools/Reflect.pst writes its '{name}': {before}{last}"
+    return ""
 
 { The declaration of the function that meets the maker `m` of a trait, where `sub` binds
   `This` and the trait's parameters. }
@@ -10804,7 +10941,7 @@ export function typecheck(
         if not keep then
             e.forget()
         env := Some(e)
-    r.checker.diagnostics := r.checker.diagnostics.syntaxFirst(units: r.units).sortedDiagnostics(
+    r.checker.diagnostics := r.checker.ownWarnings(r.checker.diagnostics.syntaxFirst(units: r.units)).sortedDiagnostics(
         mainFile: r.mainFile(),
     )
     return Checked(resolved: r, env: env)
@@ -10854,7 +10991,7 @@ export function checkNext(var this: Session, path: String, target: String := "")
         env.checkUnits(r.units, lints: not this.keep)
         if m.parsed.file.kind = "program" then
             env.guest := Some(m)
-    var ds := env.c.diagnostics.syntaxFirst(units: r.units)
+    var ds := env.c.ownWarnings(env.c.diagnostics.syntaxFirst(units: r.units))
     { What only the check of these units needed. }
     env.written := [:]
     env.calls := []

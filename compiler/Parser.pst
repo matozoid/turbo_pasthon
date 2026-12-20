@@ -2441,7 +2441,40 @@ function bindingAhead(this: State): Boolean
     if not this.at(TokenKind.Ident) then return false
     return this.peek(if this.separatorAt(this.i + 1) then 3 else 1).kind = TokenKind.Lparen
 
-function label(this: ref State): Parsed[Label]
+{ Whether a pattern stands here, where a label names what its variant holds: `Some(line)`,
+  `Color.Red`, or a variant without a value, which has a capital as no variable has. }
+function patternAhead(this: State): Boolean
+    if not this.at(TokenKind.Ident) then return false
+    if this.peek(1).kind = TokenKind.Lparen or this.separatorAt(this.i + 1) then return true
+    for c in this.peek().text do
+        return c.isUpper() and this.peek(1).kind = TokenKind.Rparen
+    return false
+
+{ E0055 for the pattern here, inside the label of the variant `outer`, which stands after `is`
+  if `inIs`. }
+function nestedPattern(var this: State, outer: String, inIs: Boolean): Parsed[Label]
+    let first := this.peek().span
+    var last := first
+    var depth := 0
+    while not (this.at(TokenKind.Newline) or this.at(TokenKind.Eof)) do
+        if this.at(TokenKind.Lparen) then
+            depth := depth + 1
+        else if this.at(TokenKind.Rparen) then
+            if depth = 0 then break
+            depth := depth - 1
+        last := this.advance().span
+    let inner := this.src.sub(first.start, end: last.end)
+    let how := (
+        if inIs then "write 'is {outer}(value)', and after it 'and value is {inner}'"
+        else "write '{outer}(value):', and under it 'case value of' with the label '{inner}:'"
+    )
+    return this.fail(
+        "E0055",
+        join(first, b: last),
+        message: "'{outer}({inner})' is a pattern in a pattern, which isn't in the language yet: {how}",
+    )
+
+function label(this: ref State, inIs: Boolean := false): Parsed[Label]
     let start := this.peek().span
     if this.bindingAhead() then
         var names := [this.advance()]
@@ -2449,6 +2482,9 @@ function label(this: ref State): Parsed[Label]
         if sep is Some(_) then
             names.add(this.advance())
         this.step()
+        if this.patternAhead() then
+            let outer := this.src.sub(names[0].span.start, end: names[names.length() - 1].span.end)
+            return this.nestedPattern(outer, inIs: inIs)
         if not (this.at(TokenKind.Ident) or this.at(TokenKind.Underscore)) then
             return this.fail(
                 "E0040",
@@ -2710,7 +2746,7 @@ function comparison(this: ref State): Parsed[Expr]
   `Color.Red` (SPEC §9.1). }
 function variantPattern(this: ref State): Parsed[Label]
     if this.bindingAhead() then
-        let lb := try this.label()
+        let lb := try this.label(inIs: true)
         return Ok(lb)
     let start := this.peek().span
     if not this.at(TokenKind.Ident) then
@@ -2821,6 +2857,8 @@ function primary(this: ref State): Parsed[Expr]
     let k := tok.kind
     if k = TokenKind.IntLit then
         this.step()
+        { A malformed literal, which the lexer reported (E0007). }
+        if tok.value is NoValue then return Ok(ErrorExpr(span: tok.span, id: this.newId()))
         return Ok(IntLit(span: tok.span, id: this.newId(), value: tok.intValue()))
     if k = TokenKind.RealLit then
         this.step()

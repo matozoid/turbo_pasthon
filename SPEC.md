@@ -324,8 +324,10 @@ In a string or a char, a backslash writes what can't stand there itself:
 
 **Details**
 
-- `0xFF` and `0b1010` are `E0007`, with the form with `$` or `%` as a hint. There are no octal
+- `0xFF` and `0b1010` are `E0007`, with the form with `$` or `%` as a fix. There are no octal
   numbers.
+- A real number has a digit on both sides of its point, so `1e20` is `E0007` too, with the fix
+  `1.0e20`.
 - `[a, b]` is a list, an array or a set, whichever is expected, and a `List` where nothing is.
 - Where nothing says what is in it, an empty `[]` or `[:]` is `E0301`.
 - Braces are comments (§2.3), not sets or maps.
@@ -2252,8 +2254,8 @@ It is checked like the rest of the program, and written in front of the declarat
 `deprecated` is here:
 
 ```pascal
-deprecated("use findOrder")
-export function order(id: Integer): Option[Order]
+deprecated("use findPurchase")
+export function purchase(id: Integer): Option[Purchase]
 ```
 
 **The compiler's directives** are declared in `System`:
@@ -2283,13 +2285,13 @@ export directive[routine] get(path: String)
 export directive[parameter] query(name: String)
 
 type
-    reflect export Order = record
-        jsonKey("order_id") export id: Integer
+    reflect export Purchase = record
+        jsonKey("purchase_id") export id: Integer
         jsonKey("item_count") export count: Integer := 1
 
-get("/orders/\{id}")
-deprecated("use findOrder")
-export function order(query("max") limit: Integer): Result[Order, String]
+get("/purchases/\{id}")
+deprecated("use findPurchase")
+export function purchase(query("max") limit: Integer): Result[Purchase, String]
 ```
 
 The doc comment of a directive says what reads it. (`\{` is a literal brace, §2.8.) The
@@ -3072,6 +3074,9 @@ Arms and labels:
 - An enum's label is the bare member. `Color.Red:` is `E0604`, with a fix.
 - A label that names the variant's value has an arm of its own (`E0607`): in `X(x), Y(y):` one
   of the two names would hold nothing.
+- In the parentheses stands a name or `_`, no pattern: `Ok(Some(line)):` and `Ok(None):` are
+  `E0055`. What `Ok(found):` names is matched in a `case` of its own under it, and after `is`
+  with `r is Ok(found) and found is Some(line)`.
 
 Which type a label belongs to:
 
@@ -5282,23 +5287,23 @@ that are marked.
 
 ```pascal
 type
-    export Order = record
+    export Purchase = record
         export id: Integer
         export maxZoom: Integer := 3
 
 procedure reflection()
-    reflect[Order]()
-    jsonKey[Order, Integer]((o) => o.maxZoom, "max_zoom")
+    reflect[Purchase]()
+    jsonKey[Purchase, Integer]((p) => p.maxZoom, "max_zoom")
 ```
 
 `pst run tools/Reflect.pst -- Orders.pst` writes `OrdersReflect.pst` beside it, with a `decode` and
-an `encode` for the type. A program that uses it too reads and writes an `Order` with the
+an `encode` for the type. A program that uses it too reads and writes a `Purchase` with the
 libraries for formats (`JsonCodec`, `XmlCodec`):
 
 ```pascal
-let text := JsonCodec::encode(order)
-let order := try JsonCodec::decode[Order](text)
-let all := try JsonCodec::decode[List[Order]](answer)
+let text := JsonCodec::encode(purchase)
+let purchase := try JsonCodec::decode[Purchase](text)
+let all := try JsonCodec::decode[List[Purchase]](answer)
 ```
 
 - What is reflected is marked in a procedure `reflection()` that nothing calls: `reflect[T]()`
@@ -6097,7 +6102,12 @@ make:
     returns (`E0501`), and a `case` that isn't complete (`E0602`) if the syntax error is in it, as
     the parser may have dropped the declaration, the use, the `return` or the arm;
   - a missing return in a routine whose body has other errors;
+  - anything about the type of a malformed number (`E0007`), which has none;
   - anything about the result of a function whose result type is missing.
+
+- Warnings are shown for the files that are checked and for the units beside them. Those in
+  units of std and lib that a program uses are left out: they are for who writes the library, and
+  show when its own files are checked.
 
 ### 15.2 Compilation model
 
@@ -6856,6 +6866,7 @@ CODE` gives the same line.
 | `E0052` | a parameter `this` that isn't the first or has no type, or one in a trait that has a type (§6.6) |
 | `E0053` | `try` before an `if` or `case` statement, which has no value (§9.2) |
 | `E0054` | `export` before a `type` or `const` section instead of on its declarations, or on a member of a trait, which is exported with the trait (§3.5) |
+| `E0055` | a pattern inside the pattern of a `case` label or an `is`, `Ok(Some(x))` or `Ok(None)`: a pattern names one variant and what it holds, which is matched in a `case` or `is` of its own (§7.6) |
 
 **Details**
 

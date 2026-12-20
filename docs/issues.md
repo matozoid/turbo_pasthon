@@ -974,6 +974,10 @@ Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`,
 `resource record`: it says what memory looks like to C. It goes in a field of a resource
 record. So `W0813` becomes an error for it too.
 
+2026-12-20: the five types of `Json` are written with `distinct` (#387): the seed is v0.17, which
+reads it, and builds `Json` for the compiler's `Lsp` and `Query`. Nothing changes for who uses
+them, and the case check.repo no longer leaves out its `W0812`. The rest is still to do.
+
 ### #322 After the next release: `System` loops over an `Iterable` without `iter()`
 
 library · filed 2026-12-18, from #317
@@ -1527,6 +1531,35 @@ Questions for the user:
   drop it. The AI declared C's `printf` as a procedure to get on.
 - `pst query symbols` as text (#372): both AIs wrote a script to read its JSON.
 - A debug build that finds no leak says nothing, so one can't see that it looked.
+
+2026-12-20: done, but for the questions above, which are left for the user, and the lambda that calls a function, which
+waits for the first of them.
+- The guide has a section *JSON* with both ways and when (`JsonCodec` with `tools/Reflect.pst` for a known form, `Json` and
+  `parse` for an unknown one), an `external` block with `...` and `toCString()` and when to write one, the program that
+  ends on an error, and the small things. Its example record is `Purchase` of a unit `Orders`, as in examples/reflect,
+  also in the SPEC and the doc comments of `Reflect`, `JsonCodec`, `XmlCodec` and tools/Reflect.pst. Its examples were
+  compiled and run. Nothing else in them clashes with `System`: the own `filled` goes before that of `System`.
+- `E0700` for `Decodable` and `Encodable` of `Reflect` says what is still to do: `reflect[T]()` in `reflection()`, the
+  command of `tools/Reflect.pst`, the generated unit in `uses`; for a type of a program, that it has to be in a unit. The
+  compiler knows the two traits by their unit and name, as it knows `toCString` of `C`.
+- `E0300` for a `String` where a `CString` is expected says `.toCString()`, with a fix if the file uses `C`. For a routine
+  with several of its name where a function type is expected it gives the lambda, `item => writeln(item)`, with a fix,
+  if one of them can be called so: as many parameters, `var` at the same ones, a procedure for a procedure. The names
+  of the lambda's parameters are ones that the file doesn't have.
+- `E0320` names the unit that the file doesn't use and the program has loaded, if its routine takes the value
+  ("it is in unit Strings"), or takes the same generic type of something else ("the 'join' of unit Strings ... takes
+  List[String]"). A program without `uses IO` has not loaded `Strings`, and gets no hint.
+- A malformed number has no type, so nothing follows from it; `1e20`, `0x1F` and `0b101` have a fix.
+- `Ok(Some(line)):`, `Ok(None):` and the same after `is` are the new `E0055`, which shows the form in two steps (SPEC §7.6).
+- Warnings in units of std and lib are left out of the check of a program (SPEC §15.1). They were already, but for a unit
+  that only another unit of its library uses, as `Json` through `JsonCodec`: it wasn't known as one of the library. `Json`
+  has `distinct` now (#315).
+The language server and the MCP tools (docs/language-changes.md, rule 6): the new fixes are code actions and are applied
+by `pst_apply_fix`, and `pst_check` leaves out the same warnings; the two cases have that. Nothing in `Lsp` or `Mcp` had to
+change. Checked by hand: hover, completion, `pst query symbols` and `pst index` show the types of `Json` as
+`JsonNumber = distinct String`, with `distinct` as their `typeKind` where it was `wrapper`.
+Cases check.repair-hints, check.library-warnings and reflect.codecs. Still to do: the trial on a new AI session
+(docs/language-changes.md, rule 4).
 
 ### #388 Sample projects that together need all of Pasthon
 
