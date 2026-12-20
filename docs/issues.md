@@ -2068,6 +2068,10 @@ files writes again, with the layouts of `struct stat` and of Windows' calls:
 Also met: `FileInfo` of a symbolic link made by `CreateSymbolicLinkW` under wine 9 is "File not found"; wine makes no
 link there, so this says nothing of Windows, where it wasn't run.
 
+**Decided with the user, 2026-12-20:** `Files` gets the four with these names: `linkTarget()`, `makeSymlink(target:)`,
+`setModified(time)` and `owner()`, on Linux and Windows, or with an error that says that the system can't. `copyFile` then
+keeps the time. To build with #406; Vault's platform files go.
+
 ### #408 Vault backs up 300 MB in 33 s with one job: 69% of it is `Zlib`'s deflate, 1.4 times `gzip -6`
 
 libraries · speed · filed 2026-12-20, from the sample Vault (#388); see #346, #400
