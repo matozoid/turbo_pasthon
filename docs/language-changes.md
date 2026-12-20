@@ -4,7 +4,7 @@ Pasthon is made for programs that AI models write (SPEC §1). An AI writes what 
 other languages, what it reads in `writing-pasthon.md` and what it sees in the code around it.
 So something new that nobody points to isn't used, or is used where it doesn't fit. These
 rules go for each change of the language, and for each new routine or type of std that is
-meant to replace a way of writing. The change isn't done before all five are.
+meant to replace a way of writing. The change isn't done before all six are.
 
 1. **The guide says when, not only how.** `writing-pasthon.md` gets a rule as a question that
    can be answered while writing, with both outcomes, and an example of each:
@@ -43,3 +43,12 @@ meant to replace a way of writing. The change isn't done before all five are.
    v0.14 shows why: in a release build a constant beyond 32 bits, as the argument of a routine
    compiled in place, gave wrong numbers. All three had cases, but none had them together. The
    first random programs found it.
+
+6. **The language server and the MCP tools know it.** After each change, check what `pst lsp`
+   (compiler/Lsp.pst) and `pst mcp` (compiler/Mcp.pst) say of it, with `pst query` and
+   `pst index` beside them: completion offers the new form where it can be written and no
+   longer what is gone, hover and signature help show it, go to definition and rename find
+   it, a new error has its fix, and the descriptions of the MCP tools still tell the truth.
+   This goes for every change, also one that is no language change: a renamed routine of std,
+   another message, a new command. What had to change gets a case; if nothing had to, the
+   issue says that it was checked.
