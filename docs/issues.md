@@ -2463,6 +2463,10 @@ language · library · diagnostics · filed 2026-12-20, from the sample Edit (#3
   for a `var` that only copies a field and is assigned back to it, with a fix that passes `var this.buffer`, would have.
 - A keyword as a name once more (#401, #410, #414, #419, #422): `let to := case span of`, the place that a motion
   reaches, is "expected variable name, found 'to'".
+  Decided with the user 2026-12-20: `test`, `directive`, `unit` and `program` are words of the language only at the start
+  of a line at the outer level, where a declaration begins, and names everywhere else (as `distinct` and `resource` are
+  only after `=`). `to`, `then`, `do`, `pass` and the rest stay reserved, and a reserved word where a name is expected gets
+  a message that says it is a word of the language, where it belongs, and offers another name.
 
 ### #425 Edit takes 0.25 ms a key, nearly all of it making the screen: `Unicode` gives clusters as texts and measures each again
 
