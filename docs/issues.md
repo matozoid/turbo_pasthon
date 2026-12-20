@@ -1375,7 +1375,8 @@ The exported routines that this takes the name of, with the new names, decided w
 | `s.toString(format)` (`Snippets`) | `s.toText(format)`, and `toString()` without any |
 | `ui.destroy(widget)` (`Gtk`) | `ui.remove(widget)` |
 
-Not started. What to mind when building it:
+Not in master. An agent was stopped halfway on 2026-12-20; what it had is on the local branch `wip-378` (not pushed,
+not reviewed, not tested). What to mind when building it:
 
 - `E0730` (form) and `E1102` (`destroy` in the wrong unit) exist: widen one or add a code, one meaning a code.
 - What existed because of the freedom goes: the enum's own path for its text (`enumText`), the built-in text and loops
