@@ -2392,6 +2392,10 @@ language · library · diagnostics · filed 2026-12-20, from the sample Wiki (#3
   connection is `Ok(0)` for the end, `Ok(n)` for bytes and `Err` for a failure, which is three arms by nature.
 - A union written where a type is, `List[WikiLink | String]`, is "expected ']', found '|'". It has to be declared, as
   `Piece = WikiLink | String`; the message could say so.
+  Decided with the user 2026-12-20: "a union is a type, it should be allowed wherever a type is allowed". `A | B` stands
+  wherever a type may: parameters, results, fields, type arguments, `let`, also `this` of a routine. Two unnamed unions
+  with the same variants are one type, in any order. Open: whether a named union is the same type as the unnamed one with
+  its variants.
 - In a procedure that can fail, a `case` arm can't pass on what another such procedure gave: `Err(e): return
   out.send(Failed(e))` is `E0503`, and `try out.send(...)` and `return` are two statements, which an arm of a `case`
   expression can't hold (#410). examples/wiki/Server.pst has a function `start` that gives a `Result` instead, and
