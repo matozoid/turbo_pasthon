@@ -1702,6 +1702,9 @@ character of ASCII, would make it `['a'..'z', '0'..'9']`.
 2026-12-20, from Lumen: the same for a `List[Byte]`. `Signature = [137, 80, 78, 71, 13, 10, 26, 10]` is a `List[Integer]`,
 which `writeBytes` doesn't take, so examples/lumen/Png.pst has the same function `bytes` around its two constants.
 
+**Decided with the user, 2026-12-20:** a constant may state its type, `Name: Type = value`, as `let` and `var` do. To build
+after #348. The `Char` literal where a `Byte` is expected is not decided.
+
 ### #393 A failed `assert a = b` doesn't show the two values
 
 tooling · request · filed 2026-12-20, from the sample Ledger (#388)
