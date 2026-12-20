@@ -2263,7 +2263,8 @@ language · library · questions for the user · filed 2026-12-20, by the agent 
   `Real`. A program that doesn't call them is byte for byte as large as before. Lumen's `Matrix[T, Rows, Cols]` holds any
   `T: Scalar`, a trait of `Matrices` that asks for `plus`, `times` and the makers `zero` and `one`, which that unit has
   for `Real` and `Integer`; the picture and the time of a render are as before (2.15 s both). tests/RandomPrograms.pst
-  sends numbers through such a routine for the seeds that end in 4 or 9. Case build.operator-traits.
+  sends numbers through such a routine for the seeds that end in 4 or 9: 500 programs, seeds 6000 to 6499, agree in
+  all their builds. Case build.operator-traits.
 - A `toString[T: Named](this: T): String` in the unit of the trait `Named`. The task said that this unit may have one,
   but a type that has its own routine for `Named` doesn't know that unit, so it would be found where `Named` is in `uses`
   and nowhere else. std needs none, so only `System` may.
