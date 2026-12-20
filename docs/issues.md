@@ -2470,6 +2470,43 @@ language · library · docs · diagnostics · filed 2026-12-20, from the sample 
   `Err(NotAPhoto(path: file, reason: readFacts(bytes).errorOr("")))` became a `case` with two arms
   (`hashAndFacts` in Catalogs.pst). Small; an `error()` that gives an `Option[E]` would do.
 
+### #428 After the next release: `NullPointer` and `lend` in the units of the compiler
+
+library · cleanup · filed 2026-12-20, from #418
+
+v0.17 builds the compiler and the units it uses (`C`, `Files`, `Processes`, `Strings`, `LibC`, `Win32`, ...), and it
+knows neither `NullPointer` as a pointer nor the builtin under `lend`: it types `NullPointer` as an `Integer`, and its
+`Lower` stops at `elementsOf` ("no such instruction"). So those units keep their 73 casts to a null pointer (in `C`,
+`Env.windows`, `WorkerStop`, `Files` and `Files.windows`, `Win32.windows`, `Processes` and `Processes.windows`,
+`Sources.windows`, `LibC` and `LibC.windows`, `Strings`, `WorkerSystem.windows` and compiler/Explain.pst), the private
+`null()` of `Files.windows`, and std/C.pst its `sizeOf` with a cast; C.pst has no test of `NullPointer` either (case
+build.c-null-size-lend has it). After the release:
+
+- the casts become `NullPointer`, `null()` goes, and `unsafe` goes where it was only for them;
+- `NullPointer` is declared as what it is, a constant of type `Pointer` (it is written `= 0` now, which the compiler
+  turns into a pointer), with the test of each kind back in C.pst;
+- `Files`' `writeBytes` lends its list to `write` instead of copying it into memory of `malloc`:
+  `data.lend(p => writeFd(fd, p, n: n))`. Vault's backup of a tree of 60 MB, one job, best of three: 5.43 s with the
+  copy, 5.37 s lent (5.78 s and 5.66 s of user time). `read` doesn't fit: lending a list as large as the most that can
+  come, and cutting it to what came, was slower (5.55 s, 6.45 s of user time); it would need a list whose length can be
+  set without filling it, which only `System` can do.
+
+### #429 A lambda without a value is taken for `function(...): R`, and the routine then has no value to return
+
+compiler · bug · filed 2026-12-20, met while building `lend` (#418)
+
+    function apply[R](f: function(Integer): R): R
+        return f(3)
+
+    apply(n => writeln(n))
+
+checks without a word, and runs (it prints 3), but `R` is inferred as no value: `PST_IR=check pst run` says "fault in
+the IR of V.apply[<no value>]#1: the lowering: v2 isn't defined: return v2". A lambda whose body is a procedure call
+gives nothing, so it doesn't fit a `function` type; `C`'s `lend` (`lend[R](var this: List[X], use: function(Ptr[X]):
+R): R`) meets it with `xs.lend(p => fill(p))` for a procedure `fill`. Asked: `E0300` or the like at the lambda, or an
+`R` of no value made to work as a procedure (which `lend` would want, as a call of C that gives nothing is common:
+now it needs a function around it).
+
 ## Closed
 
 ### #417 `pst fmt` puts a chain of calls on one line, however long, and a line can't go on before a dot
