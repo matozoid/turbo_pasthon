@@ -2696,6 +2696,19 @@ release: give the variants' routines one name each and call that on the union, a
 of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand for the body of a `for` expression as a
 block (#439).
 
+### #445 An `Array` has no text: `"{a}"` is `E0421`
+
+library · question · filed 2026-12-21, from #396
+
+A `List`, a `Set` and a `Map` can stand in a text, and `writeln([1, 2])` works, but an `Array` can't: with `let a:
+Array[Real, 4] := filled(1.0)`, `"{a}"` is `E0421`, "'System' has no 'toString' for Array[Real, 4]". It has `=`,
+`length`, `first`, `last` and `indexOf`, so the text looks forgotten, and SPEC doesn't say that it has none. #396 took
+it for a matter of `Array[Real, Cols]` in a generic routine; it is the same for every length. It is no `Hashable`
+either, so `Set[Array[Integer, 2]]` is `E0700`, where a `List` can be a key (SPEC §4.10). Asked: a `toString` in
+`System` for `[T: Printable, N: Integer]`, with the form of a `List`, `[1.0, 1.0]`. A list literal is an `Array` where
+one is expected, so the form is that literal's. And a `hash` for `[T: Hashable, N: Integer]`, or a line in SPEC that
+says why not.
+
 ## Closed
 
 ### #396 Constant type parameters: an expression as an argument stays text, and a field doesn't tell `filled` its length
@@ -2740,7 +2753,16 @@ let y: Integer := (2 * (if b then p else q)) / x
 ```
 
 Without the `: Integer` it is right. In tests/RandomPrograms.pst `oneOf` goes around it.
-Done 2026-12-21: what is expected of an operator's result is only a hint for its operands (SPEC §4.4): it says what a literal in them is, and an `if` or `case` that can't be it is what it is by itself. So it is for the right operand too, which was held to the type of the left one: `p * (if b then 2 else 3)` with a `times(a: P, b: Integer)` was `E0300`. A sum of literals or a generic call that the hint made another number, `let z: Byte := (2 + 3) * r` with a `times(a: Integer, b: R): Byte`, is typed again without it where no routine takes that. `-x` with a `negate` goes the same way. Without a routine for the operands the branch that is of another type is named as before, and two types that no operator joins are `E0305` for a record. `oneOf` is gone from tests/RandomPrograms.pst, which writes such an `if` as an operand. Checked for rule 6: nothing in the language server or the MCP tools depends on it. Case build.operator-operands.
+
+Done 2026-12-21: what is expected of an operator's result is only a hint for its operands (SPEC §4.4): it says what a
+literal in them is, and an `if` or `case` that can't be it is what it is by itself. So it is for the right operand
+too, which was held to the type of the left one: `p * (if b then 2 else 3)` with a `times(a: P, b: Integer)` was
+`E0300`. A sum of literals or a generic call that the hint made another number, `let z: Byte := (2 + 3) * r` with a
+`times(a: Integer, b: R): Byte`, is typed again without it where no routine takes that. `-x` with a `negate` goes the
+same way. Without a routine for the operands the branch that is of another type is named as before, and two types that
+no operator joins are `E0305` for a record. `oneOf` is gone from tests/RandomPrograms.pst, which writes such an `if`
+as an operand. Checked for rule 6: nothing in the language server or the MCP tools depends on it. Case
+build.operator-operands.
 
 ### #381 `x in xs` doesn't ask that the items are `Equatable`
 
@@ -2750,7 +2772,13 @@ compiler · bug · high · filed 2026-12-20, found with #379
 pass the check and compare the blocks. SPEC §4.10 says that `x in xs` asks for `Equatable`, as `xs.indexOf(x)` does.
 `inOp` in compiler/Typecheck.pst only checks the type of `x` for a `List` and an `Array`. So a record whose `equals` has a
 bound that isn't met is compared by its fields there, where `=` is `E0305`.
-Done 2026-12-21: `x in xs` for a `List` or an `Array` asks that the items are `Equatable`, as `=` and `indexOf` do: `E0305` for functions, for a record or a union that holds one and for a record whose `equals` has a bound that isn't met, and `E0710` for a `T` without the bound. A trait of one's own that asks for an `equals` isn't that bound, as for `indexOf`. The compiler, std, lib, tools, examples and the ports had none. Checked for rule 6: the language server and the MCP tools show the errors as they are, and have nothing of their own for `in`. Case check.in-equatable. The random programs need nothing, as this only refuses.
+
+Done 2026-12-21: `x in xs` for a `List` or an `Array` asks that the items are `Equatable`, as `=` and `indexOf` do:
+`E0305` for functions, for a record or a union that holds one and for a record whose `equals` has a bound that isn't
+met, and `E0710` for a `T` without the bound. A trait of one's own that asks for an `equals` isn't that bound, as for
+`indexOf`. The compiler, std, lib, tools, examples and the ports had none. Checked for rule 6: the language server and
+the MCP tools show the errors as they are, and have nothing of their own for `in`. Case check.in-equatable. The random
+programs need nothing, as this only refuses.
 
 ### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
 
@@ -2768,7 +2796,15 @@ The routine can then put any other variant in a variable whose type says that it
 without a word. A `var` argument should have the type of its parameter as it is (`E0300`), as a function type with
 `var` has to (SPEC §4.11). #391 doesn't convert a union to a wider one for a `var` argument; the variant is left as it
 was, since refusing it may break code that the ports have. To do: refuse it, and look in the ports for what it breaks.
-Done 2026-12-21: what a call changes has the type of the parameter as it is (SPEC §6.3), so a variable of a variant, or of a smaller union, is `E0300` for a union: as a `var` argument, before the dot of a `var this` routine, as a field, an item, through a `ref`, as the name of a `var` label or lambda, for a generic parameter, and for a function value with `var`. The message says why. For a variable declared without a type the fix declares it with the union, as in `var s: Option[Integer] := Some(3)`; one with a type is left to the writer. The compiler, std, lib, tools, examples and the ports had none. The language server (rule 6): `pst query accepts` and completion already left out the `var this` routines of a union for a variant, so they now say what the compiler does. Case check.var-variant. The random programs need nothing, as this only refuses (rule 5).
+
+Done 2026-12-21: what a call changes has the type of the parameter as it is (SPEC §6.3), so a variable of a variant,
+or of a smaller union, is `E0300` for a union: as a `var` argument, before the dot of a `var this` routine, as a
+field, an item, through a `ref`, as the name of a `var` label or lambda, for a generic parameter, and for a function
+value with `var`. The message says why. For a variable declared without a type the fix declares it with the union, as
+in `var s: Option[Integer] := Some(3)`; one with a type is left to the writer. The compiler, std, lib, tools, examples
+and the ports had none. The language server (rule 6): `pst query accepts` and completion already left out the `var
+this` routines of a union for a variant, so they now say what the compiler does. Case check.var-variant. The random
+programs need nothing, as this only refuses (rule 5).
 
 ### #426 `Cairo` draws only into pictures: no PDF file of pages
 
