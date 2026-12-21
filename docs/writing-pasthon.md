@@ -457,6 +457,9 @@ Not a `let` for each step only to make lines short.
   `=` too, so that `=` and the order agree, as a `SortedMap` keeps one of two keys that compare
   `Equal`: two people of one name and age are then equal whatever else they have. Should they
   differ? Then compare by the rest too, last.
+- Are values that may be missing sorted, as tasks by an `Option` of a date? `None` comes first:
+  `tasks.sort(key: t => t.due)`. Should they come last? Then write the comparison,
+  `tasks.sort(less: sooner)`, with a `sooner(a, b: Task): Boolean`.
 - Does a generic routine add or multiply its `T`s? Then its trait asks for the routine of the
   operator, `function plus(this, other: This): This`, and `a + b` works on a `T`. Numbers meet
   it, as `System` has `plus`, `minus`, `times`, `negate` and (for reals) `divide` for them, and
@@ -506,10 +509,38 @@ Not a `let` for each step only to make lines short.
   `this := Echoing(...)`, which copies the whole variant.
 - Is a union used in one place, as the items of one field or what one routine takes? Then write
   it there, without a name: `pieces: List[WikiLink | String]`, `function label(this: Integer | String)`.
-  Is it in several places, the error of a layer, or does it need a routine that the language calls
-  (`toString` for `"{x}"`)? Then name it, `Piece = WikiLink | String`, and write the name. The two
+  Is it in several places, the error of a layer, or does it need a text or an order of its own
+  (`toString`, `compare`)? Then name it, `Piece = WikiLink | String`, and write the name. The two
   are one type, in any order, so routines for `Piece` and for `WikiLink | String` clash; two unions
   that must stay apart get other variants, or one is `distinct`.
+- Does every variant do the thing in its own way, as each shape has its area? Then write the routine
+  for each variant, with the same parameters and result, and call it on the union: `s.area()`,
+  `s.draw(var canvas)`. It goes to that of the variant that `s` holds, and a new variant without one is
+  an error at the call (`E0515`). Don't add an `area(this: Shape)` with a `case` that only passes on.
+  Is the thing one rule in which the variants are cases, or does it need a default (`else`)? Then
+  write it once for the union, with a `case`:
+
+  ```pascal
+  function area(this: Circle): Real
+      return Pi * this.r * this.r
+
+  function area(this: Rect): Real
+      return this.w * this.h
+
+  let total := (for s in shapes do s.area()).sum()          { shapes: List[Shape] }
+
+  function isRound(this: Shape): Boolean                      { one rule: no routine for each }
+      return this is Circle(_)
+  ```
+
+  A union is for values of several types in one list, field or variable, and its variants are all
+  known. Is a routine to take any type that has an `area`, also one of another program, and each call
+  with one type? Then it is generic with a trait as its bound (`[T: HasArea]`). A union whose
+  variants all have the routine meets the trait too.
+- `"{x}"` writes a union by the `toString` of its variants, and `=` and a key of a `Map` go by the
+  variants, so an error union needs a `toString` for each error and none of its own. Should it
+  show as something else? Then declare that beside the union. An order it only has with a `compare`
+  of its own: `function compare(a, b: Shape): Order`.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.

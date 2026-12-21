@@ -6953,6 +6953,7 @@ Completion:
 
 Hover and signature help:
 
+- On a call that goes to the variant in a union (§4.7) hover shows the routine of each variant.
 - Hover shows the signature of a routine, the first line of a type, constant or field, the
   type of a local variable (`let count: Integer`), or the kind and name of anything else, and
   then the doc comment. On an operator routine (§4.4) it says which operator it is.
@@ -7075,7 +7076,10 @@ The answer:
 - `accepts` also takes a value, for its type. It gives the routines that the file of the
   position, or of the type's declaration, can see: its own, and the exports of the units in
   `uses`. Generic ones are among them if the type satisfies their bounds. A generic type
-  stands for any of its instances.
+  stands for any of its instances. For a union they are also the routines that its variants
+  share, that of each variant (§4.7).
+- `def`, `hover` and `callees` of a call that goes to the variant in a union give the routine of each
+  variant, and `callers` and `refs` of one of them the call.
 - The locations of `instances` are the calls, constructions and type names that make the
   instance. One in a generic is given with the parameters of that generic, `largest[T]`; what
   follows from it when that generic is used isn't followed.

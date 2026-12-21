@@ -67,6 +67,11 @@ program RandomPrograms
   give a `Boolean` take a union apart with `is` and read the name after `and` (SPEC §4.11). The
   reference doesn't know those.
 
+  If the seed ends in 7 or 9, each variant of `Shape` has some routines of its own, which are called on
+  the union (SPEC §4.7), also with `var this`, on `Fault` and through a trait. There is also a union
+  `Mark` with its own text, `=`, hash and order, and `Option`s are compared with `<` (§4.8). The
+  reference doesn't know those.
+
   Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
   `List[T].grown(n)`, the latter also in generic routines. If the seed gives 5 after `mod 7`, its
   enum has a `toString`. An odd one that gives 3 after `mod 7` has a record for which it declares
@@ -164,6 +169,8 @@ type
         { Whether it has constants that state their type, lambdas that drop a value, a union
           that becomes a wider one, and variants that go up into a union of unions. }
         newer: Boolean := false
+        { Whether it calls what the variants of a union share, and has a union with its own `=`. }
+        shares: Boolean := false
         { Whether it has variables of the `Bits` types. }
         wraps: Boolean := false
         lines: List[String] := []
@@ -305,6 +312,9 @@ function expr(var this: Maker, ty: String, depth: Integer): String
     if this.purses and this.roll(10) = 0 then
         let pursed := this.pursed(ty, d)
         if pursed <> "" then return pursed
+    if this.shares and this.roll(8) = 0 then
+        let shared := this.shared(ty, d)
+        if shared <> "" then return shared
     if ty in Wrapping then return this.integer(ty, d)
     if not (ty in Types) then return this.made(ty, d)
     if this.newer and (ty in Integers or ty = "Real" or ty = "Real32") and this.roll(10) = 0 then
@@ -343,6 +353,33 @@ function pursed(var this: Maker, ty: String, d: Integer): String
         ])
         "String": this.pick(["\"\{{a}}\"", "\"\{[{a}]}\"", "textOf({a})"])
         "List[Integer]": this.pick(["(for x in {a} do x)", "(for k, x in {a} do k xor x)", "{a}.collect()"])
+        else: ""
+
+{ A `ty` from what the variants of a union share, or from a union with its own `=` and order; "" if
+  there is none. }
+function shared(var this: Maker, ty: String, d: Integer): String
+    let shape := "shape({this.expr("Shape", min(d, 2))})"
+    let fault := "fault({this.expr("Fault", min(d, 1))})"
+    let other := "marked({this.expr("Shape", min(d, 1))})"
+    let n := this.expr("Integer", min(d, 1))
+    let held := this.pick(["Integer", "String"])
+    return case ty of
+        "Integer": this.pick([
+            "{shape}.heft({n})",
+            "{fault}.heft({n})",
+            "heavier({shape}, {n})",
+            "marks(marked({shape}), {other})",
+            "{shape}.after({this.expr("Duo", min(d, 1))}, n: {n})",
+        ])
+        "Boolean": this.pick([
+            "(marked({shape}) = {other})",
+            "(marked({shape}) < {other})",
+            "({other} in [marked({shape}), {other}].toSet())",
+            "(option[{held}]({this.expr("Option[{held}]", min(d, 1))}) < {this.expr("Option[{held}]", min(d, 1))})",
+        ])
+        "String": this.pick(["\"\{marked({shape})}\"", "\"\{[{other}]}\""])
+        "Shape": this.pick(["bumped({shape}, by: {n})", "{shape}.twin()"])
+        "Option[Integer]", "Option[String]": "max({this.expr(ty, min(d, 1))}, option[{ty.slice("Option[".byteLength(), ty.byteLength() - 1)}]({this.expr(ty, min(d, 1))}))"
         else: ""
 
 { A lambda for a job that gives a `ty`. It only keeps what can go to another worker, and calls
@@ -2789,6 +2826,114 @@ const
             return h
 
         """
+    { For an odd seed that ends in 7 or 9: what the variants of `Shape` share, and a union with its own
+      `=`, hash, order and text. }
+    Sharing = """
+        type
+            Heavy = trait
+                function heft(this, by: Integer): Integer
+            Mark = Small | Word | Empty | List[Integer]
+
+        function heft(this: Small, by: Integer): Integer
+            return this.n xor by
+
+        function heft(this: Duo, by: Integer): Integer
+            return (this.a and 1023) + (by and 255) + this.xs.length()
+
+        function heft(this: Word, by: Integer): Integer
+            return this.value.byteLength() xor by
+
+        function heft(this: Empty, by: Integer): Integer
+            return by
+
+        function heavier[T: Heavy](x: T, by: Integer): Integer
+            return x.heft(by) xor x.heft(1)
+
+        procedure bump(var this: Small, by: Integer)
+            this.n := this.n xor by
+
+        procedure bump(var this: Duo, by: Integer)
+            this.xs.add(by)
+            this.a := by and 7
+
+        procedure bump(var this: Word, by: Integer)
+            this := Word("\{this.value}\{by and 3}")
+
+        procedure bump(var this: Empty, by: Integer)
+            pass
+
+        function bumped(x: Shape, by: Integer): Shape
+            var s := x
+            s.bump(by)
+            s.bump(1)
+            return s
+
+        function twin(this: Small): Shape
+            return Word("\{this.n and 15}")
+
+        function twin(this: Duo): Shape
+            return Small(n: this.a)
+
+        function twin(this: Word): Shape
+            return this
+
+        function twin(this: Empty): Shape
+            return Duo(a: 9)
+
+        function after(this: Small, duo: Duo, n: Integer := 4): Integer
+            return duo.xs.length() + (n and 31)
+
+        function after(this: Duo, duo: Duo, n: Integer := 5): Integer
+            return if this.s = duo.s then n else 0
+
+        function after(this: Word, duo: Duo, n: Integer := 6): Integer
+            return if this.value = duo.s then 1 else n and 63
+
+        function after(this: Empty, duo: Duo, n: Integer := 7): Integer
+            return duo.a xor n
+
+        function option[T](x: Option[T]): Option[T]
+            return x
+
+        function marked(x: Shape): Mark
+            return case x of
+                Small(s): s
+                Duo(d): d.xs
+                Word(w): Word(w)
+                Empty: Empty
+
+        \{ Marks that weigh the same are equal, whatever they are. }
+        function weighed(this: Mark): Integer
+            return case this of
+                Small(s): s.n and 7
+                List(xs): xs.length()
+                Word(w): w.byteLength()
+                Empty: 0
+
+        function equals(a, b: Mark): Boolean
+            return a.weighed() = b.weighed()
+
+        function compare(a, b: Mark): Order
+            return compare(a.weighed(), b.weighed())
+
+        procedure hash(var h: Hasher, x: Mark)
+            h.combine(x.weighed())
+
+        function toString(this: Mark): String
+            return "mark \{this.weighed()}"
+
+        function marks(a, b: Mark): Integer
+            var counts: Map[Mark, Integer] := [:]
+            var all := [a, b, Small(n: 2), Word("ab")]
+            all.sort()
+            for m in all do
+                counts[m] := counts.getOr(m, 0) + 1
+            var h := 0
+            for m, count in counts do
+                h := h * 9 + m.weighed() * count and $FFFF
+            return h + (if all[0] = all[3] then 1 else 0)
+
+        """
     { For a seed that gives 5 after `mod 7`: the enum has a text of its own. The reference writes the
       name of the member instead, so these programs aren't compared with it. }
     ColorText = """
@@ -2895,6 +3040,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
         jobs: seed mod 10 = 1 or seed mod 10 = 5,
         nests: seed mod 10 = 3 or seed mod 10 = 7,
         newer: seed mod 5 = 4,
+        shares: seed mod 10 = 7 or seed mod 10 = 9,
         wraps: seed mod 3 > 0 and (seed mod 10 = 2 or seed mod 10 = 6),
     )
     for t in [
@@ -2925,6 +3071,8 @@ function program_(seed: Integer, name: String): Pair[String, String]
         m.line(0, GrownRest)
     if m.purses then
         m.line(0, Purses)
+    if m.shares then
+        m.line(0, Sharing)
     if m.newer then
         m.line(0, Numeric)
     if m.blocks and m.newer then

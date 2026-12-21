@@ -35,6 +35,22 @@ program's own directory. A program on an older release first goes to v0.19
   where the `try` is, with the error. Nothing has to change. A setup that takes a value out of a `Result` with
   `.value()`, or with a `case` whose `Err` arm is `assert false`, can be `let x := try f()`, which shows the error
   when it fails. `assert x is Ok(v)` in a test is `E0809`, whose fix writes `let v := try x`.
+- **A routine that every variant of a union has is called on the union** (SPEC §4.7): `s.area()` on a
+  `Shape = Circle | Rect` goes to the `area` of the variant that `s` holds, if each has one with the same
+  other parameters and result; else it is `E0515`, which names the variant. Nothing has to change: a routine for
+  the union itself goes first. One whose `case` only passes on to the variants, such as the `toString` of a
+  union of errors, can go.
+- **A union declares its own `=`, hash and order** (SPEC §4.7), `equals`, `compare` and `hash`, in the unit that
+  declares it, as it did its `toString`. Without them it has those of its variants, but never an order.
+  - Two units that each declare a union with the same variants, and one of these routines for it, are `E0731` where a
+    program has both: they are one type, so leave out one of the two.
+  - A routine called `equals`, `compare` or `hash` for a union, in the form that the language calls, was `E0730`
+    and is now what `=`, `<` and a key use.
+- **An `Option` has an order** where what it holds has one (SPEC §4.8), `None` first, so `<`, `sort`, `max` and
+  `SortedMap` take it. Nothing has to change. A comparison written only to put `None` first can go.
+- **Messages and `pst query` name a union as it is written where its type comes from**, and an inferred one by its
+  variants, `Circle | Rect`. A tool that reads the types in `pst query` or `pst index` may see that instead of a
+  declared name.
 
 ## The libraries
 
