@@ -1050,30 +1050,38 @@ function assigned(this: Lowering, b: Block, cond: Option[Expr] := None): List[In
     out.sort()
     return out
 
-procedure assignedIn(this: Lowering, b: Block, var ids: Set[Integer])
+{ Adds the variables that the assignments in `b` change; with `items`, a `ForValue` there adds
+  to the list of the innermost `for` expression being lowered, which then changes too. }
+procedure assignedIn(this: Lowering, b: Block, var ids: Set[Integer], items: Boolean := true)
     for s in b.stmts do
         case s of
             Assign(x): this.changes(x.target, var ids)
             If(x):
                 for br in x.branches do
-                    this.assignedIn(br.body, var ids)
+                    this.assignedIn(br.body, var ids, items: items)
                 if x.elseBody is Some(eb) then
-                    this.assignedIn(eb, var ids)
-            While(x): this.assignedIn(x.body, var ids)
-            Repeat(x): this.assignedIn(x.body, var ids)
-            ForRange(x): this.assignedIn(x.body, var ids)
-            ForValue(_): ids.add(-this.items.length())
-            Defer(x): this.assignedIn(x.body.asBlock(), var ids)
-            ForIn(x): this.assignedIn(x.body, var ids)
+                    this.assignedIn(eb, var ids, items: items)
+            While(x): this.assignedIn(x.body, var ids, items: items)
+            Repeat(x): this.assignedIn(x.body, var ids, items: items)
+            ForRange(x): this.assignedIn(x.body, var ids, items: items)
+            ForValue(_):
+                if items then
+                    ids.add(-this.items.length())
+            Defer(x): this.assignedIn(x.body.asBlock(), var ids, items: items)
+            ForIn(x): this.assignedIn(x.body, var ids, items: items)
             Case(x):
                 for arm in x.arms do
-                    this.assignedIn(arm.body.asBlock(), var ids)
+                    this.assignedIn(arm.body.asBlock(), var ids, items: items)
             else: pass
 
-{ What calls in `e` change by a `var` parameter. }
+{ What `e` changes: by the assignments in the blocks of a branch or of a `for` expression's body
+  (SPEC §9.3, §9.4), and by the calls in it that take a `var` parameter. The items of a `for`
+  expression in `e` go to a list of its own. }
 procedure changedIn(this: Lowering, e: Expr, var ids: Set[Integer])
     if e is BlockValue(x) then
         this.assignedIn(x.body, var ids)
+    if e is ForExpr(x) then
+        this.assignedIn(Block(span: x.span, stmts: [x.loop]), var ids, items: false)
     if e is Call(c) and this.l.callOf(c) is Some(m) then
         if m.sig.sym is Some(sym) and sym.name = "toCString" then
             ids.add(this.l.keptString(c.id))

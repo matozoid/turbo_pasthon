@@ -2715,6 +2715,8 @@ seed that builds the compiler with System, refuses (`E0305`). So a generic routi
 take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
 lose "but the `Bits` types".
 
+## Closed
+
 ### #442 "b66 is reached with other owned values" in a random program, on master too
 
 compiler · bug · filed 2026-12-21, from the random programs while doing #400
@@ -2723,8 +2725,7 @@ Seed 6083 (`RandomPrograms build/pst 6000 500`): `PST_IR=check pst release Rando
 IR of Random6083.build#32: the lowering: b66 is reached with other owned values: if v1468 then b66(v1464, v832) else
 b65(v1464, v1445)", with the compiler of master (7301787c) as with the one of #400. Not looked into further: the
 program is RandomPrograms' seed 6083, and its `build` is where to start.
-
-## Closed
+Done 2026-12-21: `Lower` finds what a loop changes, to carry it round as a value of the loop's blocks, from the assignments in its statements and in the blocks of branches (`changedIn`), but not from those in the body of a `for` expression, which can be a block since #437. Seed 6083 assigns `v84` in such a body inside a `for` loop: the loop went on with the value from before it, which the checks of the IR saw as an owned value that wasn't carried; with a number nothing saw it, and the program computed with the old value (`n := n + k` in a `for` expression in a loop gave 6 where 12 is right). `changedIn` now also takes the assignments in the loops of a `for` expression in what it looks at, without counting its items as a change of the list of the `for` expression around it; `staysIn` and `movesOn`, which ask the same, see them too. Case build.for-block-assigns (a list, a number and a record; debug and release with the IR checked, valgrind); seed 6083 builds and agrees.
 
 ### #441 The random programs write a `for` expression whose arm ends in an `if` without `else`
 
