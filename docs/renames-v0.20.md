@@ -67,6 +67,9 @@ program's own directory. A program on an older release first goes to v0.19
     `Boolean`.
   - A list literal for an `Array[T, N]` in a routine with the parameter `N` is `E0300`, as it has one number of
     elements for every `N`. Make it with `filled(x)`, and assign its elements.
+- **An `Array` has a text and a hash** (SPEC §4.10), as a `List` has them: `"{a}"` is `[1, 2]`, and an
+  `Array[Integer, 2]` can be a key. Nothing has to change. A `toString` of the program's own for an `Array` still wins
+  in its unit; it can go if it writes the same.
 - **`filled(x)` as an argument takes its length from the parameter** (SPEC §8), also of a generic type:
   `Grid[4](cells: filled(0.0))`. Nothing has to change. A `let` with the type, written only for this, can go.
 

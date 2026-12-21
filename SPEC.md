@@ -2046,9 +2046,9 @@ The traits of `System`:
 - `Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable` follow from what the type is
   made of, or from its own operator routines `equals`, `compare` and `hash` (§4.4). A record is
   `Equatable` if all its fields are, and a union if its variants are. `Ordered` are the numbers,
-  `Char`, `String`, enums, and what has a `compare`. A record, a union and a `List` are `Hashable` if their
-  fields, variants or elements are, so that an `Option[String]`, a `Pair[Integer, String]` and
-  a `List[List[Char]]` can be keys. What is `Ordinal` is also `Equatable` and `Hashable`.
+  `Char`, `String`, enums, and what has a `compare`. A record, a union, a `List` and an `Array` are `Hashable` if
+  their fields, variants or elements are, so that an `Option[String]`, a `Pair[Integer, String]`, a
+  `List[List[Char]]` and an `Array[Integer, 2]` can be keys. What is `Ordinal` is also `Equatable` and `Hashable`.
 - The primitive types (but not those of C) and enums are `Printable`, and every other type is
   by a `toString`. The text of an enum without one is the name of the member. In a `toString`,
   `"{this}"` calls it again.
@@ -2057,7 +2057,7 @@ How values print:
 
 | Value | Prints as |
 |---|---|
-| a list | `[1, 2]` |
+| a list, an array | `[1, 2]` |
 | a map | `[a: 1, b: 2]`, in its order, and `[:]` if it is empty |
 | a set | `[b, a]`, in no promised order; a `BitSet` `[Red, Blue]`, in the order of the places |
 | an `Option`, a `Result` | `Some(1)`, `None`, `Ok(12)`, `Err(no digits)` |

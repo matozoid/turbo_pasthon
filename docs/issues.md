@@ -2704,19 +2704,6 @@ release: give the variants' routines one name each and call that on the union, a
 of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand for the body of a `for` expression as a
 block (#439).
 
-### #445 An `Array` has no text: `"{a}"` is `E0421`
-
-library · question · filed 2026-12-21, from #396
-
-A `List`, a `Set` and a `Map` can stand in a text, and `writeln([1, 2])` works, but an `Array` can't: with `let a:
-Array[Real, 4] := filled(1.0)`, `"{a}"` is `E0421`, "'System' has no 'toString' for Array[Real, 4]". It has `=`,
-`length`, `first`, `last` and `indexOf`, so the text looks forgotten, and SPEC doesn't say that it has none. #396 took
-it for a matter of `Array[Real, Cols]` in a generic routine; it is the same for every length. It is no `Hashable`
-either, so `Set[Array[Integer, 2]]` is `E0700`, where a `List` can be a key (SPEC §4.10). Asked: a `toString` in
-`System` for `[T: Printable, N: Integer]`, with the form of a `List`, `[1.0, 1.0]`. A list literal is an `Array` where
-one is expected, so the form is that literal's. And a `hash` for `[T: Hashable, N: Integer]`, or a line in SPEC that
-says why not.
-
 ### #446 Consider: a `Matrix` in std, and whether it should have to do with the GPU
 
 std · question · filed 2026-12-21, asked by the user
@@ -2745,6 +2732,22 @@ To find out, before a proposal:
 - Who would use it: the ports, and the samples of #388.
 
 ## Closed
+
+### #445 An `Array` has no text: `"{a}"` is `E0421`
+
+library · question · filed 2026-12-21, from #396
+
+A `List`, a `Set` and a `Map` can stand in a text, and `writeln([1, 2])` works, but an `Array` can't: with `let a:
+Array[Real, 4] := filled(1.0)`, `"{a}"` is `E0421`, "'System' has no 'toString' for Array[Real, 4]". It has `=`,
+`length`, `first`, `last` and `indexOf`, so the text looks forgotten, and SPEC doesn't say that it has none. #396 took
+it for a matter of `Array[Real, Cols]` in a generic routine; it is the same for every length. It is no `Hashable`
+either, so `Set[Array[Integer, 2]]` is `E0700`, where a `List` can be a key (SPEC §4.10). Asked: a `toString` in
+`System` for `[T: Printable, N: Integer]`, with the form of a `List`, `[1.0, 1.0]`. A list literal is an `Array` where
+one is expected, so the form is that literal's. And a `hash` for `[T: Hashable, N: Integer]`, or a line in SPEC that
+says why not.
+**Decided with the user and done, 2026-12-21 (Claude's proposal):** an `Array` has a `toString` in `System` and is
+`Hashable` when its items are, both as a `List`. The hash needed no code of its own: an `Array` is a block as a `List` is, and
+only the check refused it. Case: build.hashable-parts.
 
 ### #396 Constant type parameters: an expression as an argument stays text, and a field doesn't tell `filled` its length
 
