@@ -2657,6 +2657,26 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
 
+### #439 After the next release: `for` expressions with blocks in the compiler and `Paths`
+
+cleanup · filed 2026-12-21, from #437
+
+v0.19 builds the compiler and can't read the body of a `for` expression that is a block (#437), so compiler/ and the
+units of std that it uses keep the `for` statements that only fill a list because the item needs lines before it.
+`W0806` points at them with "write '... := for ... do', with the lines below it and the item on the last", and
+check.repo leaves those warnings out for compiler/ and std/Paths.pst (`later` in its case). After the release: take
+the fixes where the block reads better, as std, lib and examples did, and drop that filter.
+
+### #440 After the next release: `plus`, `minus`, `times` and `negate` of the `Bits` types in System
+
+std · filed 2026-12-21, from #438
+
+System has the routines that the operators are (SPEC §4.4) for each number type, so a number meets a trait that asks
+for an operator. The `Bits` types (#438) have none yet: their bodies would be `a + b` on a `Bits8`, which v0.19, the
+seed that builds the compiler with System, refuses (`E0305`). So a generic routine whose trait asks for `plus` doesn't
+take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
+lose "but the `Bits` types".
+
 ## Closed
 
 ### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
