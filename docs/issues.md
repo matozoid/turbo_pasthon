@@ -1924,57 +1924,6 @@ To find out and report, before a proposal to the user:
   the fields of what it bound.
 - Whether it is one idea with `let Point(x, y) := p`, and whether that should then exist too.
 
-### #403 What Unicode knows of characters, available to programs: properties by name, as sets and as questions
-
-library · request · filed 2026-12-20, from Lindeboom (`~/dev/lindeboom/pasthon`, its issue 42)
-
-Asked for by the user: "anything useful from unicode should be made available to users". std has the data that its own
-routines use (`isLetter`, the case mappings, `normalize`, `displayWidth`, `toGraphemes`); a program can't ask for the rest.
-`UnicodeData` and `UnicodeWidths` are for std itself. `lib/icu` needs the C library.
-
-Lindeboom needed the sets of `\p{...}` in a grammar, such as `\p{Nd}`, `\p{Script=Greek}` and `\p{White_Space}`, and now
-carries 200 KB of tables and a tool of its own for them. That is a second copy of what `tools/UnicodeTables.pst` reads
-from the same files, and it can get behind std's version of Unicode.
-
-**What Lindeboom needs**: the characters with a property, by its name, as sorted ranges of code points; `None` for an unknown
-name. A lexer generator, a regex or a font subset wants the set, not an answer for one `Char`. Roughly
-`charactersWith("Script=Greek"): Option[List[...]]`. Names as the standard matches them (UAX #44, UAX44-LM3: case, `_`, `-` and
-spaces don't count; long and short names), from `PropertyAliases.txt` and `PropertyValueAliases.txt`:
-
-- General_Category and its groups (`Lu`, `L`, `LC`);
-- the binary properties of `PropList.txt`, `DerivedCoreProperties.txt`, `emoji-data.txt` and `DerivedBinaryProperties.txt`;
-- Script, Block and Grapheme_Cluster_Break.
-
-**What else would be useful**, to weigh one by one; none of it is in std as far as a look at `Unicode` and `Strings` shows:
-
-- questions about one `Char`: its general category as an enum, its script, whether it has a property, its numeric value (`٣` is 3,
-  `½` a half);
-- identifiers by UAX #31 (`ID_Start`, `ID_Continue`, and the `XID` ones), for whoever writes a language;
-- case folding (`CaseFolding.txt`), to compare texts without case: lower case isn't the same (`ß` and `SS`);
-- the boundaries of words and sentences (UAX #29), next to `toGraphemes`, and where a line may break (UAX #14);
-- the name of a character and the character with a name (`GREEK SMALL LETTER ALPHA`): large, so perhaps a library;
-- Script_Extensions, and confusable characters and mixed scripts (UTS #39), for checking names that strangers choose;
-- the order of texts for people (UCA, UTS #10): large as well, and by language it needs CLDR;
-- the writing direction of characters (Bidi_Class, mirroring), for drawing text without a library that does it.
-
-**Where**: a program that doesn't use a table doesn't carry it, so size counts only for who asks. The sets by name are one
-table of text in Lindeboom, which a program carries whole, also for one property that it names with a constant. Tables
-for each property, or a constant name resolved when compiling, would avoid that.
-
-**What there is to take**: `pasthon/tools/WriteUnicodeSets.pst` (230 lines), `fetch-ucd.sh` and `pasthon/generator/Properties.pst`
-(the lookup and its tests), not committed there yet. The sets were compared with the general categories of Python's Unicode 15.0:
-equal for the characters of 15.0 but for U+0295 and U+1171E. Scripts, blocks and grapheme breaks each cover every code
-point once. Some names in it are ANTLR's and stay in Lindeboom: `Control` for all of `C`, `EmojiPresentation=...`, `In` before a
-block. With this in std, Lindeboom drops its tables and the tool.
-
-**Decided with the user, 2026-12-21 (Claude's proposal; that useful things of Unicode should be available is the user's
-wish):** a unit `UnicodeProperties` in std. Its first part: for one `Char` `category()`, `script()`, `numericValue()`,
-`isIdentifierStart()` and `isIdentifierPart()`; for a text `foldCase()`; and `charactersWith("Script=Greek")`, the
-characters with a property as sorted ranges, `None` for an unknown name. A unit of its own, so that a program that doesn't
-use it doesn't carry its tables. The name is a text, so who calls `charactersWith` carries the tables of all properties
-(about 200 KB). The rest of the list above waits until a program needs it: words, sentences and lines, names of
-characters, look-alikes, the order for people, the writing direction.
-
 ### #404 Rethink: what a distinct type has without writing it, `=` and the hash
 
 language · question · low · filed 2026-12-20, asked by the user with #389
@@ -2639,7 +2588,112 @@ To find out, before a proposal:
 - **The processor first**: what the vector instructions of x86-64 give for a product of matrices, measured against gcc.
 - Who would use it: the ports, and the samples of #388.
 
+### #447 More of Unicode, when a program needs it: words, sentences and lines, names, look-alikes, order, direction
+
+library · request · low · filed 2026-12-21, what #403 left
+
+`UnicodeProperties` (#403) has the kinds, scripts, numbers, identifiers, case folding and the characters with a property.
+The rest of that list waits, as decided there, until a program asks for one of them:
+
+- the boundaries of words and sentences (UAX #29), next to `toGraphemes` of `Unicode`, and where a line may break (UAX #14);
+- the name of a character and the character with a name (`GREEK SMALL LETTER ALPHA`): large, so perhaps a library;
+- Script_Extensions, and confusable characters and mixed scripts (UTS #39), for checking names that strangers choose;
+- the order of texts for people (UCA, UTS #10): large as well, and by language it needs CLDR. `lib/icu` is on ICU, which has
+  it;
+- the writing direction of characters (Bidi_Class, mirroring), for drawing text without a library that does it.
+
+`tools/UnicodeTables.pst` reads the files of the Unicode Character Database; each of these needs others of them, and UTS #39
+and UTS #10 have files outside it.
+
+### #448 A member of an enum can't be named through an alias of the enum
+
+compiler · bug · filed 2026-12-21, found while building #403
+
+With `export Script = Inner::Script`, `Script.Greek` is `E0306`, "'Script' is a type, not a value". SPEC §4.2 says that an
+alias and its type can be used for each other everywhere, and #194 mended the same for records without fields. So
+`std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
+agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
+
 ## Closed
+
+### #403 What Unicode knows of characters, available to programs: properties by name, as sets and as questions
+
+library · request · filed 2026-12-20, from Lindeboom (`~/dev/lindeboom/pasthon`, its issue 42)
+
+Asked for by the user: "anything useful from unicode should be made available to users". std has the data that its own
+routines use (`isLetter`, the case mappings, `normalize`, `displayWidth`, `toGraphemes`); a program can't ask for the rest.
+`UnicodeData` and `UnicodeWidths` are for std itself. `lib/icu` needs the C library.
+
+Lindeboom needed the sets of `\p{...}` in a grammar, such as `\p{Nd}`, `\p{Script=Greek}` and `\p{White_Space}`, and now
+carries 200 KB of tables and a tool of its own for them. That is a second copy of what `tools/UnicodeTables.pst` reads
+from the same files, and it can get behind std's version of Unicode.
+
+**What Lindeboom needs**: the characters with a property, by its name, as sorted ranges of code points; `None` for an unknown
+name. A lexer generator, a regex or a font subset wants the set, not an answer for one `Char`. Roughly
+`charactersWith("Script=Greek"): Option[List[...]]`. Names as the standard matches them (UAX #44, UAX44-LM3: case, `_`, `-` and
+spaces don't count; long and short names), from `PropertyAliases.txt` and `PropertyValueAliases.txt`:
+
+- General_Category and its groups (`Lu`, `L`, `LC`);
+- the binary properties of `PropList.txt`, `DerivedCoreProperties.txt`, `emoji-data.txt` and `DerivedBinaryProperties.txt`;
+- Script, Block and Grapheme_Cluster_Break.
+
+**What else would be useful**, to weigh one by one; none of it is in std as far as a look at `Unicode` and `Strings` shows:
+
+- questions about one `Char`: its general category as an enum, its script, whether it has a property, its numeric value (`٣` is 3,
+  `½` a half);
+- identifiers by UAX #31 (`ID_Start`, `ID_Continue`, and the `XID` ones), for whoever writes a language;
+- case folding (`CaseFolding.txt`), to compare texts without case: lower case isn't the same (`ß` and `SS`);
+- the boundaries of words and sentences (UAX #29), next to `toGraphemes`, and where a line may break (UAX #14);
+- the name of a character and the character with a name (`GREEK SMALL LETTER ALPHA`): large, so perhaps a library;
+- Script_Extensions, and confusable characters and mixed scripts (UTS #39), for checking names that strangers choose;
+- the order of texts for people (UCA, UTS #10): large as well, and by language it needs CLDR;
+- the writing direction of characters (Bidi_Class, mirroring), for drawing text without a library that does it.
+
+**Where**: a program that doesn't use a table doesn't carry it, so size counts only for who asks. The sets by name are one
+table of text in Lindeboom, which a program carries whole, also for one property that it names with a constant. Tables
+for each property, or a constant name resolved when compiling, would avoid that.
+
+**What there is to take**: `pasthon/tools/WriteUnicodeSets.pst` (230 lines), `fetch-ucd.sh` and `pasthon/generator/Properties.pst`
+(the lookup and its tests), not committed there yet. The sets were compared with the general categories of Python's Unicode 15.0:
+equal for the characters of 15.0 but for U+0295 and U+1171E. Scripts, blocks and grapheme breaks each cover every code
+point once. Some names in it are ANTLR's and stay in Lindeboom: `Control` for all of `C`, `EmojiPresentation=...`, `In` before a
+block. With this in std, Lindeboom drops its tables and the tool.
+
+**Decided with the user, 2026-12-21 (Claude's proposal; that useful things of Unicode should be available is the user's
+wish):** a unit `UnicodeProperties` in std. Its first part: for one `Char` `category()`, `script()`, `numericValue()`,
+`isIdentifierStart()` and `isIdentifierPart()`; for a text `foldCase()`; and `charactersWith("Script=Greek")`, the
+characters with a property as sorted ranges, `None` for an unknown name. A unit of its own, so that a program that doesn't
+use it doesn't carry its tables. The name is a text, so who calls `charactersWith` carries the tables of all properties
+(about 200 KB). The rest of the list above waits until a program needs it: words, sentences and lines, names of
+characters, look-alikes, the order for people, the writing direction.
+
+**Done 2026-12-21:** `std/UnicodeProperties.pst`, its tables in the generated `std/UnicodePropertyData.pst`, both of
+Unicode 18.0 as the rest of std: `tools/UnicodeTables.pst` writes them from the same directory of files. What waits is
+in #447.
+
+- **Kinds**: `GeneralCategory` has the full names in the order of UAX #44, so a group is a range of a `case`. The
+  members of `GeneralCategory` and `Script` are written in the unit itself, not in the generated one, because a member
+  can't be named through an alias (`Script.Greek` is `E0306`); a test fails when they and the tables differ.
+- **Identifiers** are XID_Start and XID_Continue: UAX #31 recommends them over the ID ones, as a name stays one when
+  it is normalized to NFKC. `charactersWith("ID_Start")` has the others.
+- **Ranges** are `Pair[Char, Char]`, which a loop takes apart (`for first, last in ...`): std has no type for a range.
+  A surrogate is no `Char`, so none holds them, and `Cs` is known but has no characters.
+- **Names**: a script or a block needs its property in front, as `Greek` is both. `White_Space=No` gives the rest.
+- **Tables**: a property with a value for each character is a text of runs, which serves the question about one `Char`
+  and `charactersWith` alike. Uppercase, Lowercase, Cased and Case_Ignorable come from `UnicodeData`, and the foldings
+  are only those that differ from its lower case. Two things are there twice, for the size of programs: the letters of
+  `isLetter` (6 KB instead of the 30 of all categories), and Grapheme_Cluster_Break (12 KB, 56 in `UnicodeWidths`).
+- **Size** of a release build, 4 KB when empty: 49 KB with `category`, 34 with `script`, 31 with `numericValue` or
+  `isIdentifierStart`, 67 with `foldCase` (54 with `toLowerCase`), 239 with `charactersWith`. Case
+  build.unicode-properties checks that only the tables in use are there.
+- **Speed**, over 2.9 million characters of mixed scripts: `category`, `script` and `isIdentifierStart` 3 to 4 ns
+  each, `isLetter` 18, `numericValue` 19; `foldCase` 94 a character, `toLowerCase` 61. Reading a table the first time
+  takes under a millisecond.
+- **Checked** against the files for each code point and for 2453 names, all equal, and against Python's Unicode 15.0:
+  the differences are changes of the standard since (U+0295 and U+1171E have another category; U+200C, U+200D, U+30FB
+  and U+FF65 may stand in names; 18 more characters have a number).
+- `pst query`, `pst index`, completion and hover know it as any unit of std; nothing had to change in the server or
+  the MCP tools.
 
 ### #431 What the AI trial of 2026-12-21 found: a list of `Some`s, a name in a lambda's `is`, messages without the unit
 

@@ -5131,7 +5131,7 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `IO` | text on the console |
 | `Files`, `Paths`, `Streams` | files and directories, their names, data in pieces |
 | `Env`, `Args`, `Processes`, `Signals` | the arguments and environment of the program, other programs, being told to stop |
-| `Strings`, `Encoding`, `Unicode`, `Url` | text |
+| `Strings`, `Encoding`, `Unicode`, `UnicodeProperties`, `Url` | text |
 | `Collections` | deques, priority queues, sorted maps and sets |
 | `Math`, `Numbers`, `Random` | functions on reals, big and decimal numbers, chance |
 | `Time`, `Clock` | dates and times, and what time it is |
@@ -5142,8 +5142,8 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `C`, `LibC` | calling C |
 | `Workers` | jobs and workers: several things at once |
 
-`PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths`, `WorkerLines`,
-`WorkerRuntime`, `WorkerSystem`, `WorkerStop` and `MainThread` are parts of other units, which programs don't use themselves.
+`PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths`, `UnicodePropertyData`,
+`WorkerLines`, `WorkerRuntime`, `WorkerSystem`, `WorkerStop` and `MainThread` are parts of other units, which programs don't use themselves.
 
 Where something can fail, the routine gives a `Result[_, String]`, or is a procedure that can
 fail (§6.1) if there is nothing to give. Where nothing else is said,
@@ -5515,7 +5515,7 @@ writeln([name, "{count}"].join(separator: ": "))
 
 - The questions on a `Char` are `isLetter` (of any script), `isDigit` (`0` to `9`),
   `isLetterOrDigit`, `isAsciiLetter`, `isHexDigit`, `isWhiteSpace`, and `isUpper` and `isLower`
-  (by the properties of Unicode).
+  (by the properties of Unicode). `UnicodeProperties` tells more.
 - The case of a text is changed by the full rules of Unicode: `ß` becomes `SS`, and a `Σ` at
   the end of a word `ς`. That of a `Char` stays one character.
 - `parseInteger` takes a base from 2 to 36, with letters in either case after the 9, and no
@@ -5561,6 +5561,39 @@ writeln("{name.pad(20)}{price.padStart(8)}")          { columns, also with "日�
 - The tables are in `UnicodeData` (normalization, and the case and kinds of characters for
   `Strings`) and `UnicodeWidths`, which `tools/UnicodeTables.pst` writes from the Unicode
   Character Database.
+
+**`UnicodeProperties`** tells what Unicode knows of a character, by the same version.
+
+```pascal
+case c.category() of
+    UppercaseLetter..OtherLetter: writeln("a letter, {c.script()}")       { ж: a letter, Cyrillic }
+    DecimalNumber: writeln("{c.numericValue().getOr(0.0)}")               { ٣: 3.0 }
+    else: pass
+for first, last in charactersWith("Script=Greek").value() do writeln("{first} to {last}")
+```
+
+| What | Gives |
+|---|---|
+| `c.category()` | its `GeneralCategory`, by the full names of the standard; those of a group stand together |
+| `c.script()` | its `Script` |
+| `c.numericValue()` | the number that it stands for, an `Option[Real]`: 3 for `٣`, 0.5 for `½` |
+| `c.isIdentifierStart()`, `c.isIdentifierPart()` | whether a name can start with it, or go on with it (UAX #31) |
+| `s.foldCase()` | the text for comparing without case: the same for `Straße` and `STRASSE` |
+| `charactersWith(name)` | all characters with a property, as an `Option` of ranges, `List[Pair[Char, Char]]` |
+
+- The two for identifiers are XID_Start and XID_Continue, which UAX #31 recommends. `_` can go on a
+  name, but not start one.
+- `foldCase` is the full folding of `CaseFolding.txt`, for no language in particular. It doesn't
+  normalize.
+- `charactersWith` takes the names of the standard, long or short, and matches them by UAX44-LM3:
+  case, spaces, `_`, `-` and an `is` in front don't count. These are a general category or a
+  group (`Lu`, `L`, `gc=L`), a binary property (`White_Space`, `Emoji`, `Alphabetic=No`), and
+  `Script=`, `Block=` and `Grapheme_Cluster_Break=` with a value. Another name gives `None`.
+- The binary properties are those of `PropList.txt`, `DerivedCoreProperties.txt`,
+  `emoji-data.txt` and `DerivedBinaryProperties.txt`.
+- A surrogate is no `Char`, so no range goes over them.
+- A program carries the tables of what it calls: some 30 KB for `category`, 175 KB for
+  `charactersWith`. They are in `UnicodePropertyData`, which `tools/UnicodeTables.pst` writes too.
 
 **`Url`** takes an address apart, and puts it together (RFC 3986).
 

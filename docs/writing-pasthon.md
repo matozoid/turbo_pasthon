@@ -435,6 +435,13 @@ Not a `let` for each step only to make lines short.
   Text of several lines (HTML, SQL, help) is a text block, not a list of
   lines: `"""` ends its line, and the closing `"""` on its own line says how much
   indentation the lines lose (SPEC §2.8).
+- Is the question of a `Char` whether it is a letter, a digit `0` to `9` or upper case? Then `isLetter`, `isDigit`
+  and `isUpper` of `Strings`. Is it which kind of character, which script, what number a `٣` or `½` is, or
+  whether a name of any script may hold it? Then `uses UnicodeProperties`: `c.category()`, `c.script()`,
+  `c.numericValue()`, `c.isIdentifierStart()`; all characters of a kind are `charactersWith("Script=Greek")`.
+  No table of code points of your own. Are texts of people the same but for case? Then
+  `a.foldCase() = b.foldCase()`, as lower case keeps `Straße` and `STRASSE` apart; for keywords and
+  names in ASCII `toLowerCase()` is enough.
 - A real number has a digit on both sides of its point: `2.0`, `0.5`, `1.0e20`, not `2.`, `.5`
   or `1e20`.
 - Enum members are qualified, `Color.Red`, except where the enum is known: `case` labels

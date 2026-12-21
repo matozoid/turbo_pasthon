@@ -82,6 +82,10 @@ program's own directory. A program on an older release first goes to v0.19
   `Pixels` keep their `Integer`s.
 - **`Cairo`** draws to files (SPEC §14.1): `createPdf` and `createSvg`, with `showPage` and `finish`. A program that
   painted a `Surface` on a PDF page through C functions of its own can draw on the page itself.
+- **`UnicodeProperties`** (SPEC §14) is a new unit of std: `category`, `script`, `numericValue`, `isIdentifierStart`
+  and `isIdentifierPart` of a `Char`, `foldCase` of a text, and `charactersWith("Script=Greek")`, the characters
+  with a property as ranges. Nothing has to change. A program with Unicode tables of its own can drop them. One
+  that compares texts by `toLowerCase()` can compare them by `foldCase()`, by which `Straße` is `STRASSE` too.
 - **`Workers`**: `w.join()` waits until a worker has ended and drops what it sent and nobody read; it gives the
   error of a worker that can fail. Nothing has to change. A loop over `awaited()` whose body does nothing can be
   `w.join()`.

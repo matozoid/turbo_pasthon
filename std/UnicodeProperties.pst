@@ -1,0 +1,483 @@
+unit UnicodeProperties
+
+{ What the Unicode Character Database knows of characters, of the version that
+  `Unicode::unicodeVersion` names: the kind of a character, its script and its number, what a
+  name in a program may hold, texts compared without case, and all characters with a property.
+
+  Is the question only whether a `Char` is a letter, a digit from 0 to 9, white space or upper
+  case? Then `isLetter` and the others of `Strings` answer it, with small tables that most
+  programs have already. This unit is for what they don't tell: which kind of letter or
+  symbol, digits of every script, Greek or Cyrillic, names in a language of your own.
+
+  Its tables are in `UnicodePropertyData`, which tools/UnicodeTables.pst writes. A program
+  carries those of the routines that it calls: of `category` some 30 KB, of `charactersWith`,
+  which takes any name, all of them. A table is read when it is first needed, which takes
+  about a millisecond; after that a question about one character is a look in a table. }
+
+uses Strings, UnicodePropertyData
+
+type
+    { The kind of a character: its General_Category, with the short names of the standard in
+      the comments. The groups stand together, so a label of a `case` can be a range:
+      `UppercaseLetter..OtherLetter:` is every letter (`L`). `Surrogate` is no `Char`'s. }
+    export GeneralCategory = (
+        { letters, L: Lu, Ll, Lt, Lm and Lo }
+        UppercaseLetter,
+        LowercaseLetter,
+        TitlecaseLetter,
+        ModifierLetter,
+        OtherLetter,
+        { marks, M: Mn, Mc and Me }
+        NonspacingMark,
+        SpacingMark,
+        EnclosingMark,
+        { numbers, N: Nd, Nl and No }
+        DecimalNumber,
+        LetterNumber,
+        OtherNumber,
+        { punctuation, P: Pc, Pd, Ps, Pe, Pi, Pf and Po }
+        ConnectorPunctuation,
+        DashPunctuation,
+        OpenPunctuation,
+        ClosePunctuation,
+        InitialPunctuation,
+        FinalPunctuation,
+        OtherPunctuation,
+        { symbols, S: Sm, Sc, Sk and So }
+        MathSymbol,
+        CurrencySymbol,
+        ModifierSymbol,
+        OtherSymbol,
+        { separators, Z: Zs, Zl and Zp }
+        SpaceSeparator,
+        LineSeparator,
+        ParagraphSeparator,
+        { the others, C: Cc, Cf, Cs, Co and Cn }
+        Control,
+        Format,
+        Surrogate,
+        PrivateUse,
+        Unassigned,
+    )
+
+    { The script that a character belongs to. `Common` is what many scripts use, as digits,
+      punctuation and emoji, `Inherited` a mark that goes with the letter before it, and
+      `Unknown` a code point without a character. Another version of Unicode can add some. }
+    export Script = (
+        Adlam, Ahom, AnatolianHieroglyphs, Arabic, Armenian, Avestan, Balinese, Bamum, BassaVah, Batak, Bengali,
+        BeriaErfe, Bhaiksuki, Bopomofo, Brahmi, Braille, Buginese, Buhid, CanadianAboriginal, Carian, CaucasianAlbanian,
+        Chakma, Cham, Cherokee, Chorasmian, Common, Coptic, Cuneiform, Cypriot, CyproMinoan, Cyrillic, Deseret,
+        Devanagari, DivesAkuru, Dogra, Duployan, EgyptianHieroglyphs, Elbasan, Elymaic, Ethiopic, Garay, Georgian,
+        Glagolitic, Gothic, Grantha, Greek, Gujarati, GunjalaGondi, Gurmukhi, GurungKhema, Han, Hangul, HanifiRohingya,
+        Hanunoo, Hatran, Hebrew, Hiragana, ImperialAramaic, Inherited, InscriptionalPahlavi, InscriptionalParthian,
+        Javanese, Jurchen, Kaithi, Kannada, Katakana, KatakanaOrHiragana, Kawi, KayahLi, Kharoshthi, KhitanSmallScript,
+        Khmer, Khojki, Khudawadi, KiratRai, Lao, Latin, Lepcha, Limbu, LinearA, LinearB, Lisu, Lycian, Lydian, Mahajani,
+        Makasar, Malayalam, Mandaic, Manichaean, Marchen, MasaramGondi, Medefaidrin, MeeteiMayek, MendeKikakui,
+        MeroiticCursive, MeroiticHieroglyphs, Miao, Modi, Mongolian, Mro, Multani, Myanmar, Nabataean, NagMundari,
+        Nandinagari, Newa, NewTaiLue, Nko, Nushu, NyiakengPuachueHmong, Ogham, OlChiki, OldHungarian, OldItalic,
+        OldNorthArabian, OldPermic, OldPersian, OldSogdian, OldSouthArabian, OldTurkic, OldUyghur, OlOnal, Oriya, Osage,
+        Osmanya, PahawhHmong, Palmyrene, PauCinHau, PhagsPa, Phoenician, ProtoCuneiform, PsalterPahlavi, Rejang, Runic,
+        Samaritan, Saurashtra, Seal, Sharada, Shavian, Siddham, Sidetic, SignWriting, Sinhala, Sogdian, SoraSompeng,
+        Soyombo, Sundanese, Sunuwar, SylotiNagri, Syriac, Tagalog, Tagbanwa, TaiLe, TaiTham, TaiViet, TaiYo, Takri,
+        Tamil, Tangsa, Tangut, Telugu, Thaana, Thai, Tibetan, Tifinagh, Tirhuta, Todhri, TolongSiki, Toto, TuluTigalari,
+        Ugaritic, Unknown, Vai, Vithkuqi, Wancho, WarangCiti, Yezidi, Yi, ZanabazarSquare,
+    )
+
+    { A small number for each code point. }
+    CodeTable = record
+        { where the values of each block of code points start in `values` }
+        starts: List[Integer]
+        values: List[Byte]
+
+const
+    { a block is 2 to the power `BlockBits` code points }
+    BlockBits = 7
+    BlockSize = 1 shl BlockBits
+    BlockCount = $110000 div BlockSize
+    MaxCode = $10FFFF
+    { the code points that are no character of a text, and so no `Char` }
+    FirstSurrogate = $D800
+    LastSurrogate = $DFFF
+    Categories = codeTable(CategoryRuns)
+    Scripts = codeTable(ScriptRuns)
+    Identifiers = codeTable(IdentifierRuns)
+    Numbers = numberTable(NumericValues)
+    Folds = foldTable(Foldings)
+
+{ The kind of `this`: `'é'` is a `LowercaseLetter`, `'٣'` a `DecimalNumber`, `'€'` a
+  `CurrencySymbol`. }
+export function category(this: Char): GeneralCategory
+    return GeneralCategory(Categories.valueAt(Integer(this)))
+
+{ The script of `this`: `'ж'` is `Cyrillic`, `'7'` and `'!'` are `Common`. Japanese is written
+  in three: `Han`, `Hiragana` and `Katakana`. }
+export function script(this: Char): Script
+    return Script(Scripts.valueAt(Integer(this)))
+
+{ The number that `this` stands for, in any script: 3 for `'3'`, `'٣'`, `'Ⅲ'` and `'三'`, 0.5 for
+  `'½'`. `None` if it isn't one. A numeral of several characters isn't always read digit by
+  digit: `'Ⅹ'` is 10, `'千'` 1000. }
+export function numericValue(this: Char): Option[Real]
+    return Numbers.get(Integer(this))
+
+{ Whether a name in a program can start with `this`, by Unicode's rules for identifiers (UAX
+  #31): a letter of any script, but no digit and not `_`, which a language that wants it
+  allows as well: `c = '_' or c.isIdentifierStart()`.
+
+  This and `isIdentifierPart` are the properties XID_Start and XID_Continue. ID_Start and
+  ID_Continue differ in a few characters whose compatibility form (NFKC) isn't a name any more.
+  With the XID ones a name stays a name when it is normalized, for which UAX #31 recommends them;
+  `charactersWith("ID_Start")` gives the others. }
+export function isIdentifierStart(this: Char): Boolean
+    return Identifiers.valueAt(Integer(this)) = 2
+
+{ Whether `this` can stand in a name after its first character: what `isIdentifierStart` takes,
+  digits, marks and `_`. }
+export function isIdentifierPart(this: Char): Boolean
+    return Identifiers.valueAt(Integer(this)) <> 0
+
+{ `this` for comparing without case, by the full case folding of Unicode: two texts that differ
+  only in case have one folding, `"Straße".foldCase() = "STRASSE".foldCase()`, which lower case
+  doesn't give (`straße`, `strasse`). It is for comparing, as the key of a `Map`, not for showing.
+  Can the texts write an `é` in two ways, as one character or as two? Then `normalize` them
+  first, both in one form. }
+export function foldCase(this: String): String
+    if this.charCount() = this.byteLength() then return this.toLowerCase()
+    let parts := for c in this do case Folds.get(c) of
+        Some(folded): folded
+        None: c.toLowerCase().toString()
+    return parts.join()
+
+{ The characters with the property `name`, as ranges in order, each from its `first` to its `second`
+  character; `None` if there is no such property. A loop takes them apart:
+  `for first, last in ranges do`.
+
+  The names are those of the standard, long or short, without regard to case, spaces, `_`,
+  `-` and an `is` in front (UAX #44, UAX44-LM3):
+  - a general category or a group of them: `Lu`, `Uppercase_Letter`, `L`, `gc=L`,
+    `General_Category=Letter`;
+  - a property that a character has or not, of PropList, DerivedCoreProperties, emoji-data
+    and DerivedBinaryProperties: `White_Space`, `Alphabetic`, `Emoji`. `White_Space=No` gives
+    the characters without it;
+  - with the name of the property in front: `Script=Greek` (`sc=Grek`), `Block=Greek`
+    (`blk`), `Grapheme_Cluster_Break=Extend` (`GCB=EX`). `Greek` alone is no property, as it
+    is both a script and a block.
+
+  Surrogates aren't characters: no range goes over them, and `Cs` has none. }
+export function charactersWith(name: String): Option[List[Pair[Char, Char]]]
+    let parts := name.split("=")
+    let property := looseName(parts[0])
+    if parts.length() = 1 then
+        let ranges := if valuesOf(CategoryNames, name: property) is Some(values) then
+            withValues(CategoryRuns, values: values)
+        else try binaryRanges(property)
+        return Some(toChars(ranges))
+    if parts.length() > 2 then return None
+    let value := looseName(parts[1])
+    let ranges := case property of
+        "gc", "generalcategory": withValues(CategoryRuns, values: try valuesOf(CategoryNames, name: value))
+        "sc", "script": withValues(ScriptRuns, values: try valuesOf(ScriptNames, name: value))
+        "blk", "block": withValues(BlockRuns, values: try valuesOf(BlockNames, name: value))
+        "gcb", "graphemeclusterbreak":
+            withValues(GraphemeBreakRuns, values: try valuesOf(GraphemeBreakNames, name: value))
+        else:
+            let holding := try binaryRanges(property)
+            case value of
+                "y", "yes", "t", "true": holding
+                "n", "no", "f", "false": others(holding)
+                else: return None
+    return Some(toChars(ranges))
+
+{ `name` as UAX44-LM3 compares names. }
+function looseName(name: String): String
+    var loose := name.toLowerCase()
+    for ignored in [" ", "\t", "_", "-"] do loose := loose.replace(ignored, replacement: "")
+    return if loose.startsWith("is") then loose.slice(2, stop: loose.byteLength()) else loose
+
+{ The first and last value that `name` stands for in one of the tables of names. }
+function valuesOf(table, name: String): Option[Pair[Integer, Integer]]
+    for word in table.words() do
+        let sides := word.split("=")
+        if name in sides[0].split(",") then return numberPairs(sides[1]).first()
+    return None
+
+{ The code points with the binary property `name`, as in `BinaryProperties` or `IdentifierRuns`. }
+function binaryRanges(name: String): Option[List[Pair[Integer, Integer]]]
+    if name = "xids" or name = "xidstart" then
+        return Some(withValues(IdentifierRuns, values: Pair(first: 2, second: 2)))
+    if name = "xidc" or name = "xidcontinue" then
+        return Some(withValues(IdentifierRuns, values: Pair(first: 1, second: 2)))
+    for names, ranges in BinaryProperties do
+        if name in names.split(",") then return Some(numberPairs(ranges))
+    return None
+
+{ The code points whose value in `table`, one of the lists of runs, is in the range `values`. }
+function withValues(table: String, values: Pair[Integer, Integer]): List[Pair[Integer, Integer]]
+    var out: List[Pair[Integer, Integer]] := []
+    var start := -1
+    for first, value in numberPairs(table) do
+        let holds := value >= values.first and value <= values.second
+        if holds and start < 0 then
+            start := first
+        else if not holds and start >= 0 then
+            out.add(Pair(first: start, second: first - 1))
+            start := -1
+    if start >= 0 then out.add(Pair(first: start, second: MaxCode))
+    return out
+
+{ The code points in none of `ranges`. }
+function others(ranges: List[Pair[Integer, Integer]]): List[Pair[Integer, Integer]]
+    var out: List[Pair[Integer, Integer]] := []
+    var next := 0
+    for first, last in ranges do
+        if first > next then out.add(Pair(first: next, second: first - 1))
+        next := last + 1
+    if next <= MaxCode then out.add(Pair(first: next, second: MaxCode))
+    return out
+
+{ `ranges` without the surrogates, which no `Char` can be. }
+function toChars(ranges: List[Pair[Integer, Integer]]): List[Pair[Char, Char]]
+    var out: List[Pair[Char, Char]] := []
+    for first, last in ranges do
+        if first < FirstSurrogate then
+            out.add(Pair(first: Char(first), second: Char(min(last, FirstSurrogate - 1))))
+        if last > LastSurrogate then
+            out.add(Pair(first: Char(max(first, LastSurrogate + 1)), second: Char(last)))
+    return out
+
+function words(this: String): List[String]
+    return for word in this.replace("\n", replacement: " ").split(" ") do if word <> "" then word
+
+{ The entries of a table of runs (`41=0`) or ranges (`41-5A`, `AA`), in hexadecimal: the two
+  numbers of each, or its one number twice. }
+function numberPairs(text: String): List[Pair[Integer, Integer]]
+    var out: List[Pair[Integer, Integer]] := []
+    var first := -1
+    var number := -1
+    for c in text do
+        if c.isHexDigit() then
+            number := max(number, 0) * 16 + (
+                if c <= '9' then Integer(c) - Integer('0')
+                else Integer(c) - Integer('A') + 10
+            )
+        else if c = '=' or c = '-' then
+            first := number
+            number := -1
+        else if number >= 0 then
+            out.add(Pair(first: if first < 0 then number else first, second: number))
+            first := -1
+            number := -1
+    if number >= 0 then out.add(Pair(first: if first < 0 then number else first, second: number))
+    return out
+
+function codeTable(text: String): CodeTable
+    let runs := numberPairs(text)
+    var table := CodeTable(starts: [], values: [])
+    { the blocks of one value each, by that value }
+    var uniform: Map[Integer, Integer] := [:]
+    var run := 0
+    for block := 0 to BlockCount - 1 do
+        let first := block * BlockSize
+        while run + 1 < runs.length() and runs[run + 1].first <= first do inc(var run)
+        let value := runs[run].second
+        let isUniform := run + 1 = runs.length() or runs[run + 1].first >= first + BlockSize
+        if isUniform and uniform.get(value) is Some(start) then
+            table.starts.add(start)
+            continue
+        let start := table.values.length()
+        table.starts.add(start)
+        if isUniform then uniform[value] := start
+        for code := first to first + BlockSize - 1 do
+            if run + 1 < runs.length() and runs[run + 1].first = code then inc(var run)
+            table.values.add(Byte(runs[run].second))
+    return table
+
+function valueAt(this: CodeTable, code: Integer): Integer
+    return Integer(this.values[this.starts[code shr BlockBits] + (code and (BlockSize - 1))])
+
+{ From `code=value`, or `first-last=value` where each next character is one more. }
+function numberTable(text: String): Map[Integer, Real]
+    var out: Map[Integer, Real] := [:]
+    for word in text.words() do
+        let sides := word.split("=")
+        let fraction := for part in sides[1].split("/") do parseReal(part).value()
+        let value := if fraction.length() = 1 then fraction[0] else fraction[0] / fraction[1]
+        for first, last in numberPairs(sides[0]) do
+            for code := first to last do
+                out[code] := value + Real(code - first)
+    return out
+
+{ From `code=code.code`. }
+function foldTable(text: String): Map[Char, String]
+    var out: Map[Char, String] := [:]
+    for word in text.words() do
+        let codes := (
+            for code in word.replace("=", replacement: ".").split(".")
+            do Char(parseInteger(code, base: 16).value())
+        )
+        out[codes[0]] := (for c in codes.slice(1, stop: codes.length()) do c.toString()).join()
+    return out
+
+test "each code point has the category and script that the files give it"
+    { the counts are those that DerivedGeneralCategory.txt states }
+    let counts := [
+        "Unassigned": 801723,
+        "UppercaseLetter": 1906,
+        "LowercaseLetter": 2366,
+        "TitlecaseLetter": 31,
+        "ModifierLetter": 473,
+        "OtherLetter": 153396,
+        "NonspacingMark": 2090,
+        "EnclosingMark": 13,
+        "SpacingMark": 477,
+        "DecimalNumber": 770,
+        "LetterNumber": 562,
+        "OtherNumber": 915,
+        "SpaceSeparator": 17,
+        "LineSeparator": 1,
+        "ParagraphSeparator": 1,
+        "Control": 65,
+        "Format": 170,
+        "PrivateUse": 137468,
+        "Surrogate": 2048,
+        "DashPunctuation": 27,
+        "OpenPunctuation": 80,
+        "ClosePunctuation": 78,
+        "ConnectorPunctuation": 10,
+        "OtherPunctuation": 643,
+        "MathSymbol": 1005,
+        "CurrencySymbol": 67,
+        "ModifierSymbol": 127,
+        "OtherSymbol": 7561,
+        "InitialPunctuation": 12,
+        "FinalPunctuation": 10,
+    ]
+    var total := 0
+    for c in GeneralCategory do
+        let ranges := withValues(CategoryRuns, values: Pair(first: Integer(c), second: Integer(c)))
+        let count := (for first, last in ranges do last - first + 1).sum()
+        assert count = counts["{c}"], "{c}"
+        total := total + count
+    assert total = MaxCode + 1
+    let scripts := for s in Script do
+        (
+            for first,
+            last in withValues(ScriptRuns, values: Pair(first: Integer(s), second: Integer(s))) do last - first + 1
+        ).sum()
+    assert scripts.sum() = MaxCode + 1
+
+test "the members of the enums stand in the order of the tables"
+    { a member that is missing here is of a script that this version of Unicode added }
+    let categories := for word in CategoryNames.words() do word.split("=")[0].split(",")[1]
+    for i, c in (for c in GeneralCategory do c).indexed() do
+        assert "{c}".toLowerCase() = categories[i]
+    let scripts := ScriptNames.words()
+    for i, word in scripts.indexed() do
+        assert "{Script(i)}".toLowerCase() in word.split("=")[0].split(","), word
+    assert scripts.length() = (for s in Script do s).length()
+
+test "a question about a character agrees with the characters with the property"
+    for name, category in [
+        "Lu": GeneralCategory.UppercaseLetter,
+        "Nd": GeneralCategory.DecimalNumber,
+        "Cn": GeneralCategory.Unassigned,
+    ] do
+        var count := 0
+        for first, last in charactersWith(name).value() do
+            assert first.category() = category and last.category() = category, name
+            count := count + Integer(last) - Integer(first) + 1
+        var asked := 0
+        for code := 0 to MaxCode do
+            if (code < FirstSurrogate or code > LastSurrogate) and Char(code).category() = category then inc(var asked)
+        assert asked = count, name
+    for code := 0 to $FFF do
+        let c := Char(code)
+        let isL := c.category() <= GeneralCategory.OtherLetter
+        assert c.isLetter() = isL, code.toHex()
+
+test "categories"
+    assert 'A'.category() = GeneralCategory.UppercaseLetter and 'é'.category() = GeneralCategory.LowercaseLetter
+    assert 'ǅ'.category() = GeneralCategory.TitlecaseLetter and '中'.category() = GeneralCategory.OtherLetter
+    assert '٣'.category() = GeneralCategory.DecimalNumber and '½'.category() = GeneralCategory.OtherNumber
+    assert 'Ⅷ'.category() = GeneralCategory.LetterNumber and '_'.category() = GeneralCategory.ConnectorPunctuation
+    assert '€'.category() = GeneralCategory.CurrencySymbol and '😀'.category() = GeneralCategory.OtherSymbol
+    assert '\u{301}'.category() = GeneralCategory.NonspacingMark and '\n'.category() = GeneralCategory.Control
+    assert '\u{E000}'.category() = GeneralCategory.PrivateUse and '\u{10FFFF}'.category() = GeneralCategory.Unassigned
+
+test "scripts"
+    assert 'a'.script() = Script.Latin and 'Ω'.script() = Script.Greek and 'ж'.script() = Script.Cyrillic
+    assert '中'.script() = Script.Han and 'の'.script() = Script.Hiragana and '7'.script() = Script.Common
+    assert '\u{301}'.script() = Script.Inherited and '\u{378}'.script() = Script.Unknown
+
+test "numbers"
+    assert '3'.numericValue() = Some(3.0) and '٣'.numericValue() = Some(3.0) and '½'.numericValue() = Some(0.5)
+    assert '⅓'.numericValue() = Some(1.0 / 3.0) and '༳'.numericValue() = Some(-0.5) and 'Ⅹ'.numericValue() = Some(10.0)
+    assert '三'.numericValue() = Some(3.0) and '兆'.numericValue() = Some(1.0e12) and '०'.numericValue() = Some(0.0)
+    assert 'a'.numericValue() is None and '-'.numericValue() is None
+
+test "identifiers"
+    for c in ['a', 'é', 'Ж', '中', 'ª', '℘'] do
+        assert c.isIdentifierStart() and c.isIdentifierPart(), "{c}"
+    for c in ['0', '٣', '_', '\u{301}', '·'] do
+        assert c.isIdentifierPart() and not c.isIdentifierStart(), "{c}"
+    for c in [' ', '-', '$', '½', '😀'] do
+        assert not c.isIdentifierPart(), "{c}"
+    { U+037A decomposes to a space and a mark: ID_Start, but not XID_Start }
+    assert not '\u{37A}'.isIdentifierStart()
+    assert charactersWith("ID_Start").value().any(r => r.first <= '\u{37A}' and r.second >= '\u{37A}')
+
+test "case folding"
+    assert "Straße".foldCase() = "strasse" and "STRASSE".foldCase() = "strasse" and "STRAẞE".foldCase() = "strasse"
+    assert "ΟΔΟΣ".foldCase() = "οδοσ" and "οδος".foldCase() = "οδοσ" and "ΟΔΟΣ".toLowerCase() = "οδος"
+    assert "ﬃ".foldCase() = "ffi" and "Éa".foldCase() = "éa" and "ŉ".foldCase() = "ʼn" and "\u{130}".foldCase() = "i\u{307}"
+    { Cherokee folds to its capitals, the older letters }
+    assert "Ꭰ".foldCase() = "Ꭰ" and "ꭰ".foldCase() = "Ꭰ" and "ᏸ".foldCase() = "Ᏸ"
+    assert "Hello, World 1".foldCase() = "hello, world 1" and "".foldCase() = "" and "中文".foldCase() = "中文"
+
+test "characters by the name of a property"
+    let spaces := charactersWith("White_Space").value()
+    assert spaces.first() = Some(Pair(first: '\t', second: '\r')) and spaces.length() = 10
+    assert charactersWith("Lt").value().first() = Some(Pair(first: 'ǅ', second: 'ǅ'))
+    assert charactersWith("Block=Greek") = Some([Pair(first: '\u{370}', second: '\u{3FF}')])
+    assert charactersWith("AHex") = Some([
+        Pair(first: '0', second: '9'),
+        Pair(first: 'A', second: 'F'),
+        Pair(first: 'a', second: 'f'),
+    ])
+    assert charactersWith("ASCII_Hex_Digit=No").value().first() = Some(Pair(first: '\0', second: '/'))
+    for names in [
+        ["White_Space", "white-space", "WSpace", "space", "Is White Space", "White_Space=Yes", "wspace = T"],
+        ["L", "Letter", "gc=L", "General_Category=Letter", "isL", "Is_Letter"],
+        ["LC", "Cased_Letter"],
+        ["Nd", "digit", "Decimal Number", "GENERALCATEGORY=DECIMAL-NUMBER"],
+        ["Script=Greek", "sc=Grek", "script=isGreek", "Is_Script=greek"],
+        ["sc=Copt", "sc=Qaac"],
+        ["blk=Latin_1_Sup", "Block=Latin-1 Supplement", "block=Latin 1"],
+        ["Grapheme_Cluster_Break=Extend", "GCB=EX"],
+        ["Extended_Pictographic", "ExtPict"],
+        ["XID_Start", "XIDS"],
+    ] do
+        let first := charactersWith(names[0])
+        assert first is Some(_), names[0]
+        for n in names do
+            assert charactersWith(n) = first, n
+    for name in [
+        "", "=", "Nope", "Script", "Script=", "Script=Nope", "gc=White_Space", "Lu=Yes", "Greek", "White_Space=Maybe",
+        "sc=Grek=Yes", "InCB", "Numeric_Value",
+    ] do
+        assert charactersWith(name) is None, name
+
+test "a property without characters is no unknown name, and surrogates are left out"
+    assert charactersWith("Cs") = Some([]) and charactersWith("Script=Katakana_Or_Hiragana") = Some([])
+    assert charactersWith("GCB=E_Base") = Some([]) and charactersWith("blk=High_Surrogates") = Some([])
+    let unknown := charactersWith("Script=Unknown").value()
+    assert unknown.any(r => r.second = '\u{D7FF}') and unknown.any(r => r.first = '\u{E000}')
+    assert unknown.last() = Some(Pair(first: '\u{E01F0}', second: '\u{10FFFF}'))
+    assert charactersWith("Block=No_Block") is Some(_)
+
+test "the ranges are in order, and no two touch"
+    for names, _ in BinaryProperties do
+        var next := 0
+        for first, last in binaryRanges(names.split(",")[0]).value() do
+            assert first >= next and last >= first, names
+            next := last + 2

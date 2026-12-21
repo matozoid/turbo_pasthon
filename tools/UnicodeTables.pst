@@ -8,10 +8,11 @@ program UnicodeTables
   - `UnicodeData.pst`, the tables `Strings`' case mapping and `Unicode`'s normalization
     read;
   - `UnicodeWidths.pst`, the table `Unicode`'s `displayWidth` and `toGraphemes` measure
-    text by.
+    text by;
+  - `UnicodePropertyData.pst`, the tables of `UnicodeProperties`.
 
   They go to OUT-DIRECTORY, by default `std` in the current directory, the repository's
-  when the tool is run from its root. Both name the version of the database, the one
+  when the tool is run from its root. All name the version of the database, the one
   the first line of `DerivedCoreProperties.txt` names; a file that names another stops
   the tool. With `--check` nothing is written: a file that differs is named, and the exit
   status is 1. It reads, in UCD-DIRECTORY:
@@ -19,12 +20,17 @@ program UnicodeTables
   - `UnicodeData.txt`: General_Category, Canonical_Combining_Class, the decompositions
     and the simple case mappings;
   - `SpecialCasing.txt`: the case mappings to more than one character;
-  - `PropList.txt`: Other_Lowercase and Other_Uppercase;
-  - `DerivedCoreProperties.txt`: Indic_Conjunct_Break;
+  - `PropList.txt`: Other_Lowercase, Other_Uppercase and the other binary properties;
+  - `DerivedCoreProperties.txt`: Indic_Conjunct_Break and the binary properties;
   - `EastAsianWidth.txt`: East_Asian_Width (UAX #11);
   - `auxiliary/WordBreakProperty.txt`: MidLetter, MidNumLet and Single_Quote;
   - `auxiliary/GraphemeBreakProperty.txt`: Grapheme_Cluster_Break (UAX #29);
-  - `emoji/emoji-data.txt`: Extended_Pictographic (UTS #51).
+  - `emoji/emoji-data.txt`: Extended_Pictographic and the other properties of emoji (UTS #51);
+  - `extracted/DerivedBinaryProperties.txt`: Bidi_Mirrored;
+  - `extracted/DerivedNumericValues.txt`: Numeric_Value, also that of Chinese characters;
+  - `Scripts.txt` and `Blocks.txt`: Script and Block;
+  - `CaseFolding.txt`: the full case foldings;
+  - `PropertyAliases.txt` and `PropertyValueAliases.txt`: the names of all of these.
 
   The composition exclusions (`CompositionExclusions.txt`) are written out below, as
   the standard lists them: the scripts whose decomposed forms are the preferred ones, and
@@ -35,7 +41,12 @@ program UnicodeTables
   bits 2 to 5 its class for the grapheme cluster rules, bits 6 and 7 its
   Indic_Conjunct_Break of Linker (1) or Extend (2). The bytes are cut into blocks of 128
   code points, a block that repeats is written once, and a list gives each 128 code
-  points their block, a run of one block as `block*count`. }
+  points their block, a run of one block as `block*count`.
+
+  In `UnicodePropertyData.pst` a property with a value for each code point is a list of runs,
+  `first=value`, each up to the next one, and a binary property a list of ranges. The
+  members of `GeneralCategory` and `Script` in `UnicodeProperties` stand in the order of the
+  values: a test there says so when a new version of Unicode has another script. }
 
 uses IO, Strings, Paths, Files, Env, PasthonSource
 
@@ -63,6 +74,20 @@ type
         { Indic_Conjunct_Break, by code point: 0 None, 1 Linker, 2 Extend, 3 Consonant }
         conjunct: List[Integer]
         pictographic: List[Boolean]
+        { the binary properties, by name: their ranges, first and last }
+        binary: Map[String, List[Pair[Integer, Integer]]]
+        { Script, by code point: its place in `scriptNames` }
+        script: List[Integer]
+        { the values of Script, each with its names, by the alphabet }
+        scriptNames: List[List[String]]
+        { Block, by code point: its place in `valueNames["blk"]` }
+        block: List[Integer]
+        { Numeric_Value as written, `1/2` for a half, and the full case foldings, by code point }
+        numeric: Map[Integer, String]
+        folding: Map[Integer, List[Integer]]
+        { the names of each property and of its values, from the two files of aliases }
+        propertyNames: List[List[String]]
+        valueNames: Map[String, List[List[String]]]
 
 const
     { CompositionExclusions.txt: script-specific and post-composition-version }
@@ -78,6 +103,18 @@ const
     Classes = [
         "Other", "CR", "LF", "Control", "Extend", "ZWJ", "Regional_Indicator", "Prepend", "SpacingMark", "L", "V", "T",
         "LV", "LVT", "Pictographic", "Consonant",
+    ]
+    { The general categories in the order of `GeneralCategory` in `UnicodeProperties`, that of
+      UAX #44: those of a group, such as `L`, stand together. }
+    Categories = [
+        "Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd", "Nl", "No", "Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po",
+        "Sm", "Sc", "Sk", "So", "Zs", "Zl", "Zp", "Cc", "Cf", "Cs", "Co", "Cn",
+    ]
+    BinaryFiles = [
+        "PropList.txt",
+        "DerivedCoreProperties.txt",
+        "emoji/emoji-data.txt",
+        "extracted/DerivedBinaryProperties.txt",
     ]
     { a block is 2 to the power `BlockBits` code points }
     BlockBits = 7
@@ -152,6 +189,14 @@ unsafe function load(dir: Path): Ucd
         class: [],
         conjunct: [],
         pictographic: [],
+        binary: [:],
+        script: [],
+        scriptNames: [],
+        block: [],
+        numeric: [:],
+        folding: [:],
+        propertyNames: [],
+        valueNames: [:],
     )
     for i := 1 to CodePoints do
         u.category.add("Cn")
@@ -237,7 +282,89 @@ unsafe function load(dir: Path): Ucd
             let r := range(f[0])
             for cp := r[0] to r[1] do
                 u.pictographic[cp] := true
+    u.loadProperties(dir)
     return u
+
+{ `ranges` in order, with those that touch joined. }
+function joined(ranges: List[Pair[Integer, Integer]]): List[Pair[Integer, Integer]]
+    ranges.sort(key: r => r.first)
+    var out: List[Pair[Integer, Integer]] := []
+    for r in ranges do
+        let last := out.length() - 1
+        if last >= 0 and r.first <= out[last].second + 1 then
+            out[last].second := max(out[last].second, r.second)
+        else
+            out.add(r)
+    return out
+
+{ `name` as UAX44-LM3 compares names: without case, spaces, `_` and `-`. }
+function looseName(name: String): String
+    return name.toLowerCase().replace(" ", replacement: "").replace("_", replacement: "").replace("-", replacement: "")
+
+{ The names of a line of an aliases file, each once. }
+function looseNames(names: List[String]): List[String]
+    return (for n in names do looseName(n)).toSet().toList()
+
+{ The place in `values`, lists of names, of the one that `name` is a name of. }
+unsafe function placeOf(values: List[List[String]], name: String): Integer
+    let loose := looseName(name)
+    for i, names in values.indexed() do
+        if loose in names then return i
+    fail("{name} isn't in PropertyValueAliases.txt")
+    return 0
+
+{ Reads what only `UnicodeProperties` needs. }
+unsafe procedure loadProperties(var this: Ucd, dir: Path)
+    for line in this.linesOf(dir, name: "PropertyAliases.txt") do
+        let f := fields(line)
+        if f.length() >= 2 then this.propertyNames.add(looseNames(f))
+    for line in this.linesOf(dir, name: "PropertyValueAliases.txt") do
+        let f := fields(line)
+        if f.length() < 3 then continue
+        this.valueNames.putIfAbsent(f[0], [])
+        this.valueNames[f[0]].add(looseNames(f.slice(1, stop: f.length())))
+    for file in BinaryFiles do
+        for line in this.linesOf(dir, name: file) do
+            let f := fields(line)
+            { one with a third field, Indic_Conjunct_Break, isn't binary }
+            if f.length() <> 2 then continue
+            let r := range(f[0])
+            this.binary.putIfAbsent(f[1], [])
+            this.binary[f[1]].add(Pair(first: r[0], second: r[1]))
+    for name in this.binary.keys() do
+        this.binary[name] := joined(this.binary[name])
+    { by the long name, as the members of `Script` are }
+    this.scriptNames := this.valueNames["sc"]
+    this.scriptNames.sort(key: names => names[1 mod names.length()])
+    let unknown := placeOf(this.scriptNames, name: "Unknown")
+    this.script := [unknown].repeated(count: CodePoints)
+    for line in this.linesOf(dir, name: "Scripts.txt") do
+        let f := fields(line)
+        if f.length() < 2 then continue
+        let value := placeOf(this.scriptNames, name: f[1])
+        let r := range(f[0])
+        for cp := r[0] to r[1] do
+            if this.script[cp] <> unknown then fail("{cp.toHex()} has two scripts")
+            this.script[cp] := value
+    let blockNames := this.valueNames["blk"]
+    this.block := [placeOf(blockNames, name: "No_Block")].repeated(count: CodePoints)
+    for line in this.linesOf(dir, name: "Blocks.txt") do
+        let f := fields(line)
+        if f.length() < 2 then continue
+        let value := placeOf(blockNames, name: f[1])
+        let r := range(f[0])
+        for cp := r[0] to r[1] do
+            this.block[cp] := value
+    for line in this.linesOf(dir, name: "extracted/DerivedNumericValues.txt") do
+        let f := fields(line)
+        if f.length() < 4 then continue
+        let r := range(f[0])
+        for cp := r[0] to r[1] do
+            if cp in this.numeric then fail("{cp.toHex()} has two numeric values")
+            this.numeric[cp] := f[3]
+    for line in this.linesOf(dir, name: "CaseFolding.txt") do
+        let f := fields(line)
+        if f.length() >= 3 and (f[1] = "C" or f[1] = "F") then this.folding[hex(f[0])] := hexList(f[2])
 
 function has(this: Ucd, prop: String, cp: Integer): Boolean
     case this.props.get(prop) of
@@ -399,6 +526,171 @@ function unicodeData(this: Ucd): String
     ))
     return out.join(separator: "\n")
 
+function rangeText(first, last: Integer): String
+    return if first = last then first.toHex() else "{first.toHex()}-{last.toHex()}"
+
+function rangeTexts(ranges: List[Pair[Integer, Integer]]): List[String]
+    return for r in ranges do rangeText(r.first, last: r.second)
+
+{ `values`, one for each code point, as runs: `first=value`, each up to the next. }
+function runs(values: List[Integer]): List[String]
+    return for cp, value in values.indexed() do
+        if cp > 0 and values[cp - 1] = value then continue
+        "{cp.toHex()}={value.toHex()}"
+
+{ The names of values, each list with the values that it stands for: `lu,uppercaseletter=0`. }
+function namesOfValues(names: List[List[String]]): List[String]
+    return for value, all in names.indexed() do "{all.join(separator: ",")}={value.toHex()}"
+
+{ The names of the general categories and of their groups, `l,letter=0-4`. A group is of the
+  categories whose short name starts with its own; `LC` is of the first three. }
+unsafe function categoryNames(this: Ucd): List[String]
+    let all := this.valueNames["gc"]
+    var out := namesOfValues(for c in Categories do all[placeOf(all, name: c)])
+    for names in all do
+        let short := names[0]
+        if short = "lc" then
+            out.add("{names.join(separator: ",")}=0-2")
+        else if short.byteLength() = 1 then
+            let members := for i, c in Categories.indexed() do if c.toLowerCase().startsWith(short) then i
+            let first := members.first().value()
+            let last := members.last().value()
+            if last - first + 1 <> members.length() then fail("the categories of {short} don't stand together")
+            out.add("{names.join(separator: ",")}={rangeText(first, last: last)}")
+    if out.length() <> all.length() then fail("PropertyValueAliases.txt has a general category that Categories lacks")
+    return out
+
+{ The names of the values of Grapheme_Cluster_Break: their places in `Classes`, and after those
+  the ones that no character has any more. }
+function breakNames(this: Ucd): List[String]
+    var values := for c in Classes do if c <> "Pictographic" and c <> "Consonant" then [looseName(c)]
+    for names in this.valueNames["GCB"] do
+        var found := false
+        for i := 0 to values.length() - 1 do
+            if values[i][0] in names then
+                values[i] := names
+                found := true
+        if not found then values.add(names)
+    return namesOfValues(values)
+
+{ The numeric values: `cp=value`, and `first-last=value` where each next character is one more. }
+function numericValues(this: Ucd): List[String]
+    var out: List[String] := []
+    var cp := 0
+    while cp < CodePoints do
+        let first := cp
+        inc(var cp)
+        if this.numeric.get(first) is Some(value) then
+            if parseInteger(value) is Ok(n) then
+                while this.numeric.get(cp) = Some("{n + cp - first}") do inc(var cp)
+            out.add("{rangeText(first, last: cp - 1)}={value}")
+    return out
+
+{ The full case foldings that aren't the simple lowercase mapping, those of characters that only
+  have the latter, to themselves, and that of `Σ`: text in lower case may get a `ς` for it. }
+function foldings(this: Ucd): List[String]
+    return for cp := 0 to CodePoints - 1 do
+        let folded := this.folding.get(cp).getOr(default: [cp])
+        if folded = [this.lower.get(cp).getOr(default: cp)] then continue
+        "{cp.toHex()}={codes(folded)}"
+
+{ The text of std/UnicodePropertyData.pst. }
+unsafe function unicodePropertyData(this: Ucd): String
+    let doc := """
+        The tables of the Unicode Character Database {this.version} that `UnicodeProperties` reads.
+        Code points and values are in hexadecimal. Runs are `first=value`, each up to the next;
+        ranges `first-last`, or one code point. Names are as UAX44-LM3 compares them, in lower
+        case without spaces, `_` and `-`, the short one first.
+        """
+    let header := generatedHeader(
+        "UnicodePropertyData",
+        tool: "tools/UnicodeTables.pst",
+        sources: concat(
+            ["UnicodeData.txt", "Scripts.txt", "Blocks.txt", "auxiliary/GraphemeBreakProperty.txt"],
+            concat(
+                BinaryFiles,
+                [
+                    "extracted/DerivedNumericValues.txt",
+                    "CaseFolding.txt",
+                    "PropertyAliases.txt",
+                    "PropertyValueAliases.txt",
+                ],
+            ),
+        ),
+        doc: doc,
+    )
+    var out: List[String] := [header]
+    out.add("uses UnicodeData\n")
+    out.add("const")
+    out.add(constant(
+        "CategoryRuns",
+        "General_Category: the runs, a value the place in `GeneralCategory`",
+        runs(for c in this.category do Categories.indexOf(c).value()),
+    ))
+    out.add(constant(
+        "CategoryNames",
+        "The names of the general categories and their groups, with the value or values of each",
+        this.categoryNames(),
+    ))
+    out.add(constant("ScriptRuns", "Script: the runs, a value the place in `Script`", runs(this.script)))
+    out.add(constant(
+        "ScriptNames",
+        "The names of the scripts, with the value of each",
+        namesOfValues(this.scriptNames),
+    ))
+    out.add(constant(
+        "GraphemeBreakRuns",
+        "Grapheme_Cluster_Break: the runs, a value one of `GraphemeBreakNames`",
+        runs(this.class),
+    ))
+    out.add(constant("GraphemeBreakNames", "The names of the grapheme cluster breaks", this.breakNames()))
+    out.add(constant("BlockRuns", "Block: the runs, a value one of `BlockNames`", runs(this.block)))
+    out.add(constant("BlockNames", "The names of the blocks", namesOfValues(this.valueNames["blk"])))
+    var identifier := [0].repeated(count: CodePoints)
+    for i, name in ["XID_Continue", "XID_Start"].indexed() do
+        for r in this.binary[name] do
+            for cp := r.first to r.second do
+                if identifier[cp] <> i then fail("{cp.toHex()} is XID_Start and not XID_Continue")
+                identifier[cp] := i + 1
+    out.add(constant(
+        "IdentifierRuns",
+        "XID_Start and XID_Continue: the runs, 2 for a character with both and 1 for only the latter",
+        runs(identifier),
+    ))
+    out.add(constant(
+        "NumericValues",
+        "Numeric_Value, as `code=value`; in a range each next character is one more",
+        this.numericValues(),
+    ))
+    out.add(constant(
+        "Foldings",
+        "The full case foldings (C and F in CaseFolding.txt) that differ from SimpleLower",
+        this.foldings(),
+    ))
+
+    { the binary properties; those that `UnicodeData` has come from there }
+    let shared := [
+        "Cased": this.ranges(isCased),
+        "Case_Ignorable": this.ranges(isCaseIgnorable),
+        "Uppercase": this.ranges(isUppercase),
+        "Lowercase": this.ranges(isLowercase),
+    ]
+    var pairs: List[String] := []
+    for name, ranges in this.binary do
+        if name = "XID_Start" or name = "XID_Continue" then continue
+        let constantName := "{name.upperCamel()}Ranges"
+        let names := this.propertyNames[placeOf(this.propertyNames, name: name)]
+        if shared.get(name) is Some(own) then
+            if own <> rangeTexts(ranges) then fail("{name} in UnicodeData.pst differs from DerivedCoreProperties.txt")
+            let dataName := if name = "Case_Ignorable" then "CaseIgnorable" else name
+            pairs.add("        Pair(first: \"{names.join(separator: ",")}\", second: UnicodeData::{dataName}),")
+        else
+            out.add(constant(constantName, "{name}: the ranges", rangeTexts(ranges)))
+            pairs.add("        Pair(first: \"{names.join(separator: ",")}\", second: {constantName}),")
+    out.add("    \{ The names of the binary properties but XID_Start and XID_Continue, and their ranges }")
+    out.add("    export BinaryProperties = [\n{pairs.join(separator: "\n")}\n    ]\n")
+    return out.join(separator: "\n")
+
 { The columns of `cp`: by its East_Asian_Width where that is Wide or Fullwidth (2) or
   Ambiguous, Narrow or Halfwidth (1); a neutral character by its General_Category,
   marks, controls, format characters, line and paragraph separators and surrogates none
@@ -521,7 +813,8 @@ unsafe procedure main()
     let u := load(path(a[0]))
     let staleData := save(out.resolve("UnicodeData.pst"), text: u.unicodeData(), options: options)
     let staleWidths := save(out.resolve("UnicodeWidths.pst"), text: u.unicodeWidths(), options: options)
-    if staleData or staleWidths then
+    let staleProperties := save(out.resolve("UnicodePropertyData.pst"), text: u.unicodePropertyData(), options: options)
+    if staleData or staleWidths or staleProperties then
         halt(1)
 
 main()
