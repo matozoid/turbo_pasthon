@@ -2596,6 +2596,14 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
 
+### #435 Gtk: Key events from a `dialogWindow`
+
+lib · gtk3 · request · high · filed 2026-12-21, from did
+
+did asks for `EventKind.Key` events from a `dialogWindow` as from the main window, Escape staying its `Quit`: iD's modal
+also closes on Backspace (modal.js:64), and did would look for `KeyBackspace` itself. `onDialogKey` passes on only
+Escape.
+
 ## Closed
 
 ### #429 A lambda without a value is taken for `function(...): R`, and the routine then has no value to return
