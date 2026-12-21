@@ -340,6 +340,46 @@ numbers below with "off" or "from the tree" are of.
   Which `new` is left shows best with `PST_IR=show:Unit.routine` and counting `:= new ` in the first listing,
   against the compiler before; a fault in what is kept shows as "a variable without a value on every path"
   when a branch that leaves (`return` in a `case` arm) goes through `effect` instead of `value`.
+  Then (2026-12-21, after a profile with `callgrind` on a `--profile` build, 80x60, 4 samples: 109
+  thousand blocks made, 49 in `normalAt`, 23 in `light`, 20 in `bounce`, and 38 thousand lists in
+  `Cameras.ray`), three steps, in the order of what they gave:
+  - A record of numbers that is made may go on whole once, on each path and not in a loop, into a
+    record that is made (`Ray(origin: point, ...)`) or as a branch of a conditional (`gathers`):
+    put in the variables of that if it is kept so too, else gathered into a block there, once, as
+    it would have been one where it was made. The conditional of a `let` may have branches that
+    only name a record if another makes one (`let facing := if entering then outward else
+    -outward`, `madePartly`). A parameter that goes on so gets the address of the caller's
+    numbers (`byAddress`), as a block in the caller's frame can't go into a record. Lumen tiny
+    -10.3%, room -11.3% instructions, blocks 109 to 11 thousand; the compiler the same speed for
+    the same source and 7 KB (0.19%) larger.
+  - The item that `x is Some(y)` takes apart in the condition of an `if` or `while` comes as its
+    fields if what runs while `y` is there only reads those (`boundApart`), a `return Some(y)`
+    counts as giving it back as the item's fields, and `try f()` puts the item in the variables of
+    the `let` or `var` (`triedCall`). This was Synth's: each `Frame` from stage to stage was a
+    block, 5.9 million in a short score, now 5 thousand; Synth -5.1% instructions, Lumen and the
+    compiler the same.
+  - A call of a function whose body only gives a calm expression (`ray.inverse()`, a record of
+    numbers of its parameter's fields) changes nothing, so the arguments before it are borrowed
+    and not copied (`calmBody`), but for what is in a box, whose borrowing a call ends in the IR
+    (the checks of the IR found that in a debug build, where the call stays one): Lumen -0.4%
+    (`nearest` no longer copies `this` and `solids` before `ray.inverse()`); the compiler the same
+    in size and speed for the same source.
+
+  | | before | gathers | `is Some` | calm calls | C, `gcc -O1` |
+  |---|---|---|---|---|---|
+  | Lumen tiny, million instructions | 9,770 | 8,765 | 8,765 | 8,731 | 8,359 |
+  | Lumen room 160x120 8 samples, million | 7,181 | 6,370 | 6,370 | 6,354 | 7,081 |
+  | Synth, the minute, million | 17,679 | 17,679 | 16,778 | 16,778 | |
+  | the compiler building itself, million | 10,817 | 10,869 | 10,890 | 10,902 | |
+  | the compiler, bytes | 3,849,912 | 3,866,304 | 3,873,368 | 3,876,952 | |
+
+  Left in Lumen: `Cameras.ray`, two lists a ray (`[...]` given to `times`, and what `times` gives,
+  which `toVec3` only reads), about 4% of the instructions with their making and freeing, and
+  `times` itself, whose loops check three bounds a turn that a `for` from 0 to `Cols - 1` over an
+  `Array[T, Cols]` can't break; `Random`'s `wrappedProduct` and `wrappedSum`, 5.6% (C's generator
+  1.6%). `rt_release` in the compiler is 14% of its time, nearly all in waiting for memory (the
+  counts of fields and the free lists), so a shorter path for blocks without references would
+  gain little there.
 - **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
   the IR, and C at `gcc -O1`:
 

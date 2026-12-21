@@ -1833,6 +1833,47 @@ and `ray`, as `ray.inverse()` is computed after them; and (d), counted fields. W
 (tiny, `--profile`): `span` 22%, `light` 12% (with `nearest` written in it), `Bvh.search` 12%, `rt_release` 7%
 (was 14%).
 
+2026-12-21, the rest, in the order of what a profile (`callgrind`, `--profile` build, tiny at 80x60, 4 samples:
+109 thousand blocks, 49 of them in `normalAt`, 23 in `light`, 20 in `bounce`; 38 thousand lists in `Cameras.ray`)
+said they would give, each its own commit, case build.records-apart:
+
+- A record of numbers that is made may go on whole once, on each path and not in a loop, into a record that is made
+  or as a branch of a conditional (`gathers`): `Ray(origin: point, direction: direction)`, `if ... then facing
+  else ...`. Where that is kept as its numbers too they go into its variables; where it is a block, it is made
+  there once, as it would have been where it was made. The conditional of a `let` may have branches that only name
+  a record if another makes one (`let facing := if entering then outward else -outward`), and a parameter that
+  goes on so gets the address of the caller's numbers (`byAddress`). So `normalAt`, `bounce` and `light` make no
+  block: 109 to 11 thousand.
+- Then Synth, the other program with records in a hot loop, which none of that changed: the item that `x is
+  Some(y)` takes apart in an `if` or `while` condition comes as its fields where `y` is only read by them or given
+  back as `Some(y)` (`boundApart`), and `try f()` puts the item in the variables of a `let` or `var` that is kept
+  so (`triedCall`). Its `Frame`s no longer are blocks: 5.9 million in a short score to 5 thousand.
+- A call of a function whose body only gives a calm expression (`ray.inverse()`) changes nothing, so `nearest` no
+  longer copies `this` and `solids` before it (`calmBody`); not for what is in a box, whose borrowing the IR ends
+  at a call.
+
+| | before | gathers | `is Some` | calm calls | C, `gcc -O1` |
+|---|---|---|---|---|---|
+| Lumen tiny, 320x240, 16 samples, 1 job, million instructions | 9,770 | 8,765 | 8,765 | 8,731 | 8,359 |
+| the same, ms | 1,323 | 1,228 | 1,226 | 1,233 | 1,244 |
+| Lumen room, 160x120, 8 samples, 1 job, million instructions | 7,181 | 6,370 | 6,370 | 6,354 | 7,081 |
+| the same, ms | 1,438 | 1,350 | 1,345 | 1,353 | 1,153 |
+| Synth, the minute, million instructions | 17,679 | 17,679 | 16,778 | 16,778 | |
+| the compiler building itself, million instructions | 10,817 | 10,869 | 10,890 | 10,902 | |
+| the compiler, bytes | 3,849,912 | 3,866,304 | 3,873,368 | 3,876,952 | |
+
+Lumen tiny -10.6%, room -11.5%, now fewer instructions than C for room; Synth -5.1%. The compiler grows by 0.7%
+with the new source; built from the source of before, it is the same speed (10,943 and 10,941 million to build
+that source) and 7.7 KB (0.2%) larger, nearly all from the first step; the new questions cost it 0.2%. In ms
+Lumen tiny is now level with C, and room 17% behind it though it runs fewer instructions.
+Left: (a) `Cameras.ray`, two lists a ray (`[...]` given to `times`, and what `times` gives, which `toVec3` only
+reads), with making and freeing them about 4% of Lumen's instructions, and in `times` three bound checks a turn
+that a `for` from 0 to `Cols - 1` over an `Array[T, Cols]` can't fail; (b) `Random`'s `wrappedProduct` and
+`wrappedSum` (5.6% of Lumen, C's generator 1.6%), which need a wrapping product in the language (#438); (d)
+counted fields, not done: no program measured here makes such records in a hot loop any more, and the compiler's
+`rt_release` (14% of its time) is waiting for memory, not the work of counting. `pst lsp`, `mcp`, `query` and
+`index` are not touched by these: no change of the language.
+
 ### #401 Small things of the language and its messages, met while writing Lumen
 
 language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's
@@ -2722,6 +2763,23 @@ it of `for` expressions and of lambdas for functions. `pst lsp`, `pst mcp`, `que
 were checked: they report the new messages as they are, nothing else changed for them. Open: whether
 a `for` expression's body may be a `case` or have branch blocks (to decide with the user), and the
 Html unit.
+
+### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
+
+std, language · speed · filed 2026-12-21, from #400
+
+A `UInt64` that leaves its range panics in a debug build (SPEC §4, "No surprises when it runs"), so `std/Random.pst`
+computes the product and the sum that wrap around at 2^64, which xoshiro256** and SplitMix64 are made of, by
+hand: `wrappedProduct` as three products of 32-bit halves and `wrappedSum`, which compares first. In Lumen
+(tiny at 80x60, 4 samples, `callgrind` on a `--profile` build) `nextBits`, `wrappedProduct`, `random` and
+`wrappedSum` are 8.3 of 149 million instructions, 5.6%; C's generator in `examples/lumen/c/lumen.c`, the same
+numbers, 2.1 million: one `imul` and one `add` each. Not a matter of the code generator: the arithmetic asked
+for is different.
+
+To decide with the user: how a program says that a sum or a product of unsigned integers is meant to wrap
+around, so that it is one instruction in both builds: routines in System (`wrappingPlus`, `wrappingTimes`, or
+as Pascal has none, a name of our own), or a type whose arithmetic wraps (`Word64`?). Then `Random` uses it,
+and so can `Hashes`, which has the same two routines by hand.
 
 ## Closed
 
