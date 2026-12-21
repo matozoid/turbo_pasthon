@@ -2520,6 +2520,38 @@ after it, stay as they are. After the release they become a `case` whose `None:`
 
 The units of std that the compiler uses had none.
 
+### #431 What the AI trial of 2026-12-21 found: a list of `Some`s, a name in a lambda's `is`, messages without the unit
+
+language · library · diagnostics · filed 2026-12-21, from the trial on a new AI session (rule 4) for #348, #391, #392, #389, #386, #416, #410, #427, #406, #411
+
+Eleven tasks written by a new session from the guide, SPEC and the compiler alone (scratchpad trial-1221, t1 to t11). All
+check and run. Eight on the first or second try. What was meant came naturally: `while try readln() is Some(line)`,
+`return Ok(try parseSettings(text))` widening the error (#391), `Err(BadSyntax(e)):` over the wider union (#427), a two-key
+`compare` (#389), `Savings(var s):` in a loop over a list (#416), typed constants of a `BitSet[Byte]` and an empty list
+(#392), `walk` (#406), `runForOutput` and `path("git")` from PATH (#411). Not met by the tasks: blocks as arms (#410; the
+task was written with a statement `if`, which is right there) and `_ :=` in a lambda. What stood in the way:
+
+- **A list of `Some`s of different variants isn't a `List[Option[Shape]]`**, also as an argument whose parameter says so:
+  `tally([Some(Circle(..)), None, Some(Rect(..))])` is `E0300`, "expected List[Option[Shape]], found [Some[Circle], None,
+  Some[Rect]]". The guide says items get their common union; with the expected type known it should simply be that type.
+  A bug; the message names no repair either.
+- **A name bound by `is` in a lambda**: `shapes.count(s => s is Some(Circle(c)) and c.radius = 1.0)` is `E0809` (names only
+  in the condition of an `if` or `while`), and its advice `_` loses the value. To decide: whether a lambda whose body is such
+  a condition may bind, as `and` after `is` does in an `if`.
+- **`try` in a `test` block** is `E0508`, whose message speaks of functions and procedures. To decide: a `test` as a
+  procedure that can fail, so `try` fails the test with the error; or at least a message that says to write
+  `assert x is Ok(_)`.
+- **Messages without the unit**: `file.readText()` without `uses Files` is `E0320` "Path has no field 'readText', and no
+  function 'readText' is visible", and `args()` without `uses Env` is `E0100`. #387 made `E0320` name the unit for some;
+  not for these.
+- **A trait's form copied into a routine**: `function plus(this, other: Money)` is `E0052` "'this' needs its type here";
+  the message could show `plus(this: Money, other: Money)`. The `E0700` after it has the placeholders `B` and `C`.
+- **An own `compare` gives `=` too**, so two employees of one department and salary are equal whatever their names. That is
+  SPEC's rule (#389 says why); the guide doesn't say it where it shows a `compare`.
+- **Standard input whole**: no routine reads all of it at once; the program gathered `readln` lines.
+- **A temporary file in a test**: none found by the AI (`tempDirectory` exists; the guide could name it where tests are).
+- A failed `assert` on records showed no values (decided, being built: #393).
+
 ## Closed
 
 ### #413 `Args`: a command has subcommands or arguments, not both
