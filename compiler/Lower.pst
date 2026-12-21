@@ -916,6 +916,21 @@ procedure keep(this: ref Lowering, e: Expr, p: Parts)
         for i, from in q.leaves().indexed() do
             this.now[to_[i].at] := Int32(this.another(Integer(this.now[from.at]), from.ty))
         return
+    if this.triedCall(x) is Some(c) then  { `try f()`: `f` gives the item of its `Option` as its fields }
+        let t := l.typeOfExpr(c)
+        let count := this.now.length()
+        let d := this.newSink(t, apart: true)
+        this.callOption(c, this.opens(c, t).value(), d)
+        this.land(d.none)
+        this.fails(-1, l.env.variants(t)[1])
+        this.land(d.some)
+        if this.at >= 0 then
+            let to_ := p.leaves()
+            for i, from in d.item.leaves().indexed() do
+                this.now[to_[i].at] := this.now[from.at]
+                this.now[from.at] := None32
+        this.cutTo(count)
+        return
     if l.callIn(x) is Some(c) and l.typeOfExpr(x) = p.ty and l.callOf(c) is Some(m) then
         if m.sig.kind = "record" then
             for i, f in p.fields.indexed() do
@@ -1153,10 +1168,7 @@ function keptApart(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
     let t := l.subT(l.symType(sym.value()))
     if l.typeOfExpr(x.value) <> t or not l.plainRecord(t) then return false
     var w := Wholes(values: [x.value])
-    var given := this.exit.fields is Some(_)
-    if this.exit.sink is Some(d) then
-        given := d.item.fields.length() > 0
-    this.wholeIn(rest, id, x.mutable, var w, givesFields: given)
+    this.wholeIn(rest, id, x.mutable, var w, givesFields: this.givesFields())
     var made := true
     for e in w.values do
         if not this.isMade(e, t) then
@@ -1187,7 +1199,16 @@ function isMade(this: Lowering, e: Expr, t: Type): Boolean
         else:
             if l.callIn(x) is Some(c) and l.callOf(c) is Some(m) then
                 return m.sig.kind = "record" or this.givenApart(m, l.inFields(t))
-            return false
+            return this.triedCall(x) is Some(_)
+
+{ The call `c` if `e` is `try c`, and `c` gives an `Option` of a record of numbers, which it can give
+  as its fields (`Giving.ItemFields`). }
+function triedCall(this: Lowering, e: Expr): Option[Call]
+    let l := this.l
+    if e.unparen() is Unary(u) and u.op = "try" and u.operand.unparen() is Call(c) then
+        let t := l.typeOfExpr(u.operand)
+        if this.opens(c, t) is Some(_) and l.plainRecord(l.itemOf(t)) then return Some(c)
+    return None
 
 { For `isMade`: whether the value `e` of a branch, of type `t`, is made there, leaves, is kept as its
   fields already, or is what the arm's label binds to the name `bound`, which is read from what is
@@ -1234,13 +1255,17 @@ procedure wholeIn(
                     this.wholeIn(arm.body.asBlock().stmts, id, assigned, var w, givesFields: givesFields)
             else: pass
 
-{ Whether `e`, which a `return` gives, is the variable `id`, or a conditional of which some branch is
-  that: adds those names to `names`. }
+{ Whether `e`, which a `return` gives, is the variable `id`, `Some` of it, or a conditional of which
+  some branch is that: adds those names to `names`. }
 function returnedIn(this: Lowering, e: Expr, id: Integer, var names: Set[Integer]): Boolean
     if this.isNameOf(e, id) then
         names.add(e.unparen().exprId())
         return true
     var any := false
+    if e.unparen() is Call(c) and this.l.callOf(c) is Some(m) and m.sig.kind = "record" then
+        { `Some(x)`: the item, which a routine can give as its fields too }
+        if this.l.env.sumVariant(this.l.typeOfExpr(e)) = "Some" and m.slots[0] is Some(sl) then
+            return this.returnedIn(sl.expr, id, var names)
     if e.unparen() is IfExpr(x) then
         for b in x.branches do
             any := this.returnedIn(b.value, id, var names) or any
@@ -2826,10 +2851,30 @@ function armApart(this: Lowering, t: Type, arm: CaseArm): Boolean
     let sym := arm.labels.bound(l)
     if sym is None then return false
     let id := sym.value().id
-    let b := arm.body.asBlock()
+    return this.boundApart(t, id, Ahead(blocks: [arm.body.asBlock()]))
+
+{ The same for the item that `x is Some(y)` binds to the variable `id` in a condition, while the code
+  `ahead` runs: it is only read by its fields, put in such variables, or given back as the item
+  by a routine that gives that as its fields. }
+function boundApart(this: Lowering, t: Type, id: Integer, ahead: Ahead): Boolean
+    let l := this.l
+    if l.strict or not l.plainRecord(l.itemOf(t)) then return false
     var whole: Set[Integer] := []
-    this.keptWhole(b.stmts, id, var whole)
-    return this.onlyFields(b.bodyExprs(), id, whole: whole, passing: true)
+    var w := Wholes()
+    var es := ahead.exprs
+    for b in ahead.blocks do
+        this.keptWhole(b.stmts, id, var whole)
+        this.wholeIn(b.stmts, id, false, var w, givesFields: this.givesFields())
+        es.append(b.bodyExprs())
+    if w.returned then return false
+    for n in w.names do
+        whole.add(n)
+    return this.onlyFields(es, id, whole: whole, passing: true)
+
+{ Whether this routine gives its record, or the item of its `Option`, as its fields. }
+function givesFields(this: Lowering): Boolean
+    if this.exit.sink is Some(d) then return d.item.fields.length() > 0
+    return this.exit.fields is Some(_)
 
 { Adds to `whole` the record variable `id`, or a record in it, where an assignment in `ss` puts it in
   variables that are kept as their fields. }
@@ -3139,7 +3184,7 @@ procedure bind(this: ref Lowering, x: IsExpr, no: ref Join, ahead: Ahead)
     let sym := [x.label].bound(l).value()
     let bt := l.subT(l.symType(sym))
     if steps.length() = 1 and l.isSome(t, i) and x.subject.unparen() is Call(c) and this.opens(c, t) is Some(callee) then
-        let d := this.newSink(t)
+        let d := this.newSink(t, apart: this.boundApart(t, sym.id, ahead))
         this.callOption(c, callee, d)
         this.land(d.none)
         this.fallTo(no)

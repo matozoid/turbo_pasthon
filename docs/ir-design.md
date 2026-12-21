@@ -204,7 +204,11 @@ where that is kept as its numbers too, its numbers are put in those; where it is
 record is made into a block there, once, as it would have been where it was made.
 An `Option` that a `case` takes apart where it is made gives its item as its numbers
 (`Giving.ItemFields`) if the arm only reads those or is the item itself, or, in a `case` statement,
-puts it in variables that are kept so.
+puts it in variables that are kept so; so does one that `x is Some(y)` takes apart in the condition
+of an `if` or `while`, where what runs while `y` is there does so (`boundApart`). Both may also
+give the item back as `Some(y)`, or a variable kept so as `Some(v)`, in a routine that gives its
+item as its numbers. `try f()`, where `f` gives an `Option` of such a record, puts the item in
+the variables of the `let` or `var` it is the record of, and counts as made there (`triedCall`).
 
 Such a record goes to a routine without a block where the body of that takes its parameter so:
 - written in place, a parameter of which the body only reads the fields (`readsByFields`) is a name
