@@ -326,6 +326,9 @@ type
         { The values that are known to lie between 0 and a number, both included, by that number:
           the variable of a `for` loop from one constant to another. }
         highest: Map[Integer, Integer] := [:]
+        { The values that are known to be 0 or more and less than the length of a list, by that list:
+          the variable of a `for` loop from a constant to the list's `length() - 1`, or back. }
+        inLength: Map[Integer, Integer] := [:]
         { The routine, and those being computed where they are called. }
         placing: List[Callee] := []
         { The place in the program where it calls a standard unit, while a routine of that is
@@ -2265,6 +2268,10 @@ procedure forLoop(this: ref Lowering, x: ForRange)
             let low := if x.down then this.f.n[stop] else this.f.n[first]
             if low >= 0 then
                 this.highest[Integer(this.now[i])] := if x.down then this.f.n[first] else this.f.n[stop]
+        else if this.lastOf(if x.down then first else stop) >= 0 then
+            let low := if x.down then stop else first
+            if this.f.isConst(low) and this.f.n[low] >= 0 then
+                this.inLength[Integer(this.now[i])] := this.lastOf(if x.down then first else stop)
         this.block(x.body)
         this.jump(cont)
         this.land(cont)
@@ -4725,10 +4732,20 @@ function elementPlace(this: Lowering, t: Type): Integer
     let size := this.l.sizeLog(t)
     return memoryAt(Memory.Block, disp: Elems, size: size, signed: t.isInt() and t.intSigned(), scale: size)
 
+{ The list whose `length() - 1` the value `v` is, or -1. The list is a value that the variable that
+  has it keeps while it isn't changed. }
+function lastOf(this: Lowering, v: Integer): Integer
+    let f := this.f
+    if f.op[v] <> Op.Add or not f.isConst(f.yOf(v)) or f.n[f.yOf(v)] <> -1 then return -1
+    let count := f.xOf(v)
+    if f.op[count] <> Op.Load or f.n[count] <> memoryAt(Memory.Block, disp: Count) then return -1
+    return f.xOf(count)
+
 { Panics unless the list `xs` has an element `i`. An `Array` has its `length` (above 0) by its
   type, and then an index whose bounds are known may need no check. }
 procedure inList(this: ref Lowering, xs, i: Integer, span: Span, length: Integer := 0)
     if length > 0 and this.highest.get(i) is Some(high) and high < length then return
+    if this.inLength.get(i) is Some(list) and list = xs then return
     var count := 0
     if length > 0 then
         count := this.f.constant(length)
