@@ -3825,7 +3825,8 @@ function load(path: Path): Result[Config, String]
 Deferred statements (§7.8) run before the function returns.
 
 So a function with a `try` of a `Result` gives a `Result` itself, or is a procedure that can
-fail (§6.1), and one with a `try` of an `Option` gives an `Option`.
+fail (§6.1), and one with a `try` of an `Option` gives an `Option`. A `test` (§13) is neither, so
+`try` there is `E0508`, whose message says to test the value, `assert half(4) is Ok(_)`.
 
 **Different errors.** The error must be one that the function can return: of the same type, a
 variant of the function's error type, a union whose variants that type all has, or a variant of
@@ -7257,7 +7258,7 @@ CODE` gives the same line.
 | `E0049` | a body on the line of its `then`, `else` or `do` that is more than one simple statement, or any body on the line of `repeat` or `test`: start a block on the next line (§7.2) |
 | `E0050` | `pst fmt` would make a file that no longer parses, so it leaves the file alone: a bug in the formatter (§15.3) |
 | `E0051` | the word `operator` before a routine: its name and its record already make it an operator routine (§4.4); fix: take the word out |
-| `E0052` | a parameter `this` that isn't the first or has no type, or one in a trait that has a type (§6.6) |
+| `E0052` | a parameter `this` that isn't the first or has no type, or one in a trait that has a type (§6.6); fix: for `plus(this, other: Money)`, the type of the parameter after it |
 | `E0053` | `try` before an `if` or `case` statement, which has no value (§9.2) |
 | `E0054` | `export` before a `type` or `const` section instead of on its declarations, or on a member of a trait, which is exported with the trait (§3.5) |
 
@@ -7331,7 +7332,7 @@ CODE` gives the same line.
 | `E0317` | a union whose type parameters its variants don't tell: two variants that are type parameters, `T | E`, or a parameter in no variant (§4.7) |
 | `E0318` | two generic unions that are one type for some type arguments, or a union without type parameters that is a generic one with some: as a union is a name of the type of its variants, one couldn't be told from the other (§4.7) |
 | `E0319` | a union without a name whose variants have type parameters, where no declared union has those variants: declare it (§4.7) |
-| `E0320` | a type has no field of this name: after a dot, in making a record (§4.4), or in a member of an enum (§4.3) |
+| `E0320` | a type has no field of this name: after a dot, in making a record (§4.4), or in a member of an enum (§4.3); it names the unit that has a routine of the name, if the file doesn't use it |
 | `E0321` | a field that is private to its unit (§4.4) |
 | `E0322` | an exported declaration shows a type that the unit doesn't export (§3.5) |
 | `E0323` | `export` on a field of a record or enum that isn't exported itself (§3.5) |
@@ -7351,7 +7352,7 @@ CODE` gives the same line.
 | `E0505` | `try` on something that can't fail: a value that is no `Option` or `Result`, or a loop (§9.2, §7.5) |
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
 | `E0507` | a deferred statement that would leave: a `return`, a `try`, or a `break` or `continue` of a loop around it (§7.8) |
-| `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error (§9.2) |
+| `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error, or in a test, which tests with `assert x is Ok(_)` (§9.2) |
 | `E0509` | a procedure with another type after its parameters than `Err[E]` (§6.1); fix: `Err[E]` for `Result[Done, E]`, and else `function` |
 | `E0510` | a call that fits two overloads equally well (§6.7); if they only differ in what they give, write the type before the dot, `Item.read(text)` (§4.10) |
 | `E0511` | a call that fits none of the overloads; the message lists them (§6.7) |

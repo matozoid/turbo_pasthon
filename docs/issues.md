@@ -2571,6 +2571,22 @@ declare it, `'a' is Some[Circle] as declared, so declare its type: 'let a: Optio
 (SPEC §4.7, the guide, case build.variants-of-generic-union). `pst lsp` and `pst mcp` take the fix as any other;
 nothing else to change.
 
+2026-12-21: the messages done, no language change. #387's `E0320` looked only in the units that the program had
+loaded, and `E0100` nowhere: a file that uses neither `Files` nor anything that uses it has no `Files` loaded. Now
+both also look in the units of std, read from their files for the target the first time a message asks
+(`stdExports` in Resolve; parsed, not loaded, about 0.1 s): `readText` names `Files` for a `Path`, `args` names `Env`,
+`sqrt` `Math`, and a routine of a loaded unit that the file doesn't use names that one too; every such message ends
+with `'uses X'`. `E0052` for `function plus(this, other: Money)` shows `plus(this: Money, other: Money)`, with the
+type of the parameter after `this` as its fix (not for one that is `var` or mentions `This`). The `E0700` after it
+shows the routine as the trait asks for it, `function plus(this: Money, other: Money): Money`, for the routines of
+operators whose types the language's form can't tell (the others keep theirs). `E0508` for `try` in a test says
+`assert half(4) is Ok(_)`, or `if half(4) is Ok(x) then`; whether a test may use `try` stays to decide. The guide says
+that an own `compare` is `=` too, and why, where it shows one, and names `tempDirectory()` and `removeTree()` where
+tests are (SPEC §9.2, §16; case check.messages-of-trial; re-recorded: check.out-of-sight, check.repair-hints,
+check.type-brings-unit). `pst lsp` shows the new fix of `E0052` as a code action, as any other; `pst mcp` and
+`pst query` had nothing to change. Left of this issue: the name bound by `is` in a lambda, `try` in a test, and
+reading standard input whole, to decide.
+
 ### #432 After the next release: unions without a name in the compiler
 
 cleanup · filed 2026-12-21, from #422

@@ -75,6 +75,16 @@ type
         { What the bare names in `case` labels would be anywhere else, by `labelKey`: the type
           checker asks for it if the matched type has no such name (SPEC §7.6). }
         labelNames: Map[String, Lookup] := [:]
+        { What the units of std export, by name, read from their files once a message asks
+          (`stdExports`). }
+        stdNames: Option[Map[String, List[StdExport]]] := None
+
+    { A routine or constant that a unit of std exports, read from its file without loading the
+      unit: for a message that names the unit a file doesn't use. }
+    export StdExport = record
+        export unit: String
+        { The name of the type of its `this` parameter, as `Path`; "" if it has none. }
+        export thisType: String
 
     export Resolved = record
         export main: Option[ref Unit]
@@ -325,6 +335,53 @@ export function unitNameOf(file: String): String
             return stem.slice(0, i)
         None:
             return stem
+
+{ What the units of std export as `name`, routines and constants: read from their files, for
+  this target, the first time it is asked. }
+export function stdExports(var this: Checker, name: String): List[StdExport]
+    if this.stdNames is None then
+        var found: Map[String, List[StdExport]] := [:]
+        var names := (
+            for f in this.stdDir.listDirectory().getOr([])
+            do if f.endsWith(".pst") then unitNameOf(f)
+        ).toSet().toList()
+        names.sort()
+        for n in names do
+            let file := this.unitFile(this.stdDir, name: n).getOr("")
+            if file = "" then continue
+            let read: Result[String, Unread] := case this.overlay.get(absolute(file)) of
+                Some(t): Ok(t)
+                None: readSource(file)
+            if read is Ok(text) then
+                for item in parse(text, file: file).file.items do
+                    if item is Decl(d) then
+                        for e in d.exports() do
+                            found.putIfAbsent(e.first, [])
+                            found[e.first].add(StdExport(unit: n, thisType: e.second))
+        this.stdNames := Some(found)
+    return this.stdNames.value().getOr(name, default: [])
+
+{ The names and `this` types of the routines and constants that `this` exports. }
+function exports(this: Decl): List[Pair[String, String]]
+    case this of
+        Routine(r):
+            return if r.exported then [r.sig.exported()] else []
+        ConstSection(c):
+            return for k in c.decls do if k.exported then Pair(first: k.name.name, second: "")
+        ExternBlock(x):
+            return for item in x.decls do if item is ExternDecl(e) and e.exported then e.sig.exported()
+        else:
+            return []
+
+{ The name of a routine and that of the type of its `this` parameter, "" if it has none. }
+function exported(this: Signature): Pair[String, String]
+    var own := ""
+    if this.params.length() > 0 and this.params[0].isThis then
+        if this.params[0].declType is Some(TypeName(t)) and t.parts.length() > 0 then
+            own := t.parts[t.parts.length() - 1]
+        else if this.params[0].declType is Some(RefType(r)) and r.target is TypeName(t) and t.parts.length() > 0 then
+            own := t.parts[t.parts.length() - 1]
+    return Pair(first: this.name.name, second: own)
 
 { The `T` of a platform file `X.T.pst`, known target or not; "" for `X.pst`. }
 export function platformOf(file: String): String
@@ -1901,7 +1958,37 @@ procedure unknown(this: Resolver, name: String, span: Span)
             sym.reads := sym.reads + 1
     for m in matches do
         fixes.add(replaceFix(span, text: m))
-    this.fail("E0100", span, message: "unknown name '{name}'", fixes: fixes)
+    this.fail("E0100", span, message: "unknown name '{name}'{this.unusedUnitOf(name)}", fixes: fixes)
+
+{ Whether `this` is a routine of `this` (SPEC §6.6), also one that a trait asks for: its
+  first parameter is `this`, so it is called with the dot. }
+export function takesThis(this: Symbol): Boolean
+    let params := case this.node of
+        Routine(r): r.sig.params
+        ExternDecl(x): x.sig.params
+        Signature(s): s.params
+        else: []
+    return params.length() > 0 and params[0].isThis
+
+{ Where `name`, unknown here, is a routine or constant that a unit exports which this file
+  doesn't use: a loaded unit or one of std (`stdExports`). "" if there is none. }
+function unusedUnitOf(this: Resolver, name: String): String
+    let used := this.cur.usedUnits()
+    var units: List[String] := []
+    var loaded := for n, _ in this.c.units do n
+    loaded.sort()
+    for n in loaded do
+        let u := this.c.units[n]
+        if u = this.cur or used.any(v => v = u) then continue
+        for s in u.top.getOr(name, default: []) do
+            if s.exported and not s.kind.isType() and not s.takesThis() and not (n in units) then
+                units.add(n)
+    for e in this.c.stdExports(name) do
+        if e.thisType = "" and not (e.unit in units) and not used.any(v => v.name = e.unit) then
+            units.add(e.unit)
+    if units.length() = 0 then return ""
+    if units.length() = 1 then return "; it is in unit {units[0]}, which this file doesn't use: 'uses {units[0]}'"
+    return "; units {units.join(separator: " and ")} have it, and this file uses neither"
 
 { The units `this` uses that export `name`: a type or trait if `types`, else anything, but
   not of System, whose names need no unit. }

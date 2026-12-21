@@ -115,6 +115,10 @@ reference; `pst query explain CODE` explains an error code.
           assert level(n) is Err(_), "{n}"
   ```
 
+- Does a test need files? Then `let dir := tempDirectory().value()` of `Files` gives a new, empty
+  directory of its own, and `defer _ := dir.removeTree()` removes it at the end. `try` is for
+  routines: a test checks a `Result` with `assert load(file) is Ok(_)`, or takes the value with
+  `.value()`, which fails the test on an `Err`.
 - What does a test check? A value: compare it whole, `assert total(cart) = 12`,
   `assert report = """` with a text block. A failed comparison shows both sides in `pst test`, the
   lines where two texts differ, so it needs no message that repeats them; only a record without
@@ -412,7 +416,10 @@ Not a `let` for each step only to make lines short.
   for numbers, `Char`, `String` and enums. By two things, the first decides unless it is equal:
   `let byName := compare(a.name, b.name)`, then
   `return if byName <> Order.Equal then byName else compare(a.age, b.age)`. Not
-  `if a < b then Order.Less else if ...`, which compares twice.
+  `if a < b then Order.Less else if ...`, which compares twice. Without an `equals` the `compare` is
+  `=` too, so that `=` and the order agree, as a `SortedMap` keeps one of two keys that compare
+  `Equal`: two people of one name and age are then equal whatever else they have. Should they
+  differ? Then compare by the rest too, last.
 - Does a generic routine add or multiply its `T`s? Then its trait asks for the routine of the
   operator, `function plus(this, other: This): This`, and `a + b` works on a `T`. Numbers meet
   it, as `System` has `plus`, `minus`, `times`, `negate` and (for reals) `divide` for them, and

@@ -518,6 +518,8 @@ type
         retyped: Set[Integer] := []
         { How deep `widened` looks for the union of two type arguments. }
         widening: Integer := 0
+        { Whether a `test` block is being checked. }
+        inTest: Boolean := false
         { The ids of lambda parameters written without the `var` of the type expected. }
         meantVar: Set[Integer]
         { What else than its body's value the lambda being checked gives, while what it gives
@@ -2832,7 +2834,9 @@ procedure runDecl(this: ref TC, d: Decl)
                                 this.cSignature(s, x.sig)
                             this.constPointers(s, x.sig)
         TestBlock(t):
+            this.inTest := true
             this.body(t.body.stmts)
+            this.inTest := false
         DirectiveDecl(a):
             this.directiveDecl(a)
 
@@ -5436,17 +5440,22 @@ export function looped(this: ref TC, t: Type, iterator: Type := noType()): Optio
 function givesItself(this: ref Env, f: ref Symbol): Boolean
     return f.unitName = "System" and this.sig(f).params[0].ty is ParamT(_)
 
+const
+    { The routines of operators whose types `formOf` can't tell: a trait that asks for one says them. }
+    Operands = ["plus", "minus", "times", "divide", "negate"]
+
 { For a message: that a `t` has no routine `name` that the language would call, and where to
-  declare it. }
-function without(this: TC, name: String, t: Type): String
+  declare it: in the `form` that a trait asks for, or else the language's. }
+function without(this: TC, name: String, t: Type, form: String := ""): String
     if t is ParamT(p) then
         return "'{p.name}' has no bound {if name = "toString" then "Printable" else if name = "iter" then "Iterable[J]" else "that asks for '{name}'"}"
     let home := homeOf(t)
     if home = "" and t is NamedT(_) then  { a union without a name (SPEC §4.7) }
         return "a union without a name is in no unit, which could have its '{name}': give it a name, 'Name = {t.show()}', and declare '{formOf(name, "Name")}' beside it"
-    if home = this.home.name then return "declare '{formOf(name, t.show())}'"
+    let written := if form <> "" then form else formOf(name, t.show())
+    if home = this.home.name then return "declare '{written}'"
     if home = "System" or home = "C" then return "'{home}' has no '{name}' for {t.show()}"
-    return "its unit, '{home}', has no '{formOf(name, t.show())}'"
+    return "its unit, '{home}', has no '{written}'"
 
 { What the iterator that `entries` makes of `t` gives. }
 function entriesItem(this: ref TC, t: Type): Option[LoopItem]
@@ -7687,6 +7696,15 @@ procedure tryReturns(this: ref TC, span: Span, t: Type)
             else "to leave the function around it, use a 'for' expression with 'try' instead of the lambda"
         )
         this.fail(span, "E0508", "'try' leaves the lambda it is in, which {given}, not {want}; {advice}")
+    else if not this.isFunction and this.inTest then
+        let tried := this.text(span)
+        let value := if tried.startsWith("try ") then tried.slice(4, stop: tried.byteLength()).trim() else "x"
+        let variant := if failing then "Ok(_)" else "Some(_)"
+        this.fail(
+            span,
+            "E0508",
+            "'try' leaves a routine with its error, and a test is none; test the value: 'assert {value} is {variant}', or name it with 'if {value} is {if failing then "Ok" else "Some"}(x) then'",
+        )
     else if not this.isFunction then
         let orElse := (
             if failing and not args[1].hasError()
@@ -8478,7 +8496,7 @@ function outOfSight(this: TC, t: Type, name: String): String
         for s in u.top.getOr(name, default: []) do
             if s.kind.isRoutine() and s.takesThis() and [Cand(sig: this.env.sig(s), pre: [:])].takes(t.unref()) then
                 return (
-                    if s.exported then "; it is in unit {u.name}, which this file doesn't use"
+                    if s.exported then "; it is in unit {u.name}, which this file doesn't use: 'uses {u.name}'"
                     else "; that of unit {u.name} isn't exported"
                 )
     { One that the program has, through another unit, and this file doesn't use: for this type, or
@@ -8491,10 +8509,24 @@ function outOfSight(this: TC, t: Type, name: String): String
             if not (s.kind.isRoutine() and s.takesThis() and s.exported) then continue
             let g := this.env.sig(s)
             if [Cand(sig: g, pre: [:])].takes(t.unref()) then
-                return "; it is in unit {n}, which this file doesn't use"
+                return "; it is in unit {n}, which this file doesn't use: 'uses {n}'"
             if near = "" and g.params.length() > 0 and g.params[0].ty.sameHead(t.unref()) then
                 near := "; the '{name}' of unit {n}, which this file doesn't use, takes {g.params[0].ty.show()}"
-    return near
+    if near <> "" then return near
+    { One of a unit of std that the program doesn't load, for a type of this name. }
+    let head := t.unref().headName()
+    if head = "" then return ""
+    for e in this.c.stdExports(name) do
+        if e.thisType = head and not names.any(n => n = e.unit) and not (e.unit in this.c.units) then
+            return "; it is in unit {e.unit}, which this file doesn't use: 'uses {e.unit}'"
+    return ""
+
+{ The name of the type `this`, without its type arguments: `List`, `Path`; "" for another type. }
+function headName(this: Type): String
+    case this of
+        BuiltinT(b): return b.name
+        NamedT(n): return n.sym.name
+        else: return ""
 
 { Whether `this` and `other` are the same generic type, of whatever. }
 function sameHead(this: Type, other: Type): Boolean
@@ -10094,16 +10126,6 @@ export function passed(this: Map[Integer, Match], c: Call): List[Arg]
             return concat([first], c.args)
     return c.args
 
-{ Whether `this` is a routine of `this` (SPEC §6.6), also one that a trait asks for: its
-  first parameter is `this`, so it is called with the dot. }
-export function takesThis(this: Symbol): Boolean
-    let params := case this.node of
-        Routine(r): r.sig.params
-        ExternDecl(x): x.sig.params
-        Signature(s): s.params
-        else: []
-    return params.length() > 0 and params[0].isThis
-
 { W0809: a routine of `this` called plainly, `name(p)`, or another one called with the
   dot, `xs.length()` (SPEC §6.6). }
 procedure callForm(this: ref TC, e: Call, m: Match)
@@ -10916,7 +10938,8 @@ function structural(
                 this.why := (
                     if reflected <> "" then reflected
                     else if m.isMaker() then "it needs a '{this.toWrite(m, sub)}', and none is visible"
-                    else if m.name.isLanguageName() then this.without(m.name, t)
+                    else if m.name.isLanguageName()
+                    then this.without(m.name, t, form: if m.name in Operands then this.toWrite(m, sub) else "")
                     else "no visible function '{m.name}' takes {t.show()} as required"
                 )
             return false

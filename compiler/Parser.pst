@@ -1590,7 +1590,23 @@ function signature(this: ref State, inTrait: Boolean := false): Parsed[Signature
         if params[i].isThis then
             let why := misplacedThis(params[i], i, inTrait)
             if why <> "" then
-                this.report("E0052", params[i].span, message: why)
+                let typed := if i = 0 and not inTrait then this.typedThis(name, params) else None
+                case typed of
+                    Some(t):
+                        this.reportWith(
+                            "E0052",
+                            params[i].span,
+                            message: "'this' needs its type here: '{t.first}'",
+                            fixes: [Fix(
+                                description: "write '{t.first}'",
+                                edits: [Edit(
+                                    span: this.src.span(params[i].span.end, end: params[i].span.end),
+                                    text: ": {t.second}",
+                                )],
+                            )],
+                        )
+                    None:
+                        this.report("E0052", params[i].span, message: why)
     var result: Option[TypeExpr] := None
     if this.accept(TokenKind.Colon) then
         result := Some(try this.typeExpr())
@@ -1609,6 +1625,18 @@ function signature(this: ref State, inTrait: Boolean := false): Parsed[Signature
         result: result,
         doc: None,
     ))
+
+{ For `plus(this, other: Money)`, a trait's form copied into a routine: the routine written with
+  `this` of the type of the parameter after it, `plus(this: Money, other: Money)`, and that type,
+  if it is written and isn't `This`. }
+function typedThis(this: State, name: Ident, params: List[Param]): Option[Pair[String, String]]
+    if params.length() < 2 or params[0].declType is Some(_) or params[0].isVar then return None
+    if params[1].declType is None or params[1].isVarargs then return None
+    let span := params[1].declType.value().typeSpan()
+    let ty := this.src.sub(span.start, end: span.end)
+    if ty.find("This") is Some(_) then return None
+    let rest := for p in params.slice(1, stop: params.length()) do this.src.sub(p.span.start, end: p.span.end)
+    return Some(Pair(first: "{name.name}(this: {ty}, {rest.join(separator: ", ")})", second: ty))
 
 { What is wrong with `this`, the `i`th parameter of a routine, "" if nothing: in a trait it
   stands for a value of the trait's type; elsewhere it names the first parameter, of the
