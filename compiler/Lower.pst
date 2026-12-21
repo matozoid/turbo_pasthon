@@ -165,6 +165,9 @@ type
         result: Type
         { It is a procedure that can fail. }
         fails: Boolean := false
+        { It is the body of a `test`, which a `try` ends with an `Err` of any type (SPEC §13): its
+          variables and deferred statements go, and then it panics with the error. }
+        test: Boolean := false
         count: Integer := 0
         held: Integer := 0
         sink: Option[Sink] := None
@@ -574,10 +577,11 @@ export function loweredLambda(this: ref Lay, lm: Lam): ref Fun
     this.at := outer
     return f
 
-{ The IR of the statements `ss`, which stand outside a routine, as a procedure `name`. }
-export function loweredBody(this: ref Lay, ss: List[Stmt], name: String): ref Fun
+{ The IR of the statements `ss`, which stand outside a routine, as a procedure `name`; the body of
+  a `test` if `test`. }
+export function loweredBody(this: ref Lay, ss: List[Stmt], name: String, test: Boolean := false): ref Fun
     let f := this.newBody(name, Ty.Nothing)
-    let w := new(Lowering(l: this, f: f, entryAt: this.at, exit: Exit(result: voidT())))
+    let w := new(Lowering(l: this, f: f, entryAt: this.at, exit: Exit(result: voidT(), test: test)))
     w.begin(f.block())
     w.stmts(ss)
     if w.at >= 0 then
@@ -942,7 +946,7 @@ procedure keep(this: ref Lowering, e: Expr, p: Parts)
         let d := this.newSink(t, apart: true)
         this.callOption(c, this.opens(c, t).value(), d)
         this.land(d.none)
-        this.fails(-1, l.env.variants(t)[1])
+        this.fails(-1, l.env.variants(t)[1], x.exprSpan(), tried: c)
         this.land(d.some)
         if this.at >= 0 then
             let to_ := p.leaves()
@@ -2585,8 +2589,8 @@ function called(this: ref Lowering, target: String, args: List[Integer], ty: Ty,
 procedure loopFails(this: ref Lowering, s: ForIn, v: Integer, t: Type)
     let bad := this.l.env.variants(t)[1]
     let error := this.takenOut(this.variantIn(v, t, i: 1), bad, v: v, t: t)
-    if s.tries is Some(_) then
-        this.fails(error, bad)
+    if s.tries is Some(at) then
+        this.fails(error, bad, at, tried: s.iterable)
         return
     let e := this.failing[this.failing.length() - 1]
     let w := this.wrapped(error, bad, e.result)
@@ -3688,7 +3692,7 @@ function isSome(this: Lay, t: Type, i: Integer): Boolean
 
 { What the `Ok` or `Some` holds that `e` gives, owned; with an `Err` or `None` it leaves the
   routine (SPEC §9.2). }
-function triedValue(this: ref Lowering, e: Expr): Integer
+function triedValue(this: ref Lowering, e: Expr, at: Span): Integer
     let l := this.l
     let t := l.typeOfExpr(e)
     let vs := l.env.variants(t)
@@ -3696,7 +3700,7 @@ function triedValue(this: ref Lowering, e: Expr): Integer
         let d := this.newSink(t)
         this.callOption(c, callee, d)
         this.land(d.none)
-        this.fails(-1, vs[1])
+        this.fails(-1, vs[1], at, tried: e)
         this.land(d.some)
         return this.lastVariable(l.ownedTy(t.arg0()))
     let v := this.value(e)
@@ -3707,18 +3711,23 @@ function triedValue(this: ref Lowering, e: Expr): Integer
     this.land(bad)
     if l.fieldCount(vs[1]) = 0 then
         this.drop(v, l.dropFlags(t))
-        this.fails(-1, vs[1])
+        this.fails(-1, vs[1], at, tried: e)
     else
-        this.fails(this.takenOut(this.variantIn(v, t, i: 1), vs[1], v: v, t: t), vs[1])
+        this.fails(this.takenOut(this.variantIn(v, t, i: 1), vs[1], v: v, t: t), vs[1], at, tried: e)
     this.land(ok)
     return this.takenOut(this.fieldIn(this.variantIn(v, t, i: 0), vs[0]), t.arg0(), v: v, t: t)
 
 { Leaves the routine with the owned `Err` `v`, of type `t`, or with `None`, for which `v` isn't
   used. An `Err` of another type than the routine's has a variant of its error, which becomes
-  one of that. }
-procedure fails(this: ref Lowering, v: Integer, t: Type)
+  one of that. A test ends as failed, with what `tried`, at `at`, gave. }
+procedure fails(this: ref Lowering, v: Integer, t: Type, at: Span, tried: Expr)
     let l := this.l
     if this.at < 0 then return
+    if this.exit.test then
+        let text := this.failedTry(v, t, at, tried)
+        this.leave(this.exit.count, this.exit.held)
+        this.panicOf(text)
+        return
     let result := this.exit.result
     if l.fieldCount(t) = 0 then
         if this.exit.sink is Some(d) then
@@ -3737,6 +3746,29 @@ procedure fails(this: ref Lowering, v: Integer, t: Type)
     else
         this.returns(w)
 
+{ What a test says that a `try` at `at` ends, owned: the expression `tried`, then the error in the
+  owned `Err` `v`, of type `t`, by its `toString`, else as a failed `assert` shows a value (SPEC
+  §13), and the place. }
+function failedTry(this: ref Lowering, v: Integer, t: Type, at: Span, tried: Expr): Integer
+    let l := this.l
+    let e := t.arg0()
+    let count := this.now.length()
+    let i := this.variable(this.takenOut(this.fieldIn(v, t), e, v: v, t: t), l.ownedTy(e), flags: l.dropFlags(e))
+    let shown := this.textOfValue(i, e, e, site: tried, span: at)
+    this.letGoOfVariables(count)
+    while this.now.length() > count do
+        this.forget()
+    let text := l.text(tried.exprSpan())
+    return this.callRuntime(
+        "rt_concat",
+        this.laidOut([
+            this.data(l.literal("try failed: {text}\n  error: ")),
+            shown,
+            this.data(l.literal("\n{this.placeOfPanic(at)}")),
+        ]),
+        Ty.Owned,
+    )
+
 { The value of `e`, a branch of a conditional of type `want`; after `try`, what its `Ok` or
   `Some` holds. }
 function branchValue(this: ref Lowering, e: Expr, want: Type): Integer
@@ -3746,7 +3778,7 @@ function branchValue(this: ref Lowering, e: Expr, want: Type): Integer
     var v := 0
     case l.env.sumVariant(t) of
         "":
-            v := this.triedValue(e)
+            v := this.triedValue(e, at: e.exprSpan())
         "Ok", "Some":
             if e.unparen() is Call(c) and l.callOf(c) is Some(m) and m.sig.kind = "record" then
                 v := this.coerce(m.slots[0].slotExpr(), t.arg0())
@@ -3757,7 +3789,7 @@ function branchValue(this: ref Lowering, e: Expr, want: Type): Integer
             v := this.value(e)
             if l.fieldCount(t) = 0 then
                 this.drop(v, l.dropFlags(t))
-            this.fails(v, t)
+            this.fails(v, t, e.exprSpan(), tried: e)
             return this.f.constant(0, l.ownedTy(want))
     return if t.arg0() <> want and l.kind(want) = "union" then this.inUnion(v, t.arg0(), want, e.exprSpan()) else v
 
@@ -5468,7 +5500,7 @@ function unary(this: ref Lowering, x: Unary, t: Type): Integer
                 if not v.leaves() then
                     this.tried.add(v.exprId())
             return this.value(x.operand)
-        return this.triedValue(x.operand)
+        return this.triedValue(x.operand, at: x.span)
     if x.op = "-" and x.operand is IntLit(lit) then return f.constant(negated(lit.value))
     let v := this.value(x.operand)
     if x.op = "not" then

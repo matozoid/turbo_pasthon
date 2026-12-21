@@ -486,7 +486,7 @@ test "a script makes the schema, and every type goes in and comes out"
     ])
     assert added = Ok(1)
     assert db.lastInsertRowid() = 1 and db.changes() = 1
-    let rows := db.query("SELECT id, sha256, size, score, thumbnail FROM media").value()
+    let rows := try db.query("SELECT id, sha256, size, score, thumbnail FROM media")
     assert rows.length() = 1
     let row := rows[0]
     assert row.columns = ["id", "sha256", "size", "score", "thumbnail"]
@@ -522,13 +522,13 @@ test "null goes in as a parameter and comes out as a column"
 
 test "a prepared statement runs again with other parameters"
     let db := testDatabase()
-    let insert := db.prepare("INSERT INTO downloads (day, bytes) VALUES (?, ?)").value()
+    let insert := try db.prepare("INSERT INTO downloads (day, bytes) VALUES (?, ?)")
     for d := 1 to 3 do
         assert insert.execute([SqlText("2026-12-{d:02}"), SqlInteger(d * 1000)]) = Ok(1)
-    let total := db.prepare("SELECT sum(bytes) AS total, count(*) FROM downloads WHERE day >= ?").value()
+    let total := try db.prepare("SELECT sum(bytes) AS total, count(*) FROM downloads WHERE day >= ?")
     assert total.query([SqlText("2026-12-02")]).value()[0]["total"] = SqlInteger(5000)
     assert total.query([SqlText("2026-12-01")]).value()[0][1] = SqlInteger(3)
-    let each := db.prepare("SELECT day FROM downloads ORDER BY day").value()
+    let each := try db.prepare("SELECT day FROM downloads ORDER BY day")
     assert each.bind([]) = Ok(Done)
     var days: List[String] := []
     while true do
@@ -575,13 +575,13 @@ procedure insertThenFail(this: ref Database): Err[String]
 
 test "a committed transaction stays, a rolled back one and one let go don't"
     let db := testDatabase()
-    let t := db.begin().value()
+    let t := try db.begin()
     assert db.inTransaction()
     _ := db.execute("INSERT INTO downloads (day, bytes) VALUES ('a', 1)").value()
     assert t.commit() = Ok(Done)
     assert not db.inTransaction()
     assert t.commit() = Err("the transaction has ended")
-    let u := db.begin(mode: TransactionMode.Immediate).value()
+    let u := try db.begin(mode: TransactionMode.Immediate)
     _ := db.execute("INSERT INTO downloads (day, bytes) VALUES ('b', 2)").value()
     assert u.rollback() = Ok(Done)
     assert db.begin() is Ok(_)
@@ -590,18 +590,18 @@ test "a committed transaction stays, a rolled back one and one let go don't"
     assert not db.inTransaction()
     let days := for row in db.query("SELECT day FROM downloads").value() do if row[0] is SqlText(day) then day
     assert days = ["a"]
-    let v := db.begin().value()
+    let v := try db.begin()
     assert db.begin() = Err("cannot start a transaction within a transaction")
     assert v.rollback() = Ok(Done)
 
 test "PRAGMA table_info is read as rows"
     let db := testDatabase()
-    let columns := db.query("PRAGMA table_info(media)").value()
+    let columns := try db.query("PRAGMA table_info(media)")
     let names := for c in columns do if c["name"] is SqlText(name) then name
     assert names = ["id", "sha256", "size", "score", "thumbnail"]
     assert columns[1]["type"] = SqlText("TEXT") and columns[1]["notnull"] = SqlInteger(1)
     assert columns[0]["pk"] = SqlInteger(1) and columns[2]["dflt_value"].isNull()
-    let downloads := db.query("SELECT name, dflt_value FROM pragma_table_info(?)", [SqlText("downloads")]).value()
+    let downloads := try db.query("SELECT name, dflt_value FROM pragma_table_info(?)", [SqlText("downloads")])
     assert downloads[1]["dflt_value"] = SqlText("0")
 
 { Writes to and reads from a database file in `dir` in WAL mode with a busy timeout,
@@ -625,7 +625,7 @@ function walDatabase(dir: Path): Boolean
     return true
 
 test "a file database in WAL mode with a busy timeout"
-    let dir := tempDirectory().value()
+    let dir := try tempDirectory()
     assert walDatabase(dir)
     { The last connection to close removes the WAL files. }
     assert not dir.resolve("cache.db-wal").isFile()

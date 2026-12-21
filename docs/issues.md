@@ -2701,6 +2701,21 @@ tools and examples had no loop or helper that only existed for it. The random pr
 seeds that end in 3 or 7 (500 programs, 0 differ). `pst lsp`, `pst mcp` and `pst query`: hover, definition,
 references, type and completion know the name, with nothing to change.
 
+2026-12-21: `try` in a test done. A test is a procedure that can fail with any error: `try` of a `Result` takes the
+value, and an `Err` ends the test where it is. Its variables and deferred statements go first, as when a routine
+returns, and then it ends as a panic does, with `try failed:` and what was tried, `error:` and the error by its
+`toString`, else as a failed `assert` shows a value (#393), and the place of the `try`; the next test runs, and
+`pst test --json` has the same in `output`. Also `try` before an `if` or `case`, `try for`, and the `try` of a
+procedure that can fail. A `try` of an `Option` stays `E0508`, as a test has no `None`; its message says
+`assert x is Some(_)` or `x.value()`. `assert x is Ok(v)` in a test is `E0809` with the fix `let v := try x`
+(SPEC §9.2, §13, §16; the guide, where tests are; docs/renames-v0.20.md; cases test.try, debug, release and
+`PST_IR=check`, and check.try-in-test; check.messages-of-trial lost its part on this). The tests of std, lib and
+examples take the values of their setups with `try` instead of `.value()` (331 lines), and a `case` whose `Err`
+arm was `assert false` in Gexiv2, Gtk and Binary is a `try`; not in the units that the compiler uses (#443).
+`pst lsp` offers the fix of `E0809` as any other; `pst mcp`'s `pst_test` gives the new output as it is; nothing
+else to change. The random programs have no tests, so they don't write it. Left: reading standard input whole, to
+decide.
+
 ### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
 
 language · design · filed 2026-12-21, from #422
@@ -2763,6 +2778,17 @@ for an operator. The `Bits` types (#438) have none yet: their bodies would be `a
 seed that builds the compiler with System, refuses (`E0305`). So a generic routine whose trait asks for `plus` doesn't
 take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
 lose "but the `Bits` types".
+
+### #443 After the next release: `try` in the tests of the units that the compiler uses
+
+cleanup · filed 2026-12-21, from #431
+
+v0.19 builds the compiler and checks the tests of the units that it uses, and refuses `try` in a test (#431). So the
+tests of those units keep taking the values of their setups with `.value()` on a `Result`, which fails without the
+error, where std, lib and examples now write `let x := try f()`: System, Files, Paths, Env, Processes, Time and Clock
+of std, lib/json, and the others that the seed compiles with the compiler. After the release: their
+`let x := ....value()` of a `Result` in a test become `try`, as `pst check` tells which `.value()` are of an `Option`
+(`E0508`).
 
 ## Closed
 

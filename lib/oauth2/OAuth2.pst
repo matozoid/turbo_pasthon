@@ -421,14 +421,14 @@ test "forms and tokens"
     let now := ofEpochSecond(1_000_000)
     let given := "\{\"access_token\":\"t\",\"token_type\":\"Bearer\",\"expires_in\":3600,"
     let answer := "{given}\"refresh_token\":\"r\",\"scope\":\"read\"}"
-    let t := parseToken(answer, now: now).value()
+    let t := try parseToken(answer, now: now)
     assert t.accessToken = "t" and t.refreshToken = "r" and t.expiresAt = Some(now + ofHours(1))
     assert t.authorization() = "Authorization: Bearer t"
     assert "{t}" = "Bearer token for 'read', until 1970-01-12T14:46:40Z, renewable"
     assert not t.needsRefresh(now: now) and t.needsRefresh(now: now + ofMinutes(59))
     assert parseToken("\{\"error\":\"invalid_grant\"}", now: now) = Err("invalid_grant")
     assert parseToken("\{\"token_type\":\"Bearer\"}", now: now) is Err(_)
-    let renewed := parseToken("\{\"access_token\":\"u\"}", now: now, previous: "r").value()
+    let renewed := try parseToken("\{\"access_token\":\"u\"}", now: now, previous: "r")
     assert renewed.refreshToken = "r" and renewed.expiresAt is None and not renewed.needsRefresh(now: now)
     assert t.refreshForm("id") = "grant_type=refresh_token&refresh_token=r&client_id=id"
     assert codeForm("c", "http://127.0.0.1:1/", "id", verifier: "v") = "grant_type=authorization_code&code=c&redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2F&client_id=id&code_verifier=v"
@@ -438,7 +438,7 @@ test "the device flow"
     let now := ofEpochSecond(0)
     let codes := "\{\"device_code\":\"D\",\"user_code\":\"WDJB-MJHT\","
     let answer := "{codes}\"verification_uri\":\"https://example.com/device\",\"expires_in\":1800,\"interval\":5}"
-    var d := parseDeviceCode(answer, now: now).value()
+    var d := try parseDeviceCode(answer, now: now)
     assert d.userCode = "WDJB-MJHT" and d.interval = 5000 and d.expiresAt = now + ofMinutes(30)
     assert deviceForm("id", scope: "read") = "client_id=id&scope=read"
     assert d.deviceTokenForm("id") = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=D&client_id=id"
@@ -449,7 +449,7 @@ test "the device flow"
         now: now,
     ) = Ok(SlowDown) and d.interval = 10_000
     assert parseDevicePoll("\{\"error\":\"access_denied\"}", var d, now: now) = Err("access_denied")
-    let granted := parseDevicePoll("\{\"access_token\":\"t\"}", var d, now: now).value()
+    let granted := try parseDevicePoll("\{\"access_token\":\"t\"}", var d, now: now)
     if granted is Granted(t) then
         assert t.accessToken = "t"
     else
@@ -461,13 +461,13 @@ test "discovery"
     let issuer := "\{\"issuer\":\"https://auth.example.com\","
     let token := "\"token_endpoint\":\"https://auth.example.com/token\","
     let answer := "{issuer}{token}\"authorization_endpoint\":\"https://auth.example.com/authorize\"}"
-    let p := parseProvider(answer, issuer: "https://auth.example.com").value()
+    let p := try parseProvider(answer, issuer: "https://auth.example.com")
     assert p.tokenEndpoint = "https://auth.example.com/token" and p.deviceEndpoint = ""
     assert parseProvider(answer, issuer: "https://evil.example.com") is Err(_)
 
 test "the browser's redirect over loopback"
-    let lb := listenLoopback().value()
-    let browser := connect(ipv4(127, 0, 0, 1), lb.port).value()
+    let lb := try listenLoopback()
+    let browser := try connect(ipv4(127, 0, 0, 1), lb.port)
     _ := browser.write(text: "GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n").value()
     var got: Result[Option[String], String] := Ok(None)
     let limit := after(5000)
@@ -475,7 +475,7 @@ test "the browser's redirect over loopback"
         assert wait([lb.source(), limit]) <> Ok([1])
         got := lb.poll("s")
         if got = Ok(None) and lb.connections.length() = 0 then
-            let again := connect(ipv4(127, 0, 0, 1), lb.port).value()
+            let again := try connect(ipv4(127, 0, 0, 1), lb.port)
             _ := again.write(text: "GET /?code=abc&state=s HTTP/1.1\r\nHost: x\r\n\r\n").value()
     assert got = Ok(Some("abc"))
     lb.close()

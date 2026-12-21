@@ -115,10 +115,22 @@ reference; `pst query explain CODE` explains an error code.
           assert level(n) is Err(_), "{n}"
   ```
 
-- Does a test need files? Then `let dir := tempDirectory().value()` of `Files` gives a new, empty
-  directory of its own, and `defer _ := dir.removeTree()` removes it at the end. `try` is for
-  routines: a test checks a `Result` with `assert load(file) is Ok(_)`, or takes the value with
-  `.value()`, which fails the test on an `Err`.
+- Does a test need the value in a `Result` to go on, as what its setup reads or makes? Then it
+  takes it with `try`, as a procedure that can fail does, whatever the error's type: an `Err` fails
+  the test there and shows the error. Is the failing, or not, what is tested? Then `assert`:
+  `assert level(9) is Err(_)`. Not `assert x is Ok(v)` only to have `v`, which `assert` can't name.
+  A test that needs files gets a new, empty directory of its own from `tempDirectory()` of `Files`:
+
+  ```pascal
+  test "a saved room loads"
+      let dir := try tempDirectory()
+      defer _ := dir.removeTree()
+      try saveRoom(dir.resolve("hall"), Room(name: "hall"))
+      assert (try loadRoom(dir.resolve("hall"))).name = "hall"
+  ```
+
+  An `Option` has no error to fail with: `xs.first().value()` takes its value, which fails the test on
+  `None`.
 - What does a test check? A value: compare it whole, `assert total(cart) = 12`,
   `assert report = """` with a text block, `assert decode(file) = Ok(picture)` with a record. A
   failed comparison shows both sides in `pst test`, the lines where two texts differ, and a record

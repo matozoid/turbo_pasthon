@@ -31,6 +31,10 @@ program's own directory. A program on an older release first goes to v0.19
   of an `if` does: `shapes.count(s => s is Some(Circle(c)) and c.radius > 1.0)`. Nothing has to change; a
   lambda that was `s => if s is Some(Circle(c)) then c.radius > 1.0 else false`, or a routine only for such a
   test, can be written so.
+- **`try` in a `test`** (SPEC §13): a test is a procedure that can fail with any error, and an `Err` fails it
+  where the `try` is, with the error. Nothing has to change. A setup that takes a value out of a `Result` with
+  `.value()`, or with a `case` whose `Err` arm is `assert false`, can be `let x := try f()`, which shows the error
+  when it fails. `assert x is Ok(v)` in a test is `E0809`, whose fix writes `let v := try x`.
 
 ## The libraries
 

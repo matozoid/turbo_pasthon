@@ -143,6 +143,8 @@ type
         unitNames: Map[String, ref Unit]
         { The name after the dot of the call being resolved, `read` of `Color.read(text)`. }
         called: Option[Span] := None
+        { In the body of a `test`. }
+        inTest: Boolean := false
 
 { ----------------------------------------------------------------------- helpers }
 
@@ -1643,7 +1645,9 @@ procedure resolveDecl(var this: Resolver, d: Decl)
         TestBlock(t):
             this.directives(t.directives)
             this.startCtx(isMain: false)
+            this.inTest := true
             this.stmts(t.body.stmts)
+            this.inTest := false
             this.endCtx()
         DirectiveDecl(a):
             this.systemName(a)
@@ -2669,6 +2673,7 @@ procedure stmt(var this: Resolver, s: Stmt)
         Return(rt):
             this.optExpr(rt.value)
         Assert(a):
+            if this.inTest and a.message is None and this.takenInTest(a) then return
             this.expr(a.cond)
             this.optExpr(a.message)
         ForValue(v):
@@ -2872,6 +2877,28 @@ procedure isLabel(var this: Resolver, x: IsExpr, bind: Boolean)
         )
     else
         this.labels([x.label])
+
+{ E0809 for `assert x is Ok(v)` in a test, `a`, which names `v` only to take it: a test takes it with
+  `let v := try x` (SPEC §13), which that message says, with that as its fix. Whether it was so. }
+function takenInTest(var this: Resolver, a: Assert): Boolean
+    case a.cond.unparen() of
+        IsExpr(x):
+            let vl := case x.label of
+                VariantLabel(v): v
+                else: return false
+            if vl.inner.length() > 0 or vl.variant.parts <> ["Ok"] or vl.binding.name = "_" then return false
+            this.expr(x.subject)
+            let sp := x.subject.exprSpan()
+            let taken := "let {vl.binding.name} := try {this.cur.src.sub(sp.start, end: sp.end)}"
+            this.fail(
+                "E0809",
+                vl.binding.span,
+                message: "'assert' doesn't name the variant's value; a test takes it with '{taken}', which fails the test on an Err",
+                fixes: [Fix(description: "write '{taken}'", edits: [Edit(span: a.span, text: taken)])],
+            )
+            return true
+        else:
+            return false
 
 { How to write label `this` of an `is` without its name `name`, as a message says it. }
 function onlyTested(this: Label, name: String): String

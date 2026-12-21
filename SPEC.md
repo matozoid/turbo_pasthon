@@ -3910,8 +3910,9 @@ function load(path: Path): Result[Config, String]
 Deferred statements (§7.8) run before the function returns.
 
 So a function with a `try` of a `Result` gives a `Result` itself, or is a procedure that can
-fail (§6.1), and one with a `try` of an `Option` gives an `Option`. A `test` (§13) is neither, so
-`try` there is `E0508`, whose message says to test the value, `assert half(4) is Ok(_)`.
+fail (§6.1), and one with a `try` of an `Option` gives an `Option`. A `test` (§13) is a procedure
+that can fail with any error: an `Err` ends it as failed. It has no `None`, so a `try` of an
+`Option` there is `E0508`.
 
 **Different errors.** The error must be one that the function can return: of the same type, a
 variant of the function's error type, a union whose variants that type all has, or a variant of
@@ -3981,7 +3982,7 @@ What fits:
 
 - A `try` in a function or lambda that gives no `Option` or no `Result` to match, or whose
   error is another that doesn't convert to the function's, is `E0508`, and so is one in a
-  procedure that can't fail. No union is made for it. For a union the message names the
+  procedure that can't fail, and one of an `Option` in a test. No union is made for it. For a union the message names the
   variants that the function's error type lacks.
 - `try` on something that can't fail is `E0505`.
 
@@ -4951,6 +4952,27 @@ Writing tests:
 - Tests are at the top level of any file, a unit or a program. They can use what the file
   doesn't export.
 - They are checked with the file, and compiled only by `pst test`.
+- A test is a procedure that can fail with any error (§6.1, §9.2): `try` takes the value out
+  of an `Ok`, whatever the type of the error, and an `Err` ends the test as failed. Its variables
+  and deferred statements go first, as when a routine returns, and then it ends as a panic does,
+  with what was tried, the error, by its `toString` or else as a failed `assert` shows a value
+  (§7.10), and the place of the `try`. A test has no `None`, so `try` of an `Option` is `E0508`:
+  `assert x is Some(_)` tests it, and `x.value()` takes the value out, which panics on `None`.
+  `assert x is Ok(v)` names nothing (`E0809`, §9.1); in a test its message says
+  `let v := try x`, with that as its fix.
+  ```pascal
+  test "the sample loads"
+      let dir := try tempDirectory()
+      defer _ := dir.removeTree()
+      try dir.resolve("sample.txt").writeText("3 apples")
+      assert (try load(dir.resolve("sample.txt"))).count = 3
+  ```
+  ```
+  FAIL Shop.pst:20: the sample loads
+      try failed: load(dir.resolve("sample.txt"))
+        error: Broken(line: 1, why: no price)
+          at Shop.pst:24:13
+  ```
 
 Running them:
 
@@ -7478,7 +7500,7 @@ CODE` gives the same line.
 | `E0505` | `try` on something that can't fail: a value that is no `Option` or `Result`, or a loop (§9.2, §7.5) |
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
 | `E0507` | a deferred statement that would leave: a `return`, a `try`, or a `break` or `continue` of a loop around it (§7.8) |
-| `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error, or in a test, which tests with `assert x is Ok(_)` (§9.2) |
+| `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error, or of an `Option` in a test, which has no `None` to give (§9.2, §13) |
 | `E0509` | a procedure with another type after its parameters than `Err[E]` (§6.1); fix: `Err[E]` for `Result[Done, E]`, and else `function` |
 | `E0510` | a call that fits two overloads equally well (§6.7); if they only differ in what they give, write the type before the dot, `Item.read(text)` (§4.10) |
 | `E0511` | a call that fits none of the overloads; the message lists them (§6.7) |
@@ -7523,7 +7545,7 @@ CODE` gives the same line.
 | `E0840` | a function for a `sendable` parameter that isn't written in the call, as a lambda or a routine's name, or a routine with such a parameter as a value (§11.2) |
 | `E0841` | `addr`, `cast`, `ofHandle` or `toCString` of `C`, or a C function with `...`, as a value: they can only be called (§4.11) |
 | `E0842` | the last line of a block that is a branch of an `if` or `case` expression, or the body of a `for` expression, neither gives a value nor leaves: a declaration, an assignment, a loop or the call of a procedure (§9.3, §9.4) |
-| `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while` and the body of a lambda, or an `and` in them (§9.1, §4.11) |
+| `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while` and the body of a lambda, or an `and` in them (§9.1, §4.11); fix, for `assert x is Ok(v)` in a test: `let v := try x` (§13) |
 | `E0810` | an `if` expression without `else` whose value is already an `Option` (§9.3) |
 | `E0811` | a `wrapper` without exactly one field (§4.4) |
 | `E0834` | a `for` expression with loops that fail with different types of error (§9.4) |
