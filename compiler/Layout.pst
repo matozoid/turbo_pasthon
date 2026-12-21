@@ -99,6 +99,9 @@ type
         export sites: Map[Integer, String]
         export depth: Integer
         export giving: Giving
+        { The `var` parameters, one bit each, that get the address of the caller's fields of a
+          record that it keeps as its fields (`takesFields`), not of a block. }
+        export taking: Integer := 0
 
     { The drop routine of a box type, and the destroy hook it calls ("" for none). }
     export BoxDrop = record
@@ -296,6 +299,11 @@ type
         { A routine's symbol id times 64 and the number of a parameter -> whether its body
           only reads the fields of that, a record (`readsByFields`). }
         export byFields: Map[Integer, Boolean] := [:]
+        { The keys of `byFields` for `takesFields` that were found to be true while others were
+          still being found out, and are taken back if one of those is false. }
+        export assumed: List[Integer] := []
+        { How many questions of `takesFields` are being found out. }
+        export findingOut: Integer := 0
         { The symbol ids of record types without type arguments -> whether they are
           `plainRecord`. }
         export plains: Map[Integer, Boolean] := [:]
@@ -916,8 +924,9 @@ export function labelOf(
     targs: List[Type],
     sites: Map[Integer, String],
     giving: Giving := Giving.Whole,
+    taking: Integer := 0,
 ): String
-    let k := this.instKey(sym, targs, sites, giving)
+    let k := this.instKey(sym, targs, sites, giving, taking: taking)
     if not (k in this.labels) then
         var depth := this.at.depth
         if targs.length() > 0 then
@@ -936,7 +945,7 @@ export function labelOf(
         if targs.length() > 0 then
             name := "{sym.name}[{targs.showTypes()}]"
         this.labels[k] := "{sym.unitName}.{name}#{this.labels.length()}"
-        this.queue.add(Inst(sym: sym, targs: targs, sites: sites, depth: depth, giving: giving))
+        this.queue.add(Inst(sym: sym, targs: targs, sites: sites, depth: depth, giving: giving, taking: taking))
     return this.labels[k]
 
 { The key of a routine instance in `Lay.labels`. }
@@ -946,8 +955,11 @@ export function instKey(
     targs: List[Type],
     sites: Map[Integer, String],
     giving: Giving,
+    taking: Integer := 0,
 ): String
-    let k := "{sym.id}|{typesKey(targs)}{this.seenFrom(sym, targs, sites)}"
+    var k := "{sym.id}|{typesKey(targs)}{this.seenFrom(sym, targs, sites)}"
+    if taking <> 0 then
+        k := "{k}|t{taking}"
     return if giving = Giving.Whole then k else "{k}|{giving}"
 
 { What the instance of `sym` for `targs` may find, for what bounds ask for, in the files `sites`

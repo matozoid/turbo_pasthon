@@ -198,7 +198,14 @@ parameter is then a name for the caller's variables, and a record that is made f
 so for such an argument, or for a record made as its argument, as `dot(a - b, n)` (`hasApart`). The record of a `let` may also be an `if` or `case` expression
 whose branches each make one, leave, or give what their label names: each branch puts its record in
 the same variables, and an `Option` that a `case` takes apart where it is made gives its item as its
-fields (`Giving.ItemFields`) if the arm only reads those or is the item itself.
+fields (`Giving.ItemFields`) if the arm only reads those or is the item itself. A `return` of such a
+variable, also as a branch of a conditional, needs no block either where the routine gives the item
+of its `Option` as fields. Such a `var` may also be given whole as a `var` argument of a routine
+whose body treats that parameter as such a `var` (`takesFields`, also where it gives it on so, and
+assumed while that is found out for a routine that calls itself): the caller puts the fields in its
+slots and gives their address, the first there and each other 8 bytes before the last, and the
+callee is an instance of its own (`Inst.taking`) that takes them into variables and puts them back
+where it leaves, as for any `var` parameter, and gives that address on as it is.
 
 **Iterators and lambdas.** An iterator is kept as its fields, each a variable, if `next` is written in
 the loop and it and what it calls only use the fields; so is an item of which the loop only uses the
