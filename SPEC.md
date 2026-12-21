@@ -4074,8 +4074,9 @@ Branches that leave:
 - The branches with a value give the type; at least one must have one (`E0805`).
 - They stand only in a conditional that is the whole right side of `:=`, `var` or `let`, or
   the whole operand of `return`, also in parentheses or after `try` (§9.2), and in a
-  conditional that is itself a branch of such a one. In an operand, an argument, an item, the
-  body of a lambda or the value of a `for` expression they are `E0040`.
+  conditional that is itself a branch of such a one, or the item of a `for` expression that is
+  such a right side (§9.4). In an operand, an argument, an item of a list or the body of a
+  lambda they are `E0040`.
 - Deferred statements run as for the statements (§7.8).
 
 Branches as blocks:
@@ -4093,8 +4094,8 @@ Layout:
 
 - The `if` expression has the lowest precedence; as an operand without parentheses it is
   `E0803`. Inside parentheses line ends don't count (§2.2).
-- A `case` expression elsewhere is `E0804`, also as the body of a `for` expression (§9.4). As a
-  right side or the operand of `return` it may have `try` before it (§9.2).
+- A `case` expression elsewhere is `E0804`; it may also be the whole body of a `for` expression
+  (§9.4). As a right side or the operand of `return` it may have `try` before it (§9.2).
 
 `W0801`:
 
@@ -4108,8 +4109,8 @@ Layout:
 ### 9.4 for expressions
 
 `for` can give a value too: a list, with one item for each time around. It does where a value
-is expected; `do` is then followed by one expression. Where a statement is expected it is the
-loop of §7.5.
+is expected; `do` is then followed by the expression that gives the item, or by a block below
+whose last line gives it. Where a statement is expected it is the loop of §7.5.
 
 ```pascal
 let names := for p in people do p.name
@@ -4123,6 +4124,24 @@ condition holds:
 
 ```pascal
 let adults := for p in people do if p.age >= 18 then p.name
+```
+
+**A body of several lines.** Does the item need statements before it, or is it to be left out
+or to end the list on what is found? Then the body is a block below `do`, as the branch of an
+`if` expression can be (§9.3). Its last line gives the item, as a body after `do` would;
+`continue` leaves the item out, and `break` ends the list with the items so far. A `case` may be
+the whole body, its arms as those of a `case` expression, and a branch of an `if` there may be a
+block:
+
+```pascal
+let entries := for line in lines do
+    let parts := line.split(separator: "=")
+    if parts.length() <> 2 then continue
+    if parts[0] = "end" then break
+    Entry(key: parts[0].trim(), value: parts[1].trim())
+let sizes := for f in files do case f.fileInfo() of
+    Ok(info): info.size
+    Err(_): continue
 ```
 
 **Several loops.** With more than one `for` before the `do`, each runs once for every item of
@@ -4166,9 +4185,9 @@ The loops:
       for b in neighbours(a) do
           r.add(e)
   ```
-- The loops run to their end before the value is there. An endless iterator is cut off first:
-  `for n in naturals().take(10) do n * n`. A loop that stops at some item, or that depends on
-  what it has collected so far, is written as a statement.
+- The loops run to their end before the value is there, unless `break` ends them. An endless
+  iterator is cut off first: `for n in naturals().take(10) do n * n`. A loop that depends on
+  what it has collected so far is written as a statement.
 - `try` in a loop head or after `do` leaves the enclosing function, as in a statement.
 - If several of the loops can fail, they fail with the same type (`E0834`).
 
@@ -4183,22 +4202,39 @@ Leaving items out:
 - Everywhere else such an `if` gives an `Option` (§9.3), also inside the expression, as an
   argument for example. A list of `Option`s has `else None`.
 - The branches have one type, `T`, or are variants of the union `T` (§4.7), else `E0802`.
-- `continue`, `break` and `return` can't be branches here (`E0040`). For `continue` the error
-  has a fix: the `if` without it leaves the item out.
+- `break` and `return` can be branches of that `if`, also on the line: `break` ends the list,
+  `return` leaves the routine. `continue` on the line is `E0040`, with a fix: the `if` without it
+  leaves the item out. In a block it may end any branch.
 
 Layout:
 
 - It is that of the `if` expression: on one line, or over several in parentheses, and in
   parentheses as an operand (`E0803`).
 - The expression after `do` goes on as far as it can, so an `if` there needs no parentheses.
-- It is one expression, also in each branch of that `if`: a block below `do` or below a `then`
-  or `else` is `E0040`, and a `case` there `E0804`. Both say what is written instead: a
-  function that gives the item, called after `do`, or a `for` statement that adds to a list.
+
+Bodies as blocks:
+
+- The block is below `do`, or below a `then` or `else` of the `if` after `do` or of an `if` on
+  the last line of such a block. Its last line is what could stand after `do`: an expression, an
+  `if` that leaves items out, a `case`, or it is `continue`, `break` or `return`. A declaration,
+  an assignment, a loop there is `E0842`, and the call of a procedure `E0306`.
+- A `case` stands as the whole body, or as the last line of a block; as a branch of an `if` on
+  the line it is `E0804`.
+- What the block declares is seen only in it, as in the body of the loop that the expression is
+  (above). Deferred statements run at the end of each time around (§7.8).
+- A `for` expression with such a block, or with a `return`, stands only as the whole right side
+  of `:=`, `var` or `let`, or the whole operand of `return`, also after `try`, or as the item of
+  another such `for` expression; elsewhere, also in the body of a lambda, it is `E0040`.
+- A block of more than 10 lines gets warning `W0820` from `pst check`: a function of its own
+  that gives the item, called after `do`, reads better.
 
 `W0806`:
 
 - The fix writes `var` instead of `let` if the list changes later. What is added may be under
   an `if`, or be added by both branches of one.
+- A body of more lines whose last one adds, with one loop head, becomes the block of the `for`
+  expression, the item on its last line; not one of more than 10 lines (`W0820`), nor that of a
+  `try for`.
 - A list whose type its values don't show keeps it: `let xs: List[Byte] := ...`.
 - There is no warning where the rewrite would lose a comment, where the loop reads the list,
   for an `if` in a loop in a loop, or where it would read worse in the ways of `W0801` (§9.3).
@@ -7434,7 +7470,7 @@ CODE` gives the same line.
 | `E0734` | a routine that the language calls by itself, such as `toString`, `next` or `plus`, in another unit than its type (§4.10): give it another name, or declare a type of your own |
 | `E0802` | branches of an `if`, `case` or `for` expression with different types that no union joins (§9.3, §4.7) |
 | `E0803` | an `if` or `for` expression as an operand, without parentheses (§9.3, §9.4) |
-| `E0804` | a `case` expression that isn't a whole right side, a whole `return` value, or the body of a lambda that is one (§9.3) |
+| `E0804` | a `case` expression that isn't a whole right side, a whole `return` value, the body of a lambda that is one, or the whole body of a `for` expression (§9.3, §9.4) |
 | `E0805` | no branch of an `if` or `case` expression gives a value (§9.3, §9.2) |
 | `E0806` | a lambda where no function is expected (§4.11) |
 | `E0807` | a lambda with more or fewer parameters than the function that is expected (§4.11) |
@@ -7443,7 +7479,7 @@ CODE` gives the same line.
 | `E0839` | a lambda for a `sendable` parameter that keeps what can't go to another worker (§11.2) |
 | `E0840` | a function for a `sendable` parameter that isn't written in the call, as a lambda or a routine's name, or a routine with such a parameter as a value (§11.2) |
 | `E0841` | `addr`, `cast`, `ofHandle` or `toCString` of `C`, or a C function with `...`, as a value: they can only be called (§4.11) |
-| `E0842` | the last line of a block that is a branch of an `if` or `case` expression neither gives a value nor leaves: a declaration, an assignment, a loop or the call of a procedure (§9.3) |
+| `E0842` | the last line of a block that is a branch of an `if` or `case` expression, or the body of a `for` expression, neither gives a value nor leaves: a declaration, an assignment, a loop or the call of a procedure (§9.3, §9.4) |
 | `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while`, or an `and` in it (§9.1) |
 | `E0810` | an `if` expression without `else` whose value is already an `Option` (§9.3) |
 | `E0811` | a `wrapper` without exactly one field (§4.4) |
@@ -7540,7 +7576,7 @@ run` or `pst test`.
 | `W0817` | a `case` label over a union that is never reached, as the labels before it, with patterns in them, take every value that it fits (§7.6) |
 | `W0818` | a routine of `this` with the name of a field that holds a function, of a record of another unit (§6.6): the call with the dot is the field's, and the routine is only reached as `name(b, ...)` |
 | `W0819` | an exported type with the name of a type of `System` (§3.5): each file that uses its unit has to write the unit before it |
-| `W0820` | a branch of an `if` or `case` expression written as a block of more than 10 lines (§9.3): a routine of its own reads better |
+| `W0820` | a branch of an `if` or `case` expression, or the body of a `for` expression, written as a block of more than 10 lines (§9.3, §9.4): a routine of its own reads better |
 | `W0821` | a `var` that only copies a field, is changed and is put back into it (§6.2); fix: change the field itself, `var this.buffer` |
 
 ---

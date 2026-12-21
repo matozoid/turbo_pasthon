@@ -543,6 +543,8 @@ type
         unions: Option[List[ref Symbol]] := None
         { By the id of a `var`: the last place in the source that changes it. }
         changed: Map[Integer, Integer]
+        { Each `var` or parameter that is changed, and where (`blockForm`). }
+        changes: List[Pair[ref Symbol, Integer]] := []
         { By the id of the name in a label without `var`: what the `case` or `is` looks at. }
         labelSubjects: Map[Integer, Expr] := [:]
         { The names of `var` labels on what can't change where it is (`E0609`). }
@@ -4974,6 +4976,7 @@ function forExpr(this: ref TC, x: ForExpr, expected: Type): Type
         info.given := info.elem.known()
     this.fors.add(info)
     _ := this.stmt(x.loop)
+    this.longBodies(x)
     info := this.fors[this.fors.length() - 1]
     this.fors.removeLast()
     if not info.given and info.values.types.length() > 0 then
@@ -5759,6 +5762,7 @@ procedure loopForm(this: ref TC, s: Stmt, before: VarDecl)
         return
     let whole := s.stmtSpan()
     if this.commentIn(before.span.start, end: this.lineEnd(whole.end)) then return
+    if this.blockForm(s, before, x, whole) then return
     var line := ""
     var skips := false
     var clauses := 0
@@ -5826,6 +5830,56 @@ procedure loopForm(this: ref TC, s: Stmt, before: VarDecl)
             edits: [Edit(span: this.src.span(before.span.start, end: whole.end), text: line)],
         )],
     )
+
+{ W0806 for the loop `s` whose body has more lines than one, the last of which adds to `x`, the
+  list that `before`, the `var` just above it, makes empty: a `for` expression whose body is that
+  block, with the item on its last line (SPEC §9.4). Whether the body has more lines than one. }
+function blockForm(this: ref TC, s: Stmt, before: VarDecl, x: ref Symbol, whole: Span): Boolean
+    var body: List[Stmt] := []
+    var last := whole
+    case s of
+        ForRange(f):
+            body := f.body.stmts
+            last := f.stop.exprSpan()
+        ForIn(f):
+            if f.tries is Some(_) then return f.body.stmts.length() > 1
+            body := f.body.stmts
+            last := f.iterable.exprSpan()
+        else:
+            return false
+    if body.length() < 2 then return false
+    if last.endLine <> whole.line then return true
+    let item := body[body.length() - 1]
+    if item.stmtSpan().endLine - body[0].stmtSpan().line + 1 > LongBranch then return true
+    let e := this.addedTo(x, item)
+    if e is None or this.timesNamed(x, whole) > 1 or this.changesOutside(x, whole) then return true
+    let value := e.value()
+    let word := if this.changedAfter(x, whole.end) then "var" else "let"
+    var shown := ""
+    if not this.typedAlone([value], x, item: true) then
+        if before.declType is Some(t) then
+            shown := ": {this.text(t.wholeSpan())}"
+    this.warn(
+        whole,
+        "W0806",
+        "this loop only fills '{x.name}': write '{word} {x.name}{shown} := for ... do', with the lines below it and the item on the last",
+        fixes: [Fix(
+            description: "write it as a 'for' expression",
+            edits: [
+                Edit(span: this.src.span(before.span.start, end: whole.start), text: "{word} {x.name}{shown} := "),
+                Edit(span: item.stmtSpan(), text: this.text(value.exprSpan())),
+            ],
+        )],
+    )
+    return true
+
+{ Whether a `var` or parameter declared before `whole`, other than `x`, is changed in it: then a
+  loop does more than fill `x`. }
+function changesOutside(this: TC, x: ref Symbol, whole: Span): Boolean
+    for c in this.changes do
+        if c.second > whole.start and c.second < whole.end and c.first.id <> x.id then
+            if c.first.span is Some(d) and d.start < whole.start then return true
+    return false
 
 { `e` of `xs.add(e)` with System's `add`, if that is the statement `s` and `e` can be
   the value of a `for` expression. }
@@ -6773,6 +6827,18 @@ procedure longBranch(this: TC, x: BlockValue)
             "W0820",
             "this branch is a block of {lines} lines; a branch of more than {LongBranch} reads better as a routine of its own, called here",
         )
+
+{ W0820 for each body or branch of the `for` expression `x` written as a block of more than
+  `LongBranch` lines (SPEC §9.4). }
+procedure longBodies(this: TC, x: ForExpr)
+    for b in x.blocks do
+        let lines := b.endLine - b.line + 1
+        if lines > LongBranch then
+            this.warn(
+                b.point(),
+                "W0820",
+                "this body of a 'for' expression is a block of {lines} lines; one of more than {LongBranch} reads better as a function of its own that gives the item, called here",
+            )
 
 { Like expr, but the result must be a value. }
 function value(this: ref TC, e: Expr, expected: Type): Type
@@ -10809,8 +10875,11 @@ function inPlaceLabels(this: ref TC, subject: Expr, labels: List[Label]): List[I
 function varHint(this: ref TC, sym: ref Symbol): String
     if this.labelSubjects.get(sym.id) is Some(subject) then
         let before := this.changed
+        let count := this.changes.length()
         let why := this.notInPlace(subject)
         this.changed := before
+        while this.changes.length() > count do
+            this.changes.removeLast()
         if why = "" then return " (write 'var {sym.name}' in the label to change the variant where it is)"
     return ""
 
@@ -10906,6 +10975,8 @@ function immutable(this: ref TC, e: Expr): String
                 if own and (p.isVar or s.id in this.meantVar) then return ""
             if this.lambdas > 0 and not own and (s.kind = Kind.VarSym or s.kind = Kind.ParamSym) then
                 return "captured variable '{s.name}' (a lambda has its own copy)"
+            if s.kind = Kind.VarSym or s.kind = Kind.ParamSym then
+                this.changes.add(Pair(first: s, second: n.span.start))
             if s.kind = Kind.VarSym then
                 this.changed[s.id] := max(this.changed.getOr(s.id, default: 0), n.span.start)
                 return ""

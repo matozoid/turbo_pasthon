@@ -50,6 +50,21 @@ type
     { A line of a block that is a branch. }
     BlockLine = Stmt | ValueLine
 
+    { The last line of a block that is the body of a `for` expression or a branch of its `if`,
+      which gives the item as such a body on the line does: its `ForValue` or `If`. }
+    ItemLine = record
+        body: Block
+
+    { A line of a block that is the body of a `for` expression or a branch of its `if`. }
+    ForLine = Stmt | ItemLine
+
+    { A `for` expression that stands only as a whole right side: its body or a branch is a block,
+      or it may `return` (SPEC §9.4). }
+    PlacedFor = record
+        id: Integer
+        span: Span
+        block: Boolean
+
     { A member's line in a long enum: `Legacy(code: -1)`. }
     EnumLine = record
         name: Ident
@@ -91,9 +106,12 @@ type
         blocks: List[BlockValue] := []
         { The function types so far that give something. }
         funcTypes: List[FuncType] := []
-        { Where an `else` starts the line after a `for` expression whose `if` ended at the line
-          before, or -1: one line of that `if` (`forBody`). }
-        forElse: Integer := -1
+        { The bodies and branches of `for` expressions written as blocks, from their first line
+          to their last, that the `for` expression being read hasn't taken yet. }
+        forBlocks: List[Span] := []
+        { The `for` expressions so far that stand only as a whole right side; `placed` has the
+          ids of those that do. }
+        fors: List[PlacedFor] := []
 
 { Parses `text`, the contents of `file`. }
 export function parse(text: String, file: String := "<input>"): ParseResult
@@ -520,6 +538,20 @@ function errorLine(s: Span): BlockLine
 
 function valueLines(): Lines[BlockLine]
     return Lines(one: valueLine, onError: Some(errorLine))
+
+{ A line of a block that is the body of a `for` expression or a branch of its `if` (`forBlock`):
+  its last line is an `ItemLine`, unless it leaves. }
+function forLine(this: ref State): Parsed[Option[ForLine]]
+    if not this.lastLineAhead() or this.stmtAhead() or this.leaveAhead() then return Ok(Some(try this.stmt()))
+    let body := try this.forBody()
+    _ := try this.endLine()
+    return Ok(Some(ItemLine(body: body)))
+
+function errorForLine(s: Span): ForLine
+    return ErrorStmt(span: s)
+
+function forLines(): Lines[ForLine]
+    return Lines(one: forLine, onError: Some(errorForLine))
 
 { Top-level items. }
 
@@ -2112,12 +2144,6 @@ function stmt(this: ref State): Parsed[Stmt]
         return Ok(Discard(span: this.finish(start), value: value))
     if k = TokenKind.KwRequires then
         return this.fail("E0040", start, message: "'requires' must be at the start of a function body")
-    if k = TokenKind.KwElse and start.start = this.forElse then
-        return this.fail(
-            "E0040",
-            start,
-            message: "an 'if' in the body of a 'for' expression is one expression, so its 'else' doesn't start a line, and a branch is no block; put the 'if' in a function that gives the item, called after 'do', or write a 'for' statement that adds to a list",
-        )
     if k = TokenKind.KwElse then
         return this.fail("E0040", start, message: "'else' without a matching 'if'")
     if k = TokenKind.KwUntil then
@@ -2269,6 +2295,31 @@ procedure placeLeaves(var this: State, e: Expr)
         BlockValue(x):
             this.placed.add(x.id)
             this.placeLeaves(x.value)
+        ForExpr(x):
+            this.placed.add(x.id)
+            this.placeItems(x.loop)
+        else:
+            pass
+
+{ Marks the branches in the items that `s`, the loops of a `for` expression that is a whole right
+  side, give. }
+procedure placeItems(var this: State, s: Stmt)
+    case s of
+        ForValue(x):
+            this.placeLeaves(x.value)
+        ForIn(x):
+            for b in x.body.stmts do
+                this.placeItems(b)
+        ForRange(x):
+            for b in x.body.stmts do
+                this.placeItems(b)
+        If(x):
+            for br in x.branches do
+                for b in br.body.stmts do
+                    this.placeItems(b)
+            if x.elseBody is Some(eb) then
+                for b in eb.stmts do
+                    this.placeItems(b)
         else:
             pass
 
@@ -2293,6 +2344,17 @@ procedure misplacedLeaves(var this: State)
             "E0040",
             x.span.point(),
             message: "a branch can be a block only if the conditional is the whole right side of ':=', 'var' or 'let', or of a 'return'; write the branch on the line, or an 'if' or 'case' statement here",
+        )
+    for x in this.fors do
+        if x.id in this.placed or x.span.line in lines then continue
+        let what := (
+            if x.block then "the body of a 'for' expression, or a branch of its 'if', can be a block"
+            else "a 'for' expression can 'return'"
+        )
+        this.report(
+            "E0040",
+            x.span,
+            message: "{what} only if the 'for' expression is the whole right side of ':=', 'var' or 'let', or of a 'return'; write a 'for' statement that adds to a list here, or a function that gives the list",
         )
 
 { A branch that leaves: `return`, with a value or not, `continue` or `break`. With
@@ -2537,59 +2599,67 @@ function withBody(head: Stmt, body: Block, span: Span, tries: Option[Span] := No
         else:
             return head
 
-{ `for` clauses, then `do e`: the loops that build the list (`ForExpr`). }
+{ `for` clauses, then `do` and the body: the loops that build the list (`ForExpr`). }
 function forExpr(this: ref State): Parsed[ForExpr]
     let start := this.peek().span
     var heads: List[Stmt] := []
     while this.at(TokenKind.KwFor) do
         heads.add(try this.forClause())
     _ := try this.expect(TokenKind.KwDo, what: "'do'")
+    let before := this.forBlocks.length()
     let body := try this.forBody()
     let span := this.finish(start)
-    var loop := body
+    var inner := body
+    var loop := heads[0]
     for i := heads.length() - 1 downto 0 do
-        let inner := Block(span: loop.stmtSpan(), stmts: [loop])
         loop := withBody(heads[i], inner, span: join(heads[i].stmtSpan(), b: span))
-    return Ok(ForExpr(span: span, id: this.newId(), loop: loop))
+        inner := Block(span: loop.stmtSpan(), stmts: [loop])
+    let blocks := this.forBlocks.slice(before, stop: this.forBlocks.length())
+    this.forBlocks := this.forBlocks.slice(0, stop: before)
+    let x := ForExpr(span: span, id: this.newId(), loop: loop, blocks: blocks)
+    if blocks.length() > 0 or loop.returnsIn() then
+        let at := if blocks.length() > 0 then blocks[0] else span
+        this.fors.add(PlacedFor(id: x.id, span: at, block: blocks.length() > 0))
+    return Ok(x)
 
-{ The body of a `for` expression: a value, or an `if` expression. One that leaves items
-  out, by having no `else`, becomes an `if` statement. A block or a `case` there, in the
-  body or as a branch of its `if`, is read as such and reported once (SPEC §9.4). }
-function forBody(this: ref State, branch: Boolean := false): Parsed[Stmt]
+{ The body of a `for` expression, or with `branch` a branch of its `if` (SPEC §9.4): a value, an
+  `if` expression, as the whole body a `case`, or a block below whose last line is one of them. An
+  `if` that leaves items out, by having no `else`, or has a branch that is a block or leaves,
+  becomes an `if` statement. }
+function forBody(this: ref State, branch: Boolean := false): Parsed[Block]
     let start := this.peek().span
-    let what := if branch then "a branch of an 'if' in a 'for' expression" else "the body of a 'for' expression"
-    let repair := "in a function that gives the item, called here, or write a 'for' statement that adds to a list"
-    if this.at(TokenKind.Newline) then
-        let block := try this.valueBlock()
-        this.report("E0040", block.exprSpan(), message: "{what} is one expression, not a block; put the lines {repair}")
-        return Ok(forValue(block))
+    if this.at(TokenKind.Newline) then return this.forBlock()
     if this.at(TokenKind.KwCase) then
-        this.report(
-            "E0804",
-            this.peek().span,
-            message: "{what} is one expression, not a 'case'; put the 'case' {repair}",
-        )
-        return Ok(forValue(try this.caseExpr()))
-    if not this.at(TokenKind.KwIf) then return Ok(forValue(try this.expr()))
+        if branch then
+            this.report(
+                "E0804",
+                this.peek().span,
+                message: "a 'case' can be the whole body of a 'for' expression, or the last line of a block, but not a branch of its 'if' on the line; write the branch as a block below 'then' or 'else', whose last line is the 'case'",
+            )
+        let c := try this.caseExpr()
+        return Ok(alone(ForValue(span: c.exprSpan(), value: c)))
+    if not this.at(TokenKind.KwIf) then return Ok(alone(forValue(try this.expr())))
     this.step()
     var conds: List[Expr] := []
-    var items: List[Stmt] := []
+    var items: List[Block] := []
+    var skips: List[Option[Span]] := []
     while true do
         conds.add(try this.expr())
         _ := try this.expect(TokenKind.KwThen, what: "'then'")
+        skips.add(if this.at(TokenKind.KwContinue) then Some(this.peek().span) else None)
         items.add(try this.forItem())
+        this.elseBelow()
         if this.at(TokenKind.KwElse) and this.peek(1).kind = TokenKind.KwIf then
             this.step()
             this.step()
             continue
         break
-    if this.at(TokenKind.Newline) and this.peek(1).kind = TokenKind.KwElse then
-        this.forElse := this.peek(1).span.start
     let hasElse := this.accept(TokenKind.KwElse)
     if hasElse then
+        skips.add(if this.at(TokenKind.KwContinue) then Some(this.peek().span) else None)
         items.add(try this.forItem())
     let span := this.finish(start)
-    let values := for it in items do if it is ForValue(v) then v.value
+    let values := for it in items do if it.stmts.length() = 1 and it.stmts[0] is ForValue(v) then v.value
     if hasElse and values.length() = items.length() then
         var branches: List[CondExpr] := []
         for i := 0 to conds.length() - 1 do
@@ -2602,42 +2672,83 @@ function forBody(this: ref State, branch: Boolean := false): Parsed[Stmt]
             elseValue: values[values.length() - 1],
             hasElse: true,
         )
-        return Ok(ForValue(span: span, value: e))
-    this.continues(conds, items, hasElse: hasElse)
-    return Ok(itemIf(span, conds, items, hasElse: hasElse))
+        return Ok(alone(ForValue(span: span, value: e)))
+    this.continues(conds, items, skips, hasElse: hasElse)
+    return Ok(alone(itemIf(span, conds, items, hasElse: hasElse)))
 
-{ A branch of a `for` expression's `if`: a value or another `if`. A `continue` is an
-  `ErrorStmt`, which `continues` reports. }
-function forItem(this: ref State): Parsed[Stmt]
+{ A body of a `for` expression that is one statement. }
+function alone(s: Stmt): Block
+    return Block(span: s.stmtSpan(), stmts: [s])
+
+{ A branch of a `for` expression's `if`: a value, another `if`, a block, or `break` or
+  `return`. A `continue` is an `ErrorStmt`, which `continues` reports. }
+function forItem(this: ref State): Parsed[Block]
     let tok := this.peek()
-    if this.accept(TokenKind.KwContinue) then return Ok(ErrorStmt(span: tok.span))
-    if this.at(TokenKind.KwBreak) then
-        return this.fail(
-            "E0040",
-            tok.span,
-            message: "expected a value, found 'break': a 'for' expression doesn't stop early; loop over 'xs.take(...)', or write a 'for' statement that adds to a list",
-        )
+    if this.accept(TokenKind.KwContinue) then return Ok(alone(ErrorStmt(span: tok.span)))
+    if this.accept(TokenKind.KwBreak) then return Ok(alone(Break(span: tok.span)))
+    if this.accept(TokenKind.KwReturn) then
+        var value: Option[Expr] := None
+        if not (this.peek().kind in [TokenKind.Newline, TokenKind.KwElse, TokenKind.Rparen]) then
+            let e := try this.expr()
+            this.wholeValue(e)
+            value := Some(e)
+        return Ok(alone(Return(span: this.finish(tok.span), value: value)))
     return this.forBody(branch: true)
+
+{ The body of a `for` expression or a branch of its `if` written as an indented block (SPEC §9.4):
+  statements, then a last line that gives the item as a body on the line does, or leaves with
+  `continue`, `break` or `return`. }
+function forBlock(this: ref State): Parsed[Block]
+    let start := this.peek().span
+    let lines := try this.indented(how: forLines(), what: "block")
+    var stmts: List[Stmt] := []
+    var item := false
+    for line in lines do
+        case line of
+            ItemLine(x):
+                stmts.append(x.body.stmts)
+                item := true
+            Stmt(one):
+                stmts.add(one)
+    if not item and stmts.last() is Some(last) and not last.isLeave() then
+        this.report(
+            "E0842",
+            last.stmtSpan(),
+            message: "the last line of a block in a 'for' expression gives the item or leaves with 'continue', 'break' or 'return'; this one does neither",
+        )
+    let span := blockSpan(stmts, fallback: start)
+    this.forBlocks.add(span)
+    return Ok(Block(span: span, stmts: stmts))
+
+{ Whether `this` leaves its block, or is a line that was broken. }
+function isLeave(this: Stmt): Boolean
+    return this is Continue(_) or this is Break(_) or this is Return(_) or this is ErrorStmt(_)
 
 { E0040 for each `continue` in `items`, the branches of the `if` of a `for` expression
   that was just read: the `if` without it, and so without an `else`, leaves the item out
   (SPEC §9.4). }
-procedure continues(var this: State, conds: List[Expr], items: List[Stmt], hasElse: Boolean)
+procedure continues(
+    var this: State,
+    conds: List[Expr],
+    items: List[Block],
+    skips: List[Option[Span]],
+    hasElse: Boolean,
+)
     let last := items.length() - 1
     for k := 0 to last do
-        if items[k] is ErrorStmt(c) then
+        if skips[k] is Some(c) then
             var fixes: List[Fix] := []
             if this.at(TokenKind.KwElse) then
                 pass  { it would then belong to this `if` }
             else if k = last and hasElse then
-                if not (items[k - 1] is ErrorStmt(_)) then
-                    fixes := this.withoutElse(items[k - 1].stmtSpan().end, at: c.span)
-            else if k = 0 and last > 0 and not (items[1] is ErrorStmt(_)) then
-                let rest := if conds.length() > 1 then conds[1].exprSpan() else items[1].stmtSpan()
-                fixes := this.turnedRound(conds[0], at: c.span, rest: rest.start)
+                if skips[k - 1] is None then
+                    fixes := this.withoutElse(items[k - 1].span.end, at: c)
+            else if k = 0 and last > 0 and skips[1] is None then
+                let rest := if conds.length() > 1 then conds[1].exprSpan() else items[1].span
+                fixes := this.turnedRound(conds[0], at: c, rest: rest.start)
             this.reportWith(
                 "E0040",
-                c.span,
+                c,
                 message: "expected a value, found 'continue': in a 'for' expression, an 'if' without 'else' leaves the item out",
                 fixes: fixes,
             )
@@ -2688,12 +2799,12 @@ function written(this: State, e: Expr): String
 function forValue(e: Expr): Stmt
     if e.leavesOut() and e.unparen() is IfExpr(x) then
         var conds: List[Expr] := []
-        var items: List[Stmt] := []
+        var items: List[Block] := []
         for b in x.branches do
             conds.add(b.cond)
-            items.add(forValue(b.value))
+            items.add(alone(forValue(b.value)))
         if x.hasElse then
-            items.add(forValue(x.elseValue))
+            items.add(alone(forValue(x.elseValue)))
         return itemIf(x.span, conds, items, hasElse: x.hasElse)
     return ForValue(span: e.exprSpan(), value: e)
 
@@ -2708,21 +2819,11 @@ function leavesOut(this: Expr): Boolean
 
 { The `if` statement that does `items[i]` where `conds[i]` holds, the last of `items`
   being its `else` if it has one. }
-function itemIf(span: Span, conds: List[Expr], items: List[Stmt], hasElse: Boolean): Stmt
+function itemIf(span: Span, conds: List[Expr], items: List[Block], hasElse: Boolean): Stmt
     var branches: List[CondBlock] := []
     for i := 0 to conds.length() - 1 do
-        let item := items[i]
-        branches.add(CondBlock(
-            span: join(conds[i].exprSpan(), b: item.stmtSpan()),
-            cond: conds[i],
-            body: Block(span: item.stmtSpan(), stmts: [item]),
-        ))
-    let last := items[items.length() - 1]
-    return If(
-        span: span,
-        branches: branches,
-        elseBody: if hasElse then Some(Block(span: last.stmtSpan(), stmts: [last])) else None,
-    )
+        branches.add(CondBlock(span: join(conds[i].exprSpan(), b: items[i].span), cond: conds[i], body: items[i]))
+    return If(span: span, branches: branches, elseBody: if hasElse then Some(items[items.length() - 1]) else None)
 
 { -------------------------------------------------------------------------- case }
 

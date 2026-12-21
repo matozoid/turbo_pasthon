@@ -187,9 +187,24 @@ else n
 
 Not an `if found is None then` before the `case` that asks a second time, nor a `var` that the
 arms fill. Do the branches only do things, with no value for a variable? Then write the
-statement. A block of more than ten lines is a routine of its own, called in the branch. A `for`
-expression's body is one expression, also in the branches of its `if`: a `case` or more lines
-there go in a function that gives the item, called after `do`.
+statement. A block of more than ten lines is a routine of its own, called in the branch.
+
+Does the item of a `for` expression need statements first, or is it at times left out or the end
+of the list? Then the body is a block below `do`, whose last line gives the item; `continue` leaves
+it out and `break` ends the list. A `case` can be the body, and a branch of its `if` a block:
+
+```pascal
+let entries := for line in lines do
+    let parts := line.split(separator: "=")
+    if parts.length() <> 2 then continue
+    Entry(key: parts[0].trim(), value: parts[1].trim())
+let sizes := for f in files do case f.fileInfo() of
+    Ok(info): info.size
+    Err(_): continue
+```
+
+Not `var entries: List[Entry] := []` and a `for` statement that adds to it. Is the item one
+expression? Then it stays on the line: `for p in people do p.name`.
 
 An expression goes over several lines only in brackets. A chain of calls, one step a line,
 is put in parentheses; a line that starts with a dot outside them is `E0041`. `pst fmt`

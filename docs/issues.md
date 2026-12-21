@@ -2657,6 +2657,38 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
 
+### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
+
+std, language · speed · filed 2026-12-21, from #400
+
+A `UInt64` that leaves its range panics in a debug build (SPEC §4, "No surprises when it runs"), so `std/Random.pst`
+computes the product and the sum that wrap around at 2^64, which xoshiro256** and SplitMix64 are made of, by
+hand: `wrappedProduct` as three products of 32-bit halves and `wrappedSum`, which compares first. In Lumen
+(tiny at 80x60, 4 samples, `callgrind` on a `--profile` build) `nextBits`, `wrappedProduct`, `random` and
+`wrappedSum` are 8.3 of 149 million instructions, 5.6%; C's generator in `examples/lumen/c/lumen.c`, the same
+numbers, 2.1 million: one `imul` and one `add` each. Not a matter of the code generator: the arithmetic asked
+for is different.
+
+To decide with the user: how a program says that a sum or a product of unsigned integers is meant to wrap
+around, so that it is one instruction in both builds: routines in System (`wrappingPlus`, `wrappingTimes`, or
+as Pascal has none, a name of our own), or a type whose arithmetic wraps (`Word64`?). Then `Random` uses it,
+and so can `Hashes`, which has the same two routines by hand.
+
+**Decided with the user, 2026-12-21:** types whose arithmetic wraps, not routines: a variable that is to wrap around is used
+for that case and always needs it, so the type says it once and the operators stay `+`, `-` and `*`. Each operation is
+the bare instruction, without a check, in both builds.
+
+**Decided with the user, 2026-12-21, the types:** `Bits8`, `Bits16`, `Bits32` and `Bits64`, unsigned, declared in
+`System` with their docs: a number of bits with no meaning beyond them. `+`, `-` and `*` wrap around in both builds
+without a check; `div` and `mod` as on the unsigned types (by 0 panics). A conversion with a `Bits` type on either side
+keeps the bits and never panics: of the same size the same bits (`Int8(Bits8(200))` is -56, `Bits8(Int8(-56))` is 200),
+to a smaller type the low bits, to a bigger type the value (no sign: `Int16(Bits8(200))` is 200; through the signed type
+of the same size for the sign, `Int16(Int8(b))`). Other conversions keep their meaning. `Random` and `Hashes` keep their
+state in `Bits64` and drop `wrappedProduct`/`wrappedSum`; the guide says when (hashes, checksums, random generators,
+signed fields read from bytes). The docs say how `Bits64` differs from `BitSet`.
+
+## Closed
+
 ### #437 What the second AI trial of 2026-12-21 found: blocks in a `for` expression, lambdas in a list argument
 
 language · diagnostics · guide · filed 2026-12-21, from the trial on a new AI session (rule 4) for #410, #422, #387
@@ -2705,38 +2737,7 @@ from making mistakes. More lines go in a routine of their own, as the message of
 
 **Decided with the user, 2026-12-21:** a `case` expression stays where it is (the whole right side of `:=`, `var`, `let`
 or `return`, `E0804` elsewhere), not inside an argument or an operator expression: a `let` names its value.
-
-### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
-
-std, language · speed · filed 2026-12-21, from #400
-
-A `UInt64` that leaves its range panics in a debug build (SPEC §4, "No surprises when it runs"), so `std/Random.pst`
-computes the product and the sum that wrap around at 2^64, which xoshiro256** and SplitMix64 are made of, by
-hand: `wrappedProduct` as three products of 32-bit halves and `wrappedSum`, which compares first. In Lumen
-(tiny at 80x60, 4 samples, `callgrind` on a `--profile` build) `nextBits`, `wrappedProduct`, `random` and
-`wrappedSum` are 8.3 of 149 million instructions, 5.6%; C's generator in `examples/lumen/c/lumen.c`, the same
-numbers, 2.1 million: one `imul` and one `add` each. Not a matter of the code generator: the arithmetic asked
-for is different.
-
-To decide with the user: how a program says that a sum or a product of unsigned integers is meant to wrap
-around, so that it is one instruction in both builds: routines in System (`wrappingPlus`, `wrappingTimes`, or
-as Pascal has none, a name of our own), or a type whose arithmetic wraps (`Word64`?). Then `Random` uses it,
-and so can `Hashes`, which has the same two routines by hand.
-
-**Decided with the user, 2026-12-21:** types whose arithmetic wraps, not routines: a variable that is to wrap around is used
-for that case and always needs it, so the type says it once and the operators stay `+`, `-` and `*`. Each operation is
-the bare instruction, without a check, in both builds.
-
-**Decided with the user, 2026-12-21, the types:** `Bits8`, `Bits16`, `Bits32` and `Bits64`, unsigned, declared in
-`System` with their docs: a number of bits with no meaning beyond them. `+`, `-` and `*` wrap around in both builds
-without a check; `div` and `mod` as on the unsigned types (by 0 panics). A conversion with a `Bits` type on either side
-keeps the bits and never panics: of the same size the same bits (`Int8(Bits8(200))` is -56, `Bits8(Int8(-56))` is 200),
-to a smaller type the low bits, to a bigger type the value (no sign: `Int16(Bits8(200))` is 200; through the signed type
-of the same size for the sign, `Int16(Int8(b))`). Other conversions keep their meaning. `Random` and `Hashes` keep their
-state in `Bits64` and drop `wrappedProduct`/`wrappedSum`; the guide says when (hashes, checksums, random generators,
-signed fields read from bytes). The docs say how `Bits64` differs from `BitSet`.
-
-## Closed
+Done 2026-12-21: the body of a `for` expression is a block below `do`, or a `case`, and a branch of its `if` a block below `then` or `else`; the last line gives the item, `continue` leaves it out, `break` ends with the list so far, `return` leaves the routine (SPEC §9.4). Such a `for` is the whole right side of `:=`, `var`, `let` or `return` (E0040); a block that ends in neither is E0842, a `case` as a branch on the line E0804, a body longer than 10 lines W0820. W0806 now also offers the block form for a loop that only fills a list. Lambdas and the `case` expression stay as they were. std, lib and examples use it where a loop only filled a list; compiler/ and std/Paths wait for the release after v0.19.
 
 ### #432 After the next release: unions without a name in the compiler
 

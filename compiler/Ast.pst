@@ -214,12 +214,17 @@ type
 
     { `for x in xs do e`: the list of the values of `e` (SPEC §9.4). The parser writes it
       as the loops that build it: `for` statements, one per clause, each the only
-      statement of the one before, and in the innermost a `ForValue`, or for an `if` that
-      leaves items out an `If` statement of `ForValue`s and such `If`s. }
+      statement of the one before, and in the innermost a `ForValue`, or for an `if` an `If`
+      statement of `ForValue`s and such `If`s. A body or branch written as a block is its
+      statements, then the `ForValue` or `If` of its last line, or a `continue`, `break` or
+      `return`. }
     export ForExpr = record
         export span: Span
         export id: Integer
         export loop: Stmt
+        { The bodies and branches written as blocks, each from its first line to its last
+          (W0820). }
+        export blocks: List[Span] := []
 
     { A parameter of a lambda: `n`, or `var n`, which its body can change. }
     export LambdaParam = record
@@ -1042,7 +1047,30 @@ export procedure loopExprs(var this: List[Expr], s: Stmt)
         ForValue(x):
             this.add(x.value)
         else:
-            pass
+            this.stmtExprs(s)
+
+{ Whether `this`, or a statement in its blocks, is a `return`: in the loops of a `for`
+  expression, a body written as a block may leave the routine so (SPEC §9.4). }
+export function returnsIn(this: Stmt): Boolean
+    case this of
+        Return(_): return true
+        If(x):
+            for b in x.branches do
+                if b.body.stmts.any(s => s.returnsIn()) then return true
+            if x.elseBody is Some(eb) then return eb.stmts.any(s => s.returnsIn())
+        While(x): return x.body.stmts.any(s => s.returnsIn())
+        Repeat(x): return x.body.stmts.any(s => s.returnsIn())
+        ForRange(x): return x.body.stmts.any(s => s.returnsIn())
+        ForIn(x): return x.body.stmts.any(s => s.returnsIn())
+        Case(x):
+            for arm in x.arms do
+                case arm.body of
+                    Block(b):
+                        if b.stmts.any(s => s.returnsIn()) then return true
+                    Stmt(one):
+                        if one.returnsIn() then return true
+        else: pass
+    return false
 
 export procedure labelExprs(var this: List[Expr], lb: Label)
     case lb of
