@@ -2703,6 +2703,9 @@ The last line gives the item; `continue` leaves this item out; `break` ends the 
 **Decided with the user, 2026-12-21:** a lambda's body stays one expression, never a block: that rule is there to keep AI
 from making mistakes. More lines go in a routine of their own, as the message of `E0306` says.
 
+**Decided with the user, 2026-12-21:** a `case` expression stays where it is (the whole right side of `:=`, `var`, `let`
+or `return`, `E0804` elsewhere), not inside an argument or an operator expression: a `let` names its value.
+
 ### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
 
 std, language · speed · filed 2026-12-21, from #400
