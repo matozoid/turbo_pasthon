@@ -1874,6 +1874,44 @@ counted fields, not done: no program measured here makes such records in a hot l
 `rt_release` (14% of its time) is waiting for memory, not the work of counting. `pst lsp`, `mcp`, `query` and
 `index` are not touched by these: no change of the language.
 
+2026-12-21, (a) done, in four steps, each its own commit (cases build.array-bounds and build.lists-in-frame). A
+profile (`callgrind`, tiny at 80x60, 4 samples) gave `Cameras.ray` and `times` 6.4% and 4.7% of the instructions,
+and the two lists a ray 3.3 million more in `rt_drop` (86 instructions to free one) and 1 in `rt_list_new`:
+
+- The index of an `Array` is checked against the length of its type, a constant, and not at all where the
+  variable of a `for` loop from one constant to another keeps it inside: `times` reads without a check.
+- A list literal of numbers (up to 32 elements) in a `let` whose block only reads its elements and its length,
+  also by giving it to parameters that only do that (`readsElements`), or given straight to such a parameter, is
+  a block in the frame with the count of a block in the data, never counted or freed, as `onStack` does for
+  records. `[...]` in `Cameras.ray`.
+- A function whose last statement returns a `var` of its result's type, an `Array` of numbers made by a literal
+  or `filled`, of which the rest only reads and changes the elements, writes it in a block of the caller's frame
+  where the caller only reads what it gives (`Giving.Into`); a `return` of something else is copied there. What
+  `times` gives to `toVec3`.
+- Not for Lumen but asked with it: a `for` loop from a constant to `xs.length() - 1`, or back, reads `xs[i]`
+  without a check while the loop doesn't change `xs`. The compiler itself gains from it.
+
+Measured (i5-6500, instructions best of three; ms best of three on a loaded machine):
+
+| | master | `Array` bounds | literals in the frame | `Array`s given into it | loops to a length | C, `gcc -O1` |
+|---|---|---|---|---|---|---|
+| Lumen tiny, 320x240, 16 samples, 1 job, million instructions | 8,380 | 8,179 | 8,021 | 7,854 | 7,853 | 8,359 |
+| the same, ms | 1,186 | 1,168 | 1,138 | 1,122 | 1,115 | |
+| Lumen room, 160x120, 8 samples, 1 job, million instructions | 6,175 | 6,150 | 6,130 | 6,109 | 6,109 | 7,081 |
+| the same, ms | 1,324 | 1,326 | 1,334 | 1,319 | 1,320 | |
+| Synth, the minute, million instructions | 16,662 | 16,662 | 16,662 | 16,662 | 16,662 | |
+| the compiler building master's source, million instructions | 11,090 | 11,092 | 11,104 | 11,105 | 11,077 | |
+| what it builds from that, bytes | 3,900,448 | 3,900,088 | 3,900,248 | 3,900,248 | 3,891,424 | |
+
+Lumen tiny -6.3%, room -1.1%; no list is made for a ray any more. The compiler built from its own new source is
+3,922,608 bytes (+0.57% on master), which the new code is; for the same source it is 0.23% smaller and 0.12%
+faster. Found on the way by the random programs, fixed in its own commit: the checks of the IR took a list in the
+frame that an inlined routine copies for an index for an address where a block goes. `pst lsp`, `mcp`, `query`
+and `index`: checked, nothing to change, no change of the language. (b) came with #438. Left: (d), counted
+fields, as before; and
+`rt_drop` costs 86 instructions to free a small block, as `rt_release` saves all the registers a call destroys
+and goes through the pending list also for a block without references.
+
 ### #401 Small things of the language and its messages, met while writing Lumen
 
 language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's

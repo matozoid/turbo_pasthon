@@ -380,6 +380,31 @@ numbers below with "off" or "from the tree" are of.
   1.6%). `rt_release` in the compiler is 14% of its time, nearly all in waiting for memory (the
   counts of fields and the free lists), so a shorter path for blocks without references would
   gain little there.
+  Then (2026-12-21) `Cameras.ray`, in four steps, each its own commit (cases build.array-bounds and
+  build.lists-in-frame):
+  - The index of an `Array` is checked against the length of its type, a constant, so a constant
+    index needs no check, and not at all where the variable of a `for` loop from one constant to
+    another keeps it inside (`highest`): `times` loses its three checks a turn. Lumen tiny -2.4%.
+  - A list literal of numbers, up to `FramedMax` (32) elements, in a `let` whose block only reads
+    its elements and its length, also by giving it to parameters that only do that
+    (`readsElements`, `onlyElements`), or given straight to such a parameter, is a block in the
+    frame with the count of a block in the data, as a record is for `onStack`: never counted or
+    freed. Lumen tiny -1.9%.
+  - A function whose last statement returns a `var` of the type of its result, an `Array` of
+    numbers made by a list literal or `filled`, which the rest only reads and changes the elements
+    of, gets a block in the caller's frame for it where the caller only reads what it gives
+    (`Giving.Into`, `intoVariable`): its header is the caller's, the function writes the elements
+    there and changes them in place, without `unique`, and a `return` of something else copies
+    that into the block. Lumen tiny -2.1%.
+  - A `for` loop from a constant to `xs.length() - 1`, or back, keeps its variable inside `xs` while
+    the variable `xs` has the same value in the IR, that is, the loop doesn't change it
+    (`inLength`): the compiler building the same source 0.25% fewer instructions and 0.23% smaller.
+  The three steps before the last cost the compiler nothing for the same source (within 0.1%); what
+  they add to its source makes it 0.5% larger. A `Map` whose values are a record of a new type costs
+  the compiler about 4 KB of instances: `highest` keeps only the highest number, as a record of the
+  lowest and the highest did that. The checks of the IR take a block in the frame (`Op.Slot`) for a
+  borrowed one, as one in the data: a routine written in place copies its list argument where an
+  index is computed after it, which the random programs found.
 - **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
   the IR, and C at `gcc -O1`:
 
