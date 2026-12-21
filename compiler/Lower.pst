@@ -314,6 +314,9 @@ type
         depth: Integer := 0
         loops: List[Loop] := []
         rests: Map[Integer, Rest] := [:]
+        { The values that are known to lie between 0 and a number, both included, by that number:
+          the variable of a `for` loop from one constant to another. }
+        highest: Map[Integer, Integer] := [:]
         { The routine, and those being computed where they are called. }
         placing: List[Callee] := []
         { The place in the program where it calls a standard unit, while a routine of that is
@@ -2058,6 +2061,11 @@ procedure forLoop(this: ref Lowering, x: ForRange)
         var all := changed
         all.add(i)
         this.startLoop(enter, all, brk: brk, cont: cont)
+        if this.f.isConst(first) and this.f.isConst(stop) and t.isInt() and not t.isUnsigned64() then
+            { It can't be assigned: in the body it is the value it has at the start of a turn. }
+            let low := if x.down then this.f.n[stop] else this.f.n[first]
+            if low >= 0 then
+                this.highest[Integer(this.now[i])] := if x.down then this.f.n[first] else this.f.n[stop]
         this.block(x.body)
         this.jump(cont)
         this.land(cont)
@@ -2797,7 +2805,7 @@ function alongSpot(this: ref Lowering, var s: Spot, find: Boolean): Word
                 s.steps[k].index := this.found(block, step.key, step.map, step.span)
             block := this.put(Op.Load, Ty.Borrowed, x: block, n: this.l.valuesOf(step.map))
         else if find and step.index >= 0 then
-            this.inList(block, step.index, step.span)
+            this.inList(block, step.index, step.span, length: step.count)
         w := Word(block: block, at: step.at, index: s.steps[k].index)
     return w
 
@@ -4380,7 +4388,7 @@ function elementOf(this: ref Lowering, x: Index, want: Type): Reading
     this.hold(from, t)
     let i := this.value(index)
     this.forgetHeld(count)
-    this.inList(from.v, i, x.span)
+    this.inList(from.v, i, x.span, length: t.arrayCount())
     return this.part(from, t, want, this.elementPlace(want), index: i)
 
 { The value of the key that `x` names in a map of type `t`. }
@@ -4462,9 +4470,15 @@ function elementPlace(this: Lowering, t: Type): Integer
     let size := this.l.sizeLog(t)
     return memoryAt(Memory.Block, disp: Elems, size: size, signed: t.isInt() and t.intSigned(), scale: size)
 
-{ Panics unless the list `xs` has an element `i`. }
-procedure inList(this: ref Lowering, xs, i: Integer, span: Span)
-    let count := this.put(Op.Load, Ty.Int, x: xs, n: memoryAt(Memory.Block, disp: Count))
+{ Panics unless the list `xs` has an element `i`. An `Array` has its `length` (above 0) by its
+  type, and then an index whose bounds are known may need no check. }
+procedure inList(this: ref Lowering, xs, i: Integer, span: Span, length: Integer := 0)
+    if length > 0 and this.highest.get(i) is Some(high) and high < length then return
+    var count := 0
+    if length > 0 then
+        count := this.f.constant(length)
+    else
+        count := this.put(Op.Load, Ty.Int, x: xs, n: memoryAt(Memory.Block, disp: Count))
     this.check(this.compared(IfBelow, i, count), "P0001", "index out of bounds", span)
 
 { The address of the data at `label`. }
@@ -4660,7 +4674,7 @@ function spotOf(this: ref Lowering, e: Expr, briefly: Boolean := false): Spot
             if l.isCPlace(x.target) then
                 s.steps.add(this.cElement(t, i, x.span))
                 return s
-            s.steps.add(Step(at: this.elementPlace(l.typeOfExpr(x.target).arg0()), index: i, span: x.span))
+            s.steps.add(Step(at: this.elementPlace(t.arg0()), index: i, span: x.span, count: t.arrayCount()))
             return s
         else:
             this.missing(e.exprSpan(), "changing this kind of place")
@@ -4708,7 +4722,7 @@ function reach(this: ref Lowering, var s: Spot): Word
         if step.key >= 0 then
             block := this.put(Op.Renew, Ty.Borrowed, x: block, n: this.l.valuesOf(step.map))
         if step.index >= 0 and (step.key < 0 or s.box >= 0 and not this.l.looksQuietly(step.map)) then
-            this.inList(block, step.index, step.span)
+            this.inList(block, step.index, step.span, length: if step.key < 0 then step.count else 0)
         w := Word(block: block, at: step.at, index: step.index, c: memoryOf(step.at) = Memory.Raw)
     return w
 

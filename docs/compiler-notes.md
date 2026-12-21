@@ -231,7 +231,7 @@ numbers below with "off" or "from the tree" are of.
   | `few:N` | gives out only N registers of each kind: those that a call destroys, those that it keeps, and xmm ones. With 0 every value is in the frame |
   | `counts` | gives a release build the runtime of a debug build: each count is checked (`P0014`), and what is left at the end is reported. The code is that of the release build, but for calls where it would count in place |
   | `threads` | writes the program as one that can start threads (`Lay::threads`): the references to the blocks in the data aren't counted, which debug builds never do, its constants are built once for all threads, and its free blocks go through the pool |
-  | `show:NAME` | writes the IR of routine `NAME` (`Main.run`) after each pass to the standard error |
+  | `show:NAME` | writes the IR of routine `NAME` (`Main.run`, or `Matrices.times` for all its instances) after each pass to the standard error |
 
 - **Counting wrong is the fault to fear**, as a release build doesn't notice it. Valgrind doesn't
   see small blocks either. So a program that has anything to do with it is also run with `counts`,
