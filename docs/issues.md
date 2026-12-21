@@ -2596,6 +2596,13 @@ alone would be a fraction of it. Asked: a `Surface` whose drawing goes to the pa
 the next page and one that finishes the file, so that `PdfFiles.pst` goes; the names, and whether SVG comes with it, are
 the user's.
 
+**Decided with the user, 2026-12-21 (Claude's proposal):** `createPdf(path, width, height)` and `createSvg(...)` (sizes in
+points, `Real`) give a `Surface` that draws to the file, `showPage()` begins the next page, and `finish()` completes the
+file and gives the error of writing it. All of it is cairo's own (`cairo_pdf_surface_create`, `cairo_svg_surface_create`,
+`cairo_show_page`, `cairo_surface_finish`), where a picture, a PDF and an SVG are one type too, so there is no type of its
+own for pages: what needs pixels (`pixel`, `blur`, `filterColors`, `writePng`) panics on one and says so.
+`PdfFiles.pst` goes from Photos.
+
 ### #427 Small things of the language, std, lib and the guide, met while writing Photos
 
 language · library · docs · diagnostics · filed 2026-12-20, from the sample Photos (#388); see #394, #401, #410, #414, #419, #422 and #424
