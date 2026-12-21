@@ -88,6 +88,8 @@ type
         export sites: Map[Integer, String]
         { Instances that led to this one. }
         export depth: Integer
+        { In a routine that the variants of a union share: what a panic names is its caller. }
+        export shared: Boolean := false
 
     { How an instance of a routine gives its result: in rax, or an `Option` taken apart
       into the caller's slots (`intoEnds`), and with `ItemFields` its record too; with
@@ -428,6 +430,8 @@ export function head(this: Type): String
             return "#{n.sym.id}"
         PrimT(p):
             return p
+        BuiltinT(b):
+            return b.name
         else:
             return ""
 
@@ -845,6 +849,11 @@ export function isStd(this: Lay, file: String): Boolean
     let u := this.units.get(file)
     return u is Some(_) and u.value().std
 
+{ Whether what is being compiled is in a standard unit, or like that isn't a place in the program
+  that a panic can name: a routine that the variants of a union share. }
+export function inStd(this: Lay): Boolean
+    return this.at.shared or this.isStd(this.at.file)
+
 { The file and line of `span`. }
 export function place(this: ref Lay, span: Span): String
     return this.placeAt(this.at.file, span.line)
@@ -996,6 +1005,16 @@ function seenFrom(var this: Lay, sym: ref Symbol, targs: List[Type], sites: Map[
     var named: List[ref Symbol] := []
     for t in targs do
         t.namedIn(var named)
+    { A union without a name is in no file: its variants are (SPEC §4.7). }
+    var next := 0
+    while next < named.length() do
+        for v in this.env.decl(named[next]).variants do
+            var inside: List[ref Symbol] := []
+            v.namedIn(var inside)
+            for n in inside do
+                if not named.containsSym(n) then
+                    named.add(n)
+        inc(var next)
     var reached := this.reachedFrom(sym.file)
     for n in named do
         reached := reached + this.reachedFrom(n.file)
@@ -1066,6 +1085,13 @@ function asks(var this: Lay, sym: ref Symbol): Set[String]
             for e in concat(node.pre, node.body.bodyExprs()) do
                 this.calledIn(e, r.file, var called, var asked)
             this.loopsIn(node.body.stmts, r.file, var asked)
+        if this.env.shared.get(r.id) is Some(ways) then
+            for w in ways do
+                let s := w.match.sig.sym.value()
+                if s.isSignatureNode() then
+                    asked.add(s.name)
+                else
+                    called.add(s)
         for name in asked do
             if name in names then continue
             names.add(name)
@@ -1402,7 +1428,8 @@ export function printer(this: Lay, e: Expr, t: Type): Option[Callee]
         s: var s2,
         vars: [],
     )
-    if found is None or not found.value().f.isRoutineNode() then return None
+    if found is None or not (found.value().f.isRoutineNode() or found.value().f.node is SharedRoutine) then
+        return None
     let fd := found.value()
     var targs: List[Type] := []
     var sites: Map[Integer, String] := [:]

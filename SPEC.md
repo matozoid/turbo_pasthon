@@ -1517,6 +1517,27 @@ A `Circle` is converted to a `Shape` wherever a `Shape` is expected. It comes ou
 `case` (§7.6), which has to treat every variant, or with `is` for one of them (§9.1):
 `if x is Circle(c) then`.
 
+**What the variants share.** A routine that every variant has can be called on the union. The call
+goes to that of the variant that the value holds:
+
+```pascal
+function scaled(this: Circle, by: Real): Circle
+    return Circle(r: this.r * by)
+
+procedure draw(this: Circle, var canvas: Canvas)
+    canvas.arc(this.r)
+
+procedure draw(this: Rect, var canvas: Canvas)
+    canvas.box(this.w, height: this.h)
+
+for s in shapes do s.draw(var canvas)       { each variant's own }
+```
+
+So the variants of a union can stand each in a unit of its own, with its routines, and nothing
+that all of them have needs a `case`. `shapes[0].scaled(2.0)` is `E0515`: a `Rect` has no `scaled`.
+`"{x}"` writes a union by the `toString` of its variants in the same way, and it meets a trait
+(§4.10) whose routines its variants have.
+
 **A union in a wider one.** A value of a union is converted in the same way to a union that
 has all its variants, and holds there the variant that it held:
 
@@ -1578,9 +1599,9 @@ Writing a union:
 - Without a name, a union has type parameters in its variants only where a declared generic
   union has those variants: in a generic routine `Some[T] | None` is `Option[T]`, and
   `T | String` is `E0319`.
-- A union without a name is in no unit, so it has none of the routines that the language calls
-  by itself (§4.10), such as `toString` for `"{x}"`: one that needs them gets a name, and they
-  stand beside it.
+- A union without a name is in no unit, so none of the routines that the language calls by itself
+  (§4.10) can be declared for it. It has the text and the `=` of its variants; one that needs
+  another `toString` gets a name, and that stands beside it.
 - Messages show a union by the name that the program wrote for it, else as it is written.
 
 Declaring a union:
@@ -1604,6 +1625,24 @@ Declaring a union:
   type arguments is a name of it: `Maybe[U] = None | Some[U]` is `Option[U]`.
 - Routines of one name for `Piece` and for `WikiLink | String`, where `Piece = WikiLink | String`,
   take the same type, so a call of them is `E0510` (§6.7).
+
+What the variants share:
+
+- Each variant has a routine of the name, with `this` for that variant, that could be called there
+  on a value of it: one in sight, or one that a bound asks for where the variant is a type
+  parameter. The routines take the same other parameters and give the same type. Else the call is
+  `E0515`, which names the variant that has none, or one that differs.
+- A routine for the union itself, or for a wider one, goes first: with a `label(this: Shape)`,
+  `s.label()` calls that, whatever the variants have.
+- `this` can be `var`, if it is for every variant: `s.grow(2.0)` then changes the variant in `s`. Where
+  every variant is a `ref`, `s` needs no `var`, as the change is behind the `ref` (§6.6).
+- Which routine a variant has is chosen as for a call on it (§6.7), so it may be a generic one, and
+  that of a variant that is a union can be one that its own variants share.
+- The parameters may have other names for each variant, unless the call gives one by name or needs
+  it (§6.4). A parameter that the call leaves out has the default of the variant's own routine.
+- Of what the language calls by itself (§4.10) this gives a union a `toString`, and no `iter`,
+  `next`, `compare` or operator. `=` and the hash go by the variants in any case: two values are
+  equal if they hold the same variant and that is equal. `<` on a union is `E0305`.
 
 Where a union is expected:
 
@@ -7507,6 +7546,7 @@ CODE` gives the same line.
 | `E0512` | arguments that don't fit the parameters of a routine or the fields of a record: too many, one missing, one given twice, or a name that is no parameter (§6.4, §4.4); also a conversion without exactly one value |
 | `E0513` | a field of a record or an enum member given without its name (§4.3, §4.4); fix, if it is the only one: write the name |
 | `E0514` | a call on a type, `Item.read(text)`, where no function of the name gives an `Item`; the message lists those that there are (§4.10) |
+| `E0515` | a routine called on a union whose variants don't all have it, or have it with other parameters or another result (§4.7); the message names the variant |
 | `E0520` | the dot before a routine that changes its first parameter, but doesn't call it `this` (§6.6); fix: `f(var a, ...)` |
 | `E0521` | an argument that the routine changes, without `var` before it (§6.3); fix: write it |
 | `E0522` | `var` before an argument that the routine doesn't change (§6.3), or before the value of an enum member (§4.3) |

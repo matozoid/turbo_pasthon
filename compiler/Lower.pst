@@ -382,7 +382,8 @@ function context(this: Lam): ref Context
 { What the types and names in the routine of `inst` mean. }
 function contextOf(this: Lay, inst: Inst): ref Context
     let s := this.env.sig(inst.sym).tparams.zipSubst(inst.targs)
-    return new(Context(file: inst.sym.file, s: s, sites: inst.sites, depth: inst.depth))
+    let shared := inst.sym.node is SharedRoutine
+    return new(Context(file: inst.sym.file, s: s, sites: inst.sites, depth: inst.depth, shared: shared))
 
 { What the `for` expression of type `t` is a list of: with a loop that can fail it gives a
   `Result`. }
@@ -537,6 +538,133 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
         w.optionOut(d, out)
     this.at := outer
     return f
+
+{ The IR of the instance `inst` of a routine that the variants of a union share, whose label is
+  `name`: it calls the one of the variant that the union holds (SPEC §4.7), with the other
+  arguments as they are. }
+export function loweredShared(this: ref Lay, inst: Inst, name: String): ref Fun
+    let sg := this.env.sig(inst.sym)
+    let outer := this.at
+    this.at := this.contextOf(inst)
+    let result := if sg.isFunction or sg.fails then this.subT(sg.result) else voidT()
+    let f := newFun(name, if result = voidT() then Ty.Nothing else this.ownedTy(result))
+    let w := new(Lowering(l: this, f: f, entryAt: this.at, exit: Exit(result: result, fails: sg.fails)))
+    w.begin(f.block())
+    let args := for i, p in sg.params.indexed() do w.put(
+        Op.Arg,
+        if p.isVar then Ty.Address else this.borrowedTy(this.subT(p.ty)),
+        n: i,
+    )
+    var names: List[Expr] := []
+    for i, p in sg.params.indexed() do
+        let local := this.madeLocal(p.name, p.ty)
+        names.add(local)
+        if p.isVar then
+            w.fromHome(local.exprId(), args[i], this.subT(p.ty))
+        else
+            w.declare(local.exprId(), args[i], this.borrowedTy(this.subT(p.ty)))
+    let t := this.subT(sg.params[0].ty)
+    let vs := this.env.variants(sg.params[0].ty)
+    let root := w.vars[names[0].exprId()]
+    let count := w.now.length()
+    for i, way in this.env.shared[inst.sym.id].indexed() do
+        let next := w.join()
+        if i < vs.length() - 1 then
+            let here := w.join()
+            w.branch(w.holding(Integer(w.now[root]), t, i: i), here, next)
+            w.land(here)
+        let local := this.madeLocal("this", vs[i])
+        let variant := this.env.variants(t)[i]
+        if not sg.params[0].isVar then
+            w.declare(
+                local.exprId(),
+                w.variantIn(Integer(w.now[root]), t, i: i),
+                this.borrowedTy(variant),
+            )
+        else if this.nullable(t) and this.fieldCount(variant) = 0 then  { one value, which can't change }
+            let only := w.copied(w.data(this.staticRecord(variant, noSpan())), 0)
+            w.declare(local.exprId(), only, Ty.Owned, flags: this.dropFlags(variant))
+        else
+            var place := Spot(root: root)
+            if not this.nullable(t) and not this.bare(variant) then
+                place.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields)))
+            w.aliases[local.exprId()] := place
+        var given := [local]
+        for k := 1 to names.length() - 1 do
+            given.add(names[k])
+        let r := (
+            if sg.name = "toString" and way.match.params.length() = 1 then w.textOf(local)
+            else w.call(this.callOfWay(way, given))
+        )
+        if w.at >= 0 then
+            w.returns(if result = voidT() then -1 else r)
+        w.cutTo(count)
+        if i < vs.length() - 1 then
+            w.land(next)
+    this.at := outer
+    return f
+
+{ A variable `name` of type `t` in a routine that isn't in the program, as an expression whose
+  number is that of its symbol. }
+function madeLocal(var this: Lay, name: String, t: Type): Expr
+    let file := this.at.file
+    let id := this.newId()
+    let at := Span(start: id, end: id, line: 0, col: 0, endLine: 0, endCol: 0)
+    this.index.add(file, at, [new(Symbol(
+        id: id,
+        kind: Kind.Binding,
+        name: name,
+        span: Some(at),
+        file: file,
+        unitName: "",
+        exported: false,
+        node: NoNode,
+        members: [:],
+        isExtern: false,
+        reads: 0,
+        unusedFix: None,
+    ))])
+    this.env.symTypes[id] := t
+    this.types[file][id] := t
+    return Name(span: at, id: id, name: name)
+
+{ The call of the routine that `way` has, with the arguments `given`, as the checker would have it. }
+function callOfWay(var this: Lay, way: Way, given: List[Expr]): Call
+    let file := this.at.file
+    let span := noSpan()
+    var m := way.match
+    var slots: List[Option[Typecheck::CArg]] := []
+    var next := 0
+    for i, p in m.params.indexed() do
+        if not way.given[i] then
+            slots.add(None)
+            continue
+        var e := given[next]
+        inc(var next)
+        let t := p.ty.subst(m.pre).subst(m.s)
+        if i = 0 and m.through then
+            e := Deref(span: span, id: this.newId(), target: e)
+            this.types[file][e.exprId()] := t
+        slots.add(Some(Typecheck::CArg(
+            span: span,
+            name: None,
+            isVar: p.isVar,
+            expr: e,
+            ty: t,
+            flex: noneT(),
+            receiver: i = 0,
+            items: [],
+        )))
+    m.slots := slots
+    let c := Call(
+        span: span,
+        id: this.newId(),
+        callee: Name(span: span, id: this.newId(), name: m.sig.name),
+        args: [],
+    )
+    this.types[file][c.id] := m.result.subst(m.pre).subst(m.s)
+    this.calls[file][c.id] := m
+    return c
 
 { The IR of the body of the lambda `lm`: a routine that also gets its block, where `OutArgument`
   goes, whose fields after the first are the variables that it has copies of. }
@@ -4060,7 +4188,7 @@ function arith(this: ref Lowering, op: Op, x, y: Integer): Integer
 { The text that `Check` and the exact operations panic with, for `code` and `message` at `span`:
   its number. }
 function panicText(this: Lowering, code, message: String, span: Span): Integer
-    let std := if this.l.isStd(this.l.at.file) and this.calledFrom = "" then "*" else ""
+    let std := if this.l.inStd() and this.calledFrom = "" then "*" else ""
     return this.f.text("{std}panic {code}: {message}\n{this.placeOfPanic(span)}")
 
 { x op y, of type `t`, for `Add`, `Sub` and `Mul`. A debug build panics if it doesn't fit; of a
@@ -4920,7 +5048,7 @@ procedure panicOf(this: ref Lowering, v: Integer)
     let bytes := this.put(Op.Address, Ty.Address, x: v, n: memoryAt(Memory.Block, disp: BytesAt))
     let length := this.put(Op.Load, Ty.Int, x: v, n: memoryAt(Memory.Block, disp: Len))
     { The first argument isn't used. }
-    let name := if l.isStd(l.at.file) and this.calledFrom = "" then "rt_panic_std" else "rt_panic"
+    let name := if l.inStd() and this.calledFrom = "" then "rt_panic_std" else "rt_panic"
     _ := this.callRuntime(name, [this.f.constant(0), bytes, length], Ty.Nothing)
     this.f.n[this.put(Op.Panic, Ty.Nothing)] := -1
     this.f.close(this.at)
@@ -5709,6 +5837,7 @@ function call(this: ref Lowering, c: Call): Integer
     let name := l.builtinOf(sym, m)
     if name <> "" then return this.builtinCall(c, m, name)
     if sym.node is ExternDecl(xd) then return this.callC(c, m, sym, xd)
+    if sym.node is SharedRoutine then return this.callTo(c, m, l.instance(sym, m.sig.tparams, m.s), None)
     if not sym.isRoutineNode() and not (sym.node is Signature(_)) then
         this.missing(c.span, "calling {sym.describe()}")
         return this.f.constant(0)
@@ -5795,7 +5924,7 @@ function callTo(
             else Giving.Whole
         )
         let target := l.labelOf(c.span, callee.sym, callee.targs, sites: callee.sites, giving: giving, taking: taking)
-        let outer := this.enterStd(l.isStd(callee.sym.file), c.span)
+        let outer := this.enterStd(l.isStd(callee.sym.file) or callee.sym.node is SharedRoutine, c.span)
         v := this.called(target, for a in args do a.v, ty, out: out)
         this.leaveStd(outer)
     this.putBack(places)
@@ -6135,8 +6264,8 @@ function asInteger(this: ref Lowering, v: Integer): Integer
   written in the program. Gives the one before for `leaveStd`, or else -1. }
 function enterStd(this: ref Lowering, std: Boolean, span: Span): Integer
     let l := this.l
-    if not std or l.isStd(l.at.file) and this.calledFrom = "" then return -1
-    let from := if l.isStd(l.at.file) then this.calledFrom else l.where(span)
+    if not std or l.inStd() and this.calledFrom = "" then return -1
+    let from := if l.inStd() then this.calledFrom else l.where(span)
     let place := this.f.row(Op.ThreadWord, Ty.Address, n: this.f.text("caller"))
     let before := this.put(Op.Load, Ty.Address, x: place, n: memoryAt(Memory.Global))
     let here := this.data(l.cText(from))
@@ -6650,7 +6779,7 @@ function enterBody(var this: Lowering, callee: Callee, span: Span): Around
     )
     var inside := l.inside(callee)
     inside.depth := if callee.targs.length() > 0 then l.at.depth + 1 else l.at.depth
-    if l.isStd(callee.sym.file) and not l.isStd(l.at.file) then
+    if l.isStd(callee.sym.file) and not l.inStd() then
         this.calledFrom := l.where(span)
     l.at := inside
     this.tried := []

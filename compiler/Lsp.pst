@@ -35,6 +35,11 @@ type
         export texts: Map[String, Text]
 
     { The definition and uses of a symbol, and the decoded texts of their files. }
+    { What can be called on each of some variants of a union, and the routine of each. }
+    Member = record
+        key: String
+        syms: List[ref Symbol]
+
     export Occurrences = record
         export sym: Option[ref Symbol]
         { The symbol is in a standard unit. }
@@ -480,13 +485,20 @@ function hoverText(this: Analysis, sym: ref Symbol): String
         text := "{text}\n\n{d}"
     return text
 
+{ The same for what is at `r`: for a call on a union, the routine of each variant (SPEC §4.7). }
+function hoverOf(this: Analysis, r: Ref): String
+    let shared := if this.checked.env is Some(env) then env.areShared(r.targets) else false
+    if not shared then return this.hoverText(r.targets[0])
+    let heads := for sym in r.targets do this.headOf(sym)
+    return "```pst\n{heads.join(separator: "\n")}\n```\n\nThe one of the variant that the union holds (SPEC §4.7)."
+
 function hover(this: Server, path: String, params: JsonValue): String
     let a := this.analyze(path)
     case a.refAt(path, params: params) of
         Some(r):
             if r.targets.length() = 0 then return "null"
             let t := a.texts[path]
-            let contents := "\{\"kind\":\"markdown\",\"value\":{a.hoverText(r.targets[0]).quote()}}"
+            let contents := "\{\"kind\":\"markdown\",\"value\":{a.hoverOf(r).quote()}}"
             return "\{\"contents\":{contents},\"range\":{t.range(r.span)}}"
         None:
             return "null"
@@ -976,14 +988,15 @@ function visibleRoutines(this: Analysis, path: String): List[ref Symbol]
     return out
 
 { The routines `path` sees whose first parameter takes a `ty`: what `x.` can call on a
-  value of that type (§6.6). Those for what a `ref` refers to come after those for the `ref`. }
+  value of that type (§6.6). Those for what a `ref` refers to come after those for the `ref`, and
+  those that the variants of a union share, each of a variant's, at the end (§4.7). }
 export function acceptorsOf(this: Analysis, path: String, ty: Type): List[ref Symbol]
     if this.checked.env is None then return []
     var own := this.takersOf(path, ty)
     let env := this.checked.env.value()
     if env.referred(ty) is Some(t) then
         let through := for sym in this.takersOf(path, t) do if sym.takesThis() and not own.containsSym(sym) then sym
-        return concat(own, through)
+        return concat(concat(own, through), this.sharedBy(path, t))
     { Those of a union that `ty` is converted to: it is a variant of it, a union whose variants it
       all has, or a variant of a union in it, as deep as it goes, in one way (SPEC §4.7). }
     for sym in this.visibleRoutines(path) do
@@ -997,7 +1010,53 @@ export function acceptorsOf(this: Analysis, path: String, ty: Type): List[ref Sy
             )
             if into and not own.containsSym(sym) then
                 own.add(sym)
-    return own
+    return concat(own, this.sharedBy(path, ty))
+
+{ The routines of the variants of the union `ty` that `path` can call on it, as each variant has
+  the same (SPEC §4.7); none for another type. }
+function sharedBy(this: Analysis, path: String, ty: Type): List[ref Symbol]
+    var out: List[ref Symbol] := []
+    for m in this.sharedMembers(path, ty, depth: 0) do
+        for sym in m.syms do
+            if not out.containsSym(sym) then
+                out.add(sym)
+    return out
+
+{ What can be called on each variant of the union `ty`, by the names and types that make it the
+  same for all of them. }
+function sharedMembers(this: Analysis, path: String, ty: Type, depth: Integer): List[Member]
+    var all: List[Member] := []
+    let env := this.checked.env.value()
+    for i, v in env.variants(ty).indexed() do
+        var here: List[Member] := []
+        for t in if env.referred(v) is Some(u) then [v, u] else [v] do
+            for sym in this.takersOf(path, t) do
+                if sym.takesThis() then
+                    here.add(Member(key: env.calledAs(sym, t), syms: [sym]))
+        if depth < 8 then
+            here.append(this.sharedMembers(path, v, depth: depth + 1))
+        if i = 0 then
+            all := here
+            continue
+        all := for m in all do
+            let same := for other in here do if other.key = m.key then other
+            if same.length() = 0 then continue
+            Member(key: m.key, syms: concat(m.syms, same[0].syms))
+    return all
+
+{ The name and types of the routine `sym` without its `this`, which takes a `t`. }
+function calledAs(this: ref Env, sym: ref Symbol, t: Type): String
+    let g := this.sig(sym)
+    var s: Subst := [:]
+    _ := unify(g.params[0].ty, t, var s, (for tp in g.tparams do tp.id).toSet())
+    for i, tp in g.tparams.indexed() do  { those that `t` doesn't tell, by their places }
+        if not (tp.id in s) then
+            s[tp.id] := prim("#{i}")
+    let params := (
+        for p in g.params.slice(1, stop: g.params.length())
+        do "{if p.isVar then "var " else ""}{p.ty.subst(s).key()}"
+    )
+    return "{if g.params[0].isVar then "var " else ""}{sym.name}({params.join(separator: ", ")}): {g.result.subst(s).key()}"
 
 { The routines `path` sees whose first parameter takes a `ty` as it is. }
 function takersOf(this: Analysis, path: String, ty: Type): List[ref Symbol]
@@ -1852,13 +1911,13 @@ export function calleesOf(this: Analysis, caller: ref Symbol): List[Calls]
     for r in this.checked.resolved.checker.index.refs do
         if r.isDef or r.file <> caller.file or r.span.start < body.start or r.span.end > body.end then
             continue
-        if r.targets.length() = 0 or not this.isCallable(r.targets[0]) then
-            continue
-        let callee := r.targets[0]
-        if not (callee.id in slot) then
-            slot[callee.id] := out.length()
-            out.add(Calls(sym: Some(callee), file: r.file, spans: [], analysis: this))
-        out[slot[callee.id]].spans.add(r.span)
+        { A call on a union goes to that of each variant (SPEC §4.7). }
+        for callee in r.targets do
+            if not this.isCallable(callee) then continue
+            if not (callee.id in slot) then
+                slot[callee.id] := out.length()
+                out.add(Calls(sym: Some(callee), file: r.file, spans: [], analysis: this))
+            out[slot[callee.id]].spans.add(r.span)
     return out
 
 { `c` in lower case, for ASCII letters. }

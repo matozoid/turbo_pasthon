@@ -160,6 +160,12 @@ type
 
     MatchResult = Match | Fail
 
+    { What a variant of a union has for a routine that all its variants share (SPEC §4.7): the
+      match of its own routine, and which of the parameters of that the call gives. }
+    export Way = record
+        export match: Match
+        export given: List[Boolean]
+
     { An operator that stands for an operator routine (SPEC §4.4): `a + b` for
       `plus(a, b)`. }
     OpCall = record
@@ -427,6 +433,10 @@ type
         { What the `case` or `is` looks at whose label names the variant with `var` (SPEC §7.6),
           by the id of the name: the name is the place of the variant in it. }
         export inPlace: Map[Integer, Expr] := [:]
+        { The routines that the variants of a union share (SPEC §4.7), by their ids: what each
+          variant has, in the order of the variants; and those routines by `sharedKey`. }
+        export shared: Map[Integer, List[Way]] := [:]
+        sharedByKey: Map[String, ref Symbol] := [:]
         satCache: Map[String, Boolean]
         { Why a check in `satCache` failed. }
         satWhy: Map[String, String]
@@ -5499,11 +5509,14 @@ function without(this: TC, name: String, t: Type, form: String := ""): String
         return "'{p.name}' has no bound {if name = "toString" then "Printable" else if name = "iter" then "Iterable[J]" else "that asks for '{name}'"}"
     let home := homeOf(t)
     if home = "" and t is NamedT(_) then  { a union without a name (SPEC §4.7) }
+        if name = "toString" then
+            return "none of its variants has a 'toString', and a union without a name is in no unit, which could have one: declare it for each variant, or give the union a name and declare '{formOf(name, "Name")}' beside it"
         return "a union without a name is in no unit, which could have its '{name}': give it a name, 'Name = {t.show()}', and declare '{formOf(name, "Name")}' beside it"
     let written := if form <> "" then form else formOf(name, t.show())
-    if home = this.home.name then return "declare '{written}'"
+    let each := if name = "toString" and this.env.kindOf(t) = "union" then ", or one for each of its variants" else ""
+    if home = this.home.name then return "declare '{written}'{each}"
     if home = "System" or home = "C" then return "'{home}' has no '{name}' for {t.show()}"
-    return "its unit, '{home}', has no '{written}'"
+    return "its unit, '{home}', has no '{written}'{if each = "" then "" else ", and its variants have none"}"
 
 { What the iterator that `entries` makes of `t` gives. }
 function entriesItem(this: ref TC, t: Type): Option[LoopItem]
@@ -7179,10 +7192,14 @@ function tparamNames(this: List[ref Symbol]): String
   or for the name after the dot in `x.f()`, which the resolver can't know. }
 procedure narrowTo(this: TC, span: Span, sym: Option[ref Symbol])
     if sym is Some(s) then
-        if this.env.index.lookup(this.file, span) is Some(_) then
-            this.env.index.narrow(this.file, span, [s])
-        else
-            this.env.index.add(this.file, span, [s])
+        this.narrowToAll(span, [s])
+
+{ The same for a call on a union, which goes to one of `syms`, those of its variants (SPEC §4.7). }
+procedure narrowToAll(this: TC, span: Span, syms: List[ref Symbol])
+    if this.env.index.lookup(this.file, span) is Some(_) then
+        this.env.index.narrow(this.file, span, syms)
+    else
+        this.env.index.add(this.file, span, syms)
 
 { E0840 if `g`, used as a value, has a `sendable` parameter: who calls the value doesn't see
   that. }
@@ -9375,6 +9392,7 @@ function call(this: ref TC, req: CallReq): Type
     var fails: List[Fail] := []
     var mr := MatchReq(args: args, explicit: req.explicit, expected: req.expected, span: req.e.span)
     this.undecided := None
+    var unshared: Option[Fail] := None
     for again in [false, true] do
         mr.args := args
         for c in req.cands do
@@ -9383,6 +9401,12 @@ function call(this: ref TC, req: CallReq): Type
                     matches.add(m)
                 Fail(f):
                     fails.add(f)
+        if matches.length() = 0 and not req.isOperator then
+            let found := this.sharedMatch(req.name, req.cands, mr, on: [])
+            if found is Some(Match(m)) then
+                matches.add(m)
+            if found is Some(Fail(f)) then
+                unshared := Some(f)
         if again or matches.length() > 0 or not this.settled(req, rest, var args, before) then
             break
         fails := []  { matched again, now with the errors of the arguments reported }
@@ -9403,6 +9427,9 @@ function call(this: ref TC, req: CallReq): Type
         for a in args do
             if a.flex = mapLitT() and not a.ty.known() then
                 _ := this.value(a.expr, noType())
+        if unshared is Some(f) then
+            this.fail(f.span, f.code, "{f.message}{req.note}", fixes: f.fixes)
+            return errorT()
         var bound: List[Fail] := []
         for f in fails do
             if f.bound then
@@ -9481,6 +9508,354 @@ function call(this: ref TC, req: CallReq): Type
             let bare := a.flex = listLitT() and not this.types.getOr(a.expr.exprId(), default: errorT()).hasError()
             if a.ty.known() and a.ty.hasError() and not bare then return errorT()
     return m.result.subst(m.s)
+
+{ ------------------------------------- what the variants of a union share }
+
+{ For a call of one of `cands`, called `name`, with the arguments of `r`, the first of which is a
+  union that none of them takes: the match with the routine that each variant has (SPEC §4.7), or
+  what the variants lack for it. None if the first argument is no union, or no variant has one.
+  `on` are the unions of which it is a variant. }
+function sharedMatch(this: ref TC, name: String, cands: List[Cand], r: MatchReq, on: List[Type]): Option[MatchResult]
+    if r.args.length() = 0 or r.args[0].name is Some(_) or not r.args[0].ty.known() then return None
+    var first := r.args[0]
+    var through := false
+    if first.receiver and this.env.referred(first.ty) is Some(u) and this.env.variants(u).length() > 0 then
+        first.expr := this.derefOf(first.expr, u)
+        first.ty := u
+        through := true
+    let t := first.ty
+    let vs := this.env.variants(t)
+    if vs.length() = 0 or on.containsType(t) then return None
+    { What a union has itself goes first, so that is what an error is about. }
+    let own := cands.takes(t)
+    var ways: List[Match] := []
+    var had: List[Type] := []
+    var lacks: List[Type] := []
+    var failed: Option[Fail] := None
+    for v in vs do
+        var one := r
+        one.args[0] := first
+        one.args[0].ty := v
+        one.args[0].expr := this.variantOf(first.expr, v)
+        case this.variantMatch(name, cands, one, v, on: concat(on, [t])) of
+            Some(Match(m)):
+                ways.add(m)
+                had.add(v)
+            Some(Fail(f)):
+                if failed is None then
+                    failed := Some(Fail(
+                        code: "E0515",
+                        span: r.span,
+                        message: "'{name}' can't be called so for each variant of {t.show()}; for {v.show()}: {f.message}",
+                        bound: f.bound,
+                    ))
+            None:
+                lacks.add(v)
+    if own and ways.length() < vs.length() or ways.length() = 0 and failed is None then return None
+    if lacks.length() > 0 then
+        let names := for v in lacks do v.show()
+        return Some(Fail(
+            code: "E0515",
+            span: r.span,
+            message: "a call of '{name}' on {t.show()} needs one for each of its variants, and {names.join(separator: ", ")} {if names.length() = 1 then "has" else "have"} none{this.outOfSight(lacks[0], name)}",
+            bound: true,
+        ))
+    if failed is Some(f) then return Some(f)
+    if this.unlikeWays(ways) is Some(how) then
+        return Some(Fail(
+            code: "E0515",
+            span: r.span,
+            message: "a call of '{name}' on {t.show()} needs the same one for each of its variants, but for {had[0].show()} it {how.first}, and for {had[how.second].show()} it {this.unlikeWays([ways[how.second], ways[0]]).value().first}",
+            bound: true,
+        ))
+    let m := ways[0]
+    var params: List[PInfo] := []
+    var slots: List[Option[CArg]] := []
+    for i, p in m.params.indexed() do
+        if m.slots[i] is Some(a) then
+            var q := p
+            q.ty := if i = 0 then t else p.ty.subst(m.s)
+            q.hasDefault := false
+            q.default := None
+            { What is changed is behind the `ref` that each variant is, not the union. }
+            if i = 0 and ways.all(w => w.through) then
+                q.isVar := false
+            params.add(q)
+            var given := a
+            if i = 0 then
+                given.expr := first.expr
+                given.ty := t
+                if first.receiver then
+                    given.isVar := q.isVar
+            slots.add(Some(given))
+    let made := (for w in ways do Way(match: w, given: for sl in w.slots do sl is Some(_)))
+    let sym := this.sharedRoutine(t, name, made, params, m)
+    let g := this.env.sig(sym)
+    return Some(Match(
+        sig: g,
+        params: g.params,
+        result: g.result,
+        s: g.tparams.zipSubst(g.tparams.paramTypes()),
+        tier: 0,
+        slots: slots,
+        extra: [],
+        pre: [:],
+        through: through,
+    ))
+
+{ The match of the routine `name` for `v`, the variant of a union that is the first argument of
+  `r`: one of `cands` whose `this` takes it, or what the variants of `v` share. A Fail if those
+  that take it don't take the other arguments, None if there is none. }
+function variantMatch(
+    this: ref TC,
+    name: String,
+    cands: List[Cand],
+    r: MatchReq,
+    v: Type,
+    on: List[Type],
+): Option[MatchResult]
+    var found: List[Match] := []
+    var failed: Option[Fail] := None
+    let inside := this.env.referred(v)
+    for c in cands do
+        if not c.takesThis() then continue
+        case this.matchCand(c, r) of
+            Match(m):
+                let takes := m.params[0].ty.subst(m.s)
+                if (takes = v or m.through and Some(takes) = inside) and m.extra.length() = 0 then
+                    found.add(m)
+            Fail(f):
+                if [c].takes(v) or (if inside is Some(u) then [c].takes(u) else false) then
+                    failed := Some(f)
+    if found.length() = 0 then
+        if this.sharedMatch(name, cands, r, on: on) is Some(x) then return Some(x)
+        return if failed is Some(f) then Some(f) else None
+    let top := this.nearest(this.special(found.leastRank()))
+    if top.length() > 1 then
+        let options := for m in top do m.sig.describeSig()
+        return Some(Fail(
+            code: "E0510",
+            span: r.span,
+            message: "it is ambiguous: {options.join(separator: "; ")}",
+            bound: true,
+        ))
+    return Some(top[0])
+
+{ A stand-in for the variant of type `v` that the union `e` holds, while it is found out which
+  routine takes it. }
+function variantOf(this: ref TC, e: Expr, v: Type): Expr
+    let id := -2_000_000_000
+    this.types[id] := v
+    return Deref(span: e.exprSpan(), id: id, target: e)
+
+{ If one of `ways` isn't the same as the first, but for the variant that it is for: what the first
+  does that this one doesn't, and its place. }
+function unlikeWays(this: TC, ways: List[Match]): Option[Pair[String, Integer]]
+    let a := ways[0]
+    for k := 1 to ways.length() - 1 do
+        let b := ways[k]
+        let results := [a.result.subst(a.s), b.result.subst(b.s)]
+        if results[0] <> results[1] or a.sig.isFunction <> b.sig.isFunction or a.sig.fails <> b.sig.fails then
+            let given := if a.sig.isFunction or a.sig.fails then "gives {results[0].show()}" else "gives nothing"
+            return Some(Pair(first: given, second: k))
+        var same := a.params.length() = b.params.length() and a.params[0].isVar = b.params[0].isVar
+        for i := 1 to min(a.params.length(), b.params.length()) - 1 do
+            let p := a.params[i]
+            let q := b.params[i]
+            same := (
+                same
+                and p.ty.subst(a.s) = q.ty.subst(b.s)
+                and p.isVar = q.isVar
+                and p.isSendable = q.isSendable
+                and (a.slots[i] is None) = (b.slots[i] is None)
+            )
+            { A name is part of it where the call may need it: it is written, or tells one of two
+              parameters of the same type (`E0530`). }
+            if same and p.name <> q.name then
+                let named := if a.slots[i] is Some(x) then x.name is Some(_) else false
+                same := not named and not (for j := 1 to a.params.length() - 1 do j).any(j => j <> i and a.params[j].ty = p.ty)
+        if not same then
+            return Some(Pair(first: "takes ({a.takenBy()})", second: k))
+    return None
+
+{ The parameters of the routine that `this` calls, but for `this`, as a message shows them. }
+function takenBy(this: Match): String
+    let before := if this.params[0].isVar then ["var this"] else []
+    let rest := (
+        for i := 1 to this.params.length() - 1
+        do "{if this.params[i].isVar then "var " else ""}{this.params[i].name}: {this.params[i].ty.subst(this.s).show()}"
+    )
+    return concat(before, rest).join(separator: ", ")
+
+{ The routine `name` that the variants of the union `t` share, whose `ways` are those of the
+  variants, with the parameters `params`; `like` is one of them, which gives what it gives. }
+function sharedRoutine(
+    this: TC,
+    t: Type,
+    name: String,
+    ways: List[Way],
+    params: List[PInfo],
+    like: Match,
+): ref Symbol
+    let result := like.result.subst(like.s)
+    var key := "{name}|{t.key()}"
+    { What the language calls is the same from every unit; else a routine that a bound finds may
+      be another in another file. }
+    if not name.isLanguageName() then
+        key := "{key}|{this.file}"
+    for p in params do
+        key := "{key}|{if p.isVar then "var " else ""}{p.name}: {p.ty.key()}"
+    for w in ways do
+        let m := w.match
+        let sym := m.sig.sym.value()
+        key := "{key}|{sym.id}{if m.through then "^" else ""}"
+        for tp in m.sig.tparams do
+            key := "{key},{tp.param().subst(m.pre).subst(m.s).key()}"
+        for _, x in m.pre do
+            key := "{key};{x.key()}"
+        for g in w.given do
+            key := "{key}{if g then "+" else "-"}"
+    if this.env.sharedByKey.get(key) is Some(known) then return known
+    var tparams: List[ref Symbol] := []
+    t.paramSymsIn(var tparams)
+    for p in params do
+        p.ty.paramSymsIn(var tparams)
+    result.paramSymsIn(var tparams)
+    let sym := this.c.newSymbol(
+        if like.sig.isFunction and not like.sig.fails then Kind.FunctionSym else Kind.ProcedureSym,
+        name,
+        span: None,
+        file: this.file,
+        unitName: this.home.name,
+    )
+    sym.node := SharedRoutine
+    this.env.sharedByKey[key] := sym
+    this.env.shared[sym.id] := ways
+    this.env.sigCache[sym.id] := Sig(
+        sym: Some(sym),
+        name: name,
+        isFunction: like.sig.isFunction,
+        tparams: tparams,
+        params: params,
+        result: result,
+        kind: "routine",
+        positional: true,
+        fails: like.sig.fails,
+    )
+    return sym
+
+{ The routines that the variants have for `sym`, one that they share, also those of variants that
+  are unions; `sym` itself if it is another routine. }
+export function sharedWays(this: Env, sym: ref Symbol): List[ref Symbol]
+    if this.shared.get(sym.id) is Some(ways) then
+        var out: List[ref Symbol] := []
+        for w in ways do
+            for s in this.sharedWays(w.match.sig.sym.value()) do
+                if not out.containsSym(s) then
+                    out.add(s)
+        return out
+    return [sym]
+
+{ Whether `syms` are the routines of the variants of a union that share one. }
+export function areShared(this: Env, syms: List[ref Symbol]): Boolean
+    if syms.length() < 2 then return false
+    for _, sym in this.sharedByKey do
+        if this.sharedWays(sym) = syms then return true
+    return false
+
+{ The routine that the variants of the union `t` share for `m`, what a trait asks for, where `sub`
+  binds `This` and the trait's parameters (SPEC §4.7, §4.10). None with the reason in `this.why`:
+  the variant that lacks it, or "" if they all do. }
+function sharedProvider(this: ref TC, t: Type, m: ref Symbol, sub: Subst, var s: Subst, vars: Vars): Option[Found]
+    let depth := this.depth
+    if depth > 16 then return None
+    let msig := this.env.sig(m)
+    var s2 := s
+    var ways: List[Way] := []
+    var lacks := ""
+    for v in this.env.variants(t) do
+        this.depth := depth + 1
+        if this.boundWay(v, m, sub, s: var s2, vars: vars) is Some(way) then
+            ways.add(way)
+        else if this.provider(v, m, sub, s: var s2, vars: vars) is Some(fd) then
+            let g := this.env.sig(fd.f)
+            ways.add(Way(
+                match: Match(
+                    sig: g,
+                    params: g.params,
+                    result: g.result,
+                    s: fd.sf,
+                    tier: 0,
+                    slots: [],
+                    extra: [],
+                    pre: [:],
+                ),
+                given: for _ in g.params do true,
+            ))
+        else if this.ambiguity() then
+            this.depth := depth
+            return None
+        else if lacks = "" then
+            lacks := "its variant {v.show()} isn't: {if this.why <> "" then this.why else this.lacksRoutine(v, m, sub)}"
+    this.depth := depth
+    this.why := ""
+    if lacks <> "" or ways.length() = 0 then
+        if ways.length() > 0 then
+            this.why := lacks
+        return None
+    { `sub` has the outermost union for `This`, where `t` is a variant of one. }
+    let params := for i, p in msig.params.indexed() do
+        var q := p
+        q.ty := if i = 0 then t else p.ty.subst(sub).subst(s2)
+        q
+    var like := ways[0].match
+    like.sig.isFunction := msig.isFunction
+    like.sig.fails := msig.fails
+    like.result := msig.result.subst(sub)
+    like.s := s2
+    let sym := this.sharedRoutine(t, m.name, ways, params, like)
+    s := s2
+    let g := this.env.sig(sym)
+    return Some(Found(f: sym, sf: g.tparams.zipSubst(g.tparams.paramTypes()), general: 1))
+
+{ What `sharedProvider` has for the variant `v` if that is a type parameter: `m` itself, if a bound
+  of `v` asks for it with the same arguments of the trait. }
+function boundWay(this: TC, v: Type, m: ref Symbol, sub: Subst, var s: Subst, vars: Vars): Option[Way]
+    if v is ParamT(p) then
+        for c in this.members(p, m.name, makers: false) do
+            if c.sig.sym <> Some(m) then continue
+            var s2 := s
+            var same := true
+            for id, t in c.pre do
+                same := same and (id = ThisId or unify(sub.getOr(id, default: errorT()), t, var s2, vars))
+            if same then
+                s := s2
+                let params := for q in c.sig.params do
+                    var own := q
+                    own.ty := q.ty.subst(c.pre)
+                    own
+                return Some(Way(
+                    match: Match(
+                        sig: c.sig,
+                        params: params,
+                        result: c.sig.result.subst(c.pre),
+                        s: [:],
+                        tier: 0,
+                        slots: [],
+                        extra: [],
+                        pre: c.pre,
+                    ),
+                    given: for _ in params do true,
+                ))
+    return None
+
+{ For a message: that nothing gives `t` the routine `m` that a trait asks for, where `sub` binds
+  `This` and the trait's parameters. }
+function lacksRoutine(this: TC, t: Type, m: ref Symbol, sub: Subst): String
+    if m.isMaker() then return "it needs a '{this.toWrite(m, sub)}', and none is visible"
+    if m.name.isLanguageName() then
+        return this.without(m.name, t, form: if m.name in Operands then this.toWrite(m, sub) else "")
+    return "no visible function '{m.name}' takes {t.show()} as required"
 
 { For a call that no candidate takes: if one would, were each collection given for an
   iterator (`xs.count()`) written `xs.iter()`, the fix that writes it so. }
@@ -10206,7 +10581,9 @@ function listItemAt(this: Expr, i: Integer): Expr
 procedure finish(this: ref TC, e: Call, name: String, m: Match, refSpan: Option[Span])
     let g := m.sig
     if refSpan is Some(rs) then
-        if g.kind = "routine" then
+        if g.kind = "routine" and g.sym is Some(gs) and gs.node is SharedRoutine then
+            this.narrowToAll(rs, this.env.sharedWays(gs))
+        else if g.kind = "routine" then
             this.narrowTo(rs, g.sym)
     var varArgs: List[CArg] := []
     for i := 0 to m.params.length() - 1 do
@@ -10322,7 +10699,7 @@ procedure finish(this: ref TC, e: Call, name: String, m: Match, refSpan: Option[
             return  { it may be meant for another routine of the name }
     let dp := g.params
     { What is before the dot can't be mixed up with what is in the parentheses. }
-    let first := if g.sym is Some(s) and s.takesThis() then 1 else 0
+    let first := if g.sym is Some(s) and (s.takesThis() or s.node is SharedRoutine) then 1 else 0
     for i := 0 to m.slots.length() - 1 do
         if m.slots[i] is None then continue
         let a := m.slots[i].value()
@@ -10388,7 +10765,7 @@ procedure callForm(this: ref TC, e: Call, m: Match)
     { With type arguments, `pick[Integer](xs)`, only the plain form is possible. }
     if m.sig.sym is None or m.params.length() = 0 or m.slots[0] is None or e.callee is Index(_) then
         return
-    let sym := m.sig.sym.value()
+    let sym := this.env.sharedWays(m.sig.sym.value())[0]
     let first := m.slots[0].value()
     if sym.takesThis() = first.receiver then return
     if sym.isSignatureNode() and first.receiver then return
@@ -11131,7 +11508,9 @@ export function implementation(this: ref TC, typeSym, tr: ref Symbol): Option[Li
             s: var s2,
             vars: vars,
         ) is Some(found) then
-            out.add(found.f)
+            for f in this.env.sharedWays(found.f) do
+                if not out.containsSym(f) then
+                    out.add(f)
     return Some(out)
 
 { Whether the types bound in `s` satisfy their parameters' trait bounds, as `file` sees
@@ -11196,13 +11575,7 @@ function structural(
         if not this.provides(t, m, wanted, var s, vars) then
             if this.why = "" then
                 let reflected := this.reflected(t, wanted, m.name)
-                this.why := (
-                    if reflected <> "" then reflected
-                    else if m.isMaker() then "it needs a '{this.toWrite(m, sub)}', and none is visible"
-                    else if m.name.isLanguageName()
-                    then this.without(m.name, t, form: if m.name in Operands then this.toWrite(m, sub) else "")
-                    else "no visible function '{m.name}' takes {t.show()} as required"
-                )
+                this.why := if reflected <> "" then reflected else this.lacksRoutine(t, m, sub)
             return false
     return true
 
@@ -11338,6 +11711,11 @@ export function provider(
         for i := 0 to found.length() - 1 do
             if found[i].f = fd.f then
                 s := substs[i]
+    else if this.why = "" and not maker and this.env.kindOf(t) = "union" then
+        { Its variants may share one. Of what the language calls that is only the text; `=` and a
+          hash go by the variants without a routine, and an order needs one of its own. }
+        if m.name = "toString" or not m.name.isLanguageName() then
+            return this.sharedProvider(t, m, sub, var s, vars: vars)
     return one
 
 { Whether the types in `sf` have what the bounds of `tparams` ask for, apart from those in
@@ -12034,6 +12412,13 @@ function isOwnRef(this: Symbol): Boolean
 procedure refsOfMatch(this: TC, f: ref RefFacts, m: Match, ownFirst: Boolean)
     if m.sig.kind <> "routine" or m.sig.sym is None then return
     let sym := m.sig.sym.value()
+    if this.env.shared.get(sym.id) is Some(ways) then
+        for w in ways do
+            var own := w.match
+            own.params := m.params
+            own.slots := m.slots
+            this.refsOfMatch(f, own, ownFirst: false)
+        return
     let targs := for tp in m.sig.tparams do tp.param().subst(m.pre).subst(m.s)
     var given: List[Type] := []
     var wild := false
@@ -12270,6 +12655,10 @@ procedure leave(this: ref Env)
                 unions[k] := t
         this.unionsByKey := unions
         this.genericUnions := for g in this.genericUnions do if g.unitName <> m.name then g
+        for k, sym in this.sharedByKey do
+            if sym.unitName = m.name then
+                this.shared.remove(sym.id)
+                this.sharedByKey.remove(k)
 
 { `this` without the diagnostics that, in a file with syntax errors, usually follow from
   what the parser had to leave out: an unknown name (its declaration didn't parse), an
