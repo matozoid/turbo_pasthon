@@ -56,6 +56,9 @@ program's own directory. A program on an older release first goes to v0.19
   routine could put a `Rect` in it. Declare the variable with the union, `var a: Shape := Circle(r: 1.0)`; the
   fix does so where it has no type yet. Should the variable stay a `Circle`? Then pass a copy that is declared
   as a `Shape`, and take the circle out of it with a `case`.
+- **`x in xs` asks for `Equatable` items** (SPEC §4.10) of a `List` or an `Array`, as `xs.indexOf(x)` does. In a
+  generic routine without the bound it is `E0710`: write `[T: Equatable]`. For functions, or records that hold
+  one, it is `E0305`: they have no `=`, so compare something else of them, as in `xs.any(p => p.id = x.id)`.
 
 ## The libraries
 

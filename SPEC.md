@@ -1353,7 +1353,8 @@ Indexes:
   `xs.elementAt(i)` and `x in s` is `s.contains(x)`. The traits in `Collections` (§14) say what
   each kind of collection has.
 - `x in xs` and `xs.indexOf(x)` compare the elements of a `List` or `Array` one by one, from the
-  first on: O(n). They need `Equatable` elements (§4.10).
+  first on: O(n). They need `Equatable` elements (§4.10), as `=` does: `x in xs` of functions is
+  `E0305`, and of a `T` without that bound `E0710`.
 - An `Array` has the layout of a C array inside a C record (§10.5).
 
 Lists:
@@ -1699,7 +1700,8 @@ A union in a wider one:
   that the small one lacks): that takes a `case`.
 - A `Result` or an `Option` of the small union isn't one of the wide union, as type arguments
   are never converted. A `Result` passes its error on with `try`: `return Ok(try read(n))`.
-- An argument that has to tell a type parameter of the wide union isn't converted, and `=` doesn't compare a value of one with a value of the other (`E0305`).
+- An argument that has to tell a type parameter of the wide union isn't converted, and `=`
+  doesn't compare a value of one with a value of the other (`E0305`).
 - A union with the same variants as another is the same type, so nothing is converted.
 
 A variant of a union in a union:

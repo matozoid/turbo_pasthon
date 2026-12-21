@@ -1333,15 +1333,6 @@ the guide lacked is in it now. Left, each to decide:
   comment says so.
 - **`pst query symbols`** gives only JSON on one line. A person or an AI at a terminal wants the declarations as text.
 
-### #381 `x in xs` doesn't ask that the items are `Equatable`
-
-compiler · bug · high · filed 2026-12-20, found with #379
-
-`f in [f]` for a function value, and `x in xs` in `function has[T](x: T, xs: List[T]): Boolean` without a bound on `T`,
-pass the check and compare the blocks. SPEC §4.10 says that `x in xs` asks for `Equatable`, as `xs.indexOf(x)` does.
-`inOp` in compiler/Typecheck.pst only checks the type of `x` for a `List` and an `Array`. So a record whose `equals` has a
-bound that isn't met is compared by its fields there, where `=` is `E0305`.
-
 ### #383 Freeing a large tree takes 4 times as long as in Nim: `rt_release` in Lindeboom's parsers
 
 runtime, code generator · speed · filed 2026-12-20, from Lindeboom (`~/dev/lindeboom/pasthon`), from measurements
@@ -2742,6 +2733,16 @@ of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand
 block (#439).
 
 ## Closed
+
+### #381 `x in xs` doesn't ask that the items are `Equatable`
+
+compiler · bug · high · filed 2026-12-20, found with #379
+
+`f in [f]` for a function value, and `x in xs` in `function has[T](x: T, xs: List[T]): Boolean` without a bound on `T`,
+pass the check and compare the blocks. SPEC §4.10 says that `x in xs` asks for `Equatable`, as `xs.indexOf(x)` does.
+`inOp` in compiler/Typecheck.pst only checks the type of `x` for a `List` and an `Array`. So a record whose `equals` has a
+bound that isn't met is compared by its fields there, where `=` is `E0305`.
+Done 2026-12-21: `x in xs` for a `List` or an `Array` asks that the items are `Equatable`, as `=` and `indexOf` do: `E0305` for functions, for a record or a union that holds one and for a record whose `equals` has a bound that isn't met, and `E0710` for a `T` without the bound. A trait of one's own that asks for an `equals` isn't that bound, as for `indexOf`. The compiler, std, lib, tools, examples and the ports had none. Checked for rule 6: the language server and the MCP tools show the errors as they are, and have nothing of their own for `in`. Case check.in-equatable. The random programs need nothing, as this only refuses.
 
 ### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
 
