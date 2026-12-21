@@ -2714,6 +2714,11 @@ lacks it, or has another result type, makes the call an error naming that varian
 work that objects do in Java, without forcing everything into objects. TypeScript does the same with the members a union's
 types share.
 
+**Decided with the user, 2026-12-21 (Claude's proposal), which name a message shows:** a message, and hover, name a union
+as the code at that place wrote it (the type of a parameter, field, result or typed `let`); where the type was inferred,
+they write out its variants (`UnknownTask | Cycle`). Never a name from another unit that the code there didn't write.
+Why: a message uses the words of the code it points at, and written-out variants don't depend on the order of reading.
+
 ### #439 After the next release: `for` expressions with blocks in the compiler and `Paths`
 
 cleanup · filed 2026-12-21, from #437
