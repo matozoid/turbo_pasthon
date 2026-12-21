@@ -4093,8 +4093,8 @@ Layout:
 
 - The `if` expression has the lowest precedence; as an operand without parentheses it is
   `E0803`. Inside parentheses line ends don't count (§2.2).
-- A `case` expression elsewhere is `E0804`. As a right side or the operand of `return` it may
-  have `try` before it (§9.2).
+- A `case` expression elsewhere is `E0804`, also as the body of a `for` expression (§9.4). As a
+  right side or the operand of `return` it may have `try` before it (§9.2).
 
 `W0801`:
 
@@ -4191,6 +4191,9 @@ Layout:
 - It is that of the `if` expression: on one line, or over several in parentheses, and in
   parentheses as an operand (`E0803`).
 - The expression after `do` goes on as far as it can, so an `if` there needs no parentheses.
+- It is one expression, also in each branch of that `if`: a block below `do` or below a `then`
+  or `else` is `E0040`, and a `case` there `E0804`. Both say what is written instead: a
+  function that gives the item, called after `do`, or a `for` statement that adds to a list.
 
 `W0806`:
 

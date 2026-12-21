@@ -91,6 +91,9 @@ type
         blocks: List[BlockValue] := []
         { The function types so far that give something. }
         funcTypes: List[FuncType] := []
+        { Where an `else` starts the line after a `for` expression whose `if` ended at the line
+          before, or -1: one line of that `if` (`forBody`). }
+        forElse: Integer := -1
 
 { Parses `text`, the contents of `file`. }
 export function parse(text: String, file: String := "<input>"): ParseResult
@@ -2110,6 +2113,12 @@ function stmt(this: ref State): Parsed[Stmt]
         return Ok(Discard(span: this.finish(start), value: value))
     if k = TokenKind.KwRequires then
         return this.fail("E0040", start, message: "'requires' must be at the start of a function body")
+    if k = TokenKind.KwElse and start.start = this.forElse then
+        return this.fail(
+            "E0040",
+            start,
+            message: "an 'if' in the body of a 'for' expression is one expression, so its 'else' doesn't start a line, and a branch is no block; put the 'if' in a function that gives the item, called after 'do', or write a 'for' statement that adds to a list",
+        )
     if k = TokenKind.KwElse then
         return this.fail("E0040", start, message: "'else' without a matching 'if'")
     if k = TokenKind.KwUntil then
@@ -2545,9 +2554,23 @@ function forExpr(this: ref State): Parsed[ForExpr]
     return Ok(ForExpr(span: span, id: this.newId(), loop: loop))
 
 { The body of a `for` expression: a value, or an `if` expression. One that leaves items
-  out, by having no `else`, becomes an `if` statement. }
-function forBody(this: ref State): Parsed[Stmt]
+  out, by having no `else`, becomes an `if` statement. A block or a `case` there, in the
+  body or as a branch of its `if`, is read as such and reported once (SPEC §9.4). }
+function forBody(this: ref State, branch: Boolean := false): Parsed[Stmt]
     let start := this.peek().span
+    let what := if branch then "a branch of an 'if' in a 'for' expression" else "the body of a 'for' expression"
+    let repair := "in a function that gives the item, called here, or write a 'for' statement that adds to a list"
+    if this.at(TokenKind.Newline) then
+        let block := try this.valueBlock()
+        this.report("E0040", block.exprSpan(), message: "{what} is one expression, not a block; put the lines {repair}")
+        return Ok(forValue(block))
+    if this.at(TokenKind.KwCase) then
+        this.report(
+            "E0804",
+            this.peek().span,
+            message: "{what} is one expression, not a 'case'; put the 'case' {repair}",
+        )
+        return Ok(forValue(try this.caseExpr()))
     if not this.at(TokenKind.KwIf) then return Ok(forValue(try this.expr()))
     this.step()
     var conds: List[Expr] := []
@@ -2561,6 +2584,8 @@ function forBody(this: ref State): Parsed[Stmt]
             this.step()
             continue
         break
+    if this.at(TokenKind.Newline) and this.peek(1).kind = TokenKind.KwElse then
+        this.forElse := this.peek(1).span.start
     let hasElse := this.accept(TokenKind.KwElse)
     if hasElse then
         items.add(try this.forItem())
@@ -2593,7 +2618,7 @@ function forItem(this: ref State): Parsed[Stmt]
             tok.span,
             message: "expected a value, found 'break': a 'for' expression doesn't stop early; loop over 'xs.take(...)', or write a 'for' statement that adds to a list",
         )
-    return this.forBody()
+    return this.forBody(branch: true)
 
 { E0040 for each `continue` in `items`, the branches of the `if` of a `for` expression
   that was just read: the `if` without it, and so without an `else`, leaves the item out
