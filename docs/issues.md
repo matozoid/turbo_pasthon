@@ -2583,6 +2583,14 @@ says so). A declared union with the same variants is the same type and has them 
 without a name is `Printable` (and `Equatable`, `Hashable`, `Encodable`) where each of its variants is, as `Option[T]`
 is through `System`'s routines for any `T`, or whether naming it stays the way.
 
+2026-12-21, two more points that the build of #422 left, to decide with this one:
+- **Which name a message shows.** Of two declared unions with the same variants the one read first is the type, so a
+  message about the other can show the first one's name (build.union-deep: `Wrap[UnknownTask]` where the program wrote
+  `GraphError`). A message should show the name that the code at that place wrote.
+- **Whose unit is "the unit of its type"** (#378) when two units name the same union: today the one read first, which
+  depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
+  then one routine twice, or one refused, by accident of order.
+
 ### #434 Gtk: a list box row with `current: true` isn't drawn as selected in did
 
 lib · gtk3 · high · filed 2026-12-21, from did
@@ -2598,14 +2606,6 @@ draws the row selected in `ui.snapshot`. The test "a disabled row isn't chosen..
 did's case is asked of did (the script lines up to the snapshot); the fix waits for that.
 
 ## Closed
-
-2026-12-21, two more points that the build of #422 left, to decide with this one:
-- **Which name a message shows.** Of two declared unions with the same variants the one read first is the type, so a
-  message about the other can show the first one's name (build.union-deep: `Wrap[UnknownTask]` where the program wrote
-  `GraphError`). A message should show the name that the code at that place wrote.
-- **Whose unit is "the unit of its type"** (#378) when two units name the same union: today the one read first, which
-  depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
-  then one routine twice, or one refused, by accident of order.
 
 ### #413 `Args`: a command has subcommands or arguments, not both
 
