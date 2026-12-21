@@ -2677,6 +2677,8 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
 
+## Closed
+
 ### #436 The pass `Rotates` makes a rotation by 0, which the IR check refuses
 
 compiler · bug · filed 2026-12-21, from a random program while doing #400
@@ -2686,8 +2688,7 @@ after the constants are known, and `PST_IR=check` refuses the routine: "fault in
 Rotates: it turns by 1 to 63 places: v805: int := rotate v147, 0 [64]". So a check build doesn't build it. Master
 does the same (RandomPrograms seed 8305, `rp pst 8305 1 dir`). With `n` 0, `x shl 64` is 0 and the expression is
 `x`, so the pass should give `x` there, or leave the shifts.
-
-## Closed
+Done 2026-12-21: `Rotates` folds a rotation whose places are a constant once `Params` has made them one: by none or the whole width it is `x`, beyond the width 0, else a `Rotate` without the `Select`. Debug, release and `PST_IR=check` agree; RandomPrograms seed 8305 differs no more (case build.rotations, with four such routines).
 
 ### #435 Gtk: Key events from a `dialogWindow`
 

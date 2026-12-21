@@ -367,6 +367,7 @@ procedure rotates(this: ref Fun)
         some := some or op = Op.Shr
     if not some then return
     var code: List[Int32] := []
+    var by: List[Int32] := []
     for b in this.order do
         let from := Integer(this.first[Integer(b)])
         let last := Integer(this.last[Integer(b)])
@@ -374,35 +375,49 @@ procedure rotates(this: ref Fun)
         for i := from to last - 1 do
             let v := Integer(this.code[i])
             if this.op[v] = Op.Or and this.halfOf(this.xOf(v)) is Some(p) and this.halfOf(this.yOf(v)) is Some(q) then
-                this.rotate(v, p, q, var code)
+                if this.rotate(v, p, q, var code) is Some(u) then
+                    if by.length() = 0 then
+                        by := this.same()
+                    by[v] := Int32(u)
+                    continue
             code.add(Int32(v))
         this.last[Integer(b)] := Int32(code.length())
     this.code := code
+    if by.length() > 0 then
+        this.rename(var by)
 
 { Makes the `Or` `v` of `p` and `q` a rotation if it is one; what that needs first goes in
-  `code`. }
-procedure rotate(this: ref Fun, v: Integer, p, q: Half, var code: List[Int32])
-    if p.right = q.right or p.x <> q.x or p.width <> q.width or p.guarded <> q.guarded then return
+  `code`. Gives what stands for `v` where it turns out to be no rotation: `x`, or 0, when the
+  places are a constant (known only after `Params`) that turns by none or the whole width, or
+  is outside it. }
+function rotate(this: ref Fun, v: Integer, p, q: Half, var code: List[Int32]): Option[Integer]
+    if p.right = q.right or p.x <> q.x or p.width <> q.width or p.guarded <> q.guarded then return None
     let width := p.width
     let right := if p.right then p else q
     let left := if p.right then q else p
     if not p.guarded then
-        if this.n[right.by] + this.n[left.by] <> width then return
+        if this.n[right.by] + this.n[left.by] <> width then return None
         this.turn(v, p.x, right.by, width)
-        return
+        return None
     var by := right.by
     var n := width
     if this.isRest(right.by, width, left.by) then
         by := left.by
         n := -width
     else if not this.isRest(left.by, width, right.by) then
-        return
+        return None
+    if this.isConst(by) then
+        let places := this.n[by]
+        if places = 0 or places = width then return Some(p.x)
+        if places < 0 or places > width then return Some(this.constant(0))
+        this.turn(v, p.x, by, n)
+        return None
     { It is from 0 to the width - 1 already: `n and 31`. }
     if this.op[by] = Op.And and this.isConst(this.yOf(by)) then
         let most := this.n[this.yOf(by)]
         if most >= 0 and most < width then
             this.turn(v, p.x, by, n)
-            return
+            return None
     let there := this.row(Op.Compare, Ty.Int, x: by, y: this.constant(width), n: IfBelowEqual)
     let turned := this.row(Op.Rotate, Ty.Int, x: p.x, y: by, n: n)
     code.add(Int32(there))
@@ -411,6 +426,7 @@ procedure rotate(this: ref Fun, v: Integer, p, q: Half, var code: List[Int32])
     this.x[v] := Int32(there)
     this.y[v] := Int32(turned)
     this.z[v] := Int32(this.constant(0))
+    return None
 
 { Instruction `v` becomes `x` turned round by `by`; `n` is the `n` of `Rotate`. }
 procedure turn(var this: Fun, v, x, by, n: Integer)
