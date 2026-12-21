@@ -2077,6 +2077,10 @@ updateAll(var xs, (var n) => inc(var n))
   (§4.7). A function type gives a value, so a body that gives nothing, as a call of a procedure,
   is `E0306` there, which names the type; a lambda that only does something goes where a
   procedure type is.
+- A body that is a condition names the value of a variant with `is` as the condition of an `if`
+  does (§9.1): the `is` is the whole body or an operand of `and` in it, and the name is seen by
+  the operands after it. `shapes.count(s => s is Some(Circle(c)) and c.radius > 1.0)` counts
+  the circles that are larger. Under `or` or `not` it is `E0809`.
 - `try` in the body leaves the lambda (§9.2).
 - The variables that it has copies of can't be changed in it (`E0341`).
 - A lambda that uses no variables costs no more than a routine with a name.
@@ -3869,8 +3873,9 @@ Conversions:
 - The variant is looked up among those of the union, as a label of a `case` is, and may name
   its unit: `x is Xml::Node(n)` (§7.6). A variant of another type is `E0603`.
 - A name stands only where the `is` is the whole condition of an `if` statement or expression
-  or of a `while`, or an operand of `and` in it. Under `or` or `not` and anywhere else it is
-  `E0809`. An `is` that names nothing is a Boolean expression and can stand anywhere.
+  or of a `while`, or the whole body of a lambda (§4.11), or an operand of `and` in one of them.
+  Under `or` or `not` and anywhere else it is `E0809`. An `is` that names nothing is a Boolean
+  expression and can stand anywhere.
 - The name is seen by the operands of the `and` after it and by the `then` branch or the body
   of the `while`, not by an `else` or `else if`. It can't be assigned unless it has `var`, and
   it is a new name: one that hides another is `E0205`. A name with `var` follows the rules of
@@ -7518,7 +7523,7 @@ CODE` gives the same line.
 | `E0840` | a function for a `sendable` parameter that isn't written in the call, as a lambda or a routine's name, or a routine with such a parameter as a value (§11.2) |
 | `E0841` | `addr`, `cast`, `ofHandle` or `toCString` of `C`, or a C function with `...`, as a value: they can only be called (§4.11) |
 | `E0842` | the last line of a block that is a branch of an `if` or `case` expression, or the body of a `for` expression, neither gives a value nor leaves: a declaration, an assignment, a loop or the call of a procedure (§9.3, §9.4) |
-| `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while`, or an `and` in it (§9.1) |
+| `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while` and the body of a lambda, or an `and` in them (§9.1, §4.11) |
 | `E0810` | an `if` expression without `else` whose value is already an `Option` (§9.3) |
 | `E0811` | a `wrapper` without exactly one field (§4.4) |
 | `E0834` | a `for` expression with loops that fail with different types of error (§9.4) |

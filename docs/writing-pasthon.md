@@ -474,6 +474,12 @@ Not a `let` for each step only to make lines short.
   gives an `Option` (but leaves the item out as the value of a `for` expression):
   `let name := if found is Some(e) then e.name` is an `Option[String]`, and
   `if r is Ok(v) then v * 2` one without the error.
+- Does a lambda that gives a `Boolean` look into a variant, as to count the large circles? Then its
+  body names the value as an `if` does, and `and` goes on with it:
+  `shapes.count(s => s is Some(Circle(c)) and c.radius > 1.0)`. Not a loop with a `case` that counts,
+  nor a routine only for the test. Under `or` or `not` there is no name (`E0809`): is the test the
+  other way round? Then it is an `if` with its `else`,
+  `s => if s is Some(Circle(c)) then c.radius <= 1.0 else true`.
 - Does the variant hold a union itself, as the `Option` in `readln()`'s `Result`? Write its
   variant in the parentheses, as deep as it goes: `if r is Ok(Some(line)) then`, and as the
   labels of a `case`, tried from the top, `Ok(Some(line)):`, `Ok(None):`, `Err(e):`. Is it a

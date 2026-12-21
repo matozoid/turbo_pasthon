@@ -2691,6 +2691,16 @@ report shows the place of the `try` and the error: by its `toString`, else field
 Why: a test's setup calls routines that can fail (temporary directories, files, fixtures); failing at the `try` points at
 the cause, and the trial's AI wrote it by itself.
 
+2026-12-21: the name bound by `is` in a lambda done. A lambda whose body is a condition names a variant's value as
+the condition of an `if` does: the `is` is the whole body or an operand of `and` in it, and the operands after it see
+the name; under `or` or `not` it stays `E0809`, whose message now names the body of a lambda too. With `count`, `any`,
+`all`, `find`, a generic routine's `function(T): Boolean`, a lambda kept in a variable or a list, captures and lambdas
+in it; debug, release and `PST_IR=check` the same (SPEC §4.11, §9.1, §16, the guide, docs/renames-v0.20.md; cases
+build.lambda-binds-is, check.is-errors). lib/xml's `onlyElements` is two `any` instead of a loop with a `case`; std,
+tools and examples had no loop or helper that only existed for it. The random programs write such lambdas for the
+seeds that end in 3 or 7 (500 programs, 0 differ). `pst lsp`, `pst mcp` and `pst query`: hover, definition,
+references, type and completion know the name, with nothing to change.
+
 ### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
 
 language · design · filed 2026-12-21, from #422

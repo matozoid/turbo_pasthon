@@ -27,6 +27,10 @@ program's own directory. A program on an older release first goes to v0.19
   bits and never panic. Nothing has to change: a type of the program's own by one of these names stays its own.
   A `UInt64` hash or generator state whose product or sum was taken apart by hand to wrap can be a
   `Bits64` with `*` and `+`.
+- **A lambda whose body is a condition names a variant's value with `is`** (SPEC §4.11), as the condition
+  of an `if` does: `shapes.count(s => s is Some(Circle(c)) and c.radius > 1.0)`. Nothing has to change; a
+  lambda that was `s => if s is Some(Circle(c)) then c.radius > 1.0 else false`, or a routine only for such a
+  test, can be written so.
 
 ## The libraries
 
