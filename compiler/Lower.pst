@@ -21,7 +21,9 @@ unit Lower
   where it stands is only borrowed, if what comes before the last use can't change it
   (`staysIn`), and so is the name for what is in it.
 
-  An iterator and its items are kept as their fields (`Parts`) where a loop only uses those. A
+  An iterator and its items are kept as their fields (`Parts`) where a loop only uses those, and
+  so is a record of numbers in a `let` (`keptApart`), which a small function then gives as its
+  fields in slots of the caller (`Giving.Fields`). A
   lambda that a small routine only calls needs no block: the routine is written where it is
   called, and the lambda's body (`Known`) where the routine calls it.
 
@@ -151,7 +153,8 @@ type
 
     { What a `return` of the routine being written does, where `count` variables and `held`
       held values stay: it gives a value of type `result` (`voidT` for none), to the
-      caller of the code or else to `sink` or `goal`. }
+      caller of the code or else to `sink` or `goal`; or, a record, as its `fields` at the
+      address `out` (`Giving.Fields`). }
     Exit = record
         result: Type
         { It is a procedure that can fail. }
@@ -160,6 +163,8 @@ type
         held: Integer := 0
         sink: Option[Sink] := None
         goal: Option[Goal] := None
+        fields: Option[Parts] := None
+        out: Integer := -1
 
     { Where the value of a body goes that is written where it is called: in variable `at`, -1 for
       none, and then to `fin`. }
@@ -242,6 +247,8 @@ type
         vars: Map[Integer, Integer] := [:]
         { Those that are kept as their fields. }
         parts: Map[Integer, Parts] := [:]
+        { The `let`s that keep their records as their fields (`keptApart`). }
+        apart: Set[Integer] := []
         { The function parameters that are a lambda, whose body is written where they are
           called. }
         lams: Map[Integer, ref Known] := [:]
@@ -427,8 +434,12 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
     let named := node.sig.name.span
     if result <> voidT() then
         this.valueType(result, named, what: "a result")
-    let item := inst.giving <> Giving.Whole
-    let f := this.newBody(name, if result = voidT() then Ty.Nothing else if item then Ty.Int else this.ownedTy(result))
+    let item := inst.giving = Giving.Item or inst.giving = Giving.ItemFields
+    let apart := inst.giving = Giving.Fields
+    let f := this.newBody(
+        name,
+        if result = voidT() or apart then Ty.Nothing else if item then Ty.Int else this.ownedTy(result),
+    )
     let w := new(Lowering(
         l: this,
         f: f,
@@ -451,10 +462,13 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
         if p.isVar then Ty.Address else this.borrowedTy(types[i]),
         n: i,
     )
-    let out := if item then w.put(Op.Arg, Ty.Address, n: OutArgument) else -1
+    let out := if item or apart then w.put(Op.Arg, Ty.Address, n: OutArgument) else -1
     if item then
         w.exit.sink := Some(w.newSink(result, apart: inst.giving = Giving.ItemFields))
         w.exit.count := w.now.length()
+    if apart then
+        w.exit.fields := Some(this.inFields(result))
+        w.exit.out := out
     for i, p in sg.params.indexed() do
         let id := p.sym.value().id
         let t := types[i]
@@ -850,7 +864,7 @@ procedure keep(this: ref Lowering, e: Expr, p: Parts)
         for i, from in q.leaves().indexed() do
             this.now[to_[i].at] := Int32(this.another(Integer(this.now[from.at]), from.ty))
         return
-    if x is Call(c) and l.typeOfExpr(x) = p.ty and l.callOf(c) is Some(m) then
+    if l.callIn(x) is Some(c) and l.typeOfExpr(x) = p.ty and l.callOf(c) is Some(m) then
         if m.sig.kind = "record" then
             for i, f in p.fields.indexed() do
                 if m.slots[i] is Some(sl) then
@@ -869,9 +883,26 @@ procedure keep(this: ref Lowering, e: Expr, p: Parts)
                 _ := this.valueIn(callee, value, args, types, c.span, into: Some(p))
             this.release(count)
             return
+        if this.givenApart(m, p) then
+            let sym := m.sig.sym.value()
+            _ := this.callTo(c, m, l.instance(sym, m.sig.tparams, m.s), None, into: Some(p))
+            return
     let r := this.read(x)
     this.spread(r.v, p)
     this.letGo(r, p.ty)
+
+{ The call that `e` is, also that of an operator. }
+function callIn(this: Lay, e: Expr): Option[Call]
+    return if e is Call(c) then Some(c) else this.opCall(e)
+
+{ Whether the call `m` is of a routine that can give its record as its fields, which `p` keeps
+  one by one (`Giving.Fields`). }
+function givenApart(this: Lowering, m: Match, p: Parts): Boolean
+    let l := this.l
+    if m.sig.sym is None then return false  { a function value }
+    let sym := m.sig.sym.value()
+    if not l.givesApart(sym, p.ty) or l.builtinOf(sym, m) <> "" then return false
+    return p.leaves().length() = p.fields.length()
 
 { The variables there now that `b` or computing `cond` changes, in order. }
 function assigned(this: Lowering, b: Block, cond: Option[Expr] := None): List[Integer]
@@ -1005,11 +1036,29 @@ procedure block(this: ref Lowering, b: Block)
 
 procedure stmts(this: ref Lowering, ss: List[Stmt])
     let c := ss.length() > 0 and this.l.usesC(this.l.at.file)
-    for s in ss do
+    for i, s in ss.indexed() do
         if this.at < 0 then return
         if c then
             this.keepStrings(s.ownExprs())
+        if s is VarDecl(x) and this.keptApart(x, ss.slice(i + 1, stop: ss.length())) then
+            this.apart.add(this.l.refSym(x.name.span).value().id)
         this.stmt(s)
+
+{ Whether the `let` of `x`, after which come the statements `rest`, can keep its record, one of
+  numbers (`plainRecord`), as its fields, with no block for it: it is made there, or given by a
+  routine as its fields (`givenApart`), and the rest only reads its fields. Not in a debug build. }
+function keptApart(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
+    let l := this.l
+    if l.strict or x.mutable or x.directives.length() > 0 then return false
+    let sym := l.refSym(x.name.span)
+    if sym is None or sym.value().id in this.toPin then return false
+    let t := l.subT(l.symType(sym.value()))
+    if l.typeOfExpr(x.value) <> t or not l.plainRecord(t) then return false
+    let made := if l.callIn(x.value.unparen()) is Some(c) then l.callOf(c) else None
+    if made is None then return false
+    let m := made.value()
+    if m.sig.kind <> "record" and not this.givenApart(m, l.inFields(t)) then return false
+    return this.onlyFields(Block(span: x.span, stmts: rest).bodyExprs(), sym.value().id)
 
 { The expressions in `this` itself, not those in the blocks in it. }
 function ownExprs(this: Stmt): List[Expr]
@@ -1081,6 +1130,11 @@ procedure stmtHere(this: ref Lowering, s: Stmt)
             if l.refSym(x.name.span) is Some(sym) then
                 let t := l.subT(l.symType(sym))
                 l.valueType(t, x.name.span, what: "variable '{x.name.name}'")
+                if sym.id in this.apart then  { `keptApart` }
+                    let p := this.allotted(l.inFields(t))
+                    this.keep(x.value, p)
+                    this.names(sym.id, p)
+                    return
                 var v := this.coerce(x.value, t)
                 { Where there is one thread, a count costs less than memory that is never freed. }
                 if l.threads and this.at >= 0 and l.env.c.isMarked(l.at.file, x.directives, name: "frozen") then
@@ -1167,6 +1221,8 @@ procedure stmtHere(this: ref Lowering, s: Stmt)
             if x.value is Some(e) then
                 if this.exit.sink is Some(d) then
                     this.optionIn(e, d)
+                else if this.exit.fields is Some(p) then
+                    this.fieldsOut(e, p)
                 else
                     this.returns(this.coerce(e, this.exit.result))
             else if this.exit.fails then
@@ -1243,6 +1299,24 @@ procedure returns(this: ref Lowering, v: Integer)
         this.jump(g.fin)
         return
     this.finish(Op.Return, x: v)
+
+{ Leaves the routine with the record `e`, which goes to the caller as its fields, kept as `p` is, at
+  the address `exit.out`: the first there, and each other 8 bytes before the last (`placeFor`). }
+procedure fieldsOut(this: ref Lowering, e: Expr, p: Parts)
+    let count := this.now.length()
+    let q := this.allotted(p)
+    this.keep(e, q)
+    if this.at >= 0 then
+        for i, leaf in q.leaves().indexed() do
+            _ := this.put(
+                Op.Store,
+                Ty.Nothing,
+                x: this.exit.out,
+                z: Integer(this.now[leaf.at]),
+                n: memoryAt(Memory.Place, disp: -8 * i),
+            )
+    this.cutTo(count)
+    this.returns(-1)
 
 { The `Ok(Done)` of the procedure being written, which can fail. }
 function success(this: ref Lowering, t: Type): Integer
@@ -4704,8 +4778,16 @@ function call(this: ref Lowering, c: Call): Integer
     return this.callTo(c, m, callee, None)
 
 { Calls `callee` as `c`, whose match is `m`, does, and gives its value as `call` does; with
-  `sink`, its `Option` goes there instead. }
-function callTo(this: ref Lowering, c: Call, m: Match, callee: Callee, sink: Option[Sink]): Integer
+  `sink`, its `Option` goes there instead, and with `into` its record, as its fields
+  (`givenApart`). }
+function callTo(
+    this: ref Lowering,
+    c: Call,
+    m: Match,
+    callee: Callee,
+    sink: Option[Sink],
+    into: Option[Parts] := None,
+): Integer
     let l := this.l
     { A plain `ref` meets `var this` (SPEC §4.10): the reference is passed, not its place. }
     let formals := l.env.sig(callee.sym).params
@@ -4715,7 +4797,12 @@ function callTo(this: ref Lowering, c: Call, m: Match, callee: Callee, sink: Opt
     let types := for p in m.params do l.subT(p.ty.subst(m.s))
     if this.worthPlacing(m, types) and this.small(callee, InPlaceMax) is Some(node) then
         let kept := this.keptArgs(callee, node, m, types)
-        if kept.any(k => k <> Kept.AsValue) then return this.placedCall(c, m, callee, node, kept, types, sink)
+        if kept.any(k => k <> Kept.AsValue) then
+            let v := this.placedCall(c, m, callee, node, kept, types, sink)
+            if into is Some(p) and this.at >= 0 then
+                this.spread(v, p)
+                this.drop(v, l.dropFlags(p.ty))
+            return v
     var args := this.arguments(m, types, callee.sym.file)
     if this.at < 0 then
         this.forgetHeld(count)
@@ -4725,15 +4812,24 @@ function callTo(this: ref Lowering, c: Call, m: Match, callee: Callee, sink: Opt
         this.optionHere(callee, node, args, types, roots, [:], d, count, c.span)
         return 0
     let places := this.placesOf(m, types, var args)
-    let out := if sink is Some(d) then this.placeFor(d.item) else -1
+    let here := if sink is None and places.length() = 0 then this.calledHere(callee) else None
+    var out := if sink is Some(d) then this.placeFor(d.item) else -1
+    if into is Some(p) and here is None then
+        out := this.placeFor(p)
     var ty := if m.sig.isFunction or m.sig.fails then l.ownedTy(l.subT(m.result.subst(m.s))) else Ty.Nothing
     if sink is Some(_) then
         ty := Ty.Int
+    if into is Some(_) then
+        ty := Ty.Nothing
     var v := 0
-    if sink is None and places.length() = 0 and this.calledHere(callee) is Some(e) then
-        v := this.valueIn(callee, e, args, types, c.span)
+    if here is Some(e) then
+        v := this.valueIn(callee, e, args, types, c.span, into: into)
     else
-        let giving := if sink is Some(d) then d.item.giving() else Giving.Whole
+        let giving := (
+            if sink is Some(d) then d.item.giving()
+            else if into is Some(_) then Giving.Fields
+            else Giving.Whole
+        )
         let target := l.labelOf(c.span, callee.sym, callee.targs, sites: callee.sites, giving: giving)
         let outer := this.enterStd(l.isStd(callee.sym.file), c.span)
         v := this.called(target, for a in args do a.v, ty, out: out)
@@ -4742,6 +4838,10 @@ function callTo(this: ref Lowering, c: Call, m: Match, callee: Callee, sink: Opt
     this.release(count)
     if sink is Some(d) then
         this.takeOption(v, out, d)
+    if into is Some(p) and out >= 0 and this.at >= 0 then
+        for i, leaf in p.leaves().indexed() do
+            let n := memoryAt(Memory.Slot, disp: -8 * i)
+            this.now[leaf.at] := Int32(this.put(Op.Load, l.ownedTy(leaf.ty), x: out, n: n))
     return v
 
 { The `var` arguments of the call `m`, whose parameters have the `types`, ready for it, with their

@@ -19,6 +19,8 @@ const
     export GoldenRatio = -7046029254386353131
     { Nesting of generic instances (SPEC §8, E0720). }
     export MaxDepth = 64
+    { The most fields of a record that a routine gives as its fields (`givesFields`). }
+    FieldsGivenMax = 8
     { Heap block layout: the header, then a string's parts or a record's fields. }
     export Rc = 0
     { The refcount of blocks in data, which never reaches 0. }
@@ -86,8 +88,9 @@ type
         export depth: Integer
 
     { How an instance of a routine gives its result: in rax, or an `Option` taken apart
-      into the caller's slots (`intoEnds`), and with `ItemFields` its record too. }
-    export Giving = (Whole, Item, ItemFields)
+      into the caller's slots (`intoEnds`), and with `ItemFields` its record too; or with
+      `Fields` a record that the caller keeps as its fields, in its slots (`givesFields`). }
+    export Giving = (Whole, Item, ItemFields, Fields)
 
     { A routine instance to compile. }
     export Inst = record
@@ -1257,6 +1260,26 @@ export function comesApart(var this: Lay, t: Type): Boolean
     if this.kind(t) <> "record" or this.isCRecord(t) or this.env.isResource(t) then
         return false
     return not this.transparent(t) and this.fields(t).length() > 0
+
+{ Whether the routine `sym`, which gives a `result`, has an instance that gives it as its fields,
+  in the slots of a caller that keeps it so (`Giving.Fields`), with no block for it: a small
+  function that can't fail and gives a record of numbers (`plainRecord`), in a release build.
+  It is compiled twice then, if it is also called for a block. }
+export function givesApart(var this: Lay, sym: ref Symbol, result: Type): Boolean
+    if this.strict then return false
+    let sg := this.env.sig(sym)
+    if not sg.isFunction or sg.fails or not this.plainRecord(result) then return false
+    return if sym.node is Routine(r) then this.small(sym, r) else false
+
+{ Whether `t` is a record that can be kept as its fields (`comesApart`), of which none is
+  counted, and not too many to be given so. }
+export function plainRecord(var this: Lay, t: Type): Boolean
+    if not this.comesApart(t) then return false
+    let types := this.fieldTypes(t)
+    if types.length() > FieldsGivenMax then return false
+    for u in types do
+        if this.managed(u) then return false
+    return true
 
 { Whether the expressions `es` use field `f` of the variable with symbol `id` only by its
   own fields and as a `var` argument of the calls that are added to `calls`. }

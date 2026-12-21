@@ -1719,6 +1719,39 @@ as fast as it plays; 1,814 ms without the effects. Every sample goes through `ne
 and `rt_alloc` 2.2% together. So counting and freeing is 8% here, where it was 39% in Lumen: an `Option[Real]` that is
 taken apart at once costs nothing, and what is left is the `Frame` of each stage.
 
+2026-12-21, the first step: a `let` of a record of numbers (no field counted, at most 8), after which its block
+only reads its fields, is kept as its fields, each a variable, in a release build, if the record is made there, by
+a routine written in place (also an operator's), or by a function of up to 80 expressions; that one then has an
+instance that puts the fields in slots of the caller (`Giving.Fields`, `keptApart` and `fieldsOut` in
+compiler/Lower.pst, `givesApart` in Layout.pst) beside the one that gives a block, which the other callers keep
+using. So `meets` now calls `span` with a place for two reals, and nothing is made or freed. Debug builds are as
+they were. Measured (i5-6500, best of three), the compiler of master and this one:
+
+| | master | now | C, `gcc -O1` |
+|---|---|---|---|
+| Lumen, `room.json`, 160x120, 8 samples, 1 job | 2,072 ms | 1,806 ms | 1,161 ms |
+| Lumen, `bench.sh scenes/tiny.json` (320x240, 16), 1 job | 2,376 ms | 2,045 ms | 1,287 ms |
+| Synth, `bench.sh`, the minute | 2,093 ms | 2,142 ms (noise: no such `let` there) | |
+| the compiler building itself, instructions | 10,892 million | 10,840 million | |
+
+The compiler grows by 0.5% (3,745,720 to 3,764,512 bytes, with #429). `rt_release` in Lumen went from 22% to 14%;
+what is left: `light` 4.8%, `normalAt` 2.5%, `distanceAlong` of a block 2.1%, `bounce` 1.7%. Case build.records-apart.
+To do, in this order:
+
+1. A `var` of such a record kept as its fields: an assignment of the whole record puts new values in them
+   (`found`, `filter` in `light`, `normal` in `normalAt`, `sum` in `render`); a change of one field, or the field
+   as a `var` argument, writes that one.
+2. A parameter of a routine written in place that its body only reads by fields gets the caller's fields when the
+   argument is kept so (`a + b * s` on `Vec3`s): now such an argument is gathered into a new block. Then the same
+   for the parameters of small functions that aren't written in place (a `Taking.Fields`, as `Giving.Fields`).
+3. Records of such records (`Ray`, `Bounce`: two `Vec3`s), kept as all their numbers, gathered only where one is
+   read whole.
+4. A `case` or `if` expression in such a `let` (`let hit := case ... of Some(met): met`), each branch kept into
+   the same variables.
+5. Records with counted fields: tried and left, as each such field is then let go of by itself, which made the
+   compiler 2% larger; and a block-giving instance that only calls the one that gives fields made routines that
+   give a record they already have (`exprSpan`) allocate a new one.
+
 ### #401 Small things of the language and its messages, met while writing Lumen
 
 language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's

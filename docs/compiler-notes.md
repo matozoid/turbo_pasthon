@@ -293,6 +293,12 @@ numbers below with "off" or "from the tree" are of.
   `any` over 8 elements 55 instead of 105, a loop of `zip` 22 instead of 30 and the sieve 274 instead
   of 297, but `score` 55 instead of 45, and `all` and `find` 24 and 27 instead of 17 and 19. The compiler became
   1.2% larger and no faster. #346 goes on from there.
+- **Records of numbers as their fields** (#400, 2026-12-21): a `let` of a record without counted fields that is
+  only read by its fields needs no block, and a small function gives it in slots of the caller (`Giving.Fields`):
+  Lumen 13% faster, the compiler 0.5% fewer instructions. Two ways tried and left: the same for records with
+  counted fields (each field is then let go of by itself: the compiler 2% larger), and a block-giving instance
+  that only calls the one that gives fields (no copy of the routine, but one that gives a record it already has,
+  as `exprSpan`, then makes a new block where it only counted).
 - **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
   the IR, and C at `gcc -O1`:
 
