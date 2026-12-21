@@ -299,6 +299,10 @@ numbers below with "off" or "from the tree" are of.
   counted fields (each field is then let go of by itself: the compiler 2% larger), and a block-giving instance
   that only calls the one that gives fields (no copy of the routine, but one that gives a record it already has,
   as `exprSpan`, then makes a new block where it only counted).
+  The same for a `var` (2026-12-21) changed nothing measurable by itself (Lumen within noise, the compiler
+  +0.1% instructions, +0.1% larger), as the `var`s of Lumen are given whole to operators (`sum + x`); its use is
+  with the next step. A `var` that only ever borrowed records and is returned whole is left a block: kept as its
+  fields it would make one at the `return`, where it was only counted.
 - **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
   the IR, and C at `gcc -O1`:
 

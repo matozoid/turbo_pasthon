@@ -166,6 +166,13 @@ type
         fields: Option[Parts] := None
         out: Integer := -1
 
+    { The names of a variable that stand for its whole record (`wholeIn`), the records put in it, and
+      whether a `return` gives it. }
+    Wholes = record
+        names: Set[Integer] := []
+        values: List[Expr] := []
+        returned: Boolean := false
+
     { Where the value of a body goes that is written where it is called: in variable `at`, -1 for
       none, and then to `fin`. }
     Goal = record
@@ -891,6 +898,20 @@ procedure keep(this: ref Lowering, e: Expr, p: Parts)
     this.spread(r.v, p)
     this.letGo(r, p.ty)
 
+{ Puts the value of `e` in the variables `p`, which have one: the new fields are all computed
+  first, as `e` may read the old ones. }
+procedure keepAgain(this: ref Lowering, e: Expr, p: Parts)
+    let count := this.now.length()
+    let q := this.allotted(p)
+    this.keep(e, q)
+    if this.at >= 0 then
+        let to_ := p.leaves()
+        for i, from in q.leaves().indexed() do
+            let v := Integer(this.now[from.at])
+            this.now[from.at] := None32
+            this.assign(Spot(root: to_[i].at), v, from.ty)
+    this.cutTo(count)
+
 { The call that `e` is, also that of an operator. }
 function callIn(this: Lay, e: Expr): Option[Call]
     return if e is Call(c) then Some(c) else this.opCall(e)
@@ -1044,21 +1065,66 @@ procedure stmts(this: ref Lowering, ss: List[Stmt])
             this.apart.add(this.l.refSym(x.name.span).value().id)
         this.stmt(s)
 
-{ Whether the `let` of `x`, after which come the statements `rest`, can keep its record, one of
-  numbers (`plainRecord`), as its fields, with no block for it: it is made there, or given by a
-  routine as its fields (`givenApart`), and the rest only reads its fields. Not in a debug build. }
+{ Whether the `let` or `var` of `x`, after which come the statements `rest`, can keep its record,
+  one of numbers (`plainRecord`), as its fields, with no block for it: the rest only reads its
+  fields, gives it back with `return`, or, a `var`, changes them or puts a whole record in it.
+  Each record that is put in it is made there (`isMade`) if it is a `let`, or if a `return` gives
+  it to a caller that doesn't take its fields: that makes a block, where it would only be counted
+  if it had been one all along. Not in a debug build. }
 function keptApart(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
     let l := this.l
-    if l.strict or x.mutable or x.directives.length() > 0 then return false
+    if l.strict or x.directives.length() > 0 then return false
     let sym := l.refSym(x.name.span)
     if sym is None or sym.value().id in this.toPin then return false
+    let id := sym.value().id
     let t := l.subT(l.symType(sym.value()))
     if l.typeOfExpr(x.value) <> t or not l.plainRecord(t) then return false
-    let made := if l.callIn(x.value.unparen()) is Some(c) then l.callOf(c) else None
-    if made is None then return false
-    let m := made.value()
-    if m.sig.kind <> "record" and not this.givenApart(m, l.inFields(t)) then return false
-    return this.onlyFields(Block(span: x.span, stmts: rest).bodyExprs(), sym.value().id)
+    var w := Wholes(values: [x.value])
+    this.wholeIn(rest, id, x.mutable, var w)
+    if not x.mutable or w.returned and this.exit.fields is None then
+        for e in w.values do
+            if not this.isMade(e, t) then return false
+    return this.onlyFields(Block(span: x.span, stmts: rest).bodyExprs(), id, whole: w.names)
+
+{ Whether `e`, a record of type `t`, is made where it is: by its type, or by a routine that can
+  give it as its fields (`givenApart`). }
+function isMade(this: Lowering, e: Expr, t: Type): Boolean
+    let l := this.l
+    if l.callIn(e.unparen()) is Some(c) and l.callOf(c) is Some(m) then
+        return m.sig.kind = "record" or this.givenApart(m, l.inFields(t))
+    return false
+
+{ Adds to `w` the names of the variable `id` in `ss` that stand for the whole record without
+  needing a block for it: what a `return` gives, and with `assigned` what an assignment changes. }
+procedure wholeIn(this: Lowering, ss: List[Stmt], id: Integer, assigned: Boolean, var w: Wholes)
+    for s in ss do
+        case s of
+            Assign(x):
+                if assigned and this.isNameOf(x.target, id) then
+                    w.names.add(x.target.unparen().exprId())
+                    w.values.add(x.value)
+            Return(x):
+                if x.value is Some(e) and this.isNameOf(e, id) then
+                    w.names.add(e.unparen().exprId())
+                    w.returned := true
+            If(x):
+                for b in x.branches do
+                    this.wholeIn(b.body.stmts, id, assigned, var w)
+                if x.elseBody is Some(eb) then
+                    this.wholeIn(eb.stmts, id, assigned, var w)
+            While(x): this.wholeIn(x.body.stmts, id, assigned, var w)
+            Repeat(x): this.wholeIn(x.body.stmts, id, assigned, var w)
+            ForRange(x): this.wholeIn(x.body.stmts, id, assigned, var w)
+            ForIn(x): this.wholeIn(x.body.stmts, id, assigned, var w)
+            Case(x):
+                for arm in x.arms do
+                    this.wholeIn(arm.body.asBlock().stmts, id, assigned, var w)
+            else: pass
+
+{ Whether `e` is the name of the variable `id`. }
+function isNameOf(this: Lowering, e: Expr, id: Integer): Boolean
+    if e.unparen() is Name(n) and this.l.refSym(n.span) is Some(sym) then return sym.id = id
+    return false
 
 { The expressions in `this` itself, not those in the blocks in it. }
 function ownExprs(this: Stmt): List[Expr]
@@ -1150,6 +1216,9 @@ procedure stmtHere(this: ref Lowering, s: Stmt)
             let t := l.typeOfExpr(x.target)
             if l.opCall(x.target) is Some(c) then
                 _ := this.call(c)
+                return
+            if this.partOf(x.target) is Some(p) and p.fields.length() > 0 then  { `keptApart` }
+                this.keepAgain(x.value, p)
                 return
             if this.added(x.target, x.value) is Some(parts) then
                 this.append(x.target, parts)
@@ -2073,12 +2142,12 @@ function handedOn(this: Lowering, calls: List[Call], t: Type): Parts
     return if this.small(step, InPlaceMax) is Some(r) then this.keptAs(step, r, t) else Parts(ty: t)
 
 { Whether the expressions `es` only read fields of the record variable with symbol `id`,
-  outside lambdas: then it needs no block. }
-function onlyFields(this: Lowering, es: List[Expr], id: Integer): Boolean
+  outside lambdas, but for the names in `whole` (`wholeIn`): then it needs no block. }
+function onlyFields(this: Lowering, es: List[Expr], id: Integer, whole: Set[Integer] := []): Boolean
     for e in es do
         case e of
-            Name(_):
-                if this.l.countUses(e, id) > 0 then return false
+            Name(x):
+                if this.l.countUses(e, id) > 0 and not (x.id in whole) then return false
             FieldAccess(x):
                 if x.target is Name(_) then continue
             Call(c):  { `p.f(x)` is `f(p, x)` }
@@ -2091,7 +2160,7 @@ function onlyFields(this: Lowering, es: List[Expr], id: Integer): Boolean
                 if this.l.countUses(x.body, id) > 0 then return false
             else:
                 pass
-        if not this.onlyFields(e.exprKids(), id) then return false
+        if not this.onlyFields(e.exprKids(), id, whole: whole) then return false
     return true
 
 { The same for the arguments of the call `c` of the lambda `k`: one that is the variable itself

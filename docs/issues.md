@@ -1752,6 +1752,14 @@ To do, in this order:
    compiler 2% larger; and a block-giving instance that only calls the one that gives fields made routines that
    give a record they already have (`exprSpan`) allocate a new one.
 
+2026-12-21, step 1 done: a `var` of such a record is kept as its fields too, in a release build, if the rest of its
+block only reads or changes its fields (also as `var` arguments), puts whole records in it, or returns it. A whole
+record put in it is computed into new variables first, as it may read the old fields (`keepAgain`). If it is
+returned whole to a caller that takes a block, each record put in it must be made there (`isMade`), as for a
+`let`: one that only borrowed records would make a block at the `return` where it only counted. Alone this
+changes little (Lumen within noise; the compiler +0.1% in size and instructions), as Lumen's `var`s are given
+whole to operators: `sum := sum + x`. Case build.records-apart.
+
 ### #401 Small things of the language and its messages, met while writing Lumen
 
 language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's

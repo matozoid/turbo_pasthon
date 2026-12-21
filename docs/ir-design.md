@@ -183,11 +183,15 @@ which puts the item in a slot of the caller. `case` and `is` on a variable, fiel
 the arms can't change borrow it and what they name; on any other they own it, and what is named is
 taken out of it. The last arm of a `case` has no test, as one of them must match.
 
-**Records of numbers.** A `let` of a record whose fields are all numbers, enums and the like (none
-counted), of which what comes after it in its block only reads fields, is kept as its fields, each a
-variable, in a release build: if the record is made there, by a routine written in place, or by a
+**Records of numbers.** A `let` or `var` of a record whose fields are all numbers, enums and the like
+(none counted), of which what comes after it in its block only reads fields, is kept as its fields,
+each a variable, in a release build. A `var` may also have its fields changed, also as `var`
+arguments, and whole records put in it: each new field is computed before any is changed. A
+`return` of the whole record makes a block of it, so then each record that is put in it has to be
+made there, as the one of a `let` always is: by its type, by a routine written in place, or by a
 function of up to 80 expressions, which then puts the fields in slots of the caller (`Giving.Fields`)
-and is an instance of its own beside the one that gives a block.
+and is an instance of its own beside the one that gives a block. A routine that gives its record as
+its fields returns such a variable without a block.
 
 **Iterators and lambdas.** An iterator is kept as its fields, each a variable, if `next` is written in
 the loop and it and what it calls only use the fields; so is an item of which the loop only uses the
