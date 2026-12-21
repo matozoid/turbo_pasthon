@@ -183,33 +183,41 @@ which puts the item in a slot of the caller. `case` and `is` on a variable, fiel
 the arms can't change borrow it and what they name; on any other they own it, and what is named is
 taken out of it. The last arm of a `case` has no test, as one of them must match.
 
-**Records of numbers.** A `let` or `var` of a record whose fields are all numbers, enums and the like
-(none counted), of which what comes after it in its block only reads fields, is kept as its fields,
-each a variable, in a release build. A `var` may also have its fields changed, also as `var`
-arguments, and whole records put in it: each new field is computed before any is changed. A
-`return` of the whole record makes a block of it, so then each record that is put in it has to be
-made there, as the one of a `let` always is: by its type, by a routine written in place, or by a
-function of up to 80 expressions, which then puts the fields in slots of the caller (`Giving.Fields`)
-and is an instance of its own beside the one that gives a block. A routine that gives its record as
-its fields returns such a variable without a block. Such a variable may also be an argument of a
-routine written in place whose body only reads the fields of that parameter (`readsByFields`): the
-parameter is then a name for the caller's variables, and a record that is made for it, as in
-`a + b * s`, is made in new variables first. A small routine that isn't written in place otherwise is
-so for such an argument, or for a record made as its argument, as `dot(a - b, n)` (`hasApart`). The record of a `let` may also be an `if` or `case` expression
-whose branches each make one, leave, or give what their label names: each branch puts its record in
-the same variables, and an `Option` that a `case` takes apart where it is made gives its item as its
-fields (`Giving.ItemFields`) if the arm only reads those or is the item itself. A `return` of such a
-variable, also as a branch of a conditional, needs no block either where the routine gives the item
-of its `Option` as fields. Such a `var` may also be given whole as a `var` argument of a routine
-whose body treats that parameter as such a `var` (`takesFields`, also where it gives it on so, and
-assumed while that is found out for a routine that calls itself): the caller puts the fields in its
-slots and gives their address, the first there and each other 8 bytes before the last, and the
-callee is an instance of its own (`Inst.taking`) that takes them into variables and puts them back
-where it leaves, as for any `var` parameter, and gives that address on as it is. Such a variable, or a
-record made as the argument, given to a value parameter of a routine that isn't written in place and
-whose body only reads its fields, also by giving it on so (`takesFields`), gets a block in the
-caller's frame (`onStack`): a header with the count of a block in the data, which never reaches 0,
-and the fields. The callee is the same instance as for any block, and never keeps or frees it.
+**Records of numbers.** A record whose fields are numbers, enums and the like (none counted), or
+records that are so too, at most 12 numbers in all (`numbersIn`), can be kept as its numbers, each a
+variable, in a release build; a field that is such a record is kept as its own numbers inside it.
+So is a `let` or `var` of one, if what comes after it in its block only reads its numbers; a record
+in it read whole has to be given to a parameter that takes it so, or put in variables that are
+kept so. A `var` may also have its fields changed, also as `var` arguments, and whole records put in
+it, or in a record in it: each new number is computed before any is changed. A `return` of the whole
+record makes a block of it, so then each record that is put in it has to be made there, as the one
+of a `let` always is: by its type, by a routine written in place, or by a function of up to 80
+expressions, which then puts the numbers in slots of the caller (`Giving.Fields`) and is an
+instance of its own beside the one that gives a block. A routine that gives its record as its
+numbers, or the item of its `Option` so, returns such a variable without a block, also as a branch
+of a conditional. The record of a `let` may also be an `if` or `case` expression whose branches each
+make one, leave, or give what their label names: each branch puts its record in the same variables.
+An `Option` that a `case` takes apart where it is made gives its item as its numbers
+(`Giving.ItemFields`) if the arm only reads those or is the item itself, or, in a `case` statement,
+puts it in variables that are kept so.
+
+Such a record goes to a routine without a block where the body of that takes its parameter so:
+- written in place, a parameter of which the body only reads the fields (`readsByFields`) is a name
+  for the caller's variables, and a record that is made for it, as in `a + b * s`, is made in new
+  variables first. A small routine that isn't written in place otherwise is so for such an
+  argument, or for a record made as its argument, as `dot(a - b, n)` (`hasApart`);
+- a `var` parameter, or one that the body changes, that the body treats as such a `var`
+  (`takesFields`) gets the address of the numbers in the caller's slots, the first there and each
+  other 8 bytes before the last. The callee is an instance of its own (`Inst.taking`), which takes
+  them into variables; for a `var` it puts them back where it leaves, as for any `var` parameter,
+  and gives the same address on;
+- any other parameter of which the body only reads the fields, also by giving the record or one in
+  it on to such parameters (`takesFields`), gets a block in the caller's frame (`onStack`), and one
+  for each record in it: a header with the count of a block in the data, which never reaches 0,
+  and the fields. The callee is the same instance as for any block, and never keeps or frees it.
+
+Whether a body takes a parameter so is assumed while it is found out, for a routine that calls
+itself; what was found from that is taken back if it doesn't.
 
 **Iterators and lambdas.** An iterator is kept as its fields, each a variable, if `next` is written in
 the loop and it and what it calls only use the fields; so is an item of which the loop only uses the

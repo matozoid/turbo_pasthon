@@ -20,7 +20,7 @@ const
     { Nesting of generic instances (SPEC §8, E0720). }
     export MaxDepth = 64
     { The most fields of a record that a routine gives as its fields (`givesFields`). }
-    FieldsGivenMax = 8
+    FieldsGivenMax = 12
     { Heap block layout: the header, then a string's parts or a record's fields. }
     export Rc = 0
     { The refcount of blocks in data, which never reaches 0. }
@@ -304,9 +304,9 @@ type
         export assumed: List[Integer] := []
         { How many questions of `takesFields` are being found out. }
         export findingOut: Integer := 0
-        { The symbol ids of record types without type arguments -> whether they are
-          `plainRecord`. }
-        export plains: Map[Integer, Boolean] := [:]
+        { The symbol ids of record types without type arguments -> how many numbers they are
+          kept as (`numbersIn`). }
+        export plains: Map[Integer, Integer] := [:]
         { The numbers for the strings that calls of `toCString` keep (`keptString`). }
         export kept: Map[String, Integer] := [:]
         { How many numbers `newId` has given. }
@@ -1289,18 +1289,31 @@ export function givesApart(var this: Lay, sym: ref Symbol, result: Type): Boolea
     if not sg.isFunction or sg.fails or not this.plainRecord(result) then return false
     return if sym.node is Routine(r) then this.small(sym, r) else false
 
-{ Whether `t` is a record that can be kept as its fields (`comesApart`), of which none is
-  counted, and not too many to be given so. }
+{ Whether `t` is a record that can be kept as its fields (`comesApart`): numbers, and records
+  that are so too, not too many in all to be given so (`numbersIn`). }
 export function plainRecord(var this: Lay, t: Type): Boolean
+    return this.numbersIn(t) > 0
+
+{ How many numbers the record `t` is kept as, its own and those of its fields that are records
+  (`plainRecord`): 0 if it can't be kept so, as a field is counted otherwise, or there are more
+  than `FieldsGivenMax`. }
+export function numbersIn(var this: Lay, t: Type): Integer
     let key := if t is NamedT(n) and n.args.length() = 0 then n.sym.id else -1
     if key >= 0 and this.plains.get(key) is Some(known) then return known
-    var plain := this.comesApart(t)
-    if plain then
-        let types := this.fieldTypes(t)
-        plain := types.length() <= FieldsGivenMax and not types.any(u => this.managed(u))
+    var count := 0
+    if this.comesApart(t) then
+        for u in this.fieldTypes(t) do
+            let more := if this.managed(u) then this.numbersIn(u) else 1
+            if more = 0 or count < 0 then
+                count := -1
+            else
+                count := count + more
+    if count > FieldsGivenMax then
+        count := 0
+    count := max(count, b: 0)
     if key >= 0 then
-        this.plains[key] := plain
-    return plain
+        this.plains[key] := count
+    return count
 
 { Whether the expressions `es` use field `f` of the variable with symbol `id` only by its
   own fields and as a `var` argument of the calls that are added to `calls`. }
