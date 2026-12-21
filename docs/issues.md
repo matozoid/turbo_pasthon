@@ -2717,6 +2717,33 @@ either, so `Set[Array[Integer, 2]]` is `E0700`, where a `List` can be a key (SPE
 one is expected, so the form is that literal's. And a `hash` for `[T: Hashable, N: Integer]`, or a line in SPEC that
 says why not.
 
+### #446 Consider: a `Matrix` in std, and whether it should have to do with the GPU
+
+std · question · filed 2026-12-21, asked by the user
+
+Pasthon has no arrays of more dimensions. There is `Array[Array[Real, 3], 2]`, read with `m[1][2]`, where each row is a
+block of its own, and a record of one's own around one block with an `elementAt` of two numbers, for which `m[1, 2]`
+works. Programs mostly compute the place in one flat list by hand, `pixels[y * width + x]`: a search on 2026-12-21 found
+22 such lines (did 5, batchpad 12, lib/qrcode 3, Lumen 2). A column that is too large then silently gives an element of
+the next row.
+
+Claude proposed a type `Grid[T]` in std for it, one block with a size known when the program runs, `g[row, column]`, and a
+panic outside it. The user: call it matrix, and look first at whether it should be related to what a GPU does.
+
+To find out, before a proposal:
+
+- **What it is for**: a table of anything (a board, a picture, the cells of a sheet), or numbers to compute with (`plus`,
+  `times`, `transposed`), or both. A table of texts has no product. Are these one type or two, and which is `Matrix`?
+- **The size**: known when the program runs, or in the type as `examples/lumen/Matrices.pst` has it
+  (`Matrix[T, Rows, Cols]`), where the compiler refuses a wrong product. Whether one can be made from the other.
+- **More than two dimensions**, and a view of a row, a column or a part without a copy.
+- **The GPU**: what computing there asks of the type (one block, `Real32`, the order of rows and columns, alignment), so
+  that a `Matrix` could be handed over without a copy; which way there is to a GPU on Linux and on Windows (OpenGL, Vulkan,
+  OpenCL, CUDA), what is a C library that we could wrap; and what it would take to write the code that runs there in
+  Pasthon. Whether that is a unit of its own that takes a `Matrix`, or changes what a `Matrix` is.
+- **The processor first**: what the vector instructions of x86-64 give for a product of matrices, measured against gcc.
+- Who would use it: the ports, and the samples of #388.
+
 ## Closed
 
 ### #396 Constant type parameters: an expression as an argument stays text, and a field doesn't tell `filled` its length
