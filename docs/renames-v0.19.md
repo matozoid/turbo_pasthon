@@ -44,6 +44,16 @@ program's own directory. A program on an older release first goes to v0.18
   `pst test`: `Point(x: 3, y: 5)`, three levels deep, ten items of a collection, a long side over lines, and the
   path to the first difference. Nothing has to change. A `toString` written only so that a test shows a value,
   or a message that repeats a side, can go; `"{p}"` of such a record stays `E0421`.
+- **`test`, `unit`, `program` and `directive` are names** (SPEC §2.6), and words of the language only at the start of
+  a line at the outer level, where a declaration begins. Nothing has to change: `let test := ...`, a parameter
+  `unit` or `for program in programs do` can now be written; a `testValue` or `kind` written only because the word
+  was taken can be the word. A variable, routine or parameter at the outer level of a program with one of these
+  names is assigned, called or looked into there (`test := 3`, `unit.name`), not begun with it alone. Another
+  word of the language where a name is expected says where it belongs and offers a name: `target` for `to`.
+- **A `var` that only copies a field and puts it back gets warning `W0821`** (SPEC §6.2): `var buffer :=
+  this.buffer`, changed, then `this.buffer := buffer`, where the list, map, set or record is copied at each change
+  while two hold it. The fix changes `this.buffer` itself and passes `var this.buffer`, also to a routine of another
+  field of `this`. Nothing has to change for a program to build.
 
 ## The libraries
 

@@ -7,6 +7,10 @@ unit Lsp
 
 uses IO, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, Paths, Files
 
+const
+    { The words of the language that the lexer gives as names (SPEC §2.6), for completion. }
+    ContextWords = ["distinct", "resource", "program", "unit", "test", "directive"]
+
 type
     export Server = record
         export stdDir: Path
@@ -1126,7 +1130,7 @@ procedure names(var this: Completions, a: Analysis, path: String, offset: Intege
                 if sym.exported then
                     this.offer(a, sym: sym, rank: "2")
     this.directiveNames(a, path: path, inside: inside is Some(_))
-    for word in concat(for k, _ in keywords() do if k <> "wrapper" then k, ["distinct", "resource"]) do
+    for word in concat(for k, _ in keywords() do if k <> "wrapper" then k, ContextWords) do
         if word.startsWith(prefix: this.prefix) and not (word in this.seen) then
             this.seen.add(word)
             this.items.add(Candidate(
@@ -1560,6 +1564,15 @@ function isTypeWord(this: List[Token], i: Integer): Boolean
         "resource": next = TokenKind.KwRecord
         else: false
 
+{ Whether the token at `i` is `program`, `unit`, `test` or `directive` where a declaration begins
+  (SPEC §2.6), where it is a word of the language: no name, and before what the declaration has
+  next, a name, a text or `[`. }
+function isDeclWord(this: List[Token], i: Integer, refs: Map[Integer, Ref]): Boolean
+    if this[i].kind <> TokenKind.Ident or i = this.length() - 1 or refs.get(this[i].span.start) is Some(_) then
+        return false
+    if not (this[i].text in ["program", "unit", "test", "directive"]) then return false
+    return this[i + 1].kind in [TokenKind.Ident, TokenKind.StringLit, TokenKind.StringBegin, TokenKind.Lbracket]
+
 { The document's names, by what they mean, and its keywords, literals and comments, as
   LSP's relative encoding: five numbers per token. }
 function semanticTokens(this: Server, path: String): String
@@ -1579,7 +1592,7 @@ function semanticTokens(this: Server, path: String): String
         let tok := lexed.tokens[i]
         var ty := -1
         var mods := 0
-        if lexed.tokens.isTypeWord(i) then
+        if lexed.tokens.isTypeWord(i) or lexed.tokens.isDeclWord(i, refs) then
             ty := 11
         else if tok.kind = TokenKind.Ident or (tok.kind.isKeyword() and refs.isFieldAt(tok.span.start)) then
             if refs.get(tok.span.start) is Some(r) then

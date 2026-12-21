@@ -2352,6 +2352,14 @@ come with the unit's other routines, and nothing had to change. Left: the other 
 `last` is found from the end. examples/edit/Cells.pst and `firstChar` of compiler/Resolve.pst use it; the guide and
 SPEC §14 say it. Checked as above.
 
+2026-12-21: the field copy and the keywords done. `W0821` warns of a `var` that only copies a list, map, set or record
+from a field of a `var` parameter or variable, is changed, and is put back, where the routine's body itself has both
+lines, nothing between them leaves or uses the field or the whole otherwise, and the copy isn't read after; the fix
+drops both lines and writes the field for the copy (SPEC §6.2). `test`, `unit`, `program` and `directive` are names,
+and words of the language only where a declaration begins at the outer level and not followed by `:=`, `(`, `.`,
+`::` or (but for `directive`) `[` (SPEC §2.6); another keyword where a name is expected (`E0040`) says where it belongs
+and offers a name, `target` for `to`. RandomPrograms gives four of its names these words. Left: `E0520`'s repair.
+
 ### #425 Edit takes 0.25 ms a key, nearly all of it making the screen: `Unicode` gives clusters as texts and measures each again
 
 library · speed · filed 2026-12-20, from the sample Edit (#388); see #400 and #423

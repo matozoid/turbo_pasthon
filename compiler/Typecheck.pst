@@ -4203,9 +4203,10 @@ procedure routine(this: ref TC, r: Routine)
         let exits := if this.failedSince(before) then None else this.exitEdits()
         this.failForm(r.sig.isFunction, r.sig.span, t, exits: exits)
     this.fails := false
-    for st in r.body.stmts do
+    for i, st in r.body.stmts.indexed() do
         if st is VarDecl(v) then
             this.paramCopy(r, v)
+            this.fieldCopy(r, i)
     this.tparams := []
     this.inRoutine := false
     this.inUnsafe := false
@@ -5888,6 +5889,114 @@ procedure paramCopy(this: TC, r: Routine, v: VarDecl)
         "'{y.name}' only copies parameter '{x.name}', which isn't read after it: change '{x.name}' itself",
         fixes: [Fix(description: "use '{x.name}' instead of '{y.name}'", edits: edits)],
     )
+
+{ W0821: `var y := p.f`, a statement of the routine's body itself, where `p` is a `var` parameter
+  or variable, `y` is changed, and a later statement there is `p.f := y`, after which `y` isn't
+  read. While `y` is changed the value has two holders, so a change copies it: `var p.f` can be
+  passed instead (SPEC §6.2). Only where nothing between them reads or changes `p.f` another way,
+  `p` is used only through its other fields, and nothing leaves; and `y` is a list, map, set or
+  record, which a change copies while another holds it. The fix drops both lines and writes `p.f`
+  for `y`. }
+procedure fieldCopy(this: TC, r: Routine, i: Integer)
+    let v := (if r.body.stmts[i] is VarDecl(d) then d else return)
+    if not v.mutable or v.declType is Some(_) then return
+    let fa := (if v.value is FieldAccess(x) then x else return)
+    let root := (if fa.target is Name(n) then n else return)
+    let place := "{root.name}.{fa.name.name}"
+    let rootRef := this.refAt(root.span)
+    let own := this.symAt(v.name.span)
+    if rootRef is None or own is None or rootRef.value().targets.length() <> 1 then return
+    let p := rootRef.value().targets[0]
+    let y := own.value()
+    let changes := case p.node of
+        Param(q): q.isVar
+        VarDecl(d): d.mutable
+        else: false
+    if not changes or this.env.symTypes.getOr(p.id, default: errorT()).isRefT() then return
+    { A value that a change copies while another holds it: a list, map, set or record. }
+    let held := this.env.symTypes.getOr(y.id, default: errorT())
+    if not (
+        held.isBuiltin("List")
+        or this.env.isMap(held)
+        or this.env.isAnySet(held)
+        or this.env.kindOf(held) = "record"
+    ) then
+        return
+    { The statement that puts it back, alone on its line. }
+    var back: Option[Assign] := None
+    for j := i + 1 to r.body.stmts.length() - 1 do
+        if back is None and r.body.stmts[j] is Assign(a) and a.value is Name(n) and n.name = y.name then
+            if this.text(a.target.exprSpan()) = place then
+                back := Some(a)
+    if back is None then return
+    let a := back.value()
+    let from := v.span.end
+    let upTo := a.span.start
+    if this.changed.getOr(y.id, default: -1) < from or this.changed.getOr(y.id, default: -1) > upTo then return
+    if this.src.sub(v.span.end, end: v.span.end + 1) <> "\n" or this.src.sub(a.span.end, end: a.span.end + 1) <> "\n" then
+        return
+    { Nothing in between leaves, which would leave `p.f` as it was. }
+    let between := this.src.sub(from, end: upTo)
+    for word in ["return", "try", "break", "continue", "halt"] do
+        if between.holdsWord(word) then return
+    var reads: List[Span] := []
+    for k := this.c.index.fresh to this.c.index.refs.length() - 1 do
+        let rf := this.c.index.refs[k]
+        if rf.file <> this.file or rf.span.start < from or rf.span.start > r.span.end or rf.targets.length() <> 1 then
+            continue
+        let t := rf.targets[0]
+        if t.id = y.id and not rf.isDef then
+            if rf.span.start > a.span.end then return  { read after it is put back }
+            if rf.span.start < upTo then
+                reads.add(rf.span)
+        if t.id = p.id and rf.span.start < upTo then
+            { Only through another field: `p.g`. }
+            let after := this.src.sub(rf.span.end, end: min(
+                rf.span.end + fa.name.name.charCount() + 2,
+                b: this.src.chars.length(),
+            ))
+            if not after.startsWith(prefix: ".") then return
+            if after.startsWith(prefix: ".{fa.name.name}") and not after.endsWithNameChar() then return
+    if reads.length() = 0 then return
+    var edits := [this.lineOf(v.span), this.lineOf(a.span)]
+    for u in reads do
+        edits.add(Edit(span: u, text: place))
+    this.warn(
+        v.span,
+        "W0821",
+        "'{y.name}' only copies '{place}', which it is put back into: while '{y.name}' changes, the value has two holders, so a change copies it; change '{place}' itself, as 'var {place}' where it is passed",
+        fixes: [Fix(description: "change '{place}' instead of '{y.name}'", edits: edits)],
+    )
+
+{ An edit that takes away the line of `span`, with its line end. }
+function lineOf(this: TC, span: Span): Edit
+    return Edit(
+        span: Span(
+            start: span.start - (span.col - 1),
+            end: span.end + 1,
+            line: span.line,
+            col: 1,
+            endLine: span.line + 1,
+            endCol: 1,
+        ),
+        text: "",
+    )
+
+{ Whether `word` stands in `this` as a word of its own. }
+function holdsWord(this: String, word: String): Boolean
+    var at := 0
+    while this.slice(at, stop: this.byteLength()).find(word) is Some(i) do
+        let start := at + i
+        let stop := start + word.byteLength()
+        let before := if start = 0 then " " else this.slice(start - 1, stop: start)
+        let after := if stop >= this.byteLength() then " " else this.slice(stop, stop: stop + 1)
+        if not before.endsWithNameChar() and not after.endsWithNameChar() then return true
+        at := stop
+    return false
+
+{ Whether the last character of `this` can be in a name. }
+function endsWithNameChar(this: String): Boolean
+    return if this.last() is Some(c) then c.isLetterOrDigit() or c = '_' else false
 
 { W0802: a `case` over a union with two arms, of which one only does `pass`, is an
   `if ... is` (SPEC §9.1); the fix rewrites it. }

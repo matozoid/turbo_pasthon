@@ -265,13 +265,13 @@ These words are part of the language. Only a field can be named with one:
 
 ```
 and        assert     break      case       const      continue   defer
-directive  div        do         downto     else       enum       export
-external   false      for        function   if         in         is
-let        mod        not        of         or         pass       procedure
-program    record     ref        repeat     requires   return     shl
-shr        test       then       this       This       to         trait
-true       try        type       unit       unsafe     until      uses
-var        while      wrapper    xor        deref      _
+div        do         downto     else       enum       export     external
+false      for        function   if         in         is         let
+mod        not        of         or         pass       procedure  record
+ref        repeat     requires   return     shl        shr        then
+this       This       to         trait      true       try        type
+unsafe     until      uses       var        while      wrapper    xor
+deref      _
 ```
 
 A field may have the name that something outside the program gives it, such as the `type` of a
@@ -293,7 +293,14 @@ writeln(s.type)
   an enum or a trait before its `:`, after a dot, and as the name of an argument before its
   `:`.
 - Variables, parameters, routines, types, enum members and units can't have a keyword's name
-  (`E0040`). The casing of §2.5 holds, so no field is called `This`, and `_` is never a name.
+  (`E0040`, which says where the word belongs and offers another name: `target` for `to`). The
+  casing of §2.5 holds, so no field is called `This`, and `_` is never a name.
+- `program`, `unit`, `test` and `directive` are words of the language only at the start of a line
+  at the outer level, where a declaration begins, after the directives that go on it: the header
+  `program Name` or `unit Name` (§3.1), `test "name"` (§13) and `directive[...] name` (§5.3), also
+  after `export`. There too they are names where one is assigned, called or looked into,
+  `test := 3`, `unit.name`. Elsewhere they are names as any other: `let test := ...`,
+  `for unit in units do`.
 - `distinct` (§4.4) and `resource` (§11.1) are words of the language only after the `=` of a
   type, as `from` is only in `uses` (§3.5). Elsewhere they are names as any other.
 
@@ -2637,6 +2644,13 @@ function withVertex(this: Graph, way: Way): Graph
 - A `var` that only copies a value parameter which isn't read after it gets warning `W0803`
   from `pst check`, with a fix that removes the copy. One whose start is still read,
   `var i := start`, doesn't.
+- A `var` that only copies a list, map, set or record from a field of a `var` parameter or
+  variable, `var buffer := this.buffer`, is changed and then put back, `this.buffer := buffer`, gets warning `W0821`: while it changes
+  the value has two holders, so each change copies it. The field itself can be changed, and passed
+  as `var this.buffer`, also to a routine called on another field of `this`. The fix takes both
+  lines away and writes `this.buffer` for `buffer`. Only where the routine's body itself has both
+  statements, nothing between them leaves (`return`, `try`, `break`, `continue`, `halt`) or uses
+  the variable whole or the field otherwise, and the copy isn't read after it is put back.
 
 ### 6.3 Call-site `var`
 
@@ -7267,7 +7281,7 @@ CODE` gives the same line.
 
 | Code | Meaning |
 |---|---|
-| `E0040` | something else stands here than the grammar allows; the message says what was expected (§16) |
+| `E0040` | something else stands here than the grammar allows; the message says what was expected, and of a word of the language where a name is expected where it belongs and another name (§2.6, §16) |
 | `E0041` | a line is indented deeper, but the line before starts no block (§2.2) |
 | `E0042` | an indented block is missing; one with nothing to do has a `pass` (§7.7) |
 | `E0043` | comparisons in a chain, `a < b < c`: write `a < b and b < c` (§9.1) |
@@ -7515,6 +7529,7 @@ run` or `pst test`.
 | `W0818` | a routine of `this` with the name of a field that holds a function, of a record of another unit (§6.6): the call with the dot is the field's, and the routine is only reached as `name(b, ...)` |
 | `W0819` | an exported type with the name of a type of `System` (§3.5): each file that uses its unit has to write the unit before it |
 | `W0820` | a branch of an `if` or `case` expression written as a block of more than 10 lines (§9.3): a routine of its own reads better |
+| `W0821` | a `var` that only copies a field, is changed and is put back into it (§6.2); fix: change the field itself, `var this.buffer` |
 
 ---
 

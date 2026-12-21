@@ -219,6 +219,9 @@ Not a `let` for each step only to make lines short.
   a comment (`` `{ ... }` ``), or name them in words.
 - `let` can't be assigned again; `var` can. `var x := 0` infers the type. A parameter can be
   assigned too, and the caller's value stays: `n := n div 2`, not a `var` that copies it (`W0803`).
+  Is a field to be changed, as a list in `this`? Then change it there, and pass `var this.buffer`, also
+  to a routine of another field, `this.history.apply(var this.buffer, key)`: not a `var` that copies
+  it and is put back, which copies the whole list at each change while both hold it (`W0821`).
 - An unused `let`, `var` or loop variable is an error (`E0206`): name it `_`, as in
   `for _ in xs do`. A counting loop is the exception: it always names its variable, used or
   not (`for i := 1 to 3 do`). An ignored function result is an error too (`E0502`):
@@ -398,7 +401,10 @@ Not a `let` for each step only to make lines short.
 - Records are built with named fields, also one: `Point(x: 1, y: 2)`, `Circle(r: 1.5)`.
   Only a distinct type takes its value without a name: `Some(5)`. A record without fields is
   its name alone: `None`, `Done`, not `None()` (`E0309`). A field may have a keyword as its
-  name: `type: String`, `Shape(type: "circle")`, `s.type`. Nothing else may.
+  name: `type: String`, `Shape(type: "circle")`, `s.type`. Nothing else may: a variable for where a
+  motion goes is `target`, not `to`, and one for a kind is `kind`, not `type`. `test`, `unit`,
+  `program` and `directive` are keywords only where a declaration begins, so `let test := ...` and
+  `for unit in units do` are fine.
 - A type of its own for one value is `Meters = distinct Real`, made as `Meters(3.0)`; `m.value`
   is the `Real`, and a `case` arm or an `is` gives it too. `Meters = Real` is only another name
   for `Real`. `wrapper` is the former form (`W0812`).

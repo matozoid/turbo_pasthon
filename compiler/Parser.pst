@@ -218,14 +218,26 @@ function isDeclStart(this: TokenKind): Boolean
         or this = TokenKind.KwFunction
         or this = TokenKind.KwProcedure
         or this = TokenKind.KwExternal
-        or this = TokenKind.KwTest
         or this = TokenKind.KwExport
         or this = TokenKind.KwUnsafe
     )
 
 { Whether an `directive` declaration starts here. }
 function atDirectiveDecl(this: State): Boolean
-    return this.peek().kind = TokenKind.KwDirective
+    return this.wordAt(this.i, "directive")
+
+{ Whether token `k` is `word`, one of `program`, `unit`, `test` and `directive`, as a word of the
+  language: where a declaration begins at the outer level, and not as a name that is assigned,
+  called or looked into (SPEC §2.6). Anywhere else these are names. }
+function wordAt(this: State, k: Integer, word: String): Boolean
+    if k >= this.toks.length() or not this.toks[k].isWordOp(word: word) then return false
+    let next := this.kindAt(k + 1)
+    return not (next in [
+        TokenKind.Assign,
+        TokenKind.Lparen,
+        TokenKind.Dot,
+        TokenKind.DoubleColon,
+    ]) and (word = "directive" or next <> TokenKind.Lbracket)
 
 { Whether `operator function` or `operator procedure` starts here: the word that once
   marked an operator routine, now an error (E0051). }
@@ -595,7 +607,108 @@ function ident(var this: State, what: String): Parsed[Ident]
             tok.span,
             message: "expected {what}; '_' is a discard, not a name",
         )
-    return this.fail("E0040", tok.span, message: "expected {what}, found {tok.describe()}")
+    return this.fail("E0040", tok.span, message: "expected {what}, found {tok.describe()}{tok.asName()}")
+
+{ Whether the keyword here, where an expression is expected, stands as a name would: before what
+  follows a name, `x.`, `x(`, `x[`, `x)`, `x,` or an operator. Not `if then`, where the
+  expression is missing, nor `x := return`, where a statement is. }
+function namedHere(this: State): Boolean
+    if this.peek().kind in [
+        TokenKind.KwReturn,
+        TokenKind.KwBreak,
+        TokenKind.KwContinue,
+        TokenKind.KwPass,
+        TokenKind.KwVar,
+        TokenKind.KwLet,
+        TokenKind.KwFor,
+        TokenKind.KwWhile,
+        TokenKind.KwRepeat,
+        TokenKind.KwDefer,
+        TokenKind.KwAssert,
+    ] then
+        return false
+    return this.peek(1).kind in [
+        TokenKind.Dot,
+        TokenKind.Lparen,
+        TokenKind.Lbracket,
+        TokenKind.Rparen,
+        TokenKind.Rbracket,
+        TokenKind.Comma,
+        TokenKind.Plus,
+        TokenKind.Minus,
+        TokenKind.Star,
+        TokenKind.Slash,
+        TokenKind.Eq,
+        TokenKind.Ne,
+        TokenKind.Lt,
+        TokenKind.Le,
+        TokenKind.Gt,
+        TokenKind.Ge,
+    ]
+
+{ For a word of the language where a name is expected: where it belongs, and another name. ""
+  for another token. }
+function asName(this: Token): String
+    if not this.kind.isKeyword() then return ""
+    let use := wordUses().getOr(this.text, default: Pair(first: "", second: "{this.text}Value"))
+    let where := if use.first = "" then "" else ", as in '{use.first}'"
+    return "; '{this.text}' is a word of the language{where}, and no name: call it otherwise, as '{use.second}'"
+
+{ Where each word of the language stands, and a name to call a thing otherwise that would have
+  had it. }
+function wordUses(): Map[String, Pair[String, String]]
+    return [
+        "and": Pair(first: "a and b", second: "both"),
+        "assert": Pair(first: "assert n > 0", second: "check"),
+        "break": Pair(first: "if done then break", second: "stop"),
+        "case": Pair(first: "case x of", second: "choice"),
+        "const": Pair(first: "const Max = 9", second: "constant"),
+        "continue": Pair(first: "if skip then continue", second: "proceed"),
+        "defer": Pair(first: "defer f.close()", second: "later"),
+        "deref": Pair(first: "deref(r)", second: "target"),
+        "div": Pair(first: "a div b", second: "quotient"),
+        "do": Pair(first: "for x in xs do", second: "action"),
+        "downto": Pair(first: "for i := n downto 1 do", second: "lowest"),
+        "else": Pair(first: "if c then a else b", second: "otherwise"),
+        "enum": Pair(first: "Color = enum", second: "enumeration"),
+        "export": Pair(first: "export function f()", second: "exported"),
+        "external": Pair(first: "external \"libc.so.6\"", second: "outside"),
+        "false": Pair(first: "", second: "no"),
+        "for": Pair(first: "for x in xs do", second: "each"),
+        "function": Pair(first: "function f(): T", second: "routine"),
+        "if": Pair(first: "if c then", second: "condition"),
+        "in": Pair(first: "for x in xs do", second: "inside"),
+        "is": Pair(first: "if o is Some(x) then", second: "holds"),
+        "let": Pair(first: "let x := 1", second: "binding"),
+        "mod": Pair(first: "a mod b", second: "remainder"),
+        "not": Pair(first: "not done", second: "negated"),
+        "of": Pair(first: "case x of", second: "owner"),
+        "or": Pair(first: "a or b", second: "either"),
+        "pass": Pair(first: "if c then pass", second: "skip"),
+        "procedure": Pair(first: "procedure p()", second: "routine"),
+        "record": Pair(first: "Point = record", second: "entry"),
+        "ref": Pair(first: "ref Node", second: "reference"),
+        "repeat": Pair(first: "repeat ... until done", second: "again"),
+        "requires": Pair(first: "requires n > 0", second: "needs"),
+        "return": Pair(first: "return x", second: "result"),
+        "shl": Pair(first: "a shl 2", second: "shifted"),
+        "shr": Pair(first: "a shr 2", second: "shifted"),
+        "then": Pair(first: "if c then", second: "next"),
+        "this": Pair(first: "function f(this: T)", second: "self"),
+        "This": Pair(first: "function plus(this, other: This): This", second: "Self"),
+        "to": Pair(first: "for i := 1 to n do", second: "target"),
+        "trait": Pair(first: "Shape = trait", second: "feature"),
+        "true": Pair(first: "", second: "yes"),
+        "try": Pair(first: "let x := try f()", second: "attempt"),
+        "type": Pair(first: "type", second: "kind"),
+        "unsafe": Pair(first: "unsafe function f()", second: "risky"),
+        "until": Pair(first: "repeat ... until done", second: "end"),
+        "uses": Pair(first: "uses IO", second: "units"),
+        "var": Pair(first: "var x := 1", second: "variable"),
+        "while": Pair(first: "while c do", second: "during"),
+        "wrapper": Pair(first: "", second: "wrapped"),
+        "xor": Pair(first: "a xor b", second: "either"),
+    ]
 
 { The name of a field, which may be a keyword (SPEC §2.6). The caller has seen that a name
   is meant: it is before a `:`, or after a dot. }
@@ -635,7 +748,7 @@ function parseFile(this: ref State): SourceFile
     case this.directives(isHeader, lines: true) of
         Ok(list): fileDirectives := list
         Err(_): this.sync()
-    if this.at(TokenKind.KwProgram) or this.at(TokenKind.KwUnit) then
+    if this.wordAt(this.i, "program") or this.wordAt(this.i, "unit") then
         this.kind := this.advance().text
         case this.ident("{this.kind} name") of
             Ok(n):
@@ -726,13 +839,13 @@ function topItem(this: ref State): Parsed[Option[TopItem]]
         )
         this.usesClause()
         return Ok(None)
-    if tok.kind = TokenKind.KwProgram or tok.kind = TokenKind.KwUnit then
+    if this.wordAt(this.i, "program") or this.wordAt(this.i, "unit") then
         return this.fail(
             "E0045",
             tok.span,
             message: "unexpected '{tok.text}': a file has exactly one header",
         )
-    if tok.kind.isDeclStart() or this.atOperator() or this.atDirectiveDecl() then
+    if tok.kind.isDeclStart() or this.atOperator() or this.atDirectiveDecl() or this.wordAt(this.i, "test") then
         let d: TopItem := try this.decl()
         return Ok(Some(d))
     if tok.kind = TokenKind.Ident or tok.kind = TokenKind.Lbracket then
@@ -761,7 +874,7 @@ function decl(this: ref State, directives: List[Directive] := []): Parsed[Decl]
     if this.at(TokenKind.KwExternal) then
         let e := try this.externBlock()
         return Ok(e)
-    if this.at(TokenKind.KwTest) then
+    if this.wordAt(this.i, "test") then
         var t := try this.testBlock()
         t.directives := directives
         return Ok(t)
@@ -943,11 +1056,11 @@ function lowerFirst(this: String): String
 { Where directives can lead: the header, top-level declarations, section entries,
   members, parameters and enum members. }
 function isHeader(this: ref State, k: Integer): Boolean
-    return this.kindAt(k) = TokenKind.KwUnit or this.kindAt(k) = TokenKind.KwProgram
+    return this.wordAt(k, "unit") or this.wordAt(k, "program")
 
 function isTopDecl(this: ref State, k: Integer): Boolean
     let t := this.kindAt(k)
-    if t = TokenKind.KwFunction or t = TokenKind.KwProcedure or t = TokenKind.KwTest then
+    if t = TokenKind.KwFunction or t = TokenKind.KwProcedure or this.wordAt(k, "test") then
         return true
     if t = TokenKind.KwExport or t = TokenKind.KwUnsafe then return true
     let next := this.kindAt(k + 1)
@@ -988,9 +1101,9 @@ function isParam(this: ref State, k: Integer): Boolean
 function isEnumMember(this: ref State, k: Integer): Boolean
     return this.kindAt(k) = TokenKind.Ident and this.kindAt(k + 1) in [TokenKind.Comma, TokenKind.Rparen]
 
-{ A kind in `directive[...]`: a name, or the keywords `unit`, `type` and `test`. }
+{ A kind in `directive[...]`: a name, or the keywords `type` and `let`. }
 function directiveTarget(var this: State): Parsed[Ident]
-    if this.peek().kind in [TokenKind.KwUnit, TokenKind.KwType, TokenKind.KwTest, TokenKind.KwLet] then
+    if this.peek().kind in [TokenKind.KwType, TokenKind.KwLet] then
         let tok := this.advance()
         return Ok(Ident(span: tok.span, name: tok.text))
     return this.ident("what the directive can be put on")
@@ -2651,7 +2764,11 @@ function label(this: ref State, inIs: Boolean := false): Parsed[Label]
                 return this.fail(
                     "E0040",
                     this.peek().span,
-                    message: "expected a name for the variant's value, '_', or a variant of it as in 'Ok(Some(x))': a pattern tests variants only; {compareIt(inIs)}",
+                    message: (
+                        if this.peek().kind.isKeyword()
+                        then "expected a name for the variant's value{this.peek().asName()}"
+                        else "expected a name for the variant's value, '_', or a variant of it as in 'Ok(Some(x))': a pattern tests variants only; {compareIt(inIs)}"
+                    ),
                 )
             if isVar and this.at(TokenKind.Underscore) then
                 return this.fail(
@@ -3117,7 +3234,8 @@ function primary(this: ref State): Parsed[Expr]
         )
         let c := try this.caseExpr()
         return Ok(c)
-    return this.fail("E0040", tok.span, message: "expected an expression, found {tok.describe()}")
+    let named := if this.namedHere() then tok.asName() else ""
+    return this.fail("E0040", tok.span, message: "expected an expression, found {tok.describe()}{named}")
 
 function interpolation(this: ref State): Parsed[InterpString]
     let first := this.advance()
