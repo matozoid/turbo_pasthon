@@ -2039,6 +2039,10 @@ union's order is its own declared `compare`, never derived). `Result` gets no or
 value as the empty text does, and Rust's `Option` orders so. Data that wants missing values last sorts by its own
 comparison. The rest of this issue (what a distinct type has by itself) stays open, low.
 
+Done 2026-12-21, the order of `Option`: `System` has that `compare`, so `<`, `sort`, `min`, `max` and the sorted collections
+take an `Option` of anything `Ordered` (SPEC §4.8; case build.option-order). `<` on an `Option[Plain]` says that `Plain`
+isn't `Ordered`. Left: what a distinct type has by itself.
+
 ### #408 Vault backs up 300 MB in 33 s with one job: 69% of it is `Zlib`'s deflate, 1.4 times `gzip -6`
 
 libraries · speed · filed 2026-12-20, from the sample Vault (#388); see #346, #400

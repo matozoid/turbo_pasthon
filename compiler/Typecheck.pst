@@ -8184,10 +8184,13 @@ function binary(this: ref TC, b: Binary, expected: Type): Type
                 this.fail(b.opSpan, "E0710", "'{op}' needs '{p.name}: {wanted}'; add the bound")
             else:
                 { An order isn't made of the variants' (SPEC §4.7): say so. }
-                let how := (
-                    if wanted = "Ordered" and this.env.kindOf(t) = "union" then " ({this.without("compare", t)})"
-                    else ""
-                )
+                var how := ""
+                if wanted = "Ordered" and this.env.userOp(t, "compare") is Some(_) then
+                    let unlike := for a in t.argsOf() do if not this.builtinTrait(a, wanted) then a.show()
+                    if unlike.length() > 0 then
+                        how := " (as {unlike.join(separator: " and ")} isn't)"
+                else if wanted = "Ordered" and this.env.kindOf(t) = "union" then
+                    how := " ({this.without("compare", t)})"
                 this.fail(b.opSpan, "E0305", "'{op}' doesn't work on {t.show()}: it isn't {wanted}{how}")
     return booleanT()
 
@@ -9925,10 +9928,7 @@ function sharedProvider(this: ref TC, t: Type, m: ref Symbol, sub: Subst, var s:
             this.why := lacks
         return None
     { `sub` has the outermost union for `This`, where `t` is a variant of one. }
-    let params := for i, p in msig.params.indexed() do
-        var q := p
-        q.ty := if i = 0 then t else p.ty.subst(sub).subst(s2)
-        q
+    let params := for i, p in msig.params.indexed() do p.withType(if i = 0 then t else p.ty.subst(sub).subst(s2))
     var like := ways[0].match
     like.sig.isFunction := msig.isFunction
     like.sig.fails := msig.fails
@@ -9938,6 +9938,10 @@ function sharedProvider(this: ref TC, t: Type, m: ref Symbol, sub: Subst, var s:
     s := s2
     let g := this.env.sig(sym)
     return Some(Found(f: sym, sf: g.tparams.zipSubst(g.tparams.paramTypes()), general: 1))
+
+function withType(this: PInfo, t: Type): PInfo
+    this.ty := t
+    return this
 
 { What `sharedProvider` has for the variant `v` if that is a type parameter: `m` itself, if a bound
   of `v` asks for it with the same arguments of the trait. }
@@ -9951,10 +9955,7 @@ function boundWay(this: TC, v: Type, m: ref Symbol, sub: Subst, var s: Subst, va
                 same := same and (id = ThisId or unify(sub.getOr(id, default: errorT()), t, var s2, vars))
             if same then
                 s := s2
-                let params := for q in c.sig.params do
-                    var own := q
-                    own.ty := q.ty.subst(c.pre)
-                    own
+                let params := for q in c.sig.params do q.withType(q.ty.subst(c.pre))
                 return Some(Way(
                     match: Match(
                         sig: c.sig,

@@ -1765,6 +1765,7 @@ case half(7) of
 | `r.value()` | what it holds, or else a panic (`P0005`) |
 | `o is None`, `r is Ok(_)` | which of the two it is (§9.1) |
 | `if o is Some(v) then` | which it is, with the value as `v` |
+| `a < b`, `os.sort()` | the order of an `Option`: `None` first, and then by what each `Some` holds |
 
 **Details**
 
@@ -1774,6 +1775,10 @@ case half(7) of
   on them only, an `if` without `else` gives an `Option` (§9.3), and a `for` expression with
   `try` gives a `Result` (§9.4). Any other union is taken apart with `case` and `is`; where it
   says what went wrong, it is the `E` of a `Result`.
+- An `Option[T]` has an order if `T` is `Ordered` (§4.10), by the `compare` that `System` declares
+  for it (§4.7): `tasks.sort(key: t => t.due)` puts those without a `due` first, as the empty text
+  comes before every other. To have them last, sort with a comparison of your own,
+  `tasks.sort(less: sooner)`. A `Result` has no order.
 - `Done` is what the `Result` holds when there is nothing to give. A call of a procedure that
   can fail, `procedure save(...): Err[String]` (§6.1), is a `Result[Done, String]`, and such a
   type also comes about where the `T` of a generic function becomes `Done`.
@@ -2034,7 +2039,8 @@ The traits of `System`:
 
 - `Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable` follow from what the type is
   made of, or from its own operator routines `equals`, `compare` and `hash` (§4.4). A record is
-  `Equatable` if all its fields are. A record, a union and a `List` are `Hashable` if their
+  `Equatable` if all its fields are, and a union if its variants are. `Ordered` are the numbers,
+  `Char`, `String`, enums, and what has a `compare`. A record, a union and a `List` are `Hashable` if their
   fields, variants or elements are, so that an `Option[String]`, a `Pair[Integer, String]` and
   a `List[List[Char]]` can be keys. What is `Ordinal` is also `Equatable` and `Hashable`.
 - The primitive types (but not those of C) and enums are `Printable`, and every other type is
