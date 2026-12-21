@@ -2685,6 +2685,33 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
 
+### #437 What the second AI trial of 2026-12-21 found: blocks in a `for` expression, lambdas in a list argument
+
+language · diagnostics · guide · filed 2026-12-21, from the trial on a new AI session (rule 4) for #410, #422, #387
+
+Seven tasks from the guide, SPEC and the compiler alone (scratchpad trial-1221b). All check and run; two of them first
+or second try would have been more with clearer messages. Came naturally: a `case` arm as a block with `continue`
+(#410), `List[WikiLink | String]` and a result `Circle | Rect` going into a `Shape` parameter (#422),
+`for v in values do if v is Some(n) then n * 2 else -1`, `E0320` naming `uses Strings` (#431). `_ :=` in a lambda wasn't
+met. What stood in the way:
+
+- **A block in a `for` expression.** Twice the AI wrote a `for` expression whose body is a `case`, or an `if` with a
+  block branch (warn, count, `continue`), as the guide's block arms suggest. That isn't the language (#410 is for `case`
+  and `if` expressions; SPEC §9.4 keeps a `for` expression's body one expression), but the messages don't say so:
+  `E0040` "expected an expression, found end of line", then `E0003` and "'else' without a matching 'if'"; and `E0804`
+  for `case` as the body names the places a `case` expression may stand without saying a `for` body isn't one. To
+  decide with the user: whether a `for` expression's body may be a `case` expression or a branch block as #410 allows
+  for `let`; until then the message says that a `for` expression's body is one expression and offers a routine or a
+  statement loop.
+- **Lambdas in a list literal as an argument** aren't given the parameter's element type: `notifyAll([m => ..., ...])`
+  for `List[function(String): Boolean]` is `E0806` "give the variable a type", where there is no variable. Variant
+  values in a list take the parameter's type (#431); lambdas should too. A bug, and the message's word "variable".
+- **A lambda that only does something, where a function with a result is asked** (`m => writeln(m)` for
+  `function(String): Boolean`) is `E0306` with no repair; it could say that a lambda is one expression and that a
+  routine does both. The guide says nothing on it.
+- **No HTML escape in std**: the AI found `escapeText`/`escapeAttribute` in lib/xml by grep. (Whether std wants an Html
+  unit is a question of its own.)
+
 ## Closed
 
 ### #405 After the next release: the compiler's tests in two steps become patterns in patterns
