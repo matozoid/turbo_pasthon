@@ -2579,6 +2579,8 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
 
+## Closed
+
 ### #434 Gtk: a list box row with `current: true` isn't drawn as selected in did
 
 lib · gtk3 · high · filed 2026-12-21, from did
@@ -2593,7 +2595,7 @@ a shown window afterwards with `ui.clear`/`ui.put`/`ui.show` as did's `fill` doe
 draws the row selected in `ui.snapshot`. The test "a disabled row isn't chosen..." also sees the flag. What differs in
 did's case is asked of did (the script lines up to the snapshot); the fix waits for that.
 
-## Closed
+Closed 2026-12-21: not a fault. did's snapshot came from a build of did made before its change; rebuilt, the current row is drawn selected on broadway.
 
 ### #393 A failed `assert a = b` doesn't show the two values
 
