@@ -23,8 +23,8 @@ unit Lower
 
   An iterator and its items are kept as their fields (`Parts`) where a loop only uses those, and
   so is a record of numbers in a `let` or `var` (`keptApart`), which a small function then gives as
-  its fields in slots of the caller (`Giving.Fields`), and which a routine written in place reads
-  through its parameter (`sharedArgs`). A
+  its fields in slots of the caller (`Giving.Fields`), each branch of a conditional puts in the same
+  variables, and a routine written in place reads through its parameter (`sharedArgs`). A
   lambda that a small routine only calls needs no block: the routine is written where it is
   called, and the lambda's body (`Known`) where the routine calls it.
 
@@ -868,6 +868,14 @@ procedure keep(this: ref Lowering, e: Expr, p: Parts)
         this.now[p.at] := Int32(this.coerce(e, p.ty))
         return
     let x := l.itself(e)
+    if x is IfExpr(ix) and ix.hasElse then
+        this.keepBranches(ix, p)
+        return
+    if x is CaseExpr(cx) then
+        let fin := this.join()
+        this.caseOf(cx.subject, [], cx.arms, fin, into: Some(p))
+        this.land(fin)
+        return
     if this.partOf(x) is Some(q) and q.fields.length() > 0 then
         let to_ := p.leaves()
         for i, from in q.leaves().indexed() do
@@ -902,6 +910,30 @@ procedure keep(this: ref Lowering, e: Expr, p: Parts)
     let r := this.read(x)
     this.spread(r.v, p)
     this.letGo(r, p.ty)
+
+{ Puts the value of the conditional `x`, which has an `else`, in the variables `p`, which have none
+  yet: that of each branch, on its own path. }
+procedure keepBranches(this: ref Lowering, x: IfExpr, p: Parts)
+    let fin := this.join()
+    let count := this.now.length()
+    for b in x.branches do
+        let no := this.join()
+        this.require(b.cond, no, Ahead(exprs: [b.value]))
+        this.keepAndJump(b.value, p, fin, count)
+        this.land(no)
+    this.keepAndJump(x.elseValue, p, fin, count)
+    this.land(fin)
+
+{ Puts the value of `e` in the variables `p` (`keep`) and goes to `fin`, where the variables from
+  `count` on are gone; or leaves, as `e` does. }
+procedure keepAndJump(this: ref Lowering, e: Expr, p: Parts, fin: ref Join, count: Integer)
+    if this.at < 0 then return
+    if e.leaves() then
+        _ := this.value(e)
+        return
+    this.keep(e, p)
+    this.letGoOfVariables(count)
+    this.jump(fin)
 
 { Puts the value of `e` in the variables `p`, which have one: the new fields are all computed
   first, as `e` may read the old ones. }
@@ -1095,9 +1127,29 @@ function keptApart(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
   give it as its fields (`givenApart`). }
 function isMade(this: Lowering, e: Expr, t: Type): Boolean
     let l := this.l
-    if l.callIn(e.unparen()) is Some(c) and l.callOf(c) is Some(m) then
-        return m.sig.kind = "record" or this.givenApart(m, l.inFields(t))
-    return false
+    let x := e.unparen()
+    case x of
+        IfExpr(ix):
+            if not ix.hasElse then return false
+            for b in ix.branches do
+                if not this.madeIn(b.value, t, bound: None) then return false
+            return this.madeIn(ix.elseValue, t, bound: None)
+        CaseExpr(cx):
+            for arm in cx.arms do
+                if not this.madeIn(arm.value, t, bound: arm.labels.bound(l)) then return false
+            return true
+        else:
+            if l.callIn(x) is Some(c) and l.callOf(c) is Some(m) then
+                return m.sig.kind = "record" or this.givenApart(m, l.inFields(t))
+            return false
+
+{ For `isMade`: whether the value `e` of a branch, of type `t`, is made there, leaves, is kept as its
+  fields already, or is what the arm's label binds to the name `bound`, which is read from what is
+  looked at: none needs a block of its own. }
+function madeIn(this: Lowering, e: Expr, t: Type, bound: Option[ref Symbol]): Boolean
+    if e.leaves() or this.isMade(e, t) then return true
+    if this.partOf(e) is Some(q) and q.fields.length() > 0 then return true
+    return if bound is Some(sym) then this.isNameOf(e, sym.id) else false
 
 { Adds to `w` the names of the variable `id` in `ss` that stand for the whole record without
   needing a block for it: what a `return` gives, and with `assigned` what an assignment changes. }
@@ -2268,8 +2320,8 @@ function character(this: ref Lowering, text, i: Integer): Integer
     return this.lastVariable(Ty.Int)
 
 { The arms of a `case` on `subject`, of which one kind is empty: statements, or expressions
-  whose value of type `t` goes in variable `r`, or to `sink`. All others go to `fin` in the
-  end. }
+  whose value of type `t` goes in variable `r`, to `sink`, or as its fields into the variables
+  `into` (`keep`). All others go to `fin` in the end. }
 procedure caseOf(
     this: ref Lowering,
     subject: Expr,
@@ -2279,6 +2331,7 @@ procedure caseOf(
     r: Integer := -1,
     t: Type := noneT(),
     sink: Option[Sink] := None,
+    into: Option[Parts] := None,
 )
     let l := this.l
     let st := l.typeOfExpr(subject)
@@ -2296,7 +2349,8 @@ procedure caseOf(
     if not nested and subject.unparen() is Call(c) and this.opens(c, st) is Some(callee) then
         let ways := this.optionArms(st, stmtArms, exprArms)
         if ways.first <> ways.second then
-            let d := this.newSink(st)
+            let apart := into is Some(_) and this.itemApart(st, exprArms, ways.first - stmtArms.length())
+            let d := this.newSink(st, apart: apart)
             this.callOption(c, callee, d)
             for k, way in [d.some, d.none].indexed() do
                 this.land(way)
@@ -2305,7 +2359,7 @@ procedure caseOf(
                     let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
                     if k = 0 and labels.bound(l) is Some(sym) then
                         this.names(sym.id, d.item)
-                    this.arm(i, stmtArms, exprArms, r, t, sink)
+                    this.arm(i, stmtArms, exprArms, r, t, sink, into: into)
                 this.letGoOfVariables(count)
                 this.jump(fin)
             this.cutTo(count)
@@ -2342,7 +2396,7 @@ procedure caseOf(
             if this.at < 0 then continue
             let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
             this.armNames(labels, items[i], v: v, t: st, lent: lent, whole: whole, count: count)
-            this.arm(i, stmtArms, exprArms, r, t, sink)
+            this.arm(i, stmtArms, exprArms, r, t, sink, into: into)
             this.letGoOfVariables(count)
             this.jump(fin)
         this.cutTo(count)
@@ -2363,7 +2417,7 @@ procedure caseOf(
             if labels.bound(l) is Some(_) then
                 let item := this.named(v, st, i: l.variantIndex(st, labels[0]))
                 this.armNames(labels, item, v: v, t: st, lent: lent, whole: whole, count: count)
-            this.arm(i, stmtArms, exprArms, r, t, sink)
+            this.arm(i, stmtArms, exprArms, r, t, sink, into: into)
             this.letGoOfVariables(count)
             this.jump(fin)
         this.land(next)
@@ -2448,16 +2502,35 @@ procedure arm(
     r: Integer,
     t: Type,
     sink: Option[Sink],
+    into: Option[Parts] := None,
 )
     if this.at < 0 then return
     if i < stmtArms.length() then
         this.block(stmtArms[i].body.asBlock())
     else if sink is Some(d) then
         this.optionIn(exprArms[i].value, d)
+    else if into is Some(p) then
+        if exprArms[i].value.leaves() then
+            _ := this.value(exprArms[i].value)
+        else
+            this.keep(exprArms[i].value, p)
     else if t = voidT() then
         this.effect(exprArms[i].value)
     else
         this.now[r] := Int32(this.branchValue(exprArms[i].value, t))
+
+{ Whether the item of the `Option` of type `t` that arm `i` of `arms` takes, a record of numbers, can
+  be kept as its fields: the arm only reads its fields, or is the item itself (`caseOf` with `into`). }
+function itemApart(this: Lowering, t: Type, arms: List[CaseExprArm], i: Integer): Boolean
+    let l := this.l
+    if i < 0 or i >= arms.length() or not l.plainRecord(l.itemOf(t)) then return false
+    let sym := arms[i].labels.bound(l)
+    if sym is None then return false
+    let value := arms[i].value
+    var whole: Set[Integer] := []
+    if this.isNameOf(value, sym.value().id) then
+        whole.add(value.unparen().exprId())
+    return this.onlyFields([value], sym.value().id, whole: whole, passing: true)
 
 { The arms that take the `Some` and the `None` of an `Option` of type `t`; -1 for none. }
 function optionArms(

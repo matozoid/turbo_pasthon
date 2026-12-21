@@ -312,6 +312,9 @@ numbers below with "off" or "from the tree" are of.
   made Lumen 7% slower and the compiler no smaller. A call whose result's address nothing read after it had
   that address given no register (`Registers.reads` didn't count it), which a `var` first given a record it
   never read showed: the call took its out-address from nowhere.
+  Step 4, a `case` or `if` expression in such a `let` (`let hit := case nearest(...) of Some(met): met`), each
+  branch kept into the same variables: Lumen 1.6% fewer instructions, as `nearest` still makes the `Hit` it gives
+  (its `var best` goes whole to `search` as a `var` argument); the compiler +0.04%.
 - **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
   the IR, and C at `gcc -O1`:
 

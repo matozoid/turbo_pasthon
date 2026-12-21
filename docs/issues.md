@@ -1771,6 +1771,13 @@ building itself showed a fault from step 1: a call whose result nothing read had
 its result (`Registers.reads`), fixed with a case. Left of step 2: `Taking.Fields`, the same for small routines
 that aren't written in place (Lumen's `span`, given `ray.inverse()`).
 
+2026-12-21, step 4 (before 3, see below): the record of a `let` may be an `if` or `case` expression whose
+branches each make one, leave, or give what their label names (`isMade`); each puts its record in the `let`'s
+variables (`keepBranches`, `caseOf` with `into`), and a `case` on a call that gives an `Option` has its item
+given as its fields (`Giving.ItemFields`) if the arm only reads them or is the item (`itemApart`). In Lumen
+`light`'s `hit` is so now: 1.6% fewer instructions, as `nearest` still makes the `Hit` (its `var best` goes
+whole to `search` as a `var` argument). Case build.records-apart.
+
 ### #401 Small things of the language and its messages, met while writing Lumen
 
 language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's

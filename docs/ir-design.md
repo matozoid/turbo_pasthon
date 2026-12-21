@@ -195,7 +195,10 @@ its fields returns such a variable without a block. Such a variable may also be 
 routine written in place whose body only reads the fields of that parameter (`readsByFields`): the
 parameter is then a name for the caller's variables, and a record that is made for it, as in
 `a + b * s`, is made in new variables first. A small routine that isn't written in place otherwise is
-so for such an argument (`hasApart`).
+so for such an argument (`hasApart`). The record of a `let` may also be an `if` or `case` expression
+whose branches each make one, leave, or give what their label names: each branch puts its record in
+the same variables, and an `Option` that a `case` takes apart where it is made gives its item as its
+fields (`Giving.ItemFields`) if the arm only reads those or is the item itself.
 
 **Iterators and lambdas.** An iterator is kept as its fields, each a variable, if `next` is written in
 the loop and it and what it calls only use the fields; so is an item of which the loop only uses the
