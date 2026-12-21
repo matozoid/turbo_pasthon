@@ -3868,9 +3868,10 @@ let label := case item.status of
 return if r is Ok(_) then "ok" else "failed"
 ```
 
-A branch is one expression, and only the chosen one is evaluated. All branches have the same
-type, or are variants of one union, which is then the type (§4.7). The arms of a `case` name
-the variant's value as in the statement: `Circle(c): c.r * c.r`.
+A branch is an expression on the line, or a block below it (*Branches as blocks*, below), and
+only the chosen one is evaluated. All branches have the same type, or are variants of one
+union, which is then the type (§4.7). The arms of a `case` name the variant's value as in the
+statement: `Circle(c): c.r * c.r`.
 
 **`if` without `else`** gives an `Option`: `Some` of the value when a condition holds, and
 `None` otherwise. With `is` it changes what is in an `Option`, if there is something:
@@ -3893,13 +3894,38 @@ let runtime := case runtimeOf(request) of
 let size := if line = "" then continue else line.byteLength()
 ```
 
-**Layout.** An `if` expression is on one line, or goes over several in parentheses. A `case`
+**Branches as blocks.** A branch of an `if` expression, or an arm of a `case` expression, may be
+an indented block below its `then`, `else` or label, of any statements, as the branch of a
+statement is. Its last line gives the branch's value, or leaves with `return`, `continue` or
+`break`; before it, the block does what its statements do. What it declares is seen only in it,
+and its `defer`s run where it ends:
+
+```pascal
+let entry := case try entryOf(found) of
+    Some(e): e
+    None:
+        this.skipped.add(found.relative.toString())
+        continue
+let rounded := if n > limit then
+    let pages := (n + PageSize - 1) div PageSize
+    pages * PageSize
+else n
+```
+
+Whether a `case` or `if` is an expression or a statement follows from its place, so a last line
+is never unclear: in an expression it is the value, and in a statement a value there is an
+error, as a value isn't dropped (`E0047`). An `if` without `else` of a block gives an `Option`
+of its value.
+
+**Layout.** An `if` expression is on one line, goes over several in parentheses, or, with
+blocks as branches, is laid out as the statement. A `case`
 expression is laid out as the statement, so it stands only where a line can end in a block:
 
 | Expression | May stand |
 |---|---|
 | `if` | anywhere a value may; as an operand in parentheses: `1 + (if a then 2 else 3)` |
 | `case` | as the whole right side of `:=`, `var` or `let`, the whole operand of `return`, or the body of a lambda that is one of those (§4.11) |
+| a branch as a block | where a branch may leave (below); the `if` is then laid out as the statement, each `else` on a line of its own |
 
 In a lambda for a procedure, the branches are calls that give nothing (§4.11).
 
@@ -3920,8 +3946,6 @@ becomes `let kind := if n > 9 then 1 else 2`.
 
 Branches and types:
 
-- A branch is never a block of statements, and the last expression of a block is never its
-  value.
 - A `case` expression covers every case, or has an `else`, by the rules of the statement
   (`E0602`).
 - Branches of different types are `E0802`. Nothing is converted, except to a union: a variant to
@@ -3941,6 +3965,17 @@ Branches that leave:
   conditional that is itself a branch of such a one. In an operand, an argument, an item, the
   body of a lambda or the value of a `for` expression they are `E0040`.
 - Deferred statements run as for the statements (§7.8).
+
+Branches as blocks:
+
+- They stand where a branch may leave (above); elsewhere, also in the body of a lambda, they
+  are `E0040`.
+- The last line is an expression, a conditional too, or `return`, `continue` or `break`. A
+  declaration, an assignment, a loop or the call of a procedure there is `E0842`.
+- A branch on the line of its `then` or `else` may stand beside blocks:
+  `if n > 1 then n`, then `else` on the next line and a block below it.
+- A block of more than 10 lines gets warning `W0820` from `pst check`: a routine of its own,
+  called in the branch, reads better.
 
 Layout:
 
@@ -7085,7 +7120,8 @@ lambda       = lambdaHead ["_" ":="] expr ;          (* `_ :=`: for a procedure 
 lambdaHead   = (loopName | "(" [lambdaParam { "," lambdaParam }] ")") "=>" ;
 lambdaParam  = ["var"] loopName ;
 ifExpr       = "if" expr "then" branch { "else" "if" expr "then" branch } ["else" branch] ;
-branch       = expr | "return" [expr] | "continue" | "break" ;    (* leaving: in a rhs, §9.3 *)
+branch       = expr | "return" [expr] | "continue" | "break"      (* leaving: in a rhs, §9.3 *)
+             | NEWLINE valueBlock ;                    (* in a rhs, else on a new line, §9.3 *)
 forExpr      = forHead { forHead } "do" expr ;                                       (* §9.4 *)
 ```
 
@@ -7098,7 +7134,9 @@ rhs          = expr NEWLINE
              | lambdaHead { lambdaHead } caseExpr ;                                 (* §4.11 *)
 caseExpr     = "case" expr "of" NEWLINE INDENT exprArm { exprArm } DEDENT ;
 exprArm      = labels ":" (expr NEWLINE | "return" (rhs | NEWLINE)
-             | "continue" NEWLINE | "break" NEWLINE) ;
+             | "continue" NEWLINE | "break" NEWLINE | NEWLINE valueBlock) ;
+valueBlock   = INDENT { stmt } (rhs | "return" (rhs | NEWLINE) | "continue" NEWLINE
+             | "break" NEWLINE) DEDENT ;                                            (* §9.3 *)
 ```
 
 **Details**
@@ -7285,6 +7323,7 @@ CODE` gives the same line.
 | `E0839` | a lambda for a `sendable` parameter that keeps what can't go to another worker (§11.2) |
 | `E0840` | a function for a `sendable` parameter that isn't written in the call, as a lambda or a routine's name, or a routine with such a parameter as a value (§11.2) |
 | `E0841` | `addr`, `cast`, `ofHandle` or `toCString` of `C`, or a C function with `...`, as a value: they can only be called (§4.11) |
+| `E0842` | the last line of a block that is a branch of an `if` or `case` expression neither gives a value nor leaves: a declaration, an assignment, a loop or the call of a procedure (§9.3) |
 | `E0809` | `is` that names the value where the name can't be used: outside the condition of an `if` or `while`, or an `and` in it (§9.1) |
 | `E0810` | an `if` expression without `else` whose value is already an `Option` (§9.3) |
 | `E0811` | a `wrapper` without exactly one field (§4.4) |
@@ -7381,6 +7420,7 @@ run` or `pst test`.
 | `W0817` | a `case` label over a union that is never reached, as the labels before it, with patterns in them, take every value that it fits (§7.6) |
 | `W0818` | a routine of `this` with the name of a field that holds a function, of a record of another unit (§6.6): the call with the dot is the field's, and the routine is only reached as `name(b, ...)` |
 | `W0819` | an exported type with the name of a type of `System` (§3.5): each file that uses its unit has to write the unit before it |
+| `W0820` | a branch of an `if` or `case` expression written as a block of more than 10 lines (§9.3): a routine of its own reads better |
 
 ---
 

@@ -48,11 +48,6 @@ type
         { how many jobs read the pages at the start }
         export readers: Integer := 4
 
-    { What the server works with once it has started. }
-    Started = record
-        site: Site
-        listener: ref Listener
-
     { An open connection and the bytes that came over it that aren't a whole request yet. }
     Client = record
         connection: ref Connection
@@ -137,24 +132,22 @@ function answer(var site: Site, var client: Client, options: Options, out: Sende
 
 { ---------------------------------------------------------------------- the loop }
 
-{ The site of `options.root`, and the listener on its port. }
-function start(options: Options): Result[Started, String]
-    let site := try openSite(options.root, atOnce: options.readers)
-    let listener := case listen(ipv4(127, 0, 0, 1), port: options.port) of
-        Ok(l): l
-        Err(e): return Err("port {options.port}: {e}")
-    return Ok(Started(site: site, listener: listener))
-
 { Serves the wiki in `options.root` until the worker is asked to stop. }
 export procedure serve(options: Options, out: Sender[Event]): Err[Stopped]
-    case start(options) of
-        Ok(started): try loop(started, options: options, out: out)
-        Err(e): try out.send(Failed(e))
+    let site := case openSite(options.root, atOnce: options.readers) of
+        Ok(s): s
+        Err(e):
+            try out.send(Failed(e))
+            return
+    let listener := case listen(ipv4(127, 0, 0, 1), port: options.port) of
+        Ok(l): l
+        Err(e):
+            try out.send(Failed("port {options.port}: {e}"))
+            return
+    try loop(site, listener: listener, options: options, out: out)
 
-{ Takes connections and answers what comes over them. }
-procedure loop(started: Started, options: Options, out: Sender[Event]): Err[Stopped]
-    var site := started.site
-    let listener := started.listener
+{ Takes connections on `listener` and answers what comes over them. }
+procedure loop(site: Site, listener: ref Listener, options: Options, out: Sender[Event]): Err[Stopped]
     try out.send(Listening(port: listener.localPort(), pages: site.names.length()))
     var clients: List[Client] := []
     while true do

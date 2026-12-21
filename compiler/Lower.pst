@@ -911,6 +911,8 @@ procedure assignedIn(this: Lowering, b: Block, var ids: Set[Integer])
 
 { What calls in `e` change by a `var` parameter. }
 procedure changedIn(this: Lowering, e: Expr, var ids: Set[Integer])
+    if e is BlockValue(x) then
+        this.assignedIn(x.body, var ids)
     if e is Call(c) and this.l.callOf(c) is Some(m) then
         if m.sig.sym is Some(sym) and sym.name = "toCString" then
             ids.add(this.l.keptString(c.id))
@@ -1046,6 +1048,7 @@ procedure keepStrings(this: ref Lowering, es: List[Expr])
                     this.declare(this.l.keptString(c.id), this.nothing(), Ty.Owned, flags: MayBeNull)
                 this.keepStrings(e.exprKids())
             ForExpr(x): this.keepStrings(x.loop.ownExprs())
+            BlockValue(x): this.keepStrings([x.value])  { the statements keep their own }
             else: this.keepStrings(e.exprKids())
 
 procedure stmt(this: ref Lowering, s: Stmt)
@@ -4182,6 +4185,14 @@ function valueHere(this: ref Lowering, e: Expr): Integer
         Leave(x):
             this.stmt(x.stmt)
             return f.constant(0)
+        BlockValue(x):
+            let count := this.now.length()
+            this.stmts(x.body.stmts)
+            let v := if this.at < 0 then f.constant(0, l.ownedTy(t)) else this.value(x.value)
+            this.letGoOfVariables(count)
+            while this.now.length() > count do
+                this.forget()
+            return v
         else:
             this.missing(e.exprSpan(), "this expression")
     return 0
@@ -5383,7 +5394,7 @@ function calledHere(this: Lowering, callee: Callee): Option[Expr]
 
 { Whether computing `this` may leave the routine or a loop. }
 function mayLeave(this: Expr): Boolean
-    if this is Leave(_) then return true
+    if this is Leave(_) or this is BlockValue(_) then return true
     if this is Unary(x) and x.op = "try" then return true
     for k in this.exprKids() do
         if k.mayLeave() then return true

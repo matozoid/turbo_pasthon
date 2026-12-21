@@ -163,8 +163,26 @@ let adults := for p in people do if p.age >= 18 then p.name
 ```
 
 Not `var kind := ""` and an `if` that assigns it, nor `var names: List[String] := []` and a
-loop with `names.add(p.name)`. A branch is one expression; for more than that, or a line
-that gets hard to read, write the statement.
+loop with `names.add(p.name)`.
+
+Does a branch need statements before its value, or before it leaves? Then it is a block below
+its label, `then` or `else`, whose last line is the value, or `return`, `continue` or `break`:
+
+```pascal
+let entry := case entryOf(found) of
+    Some(e): e
+    None:
+        skipped.add(found.toString())
+        continue
+let size := if n > limit then
+    let pages := (n + PageSize - 1) div PageSize
+    pages * PageSize
+else n
+```
+
+Not an `if found is None then` before the `case` that asks a second time, nor a `var` that the
+arms fill. Do the branches only do things, with no value for a variable? Then write the
+statement. A block of more than ten lines is a routine of its own, called in the branch.
 
 An expression goes over several lines only in brackets. A chain of calls, one step a line,
 is put in parentheses; a line that starts with a dot outside them is `E0041`. `pst fmt`
@@ -451,9 +469,10 @@ Not a `let` for each step only to make lines short.
 - Where `try` doesn't fit, because the function gives no `Result` or a different error, an
   arm or a branch may leave: `let r := case load(s) of`, then `Ok(x): x` and
   `Err(e): return failure(e)`. So what the caller knows is added to an error:
-  `Err(e): return Err("line {i + 1}: {e}")`. `continue` and `break` work so too.
-  Don't declare a `var` with a dummy value for a statement `case` to fill. Only where the `case`
-  or `if` is the whole right side of `let`, `var`, `:=` or `return`.
+  `Err(e): return Err("line {i + 1}: {e}")`. `continue` and `break` work so too, also as the
+  last line of a block (*Expressions first*). Don't declare a `var` with a dummy value for a
+  statement `case` to fill. Only where the `case` or `if` is the whole right side of `let`, `var`,
+  `:=` or `return`.
 - When every branch can fail, one `try` goes before the whole conditional: `let x := try if
   n < 5 then half(n) else third(n)`, `let y := try case kind of`. If only some can, put
   `try` in those branches, or write `Ok(x)` in the others.

@@ -238,6 +238,15 @@ type
         export id: Integer
         export stmt: Stmt
 
+    { A branch of an `if` expression or an arm of a `case` expression written as an indented
+      block (SPEC §9.3): `body` runs first, and `value` gives the branch's value, or is a
+      `Leave`. A `let` of `body` is seen only in the block. }
+    export BlockValue = record
+        export span: Span
+        export id: Integer
+        export body: Block
+        export value: Expr
+
     export ErrorExpr = record
         export span: Span
         export id: Integer
@@ -295,7 +304,7 @@ type
     export Expr = (
         Name | IntLit | RealLit | CharLit | BoolLit | StringLit | InterpString | ListLit | MapLit | Paren | Unary
         | Binary | Call | Index | FieldAccess | Deref | IfExpr | CaseExpr | ForExpr | Lambda | IsExpr | Leave
-        | ErrorExpr
+        | BlockValue | ErrorExpr
     )
 
     { ---------------------------------------------------------------- statements }
@@ -725,6 +734,7 @@ export function exprSpan(this: Expr): Span
         IsExpr(x): return x.span
         Lambda(x): return x.span
         Leave(x): return x.span
+        BlockValue(x): return x.span
         ErrorExpr(x): return x.span
 
 export function stmtSpan(this: Stmt): Span
@@ -783,6 +793,7 @@ export function exprId(this: Expr): Integer
         IsExpr(x): return x.id
         Lambda(x): return x.id
         Leave(x): return x.id
+        BlockValue(x): return x.id
         ErrorExpr(x): return x.id
 
 { ---------------------------------------------------------------------- walkers }
@@ -910,10 +921,20 @@ procedure armLoops(var this: List[ForIn], body: ArmBody)
   no value; also a conditional of which every branch does. }
 export function leaves(this: Expr): Boolean
     if this is Leave(_) then return true
+    if this is BlockValue(b) then return b.value.leaves()
     if not this.isConditional() then return false
     for v in this.branchValues() do
-        if not (v is Leave(_)) then return false
+        if not v.leaves() then return false
     return true
+
+{ The statements of the branch `this` before its last line, if it is a block (SPEC §9.3). }
+export function blockStmts(this: Expr): List[Stmt]
+    if this is BlockValue(b) then return concat(b.body.stmts, b.value.blockStmts())
+    return []
+
+{ What gives the value of the branch `this`: the last line of a block (SPEC §9.3), else `this`. }
+export function lastValue(this: Expr): Expr
+    return if this is BlockValue(b) then b.value.lastValue() else this
 
 { Whether `this` is an `if` expression with an `else`, or a `case` expression. }
 export function isConditional(this: Expr): Boolean
@@ -984,6 +1005,9 @@ export function exprKids(this: Expr): List[Expr]
         Leave(x):
             if x.stmt is Return(r) and r.value is Some(v) then
                 out.add(v)
+        BlockValue(x):
+            out.blockExprs(x.body)
+            out.add(x.value)
         else:
             pass
     return out

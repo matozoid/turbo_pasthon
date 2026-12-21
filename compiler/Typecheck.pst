@@ -25,6 +25,8 @@ const
       (SPEC §15.3), but a condition and its values in a line that long read worse than the
       statement. }
     FormWidth = 100
+    { The most lines of a branch written as a block without W0820 (SPEC §9.3). }
+    LongBranch = 10
 
 type
     { ----------------------------------------------------------- signatures }
@@ -4267,6 +4269,9 @@ procedure walkChildren(this: ref TC, e: Expr)
             this.walkStmt(x.loop)
         Leave(x):
             this.walkStmt(x.stmt)
+        BlockValue(x):
+            this.walkStmts(x.body.stmts)
+            this.walkExpr(x.value, none)
         Lambda(x):
             this.walkExpr(x.body, none)
         else:
@@ -4881,7 +4886,10 @@ procedure returnsInside(var this: List[Exit], e: Expr)
         this.returnsInside(u.operand)
         return
     for b in e.branchValues() do
-        if b is Leave(l) and l.stmt is Return(r) then
+        if b is BlockValue(x) then
+            this.returnsIn(x.body.stmts, tail: false)
+            this.returnsInside(x.value)
+        else if b is Leave(l) and l.stmt is Return(r) then
             this.add(Exit(stmt: r, tail: false, last: false, alone: false, inExpr: true))
 
 { The edits that make the `return`s of the function being checked those of a procedure that
@@ -5612,6 +5620,7 @@ procedure passArm(this: TC, s: Case)
   an `Option` and `x` isn't one (SPEC §9.3), and no `try` before it takes the value out. }
 procedure noneArm(this: TC, x: CaseExpr, t: Type)
     if x.arms.length() <> 2 or not this.env.isSysType(t, "Option") then return
+    if x.arms.any(arm => arm.value is BlockValue(_)) then return
     if this.env.isSysType(t.argsOf()[0], "Option") then return
     for i := 0 to 1 do
         let arm := x.arms[i]
@@ -6237,7 +6246,7 @@ function expr(this: ref TC, e: Expr, expected: Type): Type
             else
                 t := this.optionOfBranches(x, values, expected)
             for b in x.branches do
-                this.condInPlace(b.cond, [b.value], [])
+                this.condInPlace(b.cond, [b.value.lastValue()], b.value.blockStmts())
         IsExpr(x):
             let st := this.value(x.subject, noType())
             var info := this.caseBegin(st)
@@ -6264,7 +6273,7 @@ function expr(this: ref TC, e: Expr, expected: Type): Type
             _ := this.caseEnd(info, hasElse, x.span)
             t := this.branches(values, expected, x.span, hint: e.exprId() in this.hinted)
             for i, arm in x.arms.indexed() do
-                this.keptInPlace(known[i], [arm.value], [], where: "the arm")
+                this.keptInPlace(known[i], [arm.value.lastValue()], arm.value.blockStmts(), where: "the arm")
             if info.kind = "union" then
                 this.noneArm(x, t)
         Index(x):
@@ -6277,8 +6286,30 @@ function expr(this: ref TC, e: Expr, expected: Type): Type
             t := this.lambda(x, expected)
         Leave(x):  { of a type that fits any other }
             _ := this.stmt(x.stmt)
+        BlockValue(x):
+            _ := this.stmts(x.body.stmts)
+            t := this.expr(x.value, expected)
+            if t = voidT() and x.value.unparen() is Call(_) then
+                this.fail(
+                    x.value.exprSpan(),
+                    "E0842",
+                    "the last line of a block that is a branch gives its value or leaves with 'return', 'continue' or 'break'; this one calls a procedure, which gives nothing",
+                )
+                t := errorT()
+            this.longBranch(x)
     this.types[e.exprId()] := t
     return t
+
+{ W0820 for a branch written as a block of more than `LongBranch` lines (SPEC §9.3). }
+procedure longBranch(this: TC, x: BlockValue)
+    let first := if x.body.stmts.length() > 0 then x.body.stmts[0].stmtSpan() else x.value.exprSpan()
+    let lines := x.value.exprSpan().endLine - first.line + 1
+    if lines > LongBranch then
+        this.warn(
+            first,
+            "W0820",
+            "this branch is a block of {lines} lines; a branch of more than {LongBranch} reads better as a routine of its own, called here",
+        )
 
 { Like expr, but the result must be a value. }
 function value(this: ref TC, e: Expr, expected: Type): Type
@@ -7252,7 +7283,7 @@ function triedValue(this: ref TC, v: Expr, good: Type, hint: Boolean): Type
 { The variant of System's `Option` or `Result` that `v` makes in so many words: `Ok`,
   `Err`, `Some` or `None`. }
 function onlyVariant(this: TC, v: Expr): Option[String]
-    let made := v.unparen()
+    let made := v.lastValue().unparen()
     let callee := if made is Call(c) then c.callee else made
     var span := callee.exprSpan()
     if callee is FieldAccess(f) then
@@ -7662,6 +7693,7 @@ function conditionalIn(this: Expr): Option[Integer]
     let inner := this.unparen()
     case inner of
         IfExpr(_), CaseExpr(_): return Some(inner.exprId())
+        BlockValue(x): return x.value.conditionalIn()
         Unary(u): return if u.op = "try" and u.operand.isConditional() then u.operand.conditionalIn() else None
         else: return None
 
@@ -11271,6 +11303,10 @@ procedure refsIn(this: TC, f: ref RefFacts, e: Expr)
             f.fields := before
         ForExpr(x): this.refsInStmt(f, x.loop)
         Leave(x): this.refsInStmt(f, x.stmt)
+        BlockValue(x):
+            for s in x.body.stmts do
+                this.refsInStmt(f, s)
+            this.refsIn(f, x.value)
         else:
             for k in e.exprKids() do
                 this.refsIn(f, k)

@@ -2028,6 +2028,25 @@ language · library · diagnostics · filed 2026-12-20, from the sample Vault (#
 to let the nodes of a circle go of each other before it returns the error, so it keeps the `Result`, asks `is Err(_)`,
 and writes `try plan` further on.
 
+2026-12-21: the first point done, as decided: a branch of an `if` expression or an arm of a `case` expression may be an
+indented block of any statements, whose last line gives the value or leaves (SPEC §9.3). Where a branch may leave, and
+only there (the narrowest reading: a block in the body of a lambda is `E0040`, as a leaving branch is); the last line
+may be a conditional too, `if` with blocks or `case`, as it stands where a value does. A last line that is a
+declaration, an assignment, a loop or the call of a procedure is `E0842`; a block of more than 10 lines (from its first
+line to its last, comments and blank lines in it counted) gets `W0820`, with the advice to make it a routine. An `if`
+whose branches are blocks is laid out as the statement, and a branch on the line of its `then` or `else` may stand
+beside blocks. Cases build.block-branches (debug and release under valgrind, `defer`, a held index, `try`, generics,
+`var` labels, patterns), check.block-branches, fmt.block-branches; ast.case-expr-arms now parses. The samples ask once:
+`walkTree` (Backup.pst, `entryOf` takes the kind), `differences` (TestTrees.pst), `graph` (Graphs.pst), `serve`
+(Server.pst, without `start` and `Started`), `parsePitch` (Scores.pst); and Display's `bar`, Md4c's blocks and
+PasthonSource's `collect` lost a `.value()` or a dummy `var`. Synth's `expected(...)` stays: nine calls share it. The
+compiler's own such places wait for the seed (#430). tests/RandomPrograms.pst writes such arms and branches for the
+seeds that end in 3 or 7; 500 programs (seeds 1 to 500) agree in all builds. Seed 415 differed, also before the
+change: a debug build shows the two sides of a failed `assert`, a release build doesn't, and the comparison now leaves
+them out. `pst lsp`, `pst mcp`, `pst query` and `pst index` checked: hover, definition,
+references and completion know the names of a block, and nothing had to change. Still to do: the trial on a new AI
+session (rule 4); the other points of this issue.
+
 ### #411 `Processes`: a program that runs beside this one, its output as text, and stopping all that it started
 
 library · request · filed 2026-12-20, from the sample Runner (#388)
@@ -2475,6 +2494,20 @@ gives nothing, so it doesn't fit a `function` type; `C`'s `lend` (`lend[R](var t
 R): R`) meets it with `xs.lend(p => fill(p))` for a procedure `fill`. Asked: `E0300` or the like at the lambda, or an
 `R` of no value made to work as a procedure (which `lend` would want, as a call of C that gives nothing is common:
 now it needs a function around it).
+
+### #430 After the next release: blocks as branches in the compiler
+
+cleanup · filed 2026-12-21, from #410
+
+v0.18 builds the compiler and can't read a branch of an `if` or `case` expression that is a block (#410), so the
+compiler's own places that ask twice, an `if x is None then` with something to do before the `return` and a `.value()`
+after it, stay as they are. After the release they become a `case` whose `None:` arm is the block:
+
+- `forIterator` (compiler/Lower.pst, `planned`), `iteratorIn` (Lower.pst, `plan.made`) and the conversion to a string
+  in Lower.pst (`found`, before `labelOf`);
+- the call of a trait's routine in compiler/Layout.pst (`found`, before `fd`).
+
+The units of std that the compiler uses had none.
 
 ## Closed
 

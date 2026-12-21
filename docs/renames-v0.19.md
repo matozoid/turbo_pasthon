@@ -12,6 +12,14 @@ program's own directory. A program on an older release first goes to v0.18
    means.
 3. Run the program's tests.
 
+## The language
+
+- **A branch of an `if` expression or an arm of a `case` expression may be a block** (SPEC §9.3), below its
+  `then`, `else` or label: statements, and a last line that gives the value or leaves with `return`, `continue`
+  or `break`. Nothing has to change. A `case` that was asked twice, an `if x is None then` with what to do before
+  it, or a `var` with a dummy value that the arms of a statement filled, can be one `let` with such arms. A
+  block of more than ten lines gets the warning `W0820`, as it reads better as a routine.
+
 ## The libraries
 
 - **A program that `run` and `runForOutput` start has a process group of its own** (SPEC §14), on Windows a

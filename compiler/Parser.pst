@@ -42,6 +42,14 @@ type
     { A line in a record or trait. }
     Member = FieldDecl | Signature
 
+    { The last line of a block that is a branch, which gives its value or leaves. }
+    ValueLine = record
+        span: Span
+        value: Expr
+
+    { A line of a block that is a branch. }
+    BlockLine = Stmt | ValueLine
+
     { A member's line in a long enum: `Legacy(code: -1)`. }
     EnumLine = record
         name: Ident
@@ -78,6 +86,9 @@ type
           (`placeLeaves`). }
         leaves: List[Leave] := []
         placed: Set[Integer] := []
+        { The branches written as blocks (`BlockValue`) so far; `placed` has the ids of those
+          where they may stand. }
+        blocks: List[BlockValue] := []
         { The function types so far that give something. }
         funcTypes: List[FuncType] := []
 
@@ -480,6 +491,19 @@ function errorStmt(s: Span): Stmt
 
 function stmtLines(): Lines[Stmt]
     return Lines(one: stmtLine, onError: Some(errorStmt))
+
+{ A line of a block that is a branch (`valueBlock`): its last line is a `ValueLine`. }
+function valueLine(this: ref State): Parsed[Option[BlockLine]]
+    if not this.lastLineAhead() or this.stmtAhead() then return Ok(Some(try this.stmt()))
+    let start := this.peek().span
+    let value := try (if this.leaveAhead() then this.leave(whole: true) else this.rhs(last: true))
+    return Ok(Some(ValueLine(span: this.finish(start), value: value)))
+
+function errorLine(s: Span): BlockLine
+    return ErrorStmt(span: s)
+
+function valueLines(): Lines[BlockLine]
+    return Lines(one: valueLine, onError: Some(errorLine))
 
 { Top-level items. }
 
@@ -1986,11 +2010,12 @@ function equalsSign(this: Expr): Option[Span]
 { The right side of `:=` / `var` / `let`, or the operand of `return`. Ends the line.
   The right side of `:=`, `var`, `let`, or `return`: an expression on the rest of the
   line, or a `case` expression, also as the body of a lambda: `s => case s of`. Only
-  here, `try` needs no parentheses around its `if` or `case` expression (SPEC §9.2). }
-function rhs(this: ref State): Parsed[Expr]
+  here, `try` needs no parentheses around its `if` or `case` expression (SPEC §9.2). With
+  `last`, it is the last line of a block that is a branch, which may only leave. }
+function rhs(this: ref State, last: Boolean := false): Parsed[Expr]
     if this.tryAhead(TokenKind.KwIf) or this.tryAhead(TokenKind.KwCase) then
         let start := this.advance().span
-        let operand := try this.rhs()
+        let operand := try this.rhs(last: last)
         return Ok(Unary(
             span: join(start, b: operand.exprSpan()),
             id: this.newId(),
@@ -1999,7 +2024,7 @@ function rhs(this: ref State): Parsed[Expr]
         ))
     if this.at(TokenKind.KwCase) then
         let c := try this.caseExpr()
-        this.wholeValue(c)
+        this.wholeValue(c, last: last)
         return Ok(c)
     if this.lambdaAhead() then
         let l := try this.lambda(whole: true)
@@ -2007,14 +2032,16 @@ function rhs(this: ref State): Parsed[Expr]
             _ := try this.endLine()
         return Ok(l)
     let e := try this.expr()
-    this.wholeValue(e)
+    this.wholeValue(e, last: last)
     _ := try this.endLine()
     return Ok(e)
 
-{ Checks the right side `e`: its branches may leave, if it has a value too. }
-procedure wholeValue(var this: State, e: Expr)
+{ Checks the right side `e`: its branches may leave, if it has a value too, or if it is the
+  `last` line of a block that is a branch. }
+procedure wholeValue(var this: State, e: Expr, last: Boolean := false)
     this.placeLeaves(e)
     if e.leaves() then
+        if last then return
         this.noValue(e)
     else
         this.optionValues(e)
@@ -2041,6 +2068,8 @@ procedure optionValues(var this: State, e: Expr)
         CaseExpr(x):
             for arm in x.arms do
                 this.optionValues(arm.value)
+        BlockValue(x):
+            this.optionValues(x.value)
         Unary(x):
             if x.op = "try" then
                 this.optionValues(x.operand)
@@ -2065,6 +2094,9 @@ procedure placeLeaves(var this: State, e: Expr)
         CaseExpr(x):
             for arm in x.arms do
                 this.placeLeaves(arm.value)
+        BlockValue(x):
+            this.placed.add(x.id)
+            this.placeLeaves(x.value)
         else:
             pass
 
@@ -2082,6 +2114,13 @@ procedure misplacedLeaves(var this: State)
             "E0040",
             x.span,
             message: "'{word}' can be a branch only if the conditional is the whole right side of ':=', 'var' or 'let', or of a 'return'; write an 'if' or 'case' statement here",
+        )
+    for x in this.blocks do
+        if x.id in this.placed or x.span.line in lines then continue
+        this.report(
+            "E0040",
+            x.span.point(),
+            message: "a branch can be a block only if the conditional is the whole right side of ':=', 'var' or 'let', or of a 'return'; write the branch on the line, or an 'if' or 'case' statement here",
         )
 
 { A branch that leaves: `return`, with a value or not, `continue` or `break`. With
@@ -2113,9 +2152,76 @@ function left(this: ref State, s: Stmt): Expr
 function leaveAhead(this: State): Boolean
     return this.peek().kind in [TokenKind.KwReturn, TokenKind.KwContinue, TokenKind.KwBreak]
 
-{ The value of a branch of an `if` expression. }
+{ The value of a branch of an `if` expression: on the line, or a block below it. }
 function branchValue(this: ref State): Parsed[Expr]
+    if this.at(TokenKind.Newline) then return this.valueBlock()
     return if this.leaveAhead() then this.leave(whole: false) else this.expr()
+
+{ A branch or arm written as an indented block (SPEC §9.3): statements, and a last line that
+  gives the value or leaves. }
+function valueBlock(this: ref State): Parsed[Expr]
+    let start := if this.peek(1).kind = TokenKind.Indent then this.peek(2).span else this.peek().span
+    let lines := try this.indented(how: valueLines(), what: "block")
+    let stmts := for line in lines do if line is Stmt(s) then s
+    let none: Expr := ErrorExpr(span: this.last.span.point(atEnd: true), id: this.newId())
+    var value := none
+    if lines.last() is Some(ValueLine(v)) then
+        value := v.value
+    else if stmts.last() is Some(last) and not (last is ErrorStmt(_)) then
+        this.report(
+            "E0842",
+            last.stmtSpan(),
+            message: "the last line of a block that is a branch gives its value or leaves with 'return', 'continue' or 'break'; this one does neither",
+        )
+    let body := Block(span: blockSpan(stmts, fallback: value.exprSpan()), stmts: stmts)
+    let x := BlockValue(span: join(start, b: this.last.span), id: this.newId(), body: body, value: value)
+    this.blocks.add(x)
+    return Ok(x)
+
+{ Whether the line that starts here is a statement that can't be a value: a declaration, an
+  assignment, a loop or another statement that starts with its word. }
+function stmtAhead(this: State): Boolean
+    let k := this.peek().kind
+    let words := [TokenKind.KwLet, TokenKind.KwVar, TokenKind.KwWhile, TokenKind.KwRepeat, TokenKind.KwDefer]
+    if k in words or k in [TokenKind.KwPass, TokenKind.KwAssert, TokenKind.Underscore] then return true
+    var i := 0
+    var depth := 0
+    while not (this.peek(i).kind in [TokenKind.Newline, TokenKind.Eof]) do
+        if this.peek(i).kind = TokenKind.KwDo and k = TokenKind.KwFor and this.peek(i + 1).kind = TokenKind.Newline then
+            return true
+        case this.peek(i).kind of
+            Lparen, Lbracket: inc(var depth)
+            Rparen, Rbracket: dec(var depth)
+            Assign:
+                if depth = 0 then return true
+            else: pass
+        inc(var i)
+    return false
+
+{ Whether the line that starts here is the last of its block: what follows it, and the blocks
+  and `else` lines that belong to it, is the end of the block. }
+function lastLineAhead(this: State): Boolean
+    var i := 0
+    while true do
+        let k := this.peek(i).kind
+        if k = TokenKind.Eof or k = TokenKind.Dedent then return true
+        i := i + 1
+        if k = TokenKind.Newline then
+            if this.peek(i).kind = TokenKind.Indent then
+                var depth := 0
+                repeat
+                    let n := this.peek(i).kind
+                    if n = TokenKind.Eof then return true
+                    if n = TokenKind.Indent then
+                        depth := depth + 1
+                    else if n = TokenKind.Dedent then
+                        depth := depth - 1
+                    i := i + 1
+                until depth = 0
+            let next := this.peek(i).kind
+            if next = TokenKind.KwElse and this.peek(i + 1).kind <> TokenKind.Colon then continue
+            return next = TokenKind.Dedent or next = TokenKind.Eof
+    return false
 
 function varDecl(this: ref State): Parsed[VarDecl]
     let start := this.peek().span
@@ -2550,11 +2656,8 @@ function caseExprArm(this: ref State): Parsed[CaseExprArm]
     let ls := try this.labels()
     _ := try this.expect(TokenKind.Colon, what: "':' after the case label")
     if this.at(TokenKind.Newline) then
-        return this.fail(
-            "E0040",
-            this.peek().span,
-            message: "an arm of a case expression takes one expression on the same line",
-        )
+        let value := try this.valueBlock()
+        return Ok(CaseExprArm(span: this.finish(start), labels: ls, value: value))
     if this.leaveAhead() then
         let value := try this.leave(whole: true)
         return Ok(CaseExprArm(span: this.finish(start), labels: ls, value: value))
@@ -2671,6 +2774,7 @@ function ifExpr(this: ref State): Parsed[IfExpr]
         _ := try this.expect(TokenKind.KwThen, what: "'then'")
         let value := try this.branchValue()
         branches.add(CondExpr(span: this.finish(condStart), cond: cond, value: value))
+        this.elseBelow()
         if this.at(TokenKind.KwElse) and this.peek(1).kind = TokenKind.KwIf then
             this.step()
             this.step()
@@ -2695,6 +2799,12 @@ function ifExpr(this: ref State): Parsed[IfExpr]
         elseValue: missing,
         hasElse: false,
     ))
+
+{ Steps to an `else` that starts the next line, after a branch on the line of its `then`
+  where the other branches are blocks (SPEC §9.3); not to the `else:` of a `case`. }
+procedure elseBelow(var this: State)
+    if this.at(TokenKind.Newline) and this.peek(1).kind = TokenKind.KwElse and this.peek(2).kind <> TokenKind.Colon then
+        this.step()
 
 { Left-associative operators: `operand (op operand)*`. }
 function binary(

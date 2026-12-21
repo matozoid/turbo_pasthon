@@ -58,7 +58,9 @@ program RandomPrograms
   for a union in a union, `Ok(Some(b))`, as deep as three, also with a label after them that takes
   the rest, `Ok(b)`. Where they look at a place that can change, some names have `var`, and the
   arm or body changes the variant through them, while the variable of that place doesn't change
-  otherwise (SPEC §7.6). The reference doesn't know those.
+  otherwise (SPEC §7.6). Some arms of `case` expressions and branches of `if` expressions are
+  blocks of statements, whose last line gives the value or leaves (SPEC §9.3). The reference
+  doesn't know those.
 
   Each also has `defer` and, sometimes, `halt`, and calls on a type, `Duo.build(...)` and
   `List[T].grown(n)`, the latter also in generic routines. If the seed gives 5 after `mod 7`, its
@@ -144,7 +146,7 @@ type
         purses: Boolean := false
         { Whether it has jobs. }
         jobs: Boolean := false
-        { Whether its labels have patterns in them. }
+        { Whether its labels have patterns in them, and branches of conditionals are blocks. }
         nests: Boolean := false
         { Whether it has constants that state their type, lambdas that drop a value, a union
           that becomes a wider one, and variants that go up into a union of unions. }
@@ -620,11 +622,48 @@ procedure caseValue(var this: Maker, depth: Integer, start, ty: String)
         let last := not whole and i = vs.length() - 1
         if binds and last then
             this.locals.removeLast()
-        let value := if i > 0 and this.roll(7) = 0 and not this.deferred then this.leaving() else this.expr(goal, 2)
-        let label := v.first.replace(target: "@", replacement: if mentions(value, name) then name else "_")
-        this.line(depth + 1, "{if last then "else" else label}: {value}")
+        if this.nests and this.left > 0 and this.roll(3) = 0 then
+            let at := this.lines.length()
+            this.branchBlock(depth + 2, goal, leaves: i > 0)
+            let used := this.lines.skip(at).any(line => mentions(line, name))
+            let label := v.first.replace(target: "@", replacement: if used then name else "_")
+            this.lines.insert(at, "{"    ".repeated(depth + 1)}{if last then "else" else label}:")
+        else
+            let value := if i > 0 and this.roll(7) = 0 and not this.deferred then this.leaving() else this.expr(goal, 2)
+            let label := v.first.replace(target: "@", replacement: if mentions(value, name) then name else "_")
+            this.line(depth + 1, "{if last then "else" else label}: {value}")
         if binds and not last then
             this.locals.removeLast()
+
+{ A branch of a conditional as a block at `depth` (SPEC §9.3): statements, and a last line with a
+  value of type `ty`, or one that leaves if `leaves`. What it declares is gone after it. }
+procedure branchBlock(var this: Maker, depth: Integer, ty: String, leaves: Boolean)
+    let count := this.locals.length()
+    for turn := 0 to this.roll(3) do
+        this.statement(depth)
+    for i := count to this.locals.length() - 1 do
+        this.count(depth, this.locals[i])
+    let leaving := leaves and this.roll(5) = 0 and not this.deferred
+    this.line(depth, if leaving then this.leaving() else this.expr(ty, 2))
+    while this.locals.length() > count do
+        this.locals.removeLast()
+
+{ An `if` expression of type `ty` whose branches are blocks, after `start`, which is what gets the
+  value; without `else` for an `Option` sometimes. }
+procedure ifBlocks(var this: Maker, depth: Integer, start, ty: String)
+    let option := ty.startsWith("Option[") and not ty.startsWith("Option[Option") and this.roll(3) = 0
+    this.line(depth, "{start} if {this.condition(2)} then")
+    let inner := if option then ty.slice("Option[".byteLength(), ty.byteLength() - 1) else ty
+    this.branchBlock(depth + 1, inner, leaves: false)
+    if this.roll(3) = 0 then
+        this.line(depth, "else if {this.condition(2)} then")
+        this.branchBlock(depth + 1, inner, leaves: true)
+    if option then return
+    if this.roll(3) = 0 then
+        this.line(depth, "else {this.expr(ty, 2)}")
+    else
+        this.line(depth, "else")
+        this.branchBlock(depth + 1, ty, leaves: true)
 
 { The unions that `try` can take a value of type `ty` out of, where the routine can fail like
   that. }
@@ -1463,6 +1502,10 @@ procedure statement(var this: Maker, depth: Integer)
         let word := if l.isVar then "var" else if freezes then "frozen let" else "let"
         if this.blocks and this.roll(6) = 0 then
             this.caseValue(depth, "{word} {l.name}: {l.ty} :=", l.ty)
+            this.locals.add(l)
+            return
+        if this.nests and this.left > 0 and this.roll(8) = 0 then
+            this.ifBlocks(depth, "{word} {l.name}: {l.ty} :=", l.ty)
             this.locals.add(l)
             return
         let value := (
@@ -2842,6 +2885,14 @@ function beforeChecks(rest: String): String
             rest := rest.slice(0, i)
     return rest
 
+{ `report` without the two sides that a debug build shows of a failed `assert` that compares
+  (SPEC §7.10), which a release build doesn't. }
+function withoutSides(report: String): String
+    var out := ""
+    for line in report.toLines() do
+        if not (line.startsWith("  left:") or line.startsWith("  right:")) then out := "{out}{line}\n"
+    return out
+
 { Runs `command`; what it writes goes to `file`. The result is that and its exit status. }
 function outcome(command: String, file: Path): String
     case run(path("/bin/sh"), ["-c", "{command} > '{file}' 2>&1"]) of
@@ -2963,7 +3014,7 @@ for seed := first to first + most - 1 do
         let status := parseInteger(release.trim().split(separator: " ").last().getOr("")).getOr(0)
         if release <> plain or release.startsWith("not built") or status >= 124 then
             fault := "differs:\n--- {other.ir}\n{plain}--- {way.ir}\n{release}"
-        else if not release.startsWith(prefix: beforeChecks(debug)) then
+        else if not release.startsWith(prefix: beforeChecks(withoutSides(debug))) then
             fault := "differs in a debug build:\n--- release\n{release}--- debug\n{debug}"
         if fault = "" and (isKnown or few <> "") then
             let same := does(otherDebug, "build")
