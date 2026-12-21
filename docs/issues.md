@@ -2719,6 +2719,15 @@ as the code at that place wrote it (the type of a parameter, field, result or ty
 they write out its variants (`UnknownTask | Cycle`). Never a name from another unit that the code there didn't write.
 Why: a message uses the words of the code it points at, and written-out variants don't depend on the order of reading.
 
+**Decided with the user, 2026-12-21 (Claude's proposal, after the user's Option example), whose unit:** a union may declare
+the routines the language calls by itself (`toString`, `=`, `hash`, `compare`, `next`) in the unit that declares it. Where it
+declares none, `toString`, `=` and `hash` come from its variants through the shared signature (values of different variants
+are unequal). `compare` is never derived: a union without its own `compare` has no order (an order between variants is the
+union's decision, as `None` against `Some(3)` shows; the user turned down a default by the order of the declaration as too
+implicit, and it would clash with #422's variants having no order). Two units that declare one of these for the same set of
+variants are an error as soon as both are in one program, whatever the order of reading. A union without a name has no unit
+and declares none; it gets a name for that.
+
 ### #439 After the next release: `for` expressions with blocks in the compiler and `Paths`
 
 cleanup · filed 2026-12-21, from #437
