@@ -2575,6 +2575,8 @@ that is filled the first time); hover shows the declaration as written. Nine rou
 casts: `Processes::handTerminal`, `Strings`' `commaLocale` and `threadLocale`, and on Windows `Win32`'s `toUtf8` and
 both `ofWide`, `Files`' `makeDirectory` and `makeDirectories`, and `WorkerSystem::wake`.
 
+The work described above is on the branch `after-v0.19/428-nullpointer` (pushed), one commit on top of `fadf34ef`.
+
 ### #430 After the next release: blocks as branches in the compiler
 
 cleanup · filed 2026-12-21, from #410
