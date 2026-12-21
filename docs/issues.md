@@ -2705,6 +2705,15 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
 
+**Decided with the user, 2026-12-21 (the user's rule; Claude had proposed only `toString`, `=`, `hash` and `compare`):** the
+interface of a union is the signature its variants share. On a union, named or not, a call `u.abc(x)` is allowed when
+every variant has an `abc` visible at the call with that variant as `this` and the same other parameters and result type;
+it goes to the variant's own `abc` (a `case` on the variant). `toString`, `=`, `hash` and `compare` follow from it, so
+`"{piece}"` works and a union can be a key. A union's own routine with the union as `this` goes first. A variant that
+lacks it, or has another result type, makes the call an error naming that variant. Why (the user): unions do most of the
+work that objects do in Java, without forcing everything into objects. TypeScript does the same with the members a union's
+types share.
+
 ### #439 After the next release: `for` expressions with blocks in the compiler and `Paths`
 
 cleanup · filed 2026-12-21, from #437
