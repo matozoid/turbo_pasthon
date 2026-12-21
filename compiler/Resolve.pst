@@ -75,9 +75,10 @@ type
         { What the bare names in `case` labels would be anywhere else, by `labelKey`: the type
           checker asks for it if the matched type has no such name (SPEC §7.6). }
         labelNames: Map[String, Lookup] := [:]
-        { What the units of std export, by name, read from their files once a message asks
-          (`stdExports`). }
-        stdNames: Option[Map[String, List[StdExport]]] := None
+        { The texts of the units of std, by unit, read once a message asks what they export
+          (`stdExports`), and what each of those that was parsed exports: name and `this` type. }
+        stdTexts: Option[List[Pair[String, String]]] := None
+        stdParsed: Map[String, List[Pair[String, String]]] := [:]
 
     { A routine or constant that a unit of std exports, read from its file without loading the
       unit: for a message that names the unit a file doesn't use. }
@@ -336,11 +337,12 @@ export function unitNameOf(file: String): String
         None:
             return stem
 
-{ What the units of std export as `name`, routines and constants: read from their files, for
-  this target, the first time it is asked. }
+{ What the units of std export as `name`, routines and constants, for this target. Only a
+  message asks, so a check without one reads nothing: the files are read the first time, and
+  only those with `name` in their text are parsed, each once. }
 export function stdExports(var this: Checker, name: String): List[StdExport]
-    if this.stdNames is None then
-        var found: Map[String, List[StdExport]] := [:]
+    if this.stdTexts is None then
+        var texts: List[Pair[String, String]] := []
         var names := (
             for f in this.stdDir.listDirectory().getOr([])
             do if f.endsWith(".pst") then unitNameOf(f)
@@ -353,13 +355,24 @@ export function stdExports(var this: Checker, name: String): List[StdExport]
                 Some(t): Ok(t)
                 None: readSource(file)
             if read is Ok(text) then
-                for item in parse(text, file: file).file.items do
-                    if item is Decl(d) then
-                        for e in d.exports() do
-                            found.putIfAbsent(e.first, [])
-                            found[e.first].add(StdExport(unit: n, thisType: e.second))
-        this.stdNames := Some(found)
-    return this.stdNames.value().getOr(name, default: [])
+                texts.add(Pair(first: n, second: text))
+        this.stdTexts := Some(texts)
+    var found: List[StdExport] := []
+    for unitText in this.stdTexts.value() do
+        let n := unitText.first
+        if unitText.second.find(part: name) is None then continue
+        if not (n in this.stdParsed) then
+            var all: List[Pair[String, String]] := []
+            let file := this.unitFile(this.stdDir, name: n).getOr("")
+            for item in parse(unitText.second, file: file).file.items do
+                if item is Decl(d) then
+                    for e in d.exports() do
+                        all.add(e)
+            this.stdParsed[n] := all
+        for e in this.stdParsed[n] do
+            if e.first = name then
+                found.add(StdExport(unit: n, thisType: e.second))
+    return found
 
 { The names and `this` types of the routines and constants that `this` exports. }
 function exports(this: Decl): List[Pair[String, String]]
