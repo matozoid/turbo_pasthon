@@ -2676,8 +2676,8 @@ check.type-brings-unit). `pst lsp` shows the new fix of `E0052` as a code action
 reading standard input whole, to decide.
 
 **Decided with the user, 2026-12-21:** a lambda whose body is a condition may bind names with `is`, as the condition of
-an `if` or `while` does, a name seen after its `and` (not after `or` or `not`); `E0809` goes for it there. The user:
-the only restriction on a lambda is that it is one expression; everything that works in an expression works in it.
+an `if` or `while` does, a name seen after its `and` (not after `or` or `not`); `E0809` goes for it there. A lambda's
+only restriction is that it is one expression (see #437); everything that works in an expression works in it.
 
 ### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
 
@@ -2816,8 +2816,10 @@ Html unit.
 The last line gives the item; `continue` leaves this item out; `break` ends the loop, the list holding what it had.
 `W0820` counts such a body as it counts an arm.
 
-**Decided with the user, 2026-12-21:** a lambda's body stays one expression, never a block: that rule is there to keep AI
-from making mistakes. More lines go in a routine of their own, as the message of `E0306` says.
+**Decided with the user, 2026-12-21:** a lambda's body stays one expression, never a block. The rule came from Claude,
+when the user asked which features would make a language that AI writes well: it is there to keep AI from making mistakes.
+Its reason wasn't written down then (not in SPEC §1 or §4.11); it is here now. More lines go in a routine of their own,
+as the message of `E0306` says.
 
 **Decided with the user, 2026-12-21:** a `case` expression stays where it is (the whole right side of `:=`, `var`, `let`
 or `return`, `E0804` elsewhere), not inside an argument or an operator expression: a `let` names its value.
