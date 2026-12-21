@@ -2712,6 +2712,17 @@ met. What stood in the way:
 - **No HTML escape in std**: the AI found `escapeText`/`escapeAttribute` in lib/xml by grep. (Whether std wants an Html
   unit is a question of its own.)
 
+2026-12-21: built what needed no decision. Lambdas in a list or map literal get the element type
+that is expected, also as an argument, and `E0806` names the variable, list or map to give a type.
+A block or `case` as a `for` expression's body or a branch of its `if` is one error (`E0040`,
+`E0804`) that offers a function for the item or a `for` statement, and so is an `else` that starts
+the next line. `E0306` for a lambda whose body is a procedure call, where a function with a result
+is asked, says a lambda is one expression and offers a routine or a procedure type. The guide says
+it of `for` expressions and of lambdas for functions. `pst lsp`, `pst mcp`, `query` and `index`
+were checked: they report the new messages as they are, nothing else changed for them. Open: whether
+a `for` expression's body may be a `case` or have branch blocks (to decide with the user), and the
+Html unit.
+
 ## Closed
 
 ### #405 After the next release: the compiler's tests in two steps become patterns in patterns
