@@ -2701,8 +2701,7 @@ The last line gives the item; `continue` leaves this item out; `break` ends the 
 `W0820` counts such a body as it counts an arm.
 
 **Decided with the user, 2026-12-21:** a lambda's body stays one expression, never a block: that rule is there to keep AI
-from mistakes (a lambda that grows into a routine without a name, with what it captures hard to see). More lines go in a
-routine of their own, as the message of `E0306` says.
+from making mistakes. More lines go in a routine of their own, as the message of `E0306` says.
 
 ### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
 
