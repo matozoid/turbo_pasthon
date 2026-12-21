@@ -453,6 +453,13 @@ Not a `let` for each step only to make lines short.
   `Integer(Color.Green)` and `Color(i)` for an enum member's place. From `Real` to
   `Integer`, say how to round: `trunc(r)`, `round(r)`, `floor(r)` or `ceil(r)`; there is no
   `Integer(r)`. Not `ord`, `chr`, `toInt` or `toReal`.
+- Is a number a pattern of bits whose arithmetic is to wrap around: the state of a hash, a
+  checksum or a random generator, or a field read from bytes that has a sign of its own? Then it is
+  a `Bits64`, or `Bits8`, `Bits16`, `Bits32`: `h := (h xor Bits64(b)) * FnvPrime` wraps in both
+  builds, one instruction, and `Int8(Bits8(byte))` is the signed field, -56 for 200. Not a `UInt64`
+  whose product is taken apart by hand. Does it count or measure something? Then it is an
+  `Integer`, whose overflow a debug build finds. A set of flags is a `BitSet[Flag]`, not a
+  `Bits64` with masks.
 - A list made from another is a `for` expression: `for x in xs do x * 2`. An `if` without
   `else` in it leaves items out (*Expressions first*, above). There is no `map` or
   `filter`.

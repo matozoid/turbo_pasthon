@@ -27,15 +27,15 @@ type
 
     { FNV-1a (64-bit) being computed. }
     export Fnv1a64 = record
-        h: UInt64
+        h: Bits64
 
     { xxHash64 being computed. }
     export XxHash64 = record
-        seed: UInt64
-        v1: UInt64
-        v2: UInt64
-        v3: UInt64
-        v4: UInt64
+        seed: Bits64
+        v1: Bits64
+        v2: Bits64
+        v3: Bits64
+        v4: Bits64
         { The bytes after the last whole 32-byte stripe. }
         pending: List[Byte]
         total: Integer
@@ -59,13 +59,13 @@ const
     Mask32 = $FFFFFFFF
     CrcTable = crcTable()
     AdlerMod = 65521
-    FnvOffset = UInt64($CBF29CE484222325)
-    FnvPrime = UInt64($100000001B3)
-    Prime1 = UInt64($9E3779B185EBCA87)
-    Prime2 = UInt64($C2B2AE3D27D4EB4F)
-    Prime3 = UInt64($165667B19E3779F9)
-    Prime4 = UInt64($85EBCA77C2B2AE63)
-    Prime5 = UInt64($27D4EB2F165667C5)
+    FnvOffset: Bits64 = $CBF29CE484222325
+    FnvPrime: Bits64 = $100000001B3
+    Prime1: Bits64 = $9E3779B185EBCA87
+    Prime2: Bits64 = $C2B2AE3D27D4EB4F
+    Prime3: Bits64 = $165667B19E3779F9
+    Prime4: Bits64 = $85EBCA77C2B2AE63
+    Prime5: Bits64 = $27D4EB2F165667C5
     Sha256K = [
         $428A2F98, $71374491, $B5C0FBCF, $E9B5DBA5, $3956C25B, $59F111F1, $923F82A4, $AB1C5ED5, $D807AA98, $12835B01,
         $243185BE, $550C7DC3, $72BE5D74, $80DEB1FE, $9BDC06A7, $C19BF174, $E49B69C1, $EFBE4786, $0FC19DC6, $240CA1CC,
@@ -78,21 +78,7 @@ const
 
 { --------------------------------------------------------------------- 64-bit }
 
-{ `a + b`, wrapping around at 2^64. }
-function plus64(a, b: UInt64): UInt64
-    let room := $FFFFFFFFFFFFFFFF - b
-    if a > room then return a - room - 1
-    return a + b
-
-{ `a * b`, wrapping around at 2^64, from 32-bit halves: the language has no wrapping
-  operators, and its arithmetic panics on overflow. }
-function times64(a, b: UInt64): UInt64
-    let aLo := a and $FFFFFFFF
-    let bLo := b and $FFFFFFFF
-    let cross := ((a shr 32) * bLo and $FFFFFFFF) + (aLo * (b shr 32) and $FFFFFFFF)
-    return plus64(aLo * bLo, cross shl 32)
-
-function rotl64(this: UInt64, k: Integer): UInt64
+function rotl64(this: Bits64, k: Integer): Bits64
     return (this shl k) or (this shr (64 - k))
 
 { The 32-bit word `this` rotated right by `by` bits: of a `UInt32`, that is one instruction. }
@@ -187,7 +173,7 @@ export function fnv1a64(): Fnv1a64
 export procedure update(var this: Fnv1a64, data: List[Byte])
     var x := this.h
     for b in data do
-        x := times64(x xor UInt64(b), FnvPrime)
+        x := (x xor Bits64(b)) * FnvPrime
     this.h := x
 
 { Adds the UTF-8 bytes of `s` to the hash. }
@@ -196,7 +182,7 @@ export procedure update(var this: Fnv1a64, s: String)
 
 { The FNV-1a hash of the data so far. }
 export function value(this: Fnv1a64): UInt64
-    return this.h
+    return UInt64(this.h)
 
 { The 64-bit FNV-1a hash of `data`. }
 export function fnv1a64(data: List[Byte]): UInt64
@@ -211,32 +197,33 @@ export function fnv1a64(s: String): UInt64
 { -------------------------------------------------------------------- xxHash64 }
 
 { The little-endian 64-bit word at `at`. }
-function lane64(this: List[Byte], at: Integer): UInt64
-    var x: UInt64 := 0
+function lane64(this: List[Byte], at: Integer): Bits64
+    var x: Bits64 := 0
     for k := 7 downto 0 do
-        x := x shl 8 or UInt64(this[at + k])
+        x := x shl 8 or Bits64(this[at + k])
     return x
 
-function lane32(this: List[Byte], at: Integer): UInt64
-    var x: UInt64 := 0
+function lane32(this: List[Byte], at: Integer): Bits64
+    var x: Bits64 := 0
     for k := 3 downto 0 do
-        x := x shl 8 or UInt64(this[at + k])
+        x := x shl 8 or Bits64(this[at + k])
     return x
 
-function xxRound(acc, input: UInt64): UInt64
-    return times64(plus64(acc, times64(input, Prime2)).rotl64(31), Prime1)
+function xxRound(acc, input: Bits64): Bits64
+    return (acc + input * Prime2).rotl64(31) * Prime1
 
-function xxMerge(acc, v: UInt64): UInt64
-    return plus64(times64(acc xor xxRound(0, v), Prime1), Prime4)
+function xxMerge(acc, v: Bits64): Bits64
+    return (acc xor xxRound(0, v)) * Prime1 + Prime4
 
 { xxHash64 with `seed` before any data. }
 export function xxHash64(seed: UInt64 := 0): XxHash64
+    let s := Bits64(seed)
     return XxHash64(
-        seed: seed,
-        v1: plus64(seed, plus64(Prime1, Prime2)),
-        v2: plus64(seed, Prime2),
-        v3: seed,
-        v4: plus64(seed, $FFFFFFFFFFFFFFFF - Prime1 + 1),
+        seed: s,
+        v1: s + Prime1 + Prime2,
+        v2: s + Prime2,
+        v3: s,
+        v4: s - Prime1,
         pending: [],
         total: 0,
     )
@@ -272,36 +259,33 @@ export procedure update(var this: XxHash64, s: String)
 
 { The xxHash64 of the data so far. }
 export function value(this: XxHash64): UInt64
-    var x: UInt64 := 0
+    var x: Bits64 := 0
     if this.total >= 32 then
-        x := plus64(
-            plus64(this.v1.rotl64(1), this.v2.rotl64(7)),
-            plus64(this.v3.rotl64(12), this.v4.rotl64(18)),
-        )
+        x := this.v1.rotl64(1) + this.v2.rotl64(7) + this.v3.rotl64(12) + this.v4.rotl64(18)
         x := xxMerge(x, this.v1)
         x := xxMerge(x, this.v2)
         x := xxMerge(x, this.v3)
         x := xxMerge(x, this.v4)
     else
-        x := plus64(this.seed, Prime5)
-    x := plus64(x, UInt64(this.total))
+        x := this.seed + Prime5
+    x := x + Bits64(this.total)
     let rest := this.pending
     var i := 0
     while i + 8 <= rest.length() do
         x := x xor xxRound(0, rest.lane64(i))
-        x := plus64(times64(x.rotl64(27), Prime1), Prime4)
+        x := x.rotl64(27) * Prime1 + Prime4
         i := i + 8
     if i + 4 <= rest.length() then
-        x := x xor times64(rest.lane32(i), Prime1)
-        x := plus64(times64(x.rotl64(23), Prime2), Prime3)
+        x := x xor rest.lane32(i) * Prime1
+        x := x.rotl64(23) * Prime2 + Prime3
         i := i + 4
     while i < rest.length() do
-        x := x xor times64(UInt64(rest[i]), Prime5)
-        x := times64(x.rotl64(11), Prime1)
+        x := x xor Bits64(rest[i]) * Prime5
+        x := x.rotl64(11) * Prime1
         i := i + 1
-    x := times64(x xor x shr 33, Prime2)
-    x := times64(x xor x shr 29, Prime3)
-    return x xor x shr 32
+    x := (x xor x shr 33) * Prime2
+    x := (x xor x shr 29) * Prime3
+    return UInt64(x xor x shr 32)
 
 { The xxHash64 of `data` with `seed`. }
 export function xxHash64(data: List[Byte], seed: UInt64 := 0): UInt64

@@ -72,6 +72,10 @@ program RandomPrograms
   all that the language calls by itself (SPEC §4.10): operators, loops, text, equality, order and
   hash.
 
+  If the seed ends in 2 or 6 and isn't a multiple of 3, some variables, parameters and results are
+  of the `Bits` types, whose `+`, `-` and `*` wrap around in a debug build too, and numbers are
+  converted to and from them, which keeps the bits (SPEC §4.1). The reference doesn't know those.
+
   The case `build.random` does a few; after a change of a pass or of the registers, run it by
   hand with a few thousand. }
 
@@ -81,6 +85,8 @@ const
     { Names of variables that are words of the language only where a declaration begins (SPEC §2.6). }
     Words = ["test", "unit", "program", "directive"]
     Integers = ["Integer", "Int8", "Int16", "Int32", "UInt8", "UInt16", "UInt32", "UInt64"]
+    { The integer types whose arithmetic wraps around, for some seeds. }
+    Wrapping = ["Bits8", "Bits16", "Bits32", "Bits64"]
     Types = [
         "Integer", "Integer", "Integer", "Integer", "Real", "Real", "Boolean", "Boolean", "Int8", "Int16", "Int32",
         "UInt8", "UInt16", "UInt32", "UInt64", "Real32", "Color", "Char",
@@ -157,6 +163,8 @@ type
         { Whether it has constants that state their type, lambdas that drop a value, a union
           that becomes a wider one, and variants that go up into a union of unions. }
         newer: Boolean := false
+        { Whether it has variables of the `Bits` types. }
+        wraps: Boolean := false
         lines: List[String] := []
         { What can be read here. }
         locals: List[Local] := []
@@ -204,9 +212,17 @@ function bits(ty: String): Integer
     if ty.endsWith("16") then return 16
     return if ty.endsWith("32") then 32 else 64
 
+{ Whether `this` is an integer type, of `Integers` or of `Wrapping`. }
+function isWhole(this: String): Boolean
+    return this in Integers or this in Wrapping
+
+{ An integer type to convert from: for some seeds also one of `Wrapping`. }
+function wholeType(var this: Maker): String
+    return if this.wraps and this.roll(3) = 0 then this.pick(Wrapping) else this.pick(Integers)
+
 { A number that fits `ty`, often one near an end of a type. }
 function number(var this: Maker, ty: String): String
-    let signed := not ty.startsWith("U")
+    let signed := not ty.startsWith("U") and not ty.startsWith("Bits")
     let n := bits(ty)
     var v := this.roll(12) - 3
     case (if this.small then 5 else this.roll(6)) of
@@ -249,7 +265,7 @@ function leaf(var this: Maker, ty: String): String
         "Color": return "Color.{this.pick(["Red", "Green", "Blue"])}"
         "Char": return this.pick(["'a'", "'Z'", "'é'", "'0'"])
         "String", "Small", "Duo", "Deep", "Key", "ref Node", "ref Hook": return this.made(ty, 0)
-        else: return if ty in Integers then this.number(ty) else this.made(ty, 0)
+        else: return if ty.isWhole() then this.number(ty) else this.made(ty, 0)
 
 function expr(var this: Maker, ty: String, depth: Integer): String
     if depth <= 0 or this.roll(7) = 0 then return this.leaf(ty)
@@ -288,6 +304,7 @@ function expr(var this: Maker, ty: String, depth: Integer): String
     if this.purses and this.roll(10) = 0 then
         let pursed := this.pursed(ty, d)
         if pursed <> "" then return pursed
+    if ty in Wrapping then return this.integer(ty, d)
     if not (ty in Types) then return this.made(ty, d)
     if this.newer and (ty in Integers or ty = "Real" or ty = "Real32") and this.roll(10) = 0 then
         return "mixed[{ty}]({this.expr(ty, d)}, {this.expr(ty, d)})"
@@ -801,7 +818,7 @@ function converted(var this: Maker, goal, from: String, d: Integer): String
 { A value of type `ty`, 32 or 64 bits wide, with its bits turned round, or what only looks like
   that: another value, or counts that aren't the width together. }
 function rotation(var this: Maker, ty: String, d: Integer): String
-    let width := if ty = "UInt32" then 32 else 64
+    let width := if ty = "UInt32" or ty = "Bits32" then 32 else 64
     let a := this.leaf(ty)
     let b := if this.roll(8) = 0 then this.leaf(ty) else a
     let sum := if this.roll(8) = 0 then this.roll(70) else width
@@ -817,7 +834,7 @@ function rotation(var this: Maker, ty: String, d: Integer): String
 
 { As `integer`, of numbers from which the bits are taken that would make it overflow. }
 function smallInteger(var this: Maker, ty: String, d: Integer): String
-    if ty in ["UInt32", "UInt64"] and this.roll(5) = 0 then return this.rotation(ty, d)
+    if ty in ["UInt32", "UInt64", "Bits32", "Bits64"] and this.roll(5) = 0 then return this.rotation(ty, d)
     let a := this.expr(ty, d)
     let b := this.expr(ty, d)
     case this.roll(14) of
@@ -829,13 +846,14 @@ function smallInteger(var this: Maker, ty: String, d: Integer): String
         8, 9: return "(({a} and {ty}(63)) {this.pick(["div", "mod"])} (({b} and {ty}(63)) or {ty}(1)))"
         10: return if ty.startsWith("U") then "({a} and (not {b}))" else "(-({a} and {ty}(63)))"
         11, 12:
-            let from := this.pick(Integers)
+            let from := this.wholeType()
             return "{ty}(({this.expr(from, d)} xor {from}(0)) and {from}(63))"
         else: return if ty = "Integer" then "Integer({this.expr(this.pick(["Boolean", "Color", "Char"]), d)})" else a
 
 function integer(var this: Maker, ty: String, d: Integer): String
     if this.small then return this.smallInteger(ty, d)
-    if ty in ["Integer", "Int32", "UInt32", "UInt64"] and this.roll(8) = 0 then return this.rotation(ty, d)
+    if ty in ["Integer", "Int32", "UInt32", "UInt64", "Bits32", "Bits64"] and this.roll(8) = 0 then
+        return this.rotation(ty, d)
     let a := this.expr(ty, d)
     case this.roll(16) of
         0, 1, 2: return "({a} + {this.expr(ty, d)})"
@@ -853,7 +871,7 @@ function integer(var this: Maker, ty: String, d: Integer): String
         12:
             return if ty.startsWith("U") or this.roll(2) = 0 then "(not {a})" else "(-({a}))"
         13, 14:
-            let from := this.pick(Integers)
+            let from := this.wholeType()
             return if from = ty then a else this.converted(ty, from, d)
         else:
             if ty <> "Integer" then return this.converted(ty, "Integer", d)
@@ -1142,7 +1160,7 @@ function condition(var this: Maker, d: Integer): String
         4: return "({this.expr("Boolean", d)} {this.pick(["=", "<>", "xor"])} {this.expr("Boolean", d)})"
         5: return "(({this.expr("Integer", d)}) mod {1 shl this.roll(6)} {this.pick(["=", "<>"])} 0)"
         else:
-            let t := this.pick(Types)
+            let t := if this.wraps and this.roll(4) = 0 then this.pick(Wrapping) else this.pick(Types)
             let op := (
                 if t = "Boolean" or t = "Color" then this.pick(["=", "<>"])
                 else this.pick(["=", "<>", "<", "<=", ">", ">="])
@@ -1158,7 +1176,7 @@ procedure count(var this: Maker, depth: Integer, l: Local)
         "Real": "(if {l.name} < 0.5 then 1 else 2)"
         "Real32": "(if {l.name} = Real32(0.0) then 1 else 2)"
         "Boolean", "Color", "Char": "Integer({l.name})"
-        else: if l.ty in Integers then "Integer({l.name})" else "sum({l.name})"
+        else: if l.ty.isWhole() then "Integer({l.name})" else "sum({l.name})"
     this.line(depth, "h := (h * 31) xor {v}")
 
 { The statements of a block; what it declares is gone after it. }
@@ -1179,6 +1197,7 @@ procedure block(var this: Maker, depth: Integer)
 function anyType(var this: Maker): String
     if this.blocks and this.roll(8) = 0 then return this.pick(Functions)
     if this.c and this.roll(4) = 0 then return this.pick(Records)
+    if this.wraps and this.roll(5) = 0 then return this.pick(Wrapping)
     return if this.blocks and this.roll(5) < 3 then this.pick(Blocks) else this.pick(Types)
 
 { A change of a place with blocks, or by a `var` parameter. }
@@ -1595,7 +1614,7 @@ procedure statement(var this: Maker, depth: Integer)
             this.line(depth, "{l.name} := {this.expr(l.ty, 1)}")
     else if kind < 7 then
         if this.assignable() is Some(l) then
-            if l.ty in Integers and this.roll(3) = 0 then
+            if l.ty.isWhole() and this.roll(3) = 0 then
                 this.line(depth, "{this.pick(["inc", "dec"])}(var {l.name})")
             else
                 this.line(depth, "{l.name} := {this.expr(l.ty, ExprMax)}")
@@ -2857,6 +2876,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
         jobs: seed mod 10 = 1 or seed mod 10 = 5,
         nests: seed mod 10 = 3 or seed mod 10 = 7,
         newer: seed mod 5 = 4,
+        wraps: seed mod 3 > 0 and (seed mod 10 = 2 or seed mod 10 = 6),
     )
     for t in [
         "program Random{seed}",
@@ -2920,7 +2940,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
                 "Real", "Real32": "bits({call})"
                 "Color", "Char": "Integer({call})"
                 "Boolean": call
-                else: if r.result in Integers then call else "sum({call})"
+                else: if r.result.isWhole() then call else "sum({call})"
             m.line(0, "writeln({shown})")
     if ownText then
         m.line(0, "for c in Color do writeln(\"\{c} \{shown(c)} \{[c, Color.Blue]}\")")

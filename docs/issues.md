@@ -2657,6 +2657,8 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
 
+## Closed
+
 ### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
 
 std, language · speed · filed 2026-12-21, from #400
@@ -2686,8 +2688,7 @@ to a smaller type the low bits, to a bigger type the value (no sign: `Int16(Bits
 of the same size for the sign, `Int16(Int8(b))`). Other conversions keep their meaning. `Random` and `Hashes` keep their
 state in `Bits64` and drop `wrappedProduct`/`wrappedSum`; the guide says when (hashes, checksums, random generators,
 signed fields read from bytes). The docs say how `Bits64` differs from `BitSet`.
-
-## Closed
+Done 2026-12-21: `Bits8`, `Bits16`, `Bits32` and `Bits64` are declared in System with their docs. Unsigned and ordinal like the `UInt` types (literals, comparisons, unsigned `div` and `mod`, bitwise operators, shifts, ranges, `case`, text, hash, `compare`, `BitSet[Bits8]`); `+`, `-`, `*`, unary `-`, `inc` and `dec` wrap in both builds, the bare instruction; a conversion with a `Bits` type on either side keeps the bits and never panics, and one between a `Bits` type and a real is `E0300` naming the way through an integer type. Constants are computed as when the program runs. `Random` and `Hashes` (FNV-1a, xxHash64) keep their state in `Bits64`; `wrappedSum`, `wrappedProduct`, `plus64` and `times64` are gone; `nextBits` gives a `Bits64`, the other routines keep their types; the same numbers for each seed and the same hashes. Release builds, instructions (perf): 20 million `random(1000)` 3.66 to 2.24 billion, 20 million `nextBits` 2.44 to 1.02 billion, FNV-1a, two xxHash64 and CRC-32 of 10 MB 1.25 to 0.71 billion; Lumen, tiny.json at 320x240, 16 samples, one job, 8.73 to 8.38 billion (4.0%), the same pixels. examples/vault's gear hash is a `Bits64`. SPEC §4.1, §9.1, §4.13, §4.4, §12 (`P0002` names the `Bits` types); the guide; cases build.bits (debug, release, valgrind) and check.bits; the random programs use them for the seeds that end in 2 or 6 and aren't multiples of 3 (500 programs, 0 differ). Waiting for the release after v0.19: System's `plus`, `minus`, `times` and `negate` for them (#440).
 
 ### #437 What the second AI trial of 2026-12-21 found: blocks in a `for` expression, lambdas in a list argument
 

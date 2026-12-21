@@ -862,6 +862,7 @@ type
 | `Integer` | signed 64-bit (alias of `Int64`) |
 | `Int8`, `Int16`, `Int32`, `Int64` | signed integers |
 | `UInt8` (`Byte`), `UInt16`, `UInt32`, `UInt64` | unsigned integers |
+| `Bits8`, `Bits16`, `Bits32`, `Bits64` | bits with no meaning beyond them: unsigned integers whose arithmetic wraps around |
 | `Real` | IEEE-754 64-bit (alias of `Real64`) |
 | `Real32` | IEEE-754 32-bit |
 | `Boolean` | `true` or `false` |
@@ -886,19 +887,52 @@ What is expected of a number:
   `both([1, 2], y: b)` with `b: Byte` for `both[T](xs: List[T], y: T)`.
 - Where nothing is expected, as in `let xs := [1, 2]`, it is `Integer`.
 
+**Bits.** Is the number a pattern of bits, whose arithmetic is meant to wrap around: the state
+of a hash, a checksum or a random generator, or a field read from bytes that has a sign of its
+own? Then it is one of the `Bits` types. `+`, `-` and `*` on them wrap around at their width,
+without a check in a debug build too, so each is one instruction. A conversion with a `Bits`
+type on either side keeps the bits:
+
+```pascal
+var h: Bits64 := $CBF29CE484222325
+for b in data do
+    h := (h xor Bits64(b)) * $100000001B3           { FNV-1a: wraps, never panics }
+let level := Int8(Bits8(200))                       { -56: the same 8 bits }
+let wide := Int16(Int8(field))                      { a signed field's value, with its sign }
+```
+
+Does the number count or measure something? Then it is an `Integer`, or a type of a given size,
+whose overflow is a mistake that a debug build finds. Is it a set of flags or of small numbers?
+Then it is a `BitSet` (§4.5), which names its members and says `in`.
+
 What a value takes in memory:
 
 | Bytes | Types |
 |---|---|
-| 1 | `Boolean`, `Int8`, `UInt8`, an enum of at most 256 members |
-| 2 | `Int16`, `UInt16` |
-| 4 | `Int32`, `UInt32`, `Char`, `Real32` |
+| 1 | `Boolean`, `Int8`, `UInt8`, `Bits8`, an enum of at most 256 members |
+| 2 | `Int16`, `UInt16`, `Bits16` |
+| 4 | `Int32`, `UInt32`, `Bits32`, `Char`, `Real32` |
 | 8 | the other numbers |
 | 8, the address of its block | what is held by reference: a `String`, record, list, array, map, set, `ref` or union |
 
 - An alias is stored as its type.
 - The elements of a list are stored this way, so a `List[Byte]` of a million bytes takes a
   megabyte. The fields of a record and the variables of a routine take 8 bytes each.
+
+The `Bits` types:
+
+- They are unsigned and ordinal, as the `UInt` types are: literals from 0 to the largest
+  (`E0300` outside), comparisons, `div` and `mod` (dividing by 0 panics, `P0004`), the bitwise
+  operators, `shl` and `shr`, `inc` and `dec`, ranges in a `case` and a `for`, text, `hash` and
+  `compare`. `Bits8` can be the element of a `BitSet`.
+- `+`, `-`, `*`, unary `-`, `inc` and `dec` wrap around at the width in both builds.
+- A conversion between a `Bits` type and another integer type, either way, never panics: of
+  the same width it gives the same bits, to a smaller type the low bits, to a larger one the
+  value, `Int16(Bits8(200))` is 200 and `Bits16(Int8(-56))` 65,480. A `Bits` type converts
+  only to integer types: `Real(UInt64(b))`, not `Real(b)` (`E0300`). From a `Char`, an enum or
+  a `Boolean` it takes the number, as `Integer` does.
+- A literal argument of a conversion is of the type converted to, so `Bits8(300)` is `E0300`
+  as `let b: Bits8 := 300` is; a constant expression is computed as when it runs.
 
 ### 4.2 Aliases
 
@@ -1172,7 +1206,7 @@ Operator routines:
 - The numbers, `Char`, `String` and enums have their operators from the compiler. `System`
   declares the routines for them too, which the operators don't call: `compare(a, b)` gives the
   `Order` of two integers, reals, characters, texts or members of an enum, and `plus`, `minus`,
-  `times` and `negate` are there for each number type, `divide` for `Real` and `Real32`. So the
+  `times` and `negate` are there for each number type but the `Bits` types, `divide` for `Real` and `Real32`. So the
   `compare` of a record passes on to that of what it holds, and a number meets a trait that asks
   for an operator (§4.10):
   ```pascal
@@ -2129,7 +2163,7 @@ Integers of a given size:
 
 - `Int8` to `UInt64` are checked as `Integer` is: arithmetic that leaves the range of the type
   panics (`P0002`) in a debug build and wraps in a release build. So is a conversion,
-  `Int32(x)`.
+  `Int32(x)`. `Bits8` to `Bits64` wrap in both, and their conversions keep the bits (§4.1).
 - `cast[T](x)` cuts off what doesn't fit, without a check.
 
 ### 4.14 Iterators
@@ -3727,7 +3761,8 @@ number types unless it is written. Strings aren't joined with `+` but with inter
 
 - `a = (a div b) * b + a mod b` always holds.
 - An integer result that doesn't fit its type panics (`P0002`) in debug builds and wraps in
-  release builds. Dividing by the integer zero panics (`P0004`) in both.
+  release builds; of a `Bits` type it wraps in both (§4.1). Dividing by the integer zero panics
+  (`P0004`) in both.
 
 **Converting numbers**
 
@@ -3737,6 +3772,7 @@ value must be rounded, a function says how.
 | Expression | Value |
 |---|---|
 | `Int32(x)`, `Byte(x)`, ... | the integer `x` in another integer type (`P0002` in debug builds if it doesn't fit) |
+| `Int8(b)`, `Bits64(i)`, ... | with a `Bits` type on either side, the bits: the low ones, or the value to a larger type, never a panic (§4.1) |
 | `Real(i)` | the real nearest the integer `i` |
 | `Real(x)`, `Real32(r)` | a `Real32` as a `Real`, exactly; a `Real` as the nearest `Real32` |
 | `trunc(r)` | the integer toward zero: `trunc(2.7) = 2` |
@@ -4837,7 +4873,7 @@ panic P0005: value on None
 | Code | Cause |
 |---|---|
 | `P0001` | index out of bounds |
-| `P0002` | integer overflow |
+| `P0002` | integer overflow; arithmetic that is meant to wrap around is of a `Bits` type (§4.1) |
 | `P0003` | `inc`/`dec` past the ends of an enum or `Boolean`, or `Color(i)` with no member at `i` |
 | `P0004` | division by zero |
 | `P0005` | `value` on `None` / `Err` |

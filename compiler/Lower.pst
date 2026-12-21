@@ -2049,7 +2049,7 @@ procedure forLoop(this: ref Lowering, x: ForRange)
     let back := backTo(enter)
     let cont := this.join()
     let ends := (
-        if t = uint64T() then (if x.down then IfAboveEqual else IfBelowEqual)
+        if t.isUnsigned64() then (if x.down then IfAboveEqual else IfBelowEqual)
         else if x.down then IfGreaterEqual
         else IfLessEqual
     )
@@ -3753,11 +3753,12 @@ function panicText(this: Lowering, code, message: String, span: Span): Integer
     let std := if this.l.isStd(this.l.at.file) and this.calledFrom = "" then "*" else ""
     return this.f.text("{std}panic {code}: {message}\n{this.placeOfPanic(span)}")
 
-{ x op y, of type `t`, for `Add`, `Sub` and `Mul`. A debug build panics if it doesn't fit. }
+{ x op y, of type `t`, for `Add`, `Sub` and `Mul`. A debug build panics if it doesn't fit; of a
+  `Bits` type it wraps around in both builds (SPEC §4.1). }
 function exact(this: ref Lowering, op: Op, x, y: Integer, t: Type, span: Span): Integer
     let f := this.f
     let bits := bitsOf(t)
-    if not this.l.strict then return this.narrow(this.arith(op, x, y), bits)
+    if not this.l.strict or t.isBits() then return this.narrow(this.arith(op, x, y), bits)
     if abs(bits) < 64 then return this.fitted(this.arith(op, x, y), bits, span)
     if f.isConst(x) and f.isConst(y) and small(f.n[x]) and small(f.n[y]) then
         let v := this.arith(op, x, y)
@@ -3819,7 +3820,7 @@ function divided(this: ref Lowering, op: String, x, y: Integer, t: Type, span: S
         if d = 1 then return if whole then x else f.constant(0)
         if d > 1 and (d and (d - 1)) = 0 then
             return this.dividedByPower(whole, x, popCount(d - 1), signed)
-        if d >= 3 and d < 4611686018427387904 and t <> uint64T() then
+        if d >= 3 and d < 4611686018427387904 and not t.isUnsigned64() then
             return this.dividedByConstant(whole, x, d, signed)
     if not f.isConst(y) or f.n[y] = 0 then
         this.check(this.compared(IfNotEqual, y, f.constant(0)), "P0004", "division by zero", span)
@@ -5199,7 +5200,7 @@ function binary(this: ref Lowering, x: Binary, t: Type): Integer
         let far := this.arith(Op.Mul, b, f.constant(l.cLayout(lt.arg0(), x.span).size))
         return this.arith(if op = "+" then Op.Add else Op.Sub, a, far)
     if op.isCompare() then
-        let unsigned := lt = uint64T() or l.typeOfExpr(x.right) = uint64T()
+        let unsigned := lt.isUnsigned64() or l.typeOfExpr(x.right).isUnsigned64()
         let cond := conditionOf(op, unsigned)
         if lt.isRealT() then return this.put(Op.Compare, Ty.Int, x: a, y: b, n: cond)
         return this.compared(cond, a, b)
@@ -7498,6 +7499,7 @@ function converted(this: ref Lowering, c: Call): Integer
     let v := this.value(c.args[0].value)
     if l.isC(c, "cast") then return this.narrow(v, bitsOf(goal))
     if from = goal then return v
+    if from.isBits() or goal.isBits() then return this.narrow(v, bitsOf(goal))  { the bits (SPEC §4.1) }
     if goal.isRealT() then
         if from.isRealT() then
             return this.put(if goal = realT() then Op.Widen else Op.Single, tyOf(goal), x: v)
