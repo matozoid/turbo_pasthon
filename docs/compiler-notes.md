@@ -319,6 +319,9 @@ numbers below with "off" or "from the tree" are of.
   `hasApart`): Lumen tiny 3.8% and room 6.4% fewer instructions, the compiler building itself +0.33%
   instructions and +15 KB (0.4%) code, as its own small routines given a made `Span` or so are written
   in place too.
+  Which `new` is left shows best with `PST_IR=show:Unit.routine` and counting `:= new ` in the first listing,
+  against the compiler before; a fault in what is kept shows as "a variable without a value on every path"
+  when a branch that leaves (`return` in a `case` arm) goes through `effect` instead of `value`.
 - **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
   the IR, and C at `gcc -O1`:
 

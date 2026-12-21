@@ -1781,6 +1781,16 @@ whole to `search` as a `var` argument). Case build.records-apart.
 2026-12-21, step 2 again: a small routine is also written in place for a record made as its argument, as
 `dot(a - b, n)` (`hasApart`): Lumen tiny 3.8% and room 6.4% fewer instructions; the compiler +0.4% code.
 
+2026-12-21, where this stands: against master before step 1, Lumen tiny takes 21.9% fewer instructions (1912 to
+1540 ms; C at gcc -O1 1238 ms) and room 160x120 8 samples 19.1% fewer (1783 to 1535 ms; C 1148 ms), Synth the
+same, the compiler building itself 0.8% more instructions and its code 0.6% bigger (same source). Left, in this
+order: (a) `Taking.Fields`, a small routine that isn't written in place given the fields (Lumen's `span`, given
+`ray.inverse()`, `nearest`); (b) a `var` record given whole as a `var` argument (`search(var best)` in
+`nearest`), which keeps `best` a block; (c) step 3, records of such records (`Ray`, and `Bounce` with 9 numbers,
+past `FieldsGivenMax` 8), done before 4 was not as 4 was smaller and `light` needed it first; (d) counted fields.
+The rest of Lumen's time is `span` 25%, `rt_release` 16% (blocks made in `light`, `nearest`, `Cameras.ray`,
+`normalAt`) and `Bvh.search` 14%.
+
 ### #401 Small things of the language and its messages, met while writing Lumen
 
 language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's
