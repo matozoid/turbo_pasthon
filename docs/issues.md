@@ -2571,6 +2571,76 @@ into `Stack` for the seeds that end in 4 or 9 and are odd. `pst lsp`, `pst mcp`,
 hover, definition, references and completion know such a label, and nothing had to change. Still to do: the trial on a
 new AI session (rule 4); the other points of this issue.
 
+### #439 After the next release: `for` expressions with blocks in the compiler and `Paths`
+
+cleanup · filed 2026-12-21, from #437
+
+v0.19 builds the compiler and can't read the body of a `for` expression that is a block (#437), so compiler/ and the
+units of std that it uses keep the `for` statements that only fill a list because the item needs lines before it.
+`W0806` points at them with "write '... := for ... do', with the lines below it and the item on the last", and
+check.repo leaves those warnings out for compiler/ and std/Paths.pst (`later` in its case). After the release: take
+the fixes where the block reads better, as std, lib and examples did, and drop that filter.
+
+### #440 After the next release: `plus`, `minus`, `times` and `negate` of the `Bits` types in System
+
+std · filed 2026-12-21, from #438
+
+System has the routines that the operators are (SPEC §4.4) for each number type, so a number meets a trait that asks
+for an operator. The `Bits` types (#438) have none yet: their bodies would be `a + b` on a `Bits8`, which v0.19, the
+seed that builds the compiler with System, refuses (`E0305`). So a generic routine whose trait asks for `plus` doesn't
+take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
+lose "but the `Bits` types".
+
+### #443 After the next release: `try` in the tests of the units that the compiler uses
+
+cleanup · filed 2026-12-21, from #431
+
+v0.19 builds the compiler and checks the tests of the units that it uses, and refuses `try` in a test (#431). So the
+tests of those units keep taking the values of their setups with `.value()` on a `Result`, which fails without the
+error, where std, lib and examples now write `let x := try f()`: System, Files, Paths, Env, Processes, Time and Clock
+of std, lib/json, and the others that the seed compiles with the compiler. After the release: their
+`let x := ....value()` of a `Result` in a test become `try`, as `pst check` tells which `.value()` are of an `Option`
+(`E0508`).
+
+### #444 After the next release: the compiler's routines that only pass on to the variants go
+
+cleanup · filed 2026-12-21, from #433
+
+v0.19 builds the compiler and doesn't know a call on a union that goes to its variant (#433), so compiler/AstDump.pst keeps
+two routines whose `case` only passes on: `typeOrExpr(this: TypeOrExpr, ...)` and `armBody(this: ArmBody, ...)`. After the
+release: give the variants' routines one name each and call that on the union, and look for others in compiler/ and the units
+of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand for the body of a `for` expression as a
+block (#439).
+
+### #446 Consider: a `Matrix` in std, and whether it should have to do with the GPU
+
+std · question · filed 2026-12-21, asked by the user
+
+Pasthon has no arrays of more dimensions. There is `Array[Array[Real, 3], 2]`, read with `m[1][2]`, where each row is a
+block of its own, and a record of one's own around one block with an `elementAt` of two numbers, for which `m[1, 2]`
+works. Programs mostly compute the place in one flat list by hand, `pixels[y * width + x]`: a search on 2026-12-21 found
+22 such lines (did 5, batchpad 12, lib/qrcode 3, Lumen 2). A column that is too large then silently gives an element of
+the next row.
+
+Claude proposed a type `Grid[T]` in std for it, one block with a size known when the program runs, `g[row, column]`, and a
+panic outside it. The user: call it matrix, and look first at whether it should be related to what a GPU does.
+
+To find out, before a proposal:
+
+- **What it is for**: a table of anything (a board, a picture, the cells of a sheet), or numbers to compute with (`plus`,
+  `times`, `transposed`), or both. A table of texts has no product. Are these one type or two, and which is `Matrix`?
+- **The size**: known when the program runs, or in the type as `examples/lumen/Matrices.pst` has it
+  (`Matrix[T, Rows, Cols]`), where the compiler refuses a wrong product. Whether one can be made from the other.
+- **More than two dimensions**, and a view of a row, a column or a part without a copy.
+- **The GPU**: what computing there asks of the type (one block, `Real32`, the order of rows and columns, alignment), so
+  that a `Matrix` could be handed over without a copy; which way there is to a GPU on Linux and on Windows (OpenGL, Vulkan,
+  OpenCL, CUDA), what is a C library that we could wrap; and what it would take to write the code that runs there in
+  Pasthon. Whether that is a unit of its own that takes a `Matrix`, or changes what a `Matrix` is.
+- **The processor first**: what the vector instructions of x86-64 give for a product of matrices, measured against gcc.
+- Who would use it: the ports, and the samples of #388.
+
+## Closed
+
 ### #431 What the AI trial of 2026-12-21 found: a list of `Some`s, a name in a lambda's `is`, messages without the unit
 
 language · library · diagnostics · filed 2026-12-21, from the trial on a new AI session (rule 4) for #348, #391, #392, #389, #386, #416, #410, #427, #406, #411
@@ -2663,75 +2733,8 @@ arm was `assert false` in Gexiv2, Gtk and Binary is a `try`; not in the units th
 else to change. The random programs have no tests, so they don't write it. Left: reading standard input whole, to
 decide.
 
-### #439 After the next release: `for` expressions with blocks in the compiler and `Paths`
-
-cleanup · filed 2026-12-21, from #437
-
-v0.19 builds the compiler and can't read the body of a `for` expression that is a block (#437), so compiler/ and the
-units of std that it uses keep the `for` statements that only fill a list because the item needs lines before it.
-`W0806` points at them with "write '... := for ... do', with the lines below it and the item on the last", and
-check.repo leaves those warnings out for compiler/ and std/Paths.pst (`later` in its case). After the release: take
-the fixes where the block reads better, as std, lib and examples did, and drop that filter.
-
-### #440 After the next release: `plus`, `minus`, `times` and `negate` of the `Bits` types in System
-
-std · filed 2026-12-21, from #438
-
-System has the routines that the operators are (SPEC §4.4) for each number type, so a number meets a trait that asks
-for an operator. The `Bits` types (#438) have none yet: their bodies would be `a + b` on a `Bits8`, which v0.19, the
-seed that builds the compiler with System, refuses (`E0305`). So a generic routine whose trait asks for `plus` doesn't
-take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
-lose "but the `Bits` types".
-
-### #443 After the next release: `try` in the tests of the units that the compiler uses
-
-cleanup · filed 2026-12-21, from #431
-
-v0.19 builds the compiler and checks the tests of the units that it uses, and refuses `try` in a test (#431). So the
-tests of those units keep taking the values of their setups with `.value()` on a `Result`, which fails without the
-error, where std, lib and examples now write `let x := try f()`: System, Files, Paths, Env, Processes, Time and Clock
-of std, lib/json, and the others that the seed compiles with the compiler. After the release: their
-`let x := ....value()` of a `Result` in a test become `try`, as `pst check` tells which `.value()` are of an `Option`
-(`E0508`).
-
-### #444 After the next release: the compiler's routines that only pass on to the variants go
-
-cleanup · filed 2026-12-21, from #433
-
-v0.19 builds the compiler and doesn't know a call on a union that goes to its variant (#433), so compiler/AstDump.pst keeps
-two routines whose `case` only passes on: `typeOrExpr(this: TypeOrExpr, ...)` and `armBody(this: ArmBody, ...)`. After the
-release: give the variants' routines one name each and call that on the union, and look for others in compiler/ and the units
-of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand for the body of a `for` expression as a
-block (#439).
-
-### #446 Consider: a `Matrix` in std, and whether it should have to do with the GPU
-
-std · question · filed 2026-12-21, asked by the user
-
-Pasthon has no arrays of more dimensions. There is `Array[Array[Real, 3], 2]`, read with `m[1][2]`, where each row is a
-block of its own, and a record of one's own around one block with an `elementAt` of two numbers, for which `m[1, 2]`
-works. Programs mostly compute the place in one flat list by hand, `pixels[y * width + x]`: a search on 2026-12-21 found
-22 such lines (did 5, batchpad 12, lib/qrcode 3, Lumen 2). A column that is too large then silently gives an element of
-the next row.
-
-Claude proposed a type `Grid[T]` in std for it, one block with a size known when the program runs, `g[row, column]`, and a
-panic outside it. The user: call it matrix, and look first at whether it should be related to what a GPU does.
-
-To find out, before a proposal:
-
-- **What it is for**: a table of anything (a board, a picture, the cells of a sheet), or numbers to compute with (`plus`,
-  `times`, `transposed`), or both. A table of texts has no product. Are these one type or two, and which is `Matrix`?
-- **The size**: known when the program runs, or in the type as `examples/lumen/Matrices.pst` has it
-  (`Matrix[T, Rows, Cols]`), where the compiler refuses a wrong product. Whether one can be made from the other.
-- **More than two dimensions**, and a view of a row, a column or a part without a copy.
-- **The GPU**: what computing there asks of the type (one block, `Real32`, the order of rows and columns, alignment), so
-  that a `Matrix` could be handed over without a copy; which way there is to a GPU on Linux and on Windows (OpenGL, Vulkan,
-  OpenCL, CUDA), what is a C library that we could wrap; and what it would take to write the code that runs there in
-  Pasthon. Whether that is a unit of its own that takes a `Matrix`, or changes what a `Matrix` is.
-- **The processor first**: what the vector instructions of x86-64 give for a product of matrices, measured against gcc.
-- Who would use it: the ports, and the samples of #388.
-
-## Closed
+2026-12-21: **reading standard input whole** needed no decision: `stdin().readAll()` of `Files` does it, and the AI hadn't
+found it. The comment of `readln` and the guide name it now. That was the last point.
 
 ### #445 An `Array` has no text: `"{a}"` is `E0421`
 
