@@ -2295,7 +2295,7 @@ function passesFields(this: Lowering, c: Call, id: Integer, whole: Set[Integer])
                 if m.params[i].isVar then
                     if not this.takesFields(callee.value(), i) then return Some(false)
                 else if m.params.length() > 6 or not this.readsByFields(callee.value(), i) then
-                    return Some(false)
+                    if not this.takesFields(callee.value(), i) then return Some(false)
             else if not this.onlyFields([a.expr], id, whole: whole, passing: true) then
                 return Some(false)
     for x in m.extra do
@@ -2349,11 +2349,14 @@ function takenApart(this: Lowering, callee: Callee, m: Match, types: List[Type])
                     bits := bits or (1 shl i)
     return bits
 
-{ Whether the `var` parameter `i` of the routine `callee`, a record, can be given as the address
-  of its fields, which the body keeps as its own (`fieldsFromHome`): it only reads and changes
-  its fields, puts whole records in it, and gives it on as a `var` argument where that can be
-  done so too (`keptApart`). A routine that calls itself so is assumed to, while it is found
-  out; what was found from that is taken back if it doesn't (`Lay.assumed`). }
+{ Whether parameter `i` of the routine `callee`, a record, can have the fields of one that the
+  caller keeps as its fields. A `var` parameter gets the address of the fields, which the body
+  keeps as its own (`fieldsFromHome`): it only reads and changes its fields, puts whole records in
+  it, and gives it on as a `var` argument where that can be done so too (`keptApart`). Any other
+  gets a block in the caller's frame (`onStack`), which the body only reads the fields of, also by
+  giving it on where that can be done so too: it is never counted or kept. A routine that calls
+  itself so is assumed to, while it is found out; what was found from that is taken back if it
+  doesn't (`Lay.assumed`). }
 function takesFields(this: Lowering, callee: Callee, i: Integer): Boolean
     let l := this.l
     let sym := callee.sym
@@ -2365,12 +2368,13 @@ function takesFields(this: Lowering, callee: Callee, i: Integer): Boolean
     inc(var l.findingOut)
     var ok := false
     let p := l.env.sig(sym).params[i]
-    if sym.node is Routine(r) and p.isVar and not l.takesAddress(sym, r) then
-        let pid := p.sym.value().id
+    let pid := p.sym.value().id
+    if sym.node is Routine(r) and not l.takesAddress(sym, r) and (p.isVar or not (pid in l.env.changedParams)) then
         let outer := l.at
         l.at := l.inside(callee)
         var w := Wholes()
-        this.wholeIn(r.body.stmts, pid, true, var w)
+        if p.isVar then
+            this.wholeIn(r.body.stmts, pid, true, var w)
         ok := not w.returned and this.onlyFields(r.body.bodyExprs(), pid, whole: w.names, passing: true)
         l.at := outer
     dec(var l.findingOut)
@@ -5122,7 +5126,8 @@ function callTo(
     let placed := if sink is Some(_) then this.placedHere(callee, m) else None
     let first := this.now.length()
     var shared := if here is Some(_) or placed is Some(_) then this.sharedArgs(callee, m, types) else []
-    var args := this.argumentsHere(callee, m, types, var shared)
+    let stacked := if here is None and placed is None then this.stackedArgs(callee, m, types) else 0
+    var args := this.argumentsHere(callee, m, types, var shared, stacked: stacked)
     if this.at < 0 then
         this.forgetHeld(count)
         return this.f.constant(0)
@@ -5338,6 +5343,7 @@ function argumentsHere(
     m: Match,
     types: List[Type],
     var roots: List[Option[Parts]],
+    stacked: Integer := 0,
 ): List[Reading]
     var args := for _ in m.params do Reading(v: -1)
     for i, p in m.params.indexed() do
@@ -5346,10 +5352,66 @@ function argumentsHere(
                 let parts := this.allotted(q)
                 this.keep(m.slots[i].slotExpr(), parts)
                 roots[i] := Some(parts)
+        else if (stacked shr i) mod 2 = 1 then
+            args[i] := Reading(v: this.onStack(m.slots[i].slotExpr(), types[i]))
         else if not p.isVar or m.slots[i] is None then
             args[i] := this.argument(i, m, types, callee.sym.file)
             this.hold(args[i], types[i])
     return args
+
+{ The value parameters of the call `m` of `callee`, whose parameters have the `types`, one bit each,
+  that get a block in the frame of the caller (`onStack`): the argument is a record of numbers that
+  is kept as its fields or made there (`isMade`), and the body only reads its fields
+  (`takesFields`). }
+function stackedArgs(this: Lowering, callee: Callee, m: Match, types: List[Type]): Integer
+    let l := this.l
+    if l.strict then return 0
+    var bits := 0
+    for i, p in m.params.indexed() do
+        if p.isVar or i >= 62 or m.slots[i] is None then continue
+        let x := m.slots[i].slotExpr().unparen()
+        let named := x is Name(_)
+        if named then
+            if this.parts.length() = 0 or this.partOf(x) is None or this.partOf(x).value().fields.length() = 0 then
+                continue
+        else if not (x is Call(_) or x is Binary(_) or x is Unary(_)) then
+            continue
+        if not l.plainRecord(types[i]) or l.typeOfExpr(x) <> types[i] then continue
+        if (named or this.isMade(x, types[i])) and this.takesFields(callee, i) then
+            bits := bits or (1 shl i)
+    return bits
+
+{ A block of the record `e`, of type `t`, in the frame of the routine, which is kept as its fields or
+  made here (`stackedArgs`): its count is that of a block in the data, which never reaches 0, as
+  it isn't freed. }
+function onStack(this: ref Lowering, e: Expr, t: Type): Integer
+    let l := this.l
+    let count := this.now.length()
+    var p := Parts(ty: t)
+    if this.partOf(e) is Some(q) and q.fields.length() > 0 then
+        p := q
+    else
+        p := this.allotted(l.inFields(t))
+        this.keep(e, p)
+    if this.at < 0 then
+        this.cutTo(count)
+        return this.f.constant(0)
+    let leaves := p.leaves()
+    this.f.slots.add(8 * (leaves.length() + 2))
+    let block := this.f.row(Op.Slot, Ty.Address, n: this.f.slots.length() - 1)
+    _ := this.put(Op.Store, Ty.Nothing, x: block, z: this.f.constant(l.immortal()), n: memoryAt(Memory.Slot, disp: Rc))
+    _ := this.put(
+        Op.Store,
+        Ty.Nothing,
+        x: block,
+        z: this.data(l.recordDesc(t, noSpan())),
+        n: memoryAt(Memory.Slot, disp: Desc),
+    )
+    for k, leaf in leaves.indexed() do
+        let n := memoryAt(Memory.Slot, disp: Fields + 8 * k)
+        _ := this.put(Op.Store, Ty.Nothing, x: block, z: Integer(this.now[leaf.at]), n: n)
+    this.cutTo(count)
+    return block
 
 { The variables that the `var` argument `e` is in, if it is in any. }
 function variablesOf(this: Lowering, e: Expr): Option[Parts]

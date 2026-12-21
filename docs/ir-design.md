@@ -205,7 +205,11 @@ whose body treats that parameter as such a `var` (`takesFields`, also where it g
 assumed while that is found out for a routine that calls itself): the caller puts the fields in its
 slots and gives their address, the first there and each other 8 bytes before the last, and the
 callee is an instance of its own (`Inst.taking`) that takes them into variables and puts them back
-where it leaves, as for any `var` parameter, and gives that address on as it is.
+where it leaves, as for any `var` parameter, and gives that address on as it is. Such a variable, or a
+record made as the argument, given to a value parameter of a routine that isn't written in place and
+whose body only reads its fields, also by giving it on so (`takesFields`), gets a block in the
+caller's frame (`onStack`): a header with the count of a block in the data, which never reaches 0,
+and the fields. The callee is the same instance as for any block, and never keeps or frees it.
 
 **Iterators and lambdas.** An iterator is kept as its fields, each a variable, if `next` is written in
 the loop and it and what it calls only use the fields; so is an item of which the loop only uses the
