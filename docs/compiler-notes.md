@@ -315,6 +315,10 @@ numbers below with "off" or "from the tree" are of.
   Step 4, a `case` or `if` expression in such a `let` (`let hit := case nearest(...) of Some(met): met`), each
   branch kept into the same variables: Lumen 1.6% fewer instructions, as `nearest` still makes the `Hit` it gives
   (its `var best` goes whole to `search` as a `var` argument); the compiler +0.04%.
+  Then a small routine is also written in place for a record made as its argument (`dot(a - b, n)`,
+  `hasApart`): Lumen tiny 3.8% and room 6.4% fewer instructions, the compiler building itself +0.33%
+  instructions and +15 KB (0.4%) code, as its own small routines given a made `Span` or so are written
+  in place too.
 - **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
   the IR, and C at `gcc -O1`:
 

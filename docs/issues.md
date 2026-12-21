@@ -1778,6 +1778,9 @@ given as its fields (`Giving.ItemFields`) if the arm only reads them or is the i
 `light`'s `hit` is so now: 1.6% fewer instructions, as `nearest` still makes the `Hit` (its `var best` goes
 whole to `search` as a `var` argument). Case build.records-apart.
 
+2026-12-21, step 2 again: a small routine is also written in place for a record made as its argument, as
+`dot(a - b, n)` (`hasApart`): Lumen tiny 3.8% and room 6.4% fewer instructions; the compiler +0.4% code.
+
 ### #401 Small things of the language and its messages, met while writing Lumen
 
 language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's
