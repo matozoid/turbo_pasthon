@@ -244,7 +244,9 @@ without code of its own, such as `sqrt`, is as a value the lambda that calls it 
 `at := node.next`, where `node` takes over the reference that `at` lets go of.
 
 **What is borrowed.** A field, an element or a length is read through borrowed values, without a
-`copy`. An argument is borrowed from its place, if what comes after it in the call changes nothing,
+`copy`. An argument is borrowed from its place, if what comes after it in the call changes nothing
+(a call of a function without `var` parameters whose body only gives such an expression, as
+`ray.inverse()` that makes a record of numbers, changes nothing either: `calmBody`),
 no `var` argument is in the same variable, and the routine can't reach a box on the way to it. In
 each other case lowering takes a `copy`, as it has the tree to see that by; the pass then removes
 those that turn out to be only read. What is borrowed from a box lasts until the next thing that may

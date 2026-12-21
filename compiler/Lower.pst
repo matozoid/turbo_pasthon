@@ -4014,46 +4014,55 @@ function isPlace(this: Lowering, e: Expr): Boolean
         else:
             return false
 
-{ Whether computing `e` calls no routine of the program and changes nothing, so that what was
-  read before it stays as it is. }
-function isCalm(this: Lowering, e: Expr): Boolean
+{ Whether computing `e` calls no routine of the program and changes nothing, so that what was read
+  before it stays as it is; with `calls`, it may call a function that only gives such an expression
+  (`calmBody`): for what isn't in a box, which a call ends the borrowing of in the IR. }
+function isCalm(this: Lowering, e: Expr, calls: Boolean := false): Boolean
     let l := this.l
-    if l.opCall(e) is Some(_) then return false
+    if l.opCall(e) is Some(c) then
+        if not calls or not this.calmBody(c) then return false
+        for k in e.exprKids() do
+            if not this.isCalm(k, calls: true) then return false
+        return true
     case e of
         IntLit(_), RealLit(_), BoolLit(_), CharLit(_), StringLit(_):
             return true
         Paren(x):
-            return this.isCalm(x.inner)
+            return this.isCalm(x.inner, calls: calls)
         Name(n):
             return if l.refSym(n.span) is Some(sym) then this.isReady(sym) else false
         FieldAccess(x):
             let t := l.typeOfExpr(x.target)
             if t = noneT() or t is TypeValueT(_) then
                 return if l.refSym(x.name.span) is Some(sym) then this.isReady(sym) else false
-            return this.isCalm(x.target)
+            return this.isCalm(x.target, calls: calls)
         Deref(x):
-            return this.isCalm(x.target)
+            return this.isCalm(x.target, calls: calls)
         Index(x):
             return this.namesOne(e) or (
-                this.isCalm(x.target)
-                and this.isCalm(x.items[0].itemExpr())
+                this.isCalm(x.target, calls: calls)
+                and this.isCalm(x.items[0].itemExpr(), calls: calls)
                 and l.looksQuietly(l.typeOfExpr(x.target))
             )
         Unary(x):
-            return this.isCalm(x.operand)
+            return this.isCalm(x.operand, calls: calls)
         Binary(x):
             let t := l.typeOfExpr(x.left)
-            return (l.plain(t) or t = stringT()) and x.op <> "in" and this.isCalm(x.left) and this.isCalm(x.right)
+            return (l.plain(t) or t = stringT()) and x.op <> "in" and this.isCalm(x.left, calls: calls) and this.isCalm(x.right, calls: calls)
         Call(c):
             if l.callOf(c) is Some(m) then
-                if m.sig.kind <> "routine" or m.sig.sym is None then return false
-                let name := l.builtinOf(m.sig.sym.value(), m)
-                if not (name in ["abs", "min", "max", "length", "byteLength", "charCount", "sqrt", "popCount"]) then
-                    return false
+                if m.sig.sym is None or m.extra.length() > 0 then return false
+                if m.sig.kind = "routine" then
+                    let name := l.builtinOf(m.sig.sym.value(), m)
+                    let quiet := name in ["abs", "min", "max", "length", "byteLength", "charCount", "sqrt", "popCount"]
+                    if not quiet and not (calls and this.calmBody(c)) then
+                        return false
+                else if not calls or m.sig.kind <> "record" or not l.plainRecord(l.typeOfExpr(e)) then
+                    return false  { a record with references may have a destroy hook, which runs where it goes }
                 for sl in m.slots do
-                    if sl is Some(a) and not this.isCalm(a.expr) then return false
+                    if sl is Some(a) and not this.isCalm(a.expr, calls: calls) then return false
                 return true
-            return this.isCalm(c.args[0].value)
+            return this.isCalm(c.args[0].value, calls: calls)
         else:
             return false
 
@@ -4062,6 +4071,28 @@ function isCalm(this: Lowering, e: Expr): Boolean
 function putInUnion(this: Lowering, sym: ref Symbol, cd: ConstDecl): Boolean
     if cd.noValue or cd.declType is None then return false
     return this.l.kind(this.l.env.constType(sym)) = "union"
+
+{ Whether the call `c` is of a function without `var` parameters or type parameters whose body only
+  gives an expression that changes nothing (`isCalm`), such as one that makes a record of the fields
+  of its parameter: the call then changes nothing either. }
+function calmBody(this: Lowering, c: Call): Boolean
+    let l := this.l
+    let mo := l.callOf(c)
+    if mo is None or mo.value().sig.sym is None or mo.value().sig.tparams.length() > 0 then return false
+    let sym := mo.value().sig.sym.value()
+    if l.calms.get(sym.id) is Some(known) then return known
+    l.calms[sym.id] := false  { while it is found out, for one that calls itself }
+    var ok := false
+    let callee := l.calleeOf(c)
+    let sg := l.env.sig(sym)
+    if callee is Some(_) and sym.node is Routine(r) and sg.isFunction and not sg.params.any(p => p.isVar) and r.body.stmts.length() = 1 then
+        if r.body.stmts[0] is Return(x) and x.value is Some(v) then
+            let outer := l.at
+            l.at := l.inside(callee.value())
+            ok := this.isCalm(v, calls: true)
+            l.at := outer
+    l.calms[sym.id] := ok
+    return ok
 
 { Whether the value of `sym` is there without computing anything first. }
 function isReady(this: Lowering, sym: ref Symbol): Boolean
@@ -6326,7 +6357,7 @@ function staysPut(this: Lowering, i: Integer, m: Match, types: List[Type], file:
     let root := l.rootOf(e)
     for j, p in m.params.indexed() do
         if m.slots[j] is Some(sl) and j <> i then
-            if (j > i or p.isVar) and not this.isCalm(sl.expr) then return false
+            if (j > i or p.isVar) and not this.isCalm(sl.expr, calls: boxes.length() = 0) then return false
             if p.isVar and (boxes.length() > 0 or l.rootOf(sl.expr) = root) then return false
         else if j > i and p.default is Some(e2) then  { which is computed after it }
             let outer := l.at
