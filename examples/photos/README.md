@@ -2,7 +2,7 @@
 
 A photo catalogue: the Exif of JPEG files in a SQLite database, a GTK window with a grid of
 thumbnails by the time they were taken, and contact sheets in PDF. It is a sample of how a
-Pasthon program of some size is written (#388 in `docs/issues.md`): about 2,000 lines in fourteen
+Pasthon program of some size is written (#388 in `docs/issues.md`): about 2,000 lines in thirteen
 units, a quarter of them tests.
 
 ## Running it
@@ -56,7 +56,7 @@ frame header), editing tags, albums, and a larger view of a photo.
 |---|---|
 | `Gtk`: a window of a search entry, a canvas and labels; its events, keys of the window and of the canvas | `Browser.pst` (`browser`, `handle`, `keyPressed`) |
 | a worker beside the window: thumbnails asked for with `send`, read with `ready()`, and `wait` on the window's source and the worker's | `Browser.pst` (`load`, `turn`, `takeThumbnails`), `Thumbnails.pst` (`makeThumbnails`) |
-| `Cairo`: the grid drawn on a surface and presented in the canvas; contact sheet pages | `Browser.pst` (`draw`), `Sheets.pst` (`drawPage`) |
+| `Cairo`: the grid drawn on a surface and presented in the canvas; the pages of a PDF file | `Browser.pst` (`draw`), `Sheets.pst` (`writeSheet`, `drawPage`) |
 | jobs, one per core, for the thumbnails of a page, and four at once for reading files to import | `Sheets.pst` (`thumbnailsOf`), `Catalogs.pst` (`importDirectory`) |
 | `Sqlite`: a schema with its version in `user_version`, parameters, a transaction, `LIKE` with `ESCAPE` | `Catalogs.pst` |
 | `Gexiv2`: the tags of a photo read from bytes | `Exif.pst` (`readFacts`) |
@@ -69,7 +69,7 @@ frame header), editing tags, albums, and a larger view of a photo.
 | typed constants: a `Map` from keys to moves, a `Set` of extensions, a `BitSet[Byte]`, bytes | `Grids.pst` (`Moves`), `Catalogs.pst` (`Extensions`), `Exif.pst` |
 | `compare` of `System` on dates | `Queries.pst` (`parseQuery`) |
 | an enum with fields: Exif's orientations, with their turns and a label | `Exif.pst` (`Orientation`), `Thumbnails.pst` (`upright`) |
-| `external` C functions of a library that a lib unit lacks, a resource record that frees them | `PdfFiles.pst`, `SamplePhotos.pst` |
+| `external` C functions of a library that a lib unit lacks, a resource record that frees them | `SamplePhotos.pst` |
 | `Args` with subcommands and an option of the program after them | `Photos.pst` |
 | pure layout apart from the window, tested without one | `Grids.pst` |
 
@@ -95,8 +95,9 @@ them, on an i5-6500, best of three:
 | `import` again, nothing changed | 30 |
 | `show`: the first thumbnails drawn, from the window's start | 80 |
 | `show`: all 1,000 thumbnails made and drawn | 500 |
-| `sheet` of 50 pages | 3,000 |
+| `sheet` of 50 pages | 1,500 |
 
 The window's worker makes the thumbnails one after another; the first screen is there after the
-first twenty or so. A contact sheet page is drawn as a picture of 1,190 by 1,684 pixels and
-compressed into the PDF file: half of its time is zlib's (#426).
+first twenty or so. A contact sheet is drawn straight into the PDF file, its text as text and the
+thumbnails as pictures: 50 pages are 690 kB. Most of its time is making the 1,000 thumbnails and
+compressing them.

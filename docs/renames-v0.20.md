@@ -54,6 +54,13 @@ program's own directory. A program on an older release first goes to v0.19
 
 ## The libraries
 
+- **`Cairo`**: the `width` and `height` of a `Surface` are `Real` instead of `Integer`, as the size of a page is
+  no whole number. They are in the units of what is drawn, and `scale` stays an `Integer`. What to change is an
+  error (`E0300`, `E0305`): where an `Integer` is needed, for another `surface` or `sprite`, for a comparison with the size
+  of a widget or to count pixels, write `round(s.width)`; `Real(s.width)` can be `s.width`. An `Image` and
+  `Pixels` keep their `Integer`s.
+- **`Cairo`** draws to files (SPEC §14.1): `createPdf` and `createSvg`, with `showPage` and `finish`. A program that
+  painted a `Surface` on a PDF page through C functions of its own can draw on the page itself.
 - **`Workers`**: `w.join()` waits until a worker has ended and drops what it sent and nobody read; it gives the
   error of a worker that can fail. Nothing has to change. A loop over `awaited()` whose body does nothing can be
   `w.join()`.

@@ -6402,7 +6402,8 @@ All are called on the `ref Ui`. The fine points:
 - `GdkPixbuf` and `Gdk` have the other libraries of GTK, raw. The unit keeps no memory of C:
   callbacks find their data through `handle` of `C`.
 
-**`cairo`**: `Cairo` draws in a picture in memory, on cairo (`libcairo.so.2`).
+**`cairo`**: `Cairo` draws in a picture in memory, or on the pages of a PDF or an SVG file, on cairo
+(`libcairo.so.2`).
 
 ```pascal
 let s := surface(200, height: 100, scale: 1)
@@ -6414,7 +6415,26 @@ try s.writePng(path("dot.png"))
 ```
 
 - A `Surface` comes from `surface` or `sprite`, and an `Image` from `image`, see-through or of `Pixels`. Both are resource
-  records (§11.1), held as a `ref`. Colours are `$RRGGBB`.
+  records (§11.1), held as a `ref`. Colours are `$RRGGBB`. The `width` and `height` of a `Surface` are `Real`, in the units
+  of what is drawn; its `scale` is the pixels to a unit.
+- `createPdf(path, width, height)` and `createSvg(path, width, height)` give a `Surface` that draws to a file, its size and
+  units in points (1/72 inch), or an `Err` if the file can't be made. `pdf.showPage()` ends a page and begins the next,
+  with the colour, font, clip and scale as they were; an empty last page isn't written. `finish()` completes the file, and
+  gives the error of writing it, also when it is called again. Without it the file is completed when the last reference
+  goes, and an error is lost. The text of a PDF stays text; that of an SVG becomes shapes.
+
+  ```pascal
+  let pdf := try createPdf(path("report.pdf"), 595.28, 841.89)    { A4 }
+  pdf.setFont(12.0)
+  for i, line in lines.indexed() do
+      if i > 0 then pdf.showPage()
+      pdf.drawText(72.0, y: 72.0, text: line)
+  try pdf.finish()
+  ```
+
+  A page has no pixels: `pixel`, `blur`, `filterColors`, `writePng` and `present` of `Gtk` panic on it. So do `showPage` on
+  an SVG file, which has one page, both routines on a picture and inside a group, and whatever draws or measures after
+  `finish`.
 - A path is made with `moveTo`, `lineTo`, `curveTo`, `closePath`, `rectangle`, `circle` and
   `roundedRect`, and then used by `stroke`, `fill` or `clip`. `setLineWidth`, `setDash`,
   `setLineCap` and others say how, and `translate`, `scale` and `rotate` move what comes.

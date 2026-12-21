@@ -40,6 +40,10 @@ reference; `pst query explain CODE` explains an error code.
   `let r := try runForOutput(path("git"), ["status"])`, with `r.status`, `r.output` and `r.errors`,
   not a file to read back. A parameter or variable named `path` hides
   the function `path`: name it otherwise, or write `Paths::path(...)`.
+- Is what the program draws to be printed or sent, as a report, a label or a chart? Then it draws with
+  `Cairo` on `createPdf(file, 595.28, 841.89)`, sizes in points, with `showPage()` between pages and
+  `try pdf.finish()` at the end: the text stays text, and lines are sharp. Is it to be shown in a window, or are
+  its pixels read or blurred? Then it is a `surface`. Not a `surface` with a high `scale` painted on a page.
 - A name can be written after its unit and `::`: `Paths::path("x")`, `Net::Address`,
   `Terminal::Stream.Output`. It has to be where two units in `uses` have the name (`E0110`)
   or something nearer hides it. A dot is for what is in a type or a value (`Color.Red`,

@@ -2588,27 +2588,6 @@ Opening: `Files.readAll` is 61% of the 152 ms, most of it checking that the 10 M
 `rt_from_bytes` 16%), about 170 MB a second; `toLines` is the rest, a string for each line. A check that goes over a run
 of ASCII several bytes at once would take most of it away, here and in `join` (#423).
 
-### #426 `Cairo` draws only into pictures: no PDF file of pages
-
-library · shortcoming · filed 2026-12-20, from the sample Photos (#388)
-
-A contact sheet, a report or a map to print is a PDF file. cairo writes one (`cairo_pdf_surface_create`,
-`cairo_show_page`, and SVG and PostScript beside it, all in `libcairo.so.2`), but `Cairo` makes a `Surface` only of an
-image in memory (`surface`, `sprite`), and its `cr` is private, so a program can't draw on another kind.
-examples/photos/PdfFiles.pst declares the C functions itself, draws each page with `Cairo` on an image of 1,190 by
-1,684 pixels and paints it whole onto a PDF page. So the text of a sheet can't be selected or searched, a page is a
-picture, and half the time of a sheet of 50 pages (2.9 s) is zlib compressing those pictures, where the thumbnails
-alone would be a fraction of it. Asked: a `Surface` whose drawing goes to the pages of a PDF file, with a routine for
-the next page and one that finishes the file, so that `PdfFiles.pst` goes; the names, and whether SVG comes with it, are
-the user's.
-
-**Decided with the user, 2026-12-21 (Claude's proposal):** `createPdf(path, width, height)` and `createSvg(...)` (sizes in
-points, `Real`) give a `Surface` that draws to the file, `showPage()` begins the next page, and `finish()` completes the
-file and gives the error of writing it. All of it is cairo's own (`cairo_pdf_surface_create`, `cairo_svg_surface_create`,
-`cairo_show_page`, `cairo_surface_finish`), where a picture, a PDF and an SVG are one type too, so there is no type of its
-own for pages: what needs pixels (`pixel`, `blur`, `filterColors`, `writePng`) panics on one and says so.
-`PdfFiles.pst` goes from Photos.
-
 ### #427 Small things of the language, std, lib and the guide, met while writing Photos
 
 language · library · docs · diagnostics · filed 2026-12-20, from the sample Photos (#388); see #394, #401, #410, #414, #419, #422 and #424
@@ -2780,6 +2759,37 @@ of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand
 block (#439).
 
 ## Closed
+
+### #426 `Cairo` draws only into pictures: no PDF file of pages
+
+library · shortcoming · filed 2026-12-20, from the sample Photos (#388)
+
+A contact sheet, a report or a map to print is a PDF file. cairo writes one (`cairo_pdf_surface_create`,
+`cairo_show_page`, and SVG and PostScript beside it, all in `libcairo.so.2`), but `Cairo` makes a `Surface` only of an
+image in memory (`surface`, `sprite`), and its `cr` is private, so a program can't draw on another kind.
+examples/photos/PdfFiles.pst declares the C functions itself, draws each page with `Cairo` on an image of 1,190 by
+1,684 pixels and paints it whole onto a PDF page. So the text of a sheet can't be selected or searched, a page is a
+picture, and half the time of a sheet of 50 pages (2.9 s) is zlib compressing those pictures, where the thumbnails
+alone would be a fraction of it. Asked: a `Surface` whose drawing goes to the pages of a PDF file, with a routine for
+the next page and one that finishes the file, so that `PdfFiles.pst` goes; the names, and whether SVG comes with it, are
+the user's.
+
+**Decided with the user, 2026-12-21 (Claude's proposal):** `createPdf(path, width, height)` and `createSvg(...)` (sizes in
+points, `Real`) give a `Surface` that draws to the file, `showPage()` begins the next page, and `finish()` completes the
+file and gives the error of writing it. All of it is cairo's own (`cairo_pdf_surface_create`, `cairo_svg_surface_create`,
+`cairo_show_page`, `cairo_surface_finish`), where a picture, a PDF and an SVG are one type too, so there is no type of its
+own for pages: what needs pixels (`pixel`, `blur`, `filterColors`, `writePng`) panics on one and says so.
+`PdfFiles.pst` goes from Photos.
+
+Done 2026-12-21: `createPdf`, `createSvg`, `showPage` and `finish` in lib/cairo/Cairo.pst, as decided. The `width` and
+`height` of a `Surface` are `Real` now, as a page of 595.28 by 841.89 points has no whole size; `scale` is 1 on a page.
+`showPage` panics on an SVG file: cairo 1.18 writes a second page as `<pageSet>`, which is no SVG, and librsvg shows
+nothing of it. A second `finish` gives what the first gave, whatever draws or measures after it panics, and a file whose
+last reference goes without it is completed, its error lost. `present` of `Gtk` refuses a page. In Photos `PdfFiles.pst`
+is gone: a sheet of 50 pages takes 1.5 s instead of 2.8 s, 31 MB of memory instead of 57 MB, and is 690 kB instead of
+5.0 MB, with its text as text (read back with pdftotext). Case lib.cairo-pages, under valgrind too, and tests in the
+unit; the guide says when to draw on a page. `pst lsp` was not run; `pst query` (completion, hover, symbols) and
+`pst index` were checked and know the routines, and nothing had to change.
 
 ### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
 
