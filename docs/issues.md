@@ -2033,6 +2033,12 @@ something that `Some[T]`, the distinct type, takes from its `T`: it is a rule of
 variants in the order in which the union names them, and two values of one variant by that variant's own order). To find
 out: what an `Option` and a `Result` do with `<` and `sorted()` today, and whether this rule for unions is the one to have.
 
+**Decided with the user, 2026-12-21 (Claude's proposal), the order of `Option`:** `System` declares
+`compare[T: Ordered](a, b: Option[T]): Order` with `None` before every `Some` and two `Some`s by what they hold (#433: a
+union's order is its own declared `compare`, never derived). `Result` gets no order. Why `None` first: nothing sorts below a
+value as the empty text does, and Rust's `Option` orders so. Data that wants missing values last sorts by its own
+comparison. The rest of this issue (what a distinct type has by itself) stays open, low.
+
 ### #408 Vault backs up 300 MB in 33 s with one job: 69% of it is `Zlib`'s deflate, 1.4 times `gzip -6`
 
 libraries · speed · filed 2026-12-20, from the sample Vault (#388); see #346, #400
