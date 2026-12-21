@@ -2596,6 +2596,8 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
 
+## Closed
+
 ### #435 Gtk: Key events from a `dialogWindow`
 
 lib · gtk3 · request · high · filed 2026-12-21, from did
@@ -2604,7 +2606,7 @@ did asks for `EventKind.Key` events from a `dialogWindow` as from the main windo
 also closes on Backspace (modal.js:64), and did would look for `KeyBackspace` itself. `onDialogKey` passes on only
 Escape.
 
-## Closed
+Closed 2026-12-21: it was there already. A dialog window is a window, so `ui.windowKeys(dialog)` gives its other keys as Key and KeyUp events of it; `onDialogKey` takes Escape before them, so Escape stays its Quit alone. `dialogWindow`'s comment says so now, and the test "a dialog window gives its keys after windowKeys, and Escape stays its Quit" shows it with Backspace.
 
 ### #429 A lambda without a value is taken for `function(...): R`, and the routine then has no value to return
 
