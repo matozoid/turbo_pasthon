@@ -19,6 +19,10 @@ program's own directory. A program on an older release first goes to v0.18
   or `break`. Nothing has to change. A `case` that was asked twice, an `if x is None then` with what to do before
   it, or a `var` with a dummy value that the arms of a statement filled, can be one `let` with such arms. A
   block of more than ten lines gets the warning `W0820`, as it reads better as a routine.
+- **A label goes down through a union that is a variant of the one matched** (SPEC §7.6): over `ImportError =
+  FileError | CatalogError`, `Err(NotAPhoto(p)):` is `Err(FileError(NotAPhoto(p))):`. Nothing has to change; the
+  unions on the way can be left out of a label. A variant that two unions on the way both have is `E0603`, which
+  names both ways: there the label stays written out. Before, such a label was `E0603` in every case.
 
 ## The libraries
 

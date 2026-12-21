@@ -457,7 +457,10 @@ Not a `let` for each step only to make lines short.
   union is a variant of another all the same, as `LoadError = FileError | GraphError` for two
   kinds of errors that are handled apart, a variant of the inner one goes into the outer one by
   itself: `let e: LoadError := UnknownTask(...)`, `return Err(Circle(...))`. Is it in two of the
-  inner ones? Then say which first: `let g: GraphError := UnknownTask(...)`. The other
+  inner ones? Then say which first: `let g: GraphError := UnknownTask(...)`. A label goes down
+  the same way: `Err(UnknownTask(t)):` over a `LoadError`, not `Err(GraphError(UnknownTask(t))):`;
+  the inner union is named only for all of its variants at once, `Err(FileError(e)):`, or where
+  the variant is in two of them (`E0603` names both ways). The other
   way, from the wide union to the small one, takes a `case`. A whole `Result` isn't converted:
   write `return Ok(try load(n))`, not `return load(n)`.
 - Values that must have one type, the items of `[...]` or the branches of an `if`, get the

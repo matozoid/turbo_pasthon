@@ -1954,7 +1954,7 @@ procedure caseOf(
         let labels := if i < stmtArms.length() then stmtArms[i].labels else exprArms[i].labels
         for lb in labels do
             rows.add(TreeRow(label: [lb], arm: i))
-            nested := nested or lb.isNested()
+            nested := nested or lb.isNested() or l.climbsDown(st, lb)
         if labels.length() = 0 then
             rows.add(TreeRow(label: [], arm: i))
     if not nested and subject.unparen() is Call(c) and this.opens(c, st) is Some(callee) then
@@ -2170,6 +2170,9 @@ function steps(var this: Lay, t: Type, lb: Label): List[PatStep]
     while true do
         let i := this.variantIndex(t, at[0])
         out.add(PatStep(t: t, i: i))
+        if this.climbsDown(t, at[0]) then  { into the union on the way down }
+            t := this.heldType(t, i)
+            continue
         var inner: List[Label] := []
         if at[0] is VariantLabel(v) then
             inner := v.inner
@@ -2245,6 +2248,10 @@ procedure tree(
             for j, r in rows.indexed() do
                 if places[j] < 0 then
                     sub.add(r)
+                else if places[j] = i and l.climbsDown(t, r.label[0]) then  { on the way down }
+                    if item < 0 then
+                        item := this.named(v, t, i: i)
+                    sub.add(TreeRow(label: r.label, arm: r.arm))
                 else if places[j] = i then
                     var inner: List[Label] := []
                     if r.label[0] is VariantLabel(x) then
@@ -2464,7 +2471,7 @@ procedure bind(this: ref Lowering, x: IsExpr, no: ref Join, ahead: Ahead)
 procedure isTest(this: ref Lowering, x: IsExpr, yes, no: ref Join)
     let l := this.l
     let t := l.typeOfExpr(x.subject)
-    if x.label.isNested() then
+    if x.label.isNested() or l.climbsDown(t, x.label) then
         let steps := l.steps(t, x.label)
         let last := steps[steps.length() - 1]
         let place := l.managed(t) and this.isPlace(x.subject)
@@ -4134,7 +4141,8 @@ function valueHere(this: ref Lowering, e: Expr): Integer
         IfExpr(x):
             return this.conditional(x, t)
         IsExpr(x):
-            if not (x.subject.unparen() is Call(_) or x.label.isNested()) then return this.isValue(x)
+            let down := l.climbsDown(l.typeOfExpr(x.subject), x.label)
+            if not (x.subject.unparen() is Call(_) or x.label.isNested() or down) then return this.isValue(x)
             let r := this.variable(f.constant(0), Ty.Int)
             let yes := this.join()
             let fin := this.join()

@@ -2454,6 +2454,17 @@ language · library · docs · diagnostics · filed 2026-12-20, from the sample 
   `Err(NotAPhoto(path: file, reason: readFacts(bytes).errorOr("")))` became a `case` with two arms
   (`hashAndFacts` in Catalogs.pst). Small; an `error()` that gives an `Option[E]` would do.
 
+2026-12-21: the second point done, as decided: a label goes down by itself through a union that is a variant of the one
+it is for, as a value goes up (SPEC §7.6): `Err(NotAPhoto(e)):` over a `Result[T, ImportError]` is
+`Err(FileError(NotAPhoto(e))):`, in what it fits, covers and binds, also after `is`, with `var` and through a generic
+union. Where the union has the variant itself, that is the one; where two unions on the way have it, the label is
+`E0603` naming both ways written out. What a `case` leaves out (`E0602`) is named written out, `Left(B(_))`. Photos
+had no label with a level written out to drop: its `Err(FileError(e)):` takes both file errors at once and stays.
+Cases build.union-down (debug and release under valgrind) and check.union-down; tests/RandomPrograms.pst goes down
+into `Stack` for the seeds that end in 4 or 9 and are odd. `pst lsp`, `pst mcp`, `pst query` and `pst index` checked:
+hover, definition, references and completion know such a label, and nothing had to change. Still to do: the trial on a
+new AI session (rule 4); the other points of this issue.
+
 ### #428 After the next release: `NullPointer` and `lend` in the units of the compiler
 
 library · cleanup · filed 2026-12-20, from #418

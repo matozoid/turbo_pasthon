@@ -3198,6 +3198,20 @@ case readln() of
     Err(e):         return Err(e)
 ```
 
+A union that is a variant of another needs no label of its own on the way: as a value of its
+variant becomes one of the union around it (§4.7), a label goes down to the variant by itself. With
+`FileError = NotAPhoto | Unreadable` and `ImportError = FileError | CatalogError`, the arm
+`Err(NotAPhoto(p)):` is `Err(FileError(NotAPhoto(p))):`, and `FileError(e):` stays for the file
+errors that the arms before it leave:
+
+```pascal
+case importOne(file) of
+    Ok(photo):          shown.add(photo)
+    Err(NotAPhoto(p)):  skipped.add(p.path)
+    Err(FileError(e)):  problems.add(e)
+    Err(CatalogError(e)): return Err(e)
+```
+
 The name in a label is a copy of what the variant holds, which can't change (`E0340`). With `var`
 before it, the name is the place of that in the value: what is done to the name is done to the
 variant where it is, and nothing is copied. So a list of effects, each with a long delay line, is
@@ -3244,6 +3258,13 @@ Patterns:
   `Some`.
 - The variants in a pattern are looked up as those of a label are, each in the union that holds
   it, and may name their unit: `Some(Xml::Node(n)):`.
+- A variant of a union that is a variant of the one a label is for goes down through it: the
+  label is the one with the unions on the way written out, for what it fits, what it covers and
+  what it binds. Where the union has the variant itself, that is the one. Where there are two
+  ways down, through two unions that both have the variant, the label is `E0603`, which names
+  both written out; one of them is then written.
+- What a `case` leaves out (`E0602`) is named with the unions on the way written out:
+  `Left(B(_))`.
 
 A name with `var`:
 
@@ -3273,7 +3294,7 @@ A name with `var`:
 Which type a label belongs to:
 
 - A label is looked up in the type of the value: an enum's among its members, a union's among
-  its variants, wherever those are declared. So `Node(n):` over a `Tree = Node | Text` is
+  its variants and those of the unions that are its variants, wherever those are declared. So `Node(n):` over a `Tree = Node | Text` is
   `Tree`'s `Node`, also when another unit in `uses` has a `Node` too, or when the unit of
   `Tree`'s isn't in `uses`.
 - Only a name that no variant has is looked up as other names are (§3.5), for an alias of a
@@ -7295,7 +7316,7 @@ CODE` gives the same line.
 | `E0530` | an argument of the same type as an earlier parameter other than `this`, given without its name (§6.4); fix: write the name |
 | `E0601` | two `case` labels that fit the same value: ranges that overlap, or a member or variant named twice (§7.6) |
 | `E0602` | a `case` that doesn't cover every value: an arm or the `else` is missing (§7.6) |
-| `E0603` | a `case` label, or a variant after `is`, that the type of the value doesn't have (§7.6, §9.1) |
+| `E0603` | a `case` label, or a variant after `is`, that the type of the value doesn't have, or has in two unions on the way down (§7.6, §9.1) |
 | `E0604` | an enum member written `Color.Red` where the enum is known, as a `case` label or in a `BitSet` (§4.3); fix: `Red` |
 | `E0605` | a `case` label that isn't a constant (§7.6) |
 | `E0606` | a range as a `case` label whose low end is above its high end (§7.6) |

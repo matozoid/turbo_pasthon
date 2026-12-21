@@ -1885,6 +1885,34 @@ function climbsFrom(this: ref Env, have, want: Type, through: List[Type]): List[
                 out.add(concat(way, [u]))
     return out
 
+{ The ways down from the union `t` to a variant whose head (`head`) is `h` (SPEC §7.6), as a label
+  goes down through the unions that are variants of others: each the places of the variants on the
+  way, the last of them that of the variant `h` itself. Where `h` is a variant of a union on the way,
+  that is the only way through it; `[[i]]` if it is the variant `i` of `t` itself. }
+export function waysDown(this: ref Env, t: Type, h: String): List[List[Integer]]
+    return this.waysFrom(t, h, through: [])
+
+function waysFrom(this: ref Env, t: Type, h: String, through: List[Type]): List[List[Integer]]
+    var out: List[List[Integer]] := []
+    let vs := this.variants(t)
+    for i, v in vs.indexed() do
+        if v.head() = h then return [[i]]
+    if through.length() > 16 then return out
+    let on := concat(through, [t])
+    for i, u in vs.indexed() do
+        if this.variants(u).length() = 0 or on.containsType(u) then continue
+        for way in this.waysFrom(u, h, through: on) do
+            out.add(concat([i], way))
+    return out
+
+{ The variants that the way `way` down from the union `t` goes through, the last the one it ends at. }
+export function wayTypes(this: ref Env, t: Type, way: List[Integer]): List[Type]
+    var out: List[Type] := []
+    for i in way do
+        t := this.variants(t)[i]
+        out.add(t)
+    return out
+
 { What a label or a pattern names of the variant `v`: what a distinct type holds (SPEC §4.4),
   and any other variant itself. }
 export function heldBy(this: ref Env, v: Type): Type
@@ -6002,7 +6030,7 @@ function bareVariant(this: TC, info: CaseInfo, name: String, span: Span): Option
         let seen := this.c.labelName(this.file, name, span, fixes: info.closeVariants(name, span))
         if seen.length() = 0 then return None
         for s in seen do
-            if this.variantOf(info, s) is Some(_) then
+            if this.labelHead(s) <> "" and this.env.waysDown(info.ty, this.labelHead(s)).length() > 0 then
                 found.add(s)
         if found.length() = 0 then
             this.notVariant(info, name, span)
@@ -6014,6 +6042,7 @@ procedure variantLabel(this: ref TC, var info: CaseInfo, label: VariantLabel)
     let tn := label.variant
     var vt := errorT()
     var at := -1
+    var way: List[Integer] := []
     let name := tn.parts.join(separator: "::")
     if info.kind = "union" then
         var sym: Option[ref Symbol] := None
@@ -6021,19 +6050,17 @@ procedure variantLabel(this: ref TC, var info: CaseInfo, label: VariantLabel)
             sym := this.bareVariant(info, name, tn.span)
         else if this.refAt(tn.lastSpan()) is Some(r) and r.targets.length() = 1 then
             sym := Some(r.targets[0])
-        if sym is Some(s) then
-            if this.variantOf(info, s) is Some(i) then
-                vt := info.variants[i]
-                at := i
-            else
-                this.notVariant(info, name, tn.span)
+        if sym is Some(s) and this.labelWay(info, s, name, tn.span) is Some(w) then
+            way := w
+            vt := this.env.wayTypes(info.ty, way).last().value()
+            at := way[0]
     else if info.kind <> "error" then
         this.fail(label.span, "E0603", "'{name}(...)' needs a union to match, not {info.ty.show()}")
     let ht := this.heldType(vt)
     if label.inner.length() = 0 then
         this.setType(this.symAt(label.binding.span), ht)
         if at >= 0 then
-            this.coverVariant(var info, label.span, at, name, [])
+            this.coverVariant(var info, label.span, at, name, way.downPats([]))
         return
     var sub := this.caseBegin(ht)
     if sub.kind = "union" then
@@ -6046,9 +6073,45 @@ procedure variantLabel(this: ref TC, var info: CaseInfo, label: VariantLabel)
         )
     if sub.rows.length() = 1 and not sub.broken then
         if at >= 0 then
-            this.coverVariant(var info, label.span, at, name, [sub.rows[0].pat])
+            this.coverVariant(var info, label.span, at, name, way.downPats([sub.rows[0].pat]))
     else
         info.broken := true
+
+{ What a label that goes the way `way` down holds below the first variant on it, with `own` for
+  what its own variant holds: `own` itself if the way is that variant alone, else the patterns of
+  the unions on the way, as if they were written out (SPEC §7.6). }
+function downPats(this: List[Integer], own: List[Pat]): List[Pat]
+    for k := this.length() - 1 downto 1 do
+        own := [Pat(variant: this[k], sub: own)]
+    return own
+
+{ The way down to the variant that `sym` names, a label at `span`, in the union of `info`: its
+  place alone, or those of the unions on the way to it (`waysDown`). E0603 if there is none, or
+  more than one. }
+function labelWay(this: TC, info: CaseInfo, sym: ref Symbol, name: String, span: Span): Option[List[Integer]]
+    let h := this.labelHead(sym)
+    var ways: List[List[Integer]] := []
+    if h <> "" then
+        ways := this.env.waysDown(info.ty, h)
+    if ways.length() = 1 then return Some(ways[0])
+    if ways.length() = 0 then
+        this.notVariant(info, name, span)
+        return None
+    let written := for w in ways do this.wayWritten(info.ty, w, name)
+    this.fail(
+        span,
+        "E0603",
+        "'{name}' is in more than one variant of {info.ty.show()}: write the way down, '{written[0]}' or '{written[1]}'",
+    )
+    return None
+
+{ The label for the way `way` down from `t` to `name`, written out: `FileError(NotAPhoto(...))`. }
+function wayWritten(this: TC, t: Type, way: List[Integer], name: String): String
+    let types := this.env.wayTypes(t, way)
+    var out := "{name}(...)"
+    for k := types.length() - 2 downto 0 do
+        out := "{types[k].variantName()}({out})"
+    return out
 
 { What distinct type `t` holds (SPEC §4.4), which a `case` arm or an `is` binds; none if `t`
   isn't one. }
@@ -6103,11 +6166,8 @@ function namedLabel(this: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean)
     if sym is None then
         sym := this.bareVariant(info, name, span)
         if sym is None then return None
-    let place := this.variantOf(info, sym.value())
-    if place is None then
-        this.notVariant(info, name, span)
-    if place is Some(i) then
-        let v := info.variants[i]
+    if this.labelWay(info, sym.value(), name, span) is Some(way) then
+        let v := this.env.wayTypes(info.ty, way).last().value()
         if this.env.kindOf(v) <> "record" or this.env.decl(v.namedSym().value()).fields.length() > 0 then
             this.fail(
                 span,
@@ -6115,7 +6175,7 @@ function namedLabel(this: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean)
                 "variant {v.show()} has fields; bind it: '{name}(x)' or '{name}(_)'",
             )
         if doCover then
-            this.coverVariant(var info, span, i, name, [])
+            this.coverVariant(var info, span, way[0], name, way.downPats([]))
     return None
 
 { E0604: the enum member `name`, `Color.Red`, where its enum is known: a label or an item
