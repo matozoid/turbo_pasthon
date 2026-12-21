@@ -2580,24 +2580,6 @@ into `Stack` for the seeds that end in 4 or 9 and are odd. `pst lsp`, `pst mcp`,
 hover, definition, references and completion know such a label, and nothing had to change. Still to do: the trial on a
 new AI session (rule 4); the other points of this issue.
 
-### #430 After the next release: blocks as branches in the compiler
-
-cleanup · filed 2026-12-21, from #410
-
-v0.18 builds the compiler and can't read a branch of an `if` or `case` expression that is a block (#410), so the
-compiler's own places that ask twice, an `if x is None then` with something to do before the `return` and a `.value()`
-after it, stay as they are. After the release they become a `case` whose `None:` arm is the block:
-
-- `forIterator` (compiler/Lower.pst, `planned`), `iteratorIn` (Lower.pst, `plan.made`) and the conversion to a string
-  in Lower.pst (`found`, before `labelOf`);
-- the call of a trait's routine in compiler/Layout.pst (`found`, before `fd`).
-
-The units of std that the compiler uses had none.
-
-2026-12-21: v0.18 is the seed now, but it doesn't read them either: #410 (bf08fe7f, 01:23) came after its tag
-(00:05), and v0.18 says `E0040` "an arm of a case expression takes one expression on the same line" to a block as an
-arm. So this waits for v0.19.
-
 ### #431 What the AI trial of 2026-12-21 found: a list of `Some`s, a name in a lambda's `is`, messages without the unit
 
 language · library · diagnostics · filed 2026-12-21, from the trial on a new AI session (rule 4) for #348, #391, #392, #389, #386, #416, #410, #427, #406, #411
@@ -2744,6 +2726,25 @@ as Pascal has none, a name of our own), or a type whose arithmetic wraps (`Word6
 and so can `Hashes`, which has the same two routines by hand.
 
 ## Closed
+
+### #430 After the next release: blocks as branches in the compiler
+
+cleanup · filed 2026-12-21, from #410
+
+v0.18 builds the compiler and can't read a branch of an `if` or `case` expression that is a block (#410), so the
+compiler's own places that ask twice, an `if x is None then` with something to do before the `return` and a `.value()`
+after it, stay as they are. After the release they become a `case` whose `None:` arm is the block:
+
+- `forIterator` (compiler/Lower.pst, `planned`), `iteratorIn` (Lower.pst, `plan.made`) and the conversion to a string
+  in Lower.pst (`found`, before `labelOf`);
+- the call of a trait's routine in compiler/Layout.pst (`found`, before `fd`).
+
+The units of std that the compiler uses had none.
+
+2026-12-21: v0.18 is the seed now, but it doesn't read them either: #410 (bf08fe7f, 01:23) came after its tag
+(00:05), and v0.18 says `E0040` "an arm of a case expression takes one expression on the same line" to a block as an
+arm. So this waits for v0.19.
+Done 2026-12-21: built by v0.19. The four places are a `case` whose `None:` arm is the block (`forIterator`'s plan, `iteratorIn`'s `made`, `textOf`'s callee in Lower.pst, the trait's routine in Layout.pst), and so are the `var`s with a dummy value that an `if` or `case` filled where an arm had statements: Lower.pst's shown text of an `assert` (`text`), the result of `fails` (`w`) and `addressIn` (`v`, and `block` in it); Parser.pst's result type of a routine type; Resolve.pst's text of a unit beside another, the `Remote`, the fetched directory and both unit files; X86.pst's `target` of a fixup; Time.pst's `hour` of a parsed time. Left as they were: a pair of `var`s that arms fill together (`values` and `bounds`, `want` and `style`, ...), the one-line `if x is None then return` with `.value()` after it (a `case` there is longer and says no more), Lexer's `hint`, whose `@` arm is eleven lines, and Fmt's `k`, which changes after. The compiler building itself: 10.878 to 10.867 billion instructions, 3877560 to 3873704 bytes. Re-recorded: unit-tests, unit-tests.release (lines of Time.pst).
 
 ### #428 After the next release: `NullPointer` and `lend` in the units of the compiler
 

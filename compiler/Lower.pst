@@ -1849,8 +1849,7 @@ function shownParts(this: ref Lowering, t: Type, x: Expr, depth, cut: Integer, s
     if this.printable(t, site: x) then return this.owned(this.textOf(x), stringT())
     let r := this.steady(this.read(x), t)
     if this.at < 0 then return this.f.constant(0, Ty.Owned)
-    var text := -1
-    if t.isList() or l.env.isMap(t) or l.env.isAnySet(t) then
+    let text := if t.isList() or l.env.isMap(t) or l.env.isAnySet(t) then
         let name := (
             if t.isList() then "assertShownItems"
             else if l.env.isMap(t) then "assertShownEntries"
@@ -1860,7 +1859,7 @@ function shownParts(this: ref Lowering, t: Type, x: Expr, depth, cut: Integer, s
         var sites: Map[Integer, String] := [:]
         for tp in l.env.sig(sym).tparams do
             sites[tp.id] := site
-        text := this.called(l.labelOf(span, sym, t.argsOf(), sites: sites), [r.v, depth], Ty.Owned)
+        this.called(l.labelOf(span, sym, t.argsOf(), sites: sites), [r.v, depth], Ty.Owned)
     else if t.isRef() then
         let inner := t.unboxed()
         let v := this.put(Op.Load, l.borrowedTy(inner), x: r.v, n: memoryAt(Memory.Box, disp: Value))
@@ -1869,13 +1868,10 @@ function shownParts(this: ref Lowering, t: Type, x: Expr, depth, cut: Integer, s
             [v, this.arith(Op.Add, depth, this.f.constant(1))],
             Ty.Owned,
         )
-        text := this.callRuntime("rt_concat", this.laidOut([this.data(l.literal("ref ")), shown]), Ty.Owned)
-    else if l.kind(t) = "union" then
-        text := this.shownVariant(r.v, t, depth, site, span)
-    else if l.kind(t) = "record" and not l.isCRecord(t) then
-        text := this.shownRecord(r.v, t, depth, cut, site, span)
-    else
-        text := this.callRuntime("rt_concat", this.laidOut([this.data(l.literal("<{t.show()}>"))]), Ty.Owned)
+        this.callRuntime("rt_concat", this.laidOut([this.data(l.literal("ref ")), shown]), Ty.Owned)
+    else if l.kind(t) = "union" then this.shownVariant(r.v, t, depth, site, span)
+    else if l.kind(t) = "record" and not l.isCRecord(t) then this.shownRecord(r.v, t, depth, cut, site, span)
+    else this.callRuntime("rt_concat", this.laidOut([this.data(l.literal("<{t.show()}>"))]), Ty.Owned)
     this.letGo(r, t)
     return text
 
@@ -2168,11 +2164,11 @@ procedure turns(
   written here and only uses those, and so are the items of which the loop only uses fields. }
 procedure forIterator(this: ref Lowering, s: ForIn, t: Type)
     let l := this.l
-    let planned := l.loopPlan(s, t)
-    if planned is None then
-        this.missing(s.iterable.exprSpan(), "a loop over {t.show()}")
-        return
-    let plan := planned.value()
+    let plan := case l.loopPlan(s, t) of
+        Some(p): p
+        None:
+            this.missing(s.iterable.exprSpan(), "a loop over {t.show()}")
+            return
     let step := plan.step.callee
     let count := this.now.length()
     var changed := this.assigned(s.body)
@@ -2286,10 +2282,11 @@ procedure emptied(this: ref Lowering, p: Parts)
 { Puts the iterator of the loop `s` (`plan`), over something of type `t`, in the variables `it`. }
 procedure iteratorIn(this: ref Lowering, s: ForIn, plan: LoopPlan, t: Type, it: Parts)
     let l := this.l
-    if plan.made is None then
-        this.keep(s.iterable, it)
-        return
-    let made := plan.made.value()
+    let made := case plan.made of
+        Some(m): m
+        None:
+            this.keep(s.iterable, it)
+            return
     let count := this.held.length()
     var r := this.read(s.iterable)
     this.hold(r, t)
@@ -3452,13 +3449,11 @@ procedure fails(this: ref Lowering, v: Integer, t: Type)
             this.returns(this.noneIn(result))
         return
     let ends := l.env.variants(result)
-    var w := v
-    if t in ends then
-        w := this.wrapped(v, t, result)
+    let w := if t in ends then this.wrapped(v, t, result)
     else
         let have := t.arg0()
         let error := this.inUnion(this.takenOut(this.fieldIn(v, t), have, v: v, t: t), have, ends[1].arg0(), noSpan())
-        w := this.wrapped(this.oneField(ends[1], error), ends[1], result)
+        this.wrapped(this.oneField(ends[1], error), ends[1], result)
     if this.exit.sink is Some(d) then
         this.give(d, d.other, w)
     else
@@ -4524,10 +4519,11 @@ function textOf(this: ref Lowering, e: Expr): Integer
         let v := this.value(e)
         return this.callRuntime("rt_enum_name", [v, this.data(l.memberNames(t))], Ty.Owned)
     if l.textRoutine(t) is Some(name) then return this.callRuntime(name, [this.value(e)], Ty.Owned)
-    if found is None then
-        this.missing(e.exprSpan(), "converting {t.show()} to a string")
-        return this.f.constant(0, Ty.Owned)
-    let callee := found.value()
+    let callee := case found of
+        Some(f): f
+        None:
+            this.missing(e.exprSpan(), "converting {t.show()} to a string")
+            return this.f.constant(0, Ty.Owned)
     let target := l.labelOf(e.exprSpan(), callee.sym, callee.targs, sites: callee.sites)
     let count := this.held.length()
     let r := this.steady(this.read(e), t)
@@ -7128,19 +7124,18 @@ function addressIn(this: ref Lowering, e: Expr, elements: Boolean := false): Int
     if this.at < 0 then
         this.forgetHeld(count)
         return this.f.constant(0)
-    var v := 0
-    if not elements and (l.isCPlace(e) or not l.isCRecord(t) and t.arrayCount() < 0) then
-        v := this.addressOf(this.reach(var s), Ty.Int)
+    let v := if not elements and (l.isCPlace(e) or not l.isCRecord(t) and t.arrayCount() < 0) then
+        this.addressOf(this.reach(var s), Ty.Int)
     else
-        var block := 0
-        if s.isVariable() then
-            block := this.put(Op.Unique, Ty.Owned, x: Integer(this.now[s.root]))
-            this.now[s.root] := Int32(block)
+        let block := if s.isVariable() then
+            let unique := this.put(Op.Unique, Ty.Owned, x: Integer(this.now[s.root]))
+            this.now[s.root] := Int32(unique)
+            unique
         else
             let w := this.reach(var s)
-            block := this.put(Op.Renew, Ty.Borrowed, x: w.block, y: w.index, n: w.at)
+            this.put(Op.Renew, Ty.Borrowed, x: w.block, y: w.index, n: w.at)
         let disp := if l.isCRecord(t) then Fields else Elems
-        v := this.put(Op.Address, Ty.Int, x: block, n: memoryAt(Memory.Raw, disp: disp))
+        this.put(Op.Address, Ty.Int, x: block, n: memoryAt(Memory.Raw, disp: disp))
     this.release(count)
     return v
 
