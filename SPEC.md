@@ -2033,7 +2033,9 @@ updateAll(var xs, (var n) => inc(var n))
   - The argument in a call of such a value follows the rules of §6.3.
 - If the result of that type is a type parameter that isn't known yet, as the `K` of
   `sort(key: f)`, it follows from the body, and from the `None` or `Err` of each `try` in it
-  (§4.7).
+  (§4.7). A function type gives a value, so a body that gives nothing, as a call of a procedure,
+  is `E0306` there, which names the type; a lambda that only does something goes where a
+  procedure type is.
 - `try` in the body leaves the lambda (§9.2).
 - The variables that it has copies of can't be changed in it (`E0341`).
 - A lambda that uses no variables costs no more than a routine with a name.

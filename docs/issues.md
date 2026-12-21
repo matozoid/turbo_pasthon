@@ -2463,22 +2463,6 @@ build.c-null-size-lend has it). After the release:
 compiler by its unit and name, as `const export NullPointer = 0`, because v0.17 couldn't read more. Declare it in `C` as
 what it is, so that the compiler matches the declaration and not a name (as directives are declared in `System`).
 
-### #429 A lambda without a value is taken for `function(...): R`, and the routine then has no value to return
-
-compiler · bug · filed 2026-12-20, met while building `lend` (#418)
-
-    function apply[R](f: function(Integer): R): R
-        return f(3)
-
-    apply(n => writeln(n))
-
-checks without a word, and runs (it prints 3), but `R` is inferred as no value: `PST_IR=check pst run` says "fault in
-the IR of V.apply[<no value>]#1: the lowering: v2 isn't defined: return v2". A lambda whose body is a procedure call
-gives nothing, so it doesn't fit a `function` type; `C`'s `lend` (`lend[R](var this: List[X], use: function(Ptr[X]):
-R): R`) meets it with `xs.lend(p => fill(p))` for a procedure `fill`. Asked: `E0300` or the like at the lambda, or an
-`R` of no value made to work as a procedure (which `lend` would want, as a call of C that gives nothing is common:
-now it needs a function around it).
-
 ### #430 After the next release: blocks as branches in the compiler
 
 cleanup · filed 2026-12-21, from #410
@@ -2580,6 +2564,23 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   then one routine twice, or one refused, by accident of order.
 
 ## Closed
+
+### #429 A lambda without a value is taken for `function(...): R`, and the routine then has no value to return
+
+compiler · bug · filed 2026-12-20, met while building `lend` (#418)
+
+    function apply[R](f: function(Integer): R): R
+        return f(3)
+
+    apply(n => writeln(n))
+
+checks without a word, and runs (it prints 3), but `R` is inferred as no value: `PST_IR=check pst run` says "fault in
+the IR of V.apply[<no value>]#1: the lowering: v2 isn't defined: return v2". A lambda whose body is a procedure call
+gives nothing, so it doesn't fit a `function` type; `C`'s `lend` (`lend[R](var this: List[X], use: function(Ptr[X]):
+R): R`) meets it with `xs.lend(p => fill(p))` for a procedure `fill`. Asked: `E0300` or the like at the lambda, or an
+`R` of no value made to work as a procedure (which `lend` would want, as a call of C that gives nothing is common:
+now it needs a function around it).
+Done 2026-12-21: such a lambda is now `E0306` at its body, "this lambda gives no value, as 'writeln(n)' is a procedure call, and 'function(Integer): R' asks for one; a lambda that only does something goes where a procedure type is" (`lambdaFit` notes the body that gives nothing, `lambda` reports it once the call is chosen; the type parameter is unknown meanwhile, so nothing else is said). Where an overload takes a procedure type, the lambda goes there as before. A routine's name or a routine value was `E0300` already ("expected function(Integer): R, found procedure(Integer)"), and there are no method values. The other way the issue offered, an `R` of no value that works as a procedure, was not taken. SPEC §4.11; case check.valueless-lambdas. LSP and MCP: checked, nothing to change (the diagnostic goes through `check`).
 
 ### #434 Gtk: a list box row with `current: true` isn't drawn as selected in did
 

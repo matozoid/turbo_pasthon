@@ -508,6 +508,9 @@ type
         open: List[Lambda]
         { The ids of the lambdas that capture variables. }
         capturing: Map[Integer, List[ref Symbol]]
+        { The ids of the bodies of lambdas that give nothing where a function type whose result
+          is still to infer expects them, with that type as written (`lambdaFit`). }
+        valueless: Map[Integer, String] := [:]
         { The ids of the branches' values that a `try` before the conditional unwraps. }
         tried: Set[Integer]
         { The ids of the conditionals whose expected type is only a hint: that of a value
@@ -4811,7 +4814,8 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
     else if not ok then
         _ := this.lambdaBody(x, errorT(), expected: noType())
     else if result.hasError() then
-        _ := this.lambdaGives(x)
+        if this.lambdaGives(x) = voidT() and this.valueless.get(x.body.exprId()) is Some(asked) then
+            this.giveNothing(x, asked)
     else if result = voidT() then
         _ := this.lambdaBody(x, result, expected: noType())
     else
@@ -4821,6 +4825,16 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
     this.elseless := elseless
     if not ok then return errorT()
     return expected
+
+{ E0306 for lambda `x`, whose body gives nothing where the function type `asked` expects
+  it, with a result still to infer (SPEC §4.11). }
+procedure giveNothing(this: TC, x: Lambda, asked: String)
+    let why := if x.body.unparen() is Call(_) then ", as '{this.text(x.body.exprSpan())}' is a procedure call" else ""
+    this.fail(
+        x.body.exprSpan(),
+        "E0306",
+        "this lambda gives no value{why}, and '{asked}' asks for one; a lambda that only does something goes where a procedure type is",
+    )
 
 { E0837 for lambda `x`, whose parameters `wrong` are `var` ones and those of the function type
   `expected` aren't, or the other way round (SPEC §4.11). One fix writes them all. }
@@ -9843,7 +9857,10 @@ function lambdaFit(this: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars):
     while this.c.diagnostics.length() > n do
         this.c.diagnostics.removeLast()
     if not t.known() then return 0
-    if t.hasError() then  { the body's errors are reported when it is checked again }
+    if t = voidT() then  { E0306 once the call is chosen }
+        let asked: Type := f
+        this.valueless[l.body.exprId()] := asked.show()
+    if t.hasError() or t = voidT() then  { the body's errors are reported when it is checked again }
         var found: List[Integer] := []
         f.result.paramsIn(var found)
         for id in found do
