@@ -2715,6 +2715,25 @@ seed that builds the compiler with System, refuses (`E0305`). So a generic routi
 take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
 lose "but the `Bits` types".
 
+### #441 The random programs write a `for` expression whose arm ends in an `if` without `else`
+
+tests · bug · filed 2026-12-21, from the random programs while doing #400
+
+Seeds 6343, 6457 and 6463 (`RandomPrograms build/pst 6000 500`) give programs that the compiler refuses, the
+compiler of master too: `E0300` "expected Duo, found Option[Duo]" (and `Shape`, `function(Integer): Integer`). Each
+is a `for` expression with a `case` whose `else` arm is a block (#437) that ends in an `if ... then Duo(...)` without
+`else`, which gives an `Option` (SPEC §9.3), or in a statement. The writer of those arms (tests/RandomPrograms.pst)
+should end such a block with a value of the item's type, or `continue`.
+
+### #442 "b66 is reached with other owned values" in a random program, on master too
+
+compiler · bug · filed 2026-12-21, from the random programs while doing #400
+
+Seed 6083 (`RandomPrograms build/pst 6000 500`): `PST_IR=check pst release Random6083.pst` stops with "fault in the
+IR of Random6083.build#32: the lowering: b66 is reached with other owned values: if v1468 then b66(v1464, v832) else
+b65(v1464, v1445)", with the compiler of master (7301787c) as with the one of #400. Not looked into further: the
+program is RandomPrograms' seed 6083, and its `build` is where to start.
+
 ## Closed
 
 ### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
