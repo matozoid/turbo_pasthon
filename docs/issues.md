@@ -1954,19 +1954,6 @@ something that `Some[T]`, the distinct type, takes from its `T`: it is a rule of
 variants in the order in which the union names them, and two values of one variant by that variant's own order). To find
 out: what an `Option` and a `Result` do with `<` and `sorted()` today, and whether this rule for unions is the one to have.
 
-### #405 After the next release: the compiler's tests in two steps become patterns in patterns
-
-compiler · filed 2026-12-20, from #348
-
-A pattern can stand in a pattern since #348, which the seed, v0.17, can't parse. So compiler/ still tests in two steps
-where one pattern says it. About 25 places, found by looking for a name that a label or an `is` gives and that the next
-line tests: `if item is Decl(d) then` with `if d is Routine(r) then` under it, nine times in Resolve, Typecheck,
-PlatformFiles, Pst and Emit (`item is Decl(Routine(r))`); `Ok(item):` with `if item is Some(_) then` in Parser, Lsp and
-Mcp; `Stmt(s):` and `Expr(e):` with a `case` or an `is` in Typecheck and Resolve; `x.message is Some(m)` and then
-`m is StringLit(sl)` in Lower. Once the seed has #348, write those as one pattern, and look again in the std units that the
-seed builds (System, C, Encoding, Env, Files, IO, LibC, PathSystem, Paths, Processes, Sources, Strings, Time), where the
-search found none.
-
 ### #408 Vault backs up 300 MB in 33 s with one job: 69% of it is `Zlib`'s deflate, 1.4 times `gzip -6`
 
 libraries · speed · filed 2026-12-20, from the sample Vault (#388); see #346, #400
@@ -2697,6 +2684,20 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
   then one routine twice, or one refused, by accident of order.
 
 ## Closed
+
+### #405 After the next release: the compiler's tests in two steps become patterns in patterns
+
+compiler · filed 2026-12-20, from #348
+
+A pattern can stand in a pattern since #348, which the seed, v0.17, can't parse. So compiler/ still tests in two steps
+where one pattern says it. About 25 places, found by looking for a name that a label or an `is` gives and that the next
+line tests: `if item is Decl(d) then` with `if d is Routine(r) then` under it, nine times in Resolve, Typecheck,
+PlatformFiles, Pst and Emit (`item is Decl(Routine(r))`); `Ok(item):` with `if item is Some(_) then` in Parser, Lsp and
+Mcp; `Stmt(s):` and `Expr(e):` with a `case` or an `is` in Typecheck and Resolve; `x.message is Some(m)` and then
+`m is StringLit(sl)` in Lower. Once the seed has #348, write those as one pattern, and look again in the std units that the
+seed builds (System, C, Encoding, Env, Files, IO, LibC, PathSystem, Paths, Processes, Sources, Strings, Time), where the
+search found none.
+Done 2026-12-21: v0.18 reads patterns in patterns, so compiler/ tests in one step where it tested in two: `item is Decl(Routine(r))` and the like sixteen times (Ast, Emit, Pst, Query, Resolve, Typecheck; two of them now a list made by `for ... do if ... then`, as W0806 then asked), `is Some(TypeName(tn))` and `is Some(FuncT(ft))` in Typecheck and Lsp, `is Some(StringLit(sl))` and `is Some(ConstT(c))` in Lower, `Stmt(ExprStmt(x))` in Resolve, and as case labels `Ok(Some(body))`/`Ok(None)` in Lsp and Parser, `Ok(JsonObject(o))` in Mcp, `Decl(TypeSection(ts))` and the rest in PlatformFiles' `exportsOf`, `Expr(Name(n))` and the rest in Typecheck's `exprToType` and `Stmt(Pass(_))` in `onlyPass`. Left as they are, as the value of the outer pattern is used as well or the `case` would need an `else` it doesn't have now: `laterMessage` in Lower, `typeArg` and `onlyAssign` in Typecheck. The std units that the seed builds had none. The compiler building itself: 10,799,811,331 instructions before, 10,799,321,278 after; 3,841,984 bytes before, 3,842,776 after (a nested pattern makes the same IR as the two steps).
 
 ### #436 The pass `Rotates` makes a rotation by 0, which the IR check refuses
 

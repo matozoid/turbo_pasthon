@@ -855,50 +855,46 @@ function exprToType(this: TypeOrExpr): Option[TypeExpr]
     case this of
         TypeExpr(t):
             return Some(t)
-        Expr(e):
-            case e of
-                Name(n):
+        Expr(Name(n)):
+            return Some(TypeName(
+                span: n.span,
+                parts: [n.name],
+                args: [],
+                partSpans: [n.span],
+            ))
+        Expr(FieldAccess(f)):
+            if f.target.exprToType() is Some(TypeName(tn)) then
+                if tn.args.length() = 0 then
+                    var parts := tn.parts
+                    parts.add(f.name.name)
+                    var spans := tn.partSpans
+                    spans.add(f.name.span)
                     return Some(TypeName(
-                        span: n.span,
-                        parts: [n.name],
+                        span: f.span,
+                        parts: parts,
                         args: [],
-                        partSpans: [n.span],
+                        partSpans: spans,
                     ))
-                FieldAccess(f):
-                    if f.target.exprToType() is Some(inner) then
-                        if inner is TypeName(tn) then
-                            if tn.args.length() = 0 then
-                                var parts := tn.parts
-                                parts.add(f.name.name)
-                                var spans := tn.partSpans
-                                spans.add(f.name.span)
-                                return Some(TypeName(
-                                    span: f.span,
-                                    parts: parts,
-                                    args: [],
-                                    partSpans: spans,
-                                ))
-                    return None
-                Index(ix):
-                    if ix.target.exprToType() is Some(inner) then
-                        if inner is TypeName(tn) then
-                            if tn.args.length() = 0 then
-                                var args: List[TypeOrExpr] := []
-                                for item in ix.items do
-                                    case item.exprToType() of
-                                        Some(t):
-                                            args.add(t)
-                                        None:
-                                            args.add(item)
-                                return Some(TypeName(
-                                    span: ix.span,
-                                    parts: tn.parts,
-                                    args: args,
-                                    partSpans: tn.partSpans,
-                                ))
-                    return None
-                else:
-                    return None
+            return None
+        Expr(Index(ix)):
+            if ix.target.exprToType() is Some(TypeName(tn)) then
+                if tn.args.length() = 0 then
+                    var args: List[TypeOrExpr] := []
+                    for item in ix.items do
+                        case item.exprToType() of
+                            Some(t):
+                                args.add(t)
+                            None:
+                                args.add(item)
+                    return Some(TypeName(
+                        span: ix.span,
+                        parts: tn.parts,
+                        args: args,
+                        partSpans: tn.partSpans,
+                    ))
+            return None
+        else:
+            return None
     return None
 
 { ------------------------------------------------------------------ environment }
@@ -940,18 +936,17 @@ procedure addUnits(this: ref Env, units: List[ref Unit])
         this.unhooked.add(u)
         this.unoperated.add(u)
         for item in u.parsed.file.items do
-            if item is Decl(dd) then
-                if dd is TypeSection(ts) then
-                    this.ownMembers(u, ts)
-                else if dd is ExternBlock(b) then  { a C record's fields }
-                    for x in b.decls do
-                        if x is TypeSection(ts) then
-                            this.ownMembers(u, ts)
+            if item is Decl(TypeSection(ts)) then
+                this.ownMembers(u, ts)
+            else if item is Decl(ExternBlock(b)) then  { a C record's fields }
+                for x in b.decls do
+                    if x is TypeSection(ts) then
+                        this.ownMembers(u, ts)
     for place := 0 to 2 do
         for u in units do
             if (if u.name = "System" then 0 else if u.parsed.file.kind = "program" then 2 else 1) <> place then continue
             for item in u.parsed.file.items do
-                if item is Decl(dd) and dd is TypeSection(ts) then
+                if item is Decl(TypeSection(ts)) then
                     for d in ts.decls do
                         if d.body is UnionType(_) and this.defSym(u.path, d.name.span) is Some(sym) then
                             this.unread.add(sym)
@@ -1065,11 +1060,10 @@ export function hooks(this: ref Env): Map[Integer, ref Symbol]
     this.unhooked := []
     for u in units do
         for item in u.parsed.file.items do
-            if item is Decl(d) then
-                if d is Routine(r) then
-                    if r.sig.name.name = "destroy" and this.defSym(u.path, r.sig.name.span) is Some(sym) then
-                        if this.misuse(u, sym) is None then
-                            this.hookMap.putIfAbsent(this.sig(sym).params[0].ty.namedSym().value().id, sym)
+            if item is Decl(Routine(r)) then
+                if r.sig.name.name = "destroy" and this.defSym(u.path, r.sig.name.span) is Some(sym) then
+                    if this.misuse(u, sym) is None then
+                        this.hookMap.putIfAbsent(this.sig(sym).params[0].ty.namedSym().value().id, sym)
     return this.hookMap
 
 { The operator routines (SPEC §4.4) among the routines that the language calls by itself.
@@ -1083,10 +1077,9 @@ export function userOps(this: ref Env): Map[String, ref Symbol]
     this.unoperated := []
     for u in units do
         for item in u.parsed.file.items do
-            if item is Decl(d) then
-                if d is Routine(r) and r.sig.name.name.isOpName() then
-                    if this.defSym(u.path, r.sig.name.span) is Some(sym) then
-                        this.addOp(u, sym)
+            if item is Decl(Routine(r)) and r.sig.name.name.isOpName() then
+                if this.defSym(u.path, r.sig.name.span) is Some(sym) then
+                    this.addOp(u, sym)
         this.sameElement(u)
     return this.opMap
 
@@ -3958,7 +3951,7 @@ procedure resourceMark(this: TC, d: TypeDecl, sym: ref Symbol, rt: RecordType)
 procedure wrappers(this: TC)
     if not this.c.isAsked(this.home) then return
     for item in this.home.parsed.file.items do
-        if item is Decl(x) and x is TypeSection(ts) then
+        if item is Decl(TypeSection(ts)) then
             for d in ts.decls do
                 if d.body is RecordType(rt) and rt.isWrapper and rt.fields.length() = 1 then
                     if this.symAt(d.name.span) is Some(sym) and not (sym.id in this.env.hooks()) then
@@ -6088,12 +6081,10 @@ function onlyPass(this: ArmBody): Boolean
                     return true
                 else:
                     return false
-        Stmt(st):
-            case st of
-                Pass(_):
-                    return true
-                else:
-                    return false
+        Stmt(Pass(_)):
+            return true
+        else:
+            return false
 
 function labelSpanOf(this: Label): Span
     case this of
@@ -11382,7 +11373,7 @@ procedure needlessRefs(this: ref Env, units: List[ref Unit], shared: Boolean)
     this.countUses()
     for u in units do
         for item in u.parsed.file.items do
-            if item is Decl(d) and d is ExternBlock(b) and not u.std then
+            if item is Decl(ExternBlock(b)) and not u.std then
                 for x in b.decls do
                     if x is ExternDecl(xd) and this.defSym(u.path, xd.sig.name.span) is Some(s) then
                         if this.sig(s).params.any(p => p.ty.isFuncT()) then
@@ -11391,7 +11382,7 @@ procedure needlessRefs(this: ref Env, units: List[ref Unit], shared: Boolean)
     if shared then  { the checkers go, and later files may call these }
         for u in units do
             for item in u.parsed.file.items do
-                if item is Decl(d) and d is Routine(r) and this.defSym(u.path, r.sig.name.span) is Some(s) then
+                if item is Decl(Routine(r)) and this.defSym(u.path, r.sig.name.span) is Some(s) then
                     _ := this.refFacts(s)
     if this.c.diagnostics.any(d => d.severity = Severity.Error) then return  { not everything has a type }
     var found: List[ref NeedlessRef] := []
@@ -11399,7 +11390,7 @@ procedure needlessRefs(this: ref Env, units: List[ref Unit], shared: Boolean)
     for u in units do
         if not this.c.isAsked(u) then continue
         for item in u.parsed.file.items do
-            if item is Decl(d) and d is Routine(r) and this.defSym(u.path, r.sig.name.span) is Some(s) then
+            if item is Decl(Routine(r)) and this.defSym(u.path, r.sig.name.span) is Some(s) then
                 if this.refRoutine(s, r) is Some(x) then
                     at[s.id] := found.length()
                     found.add(x)
@@ -11472,7 +11463,7 @@ procedure needlessRef(this: ref Env, x: ref NeedlessRef, found: List[ref Needles
     var edits: List[Edit] := []
     for w in with do
         let p := w.param
-        if p.declType is Some(t) and t is RefType(r) then
+        if p.declType is Some(RefType(r)) then
             if w.changes then
                 edits.add(Edit(span: p.span.point(), text: "var "))
             edits.add(Edit(span: upTo(r.span, r.target.wholeSpan()), text: ""))
