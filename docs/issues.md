@@ -2695,6 +2695,11 @@ were checked: they report the new messages as they are, nothing else changed for
 a `for` expression's body may be a `case` or have branch blocks (to decide with the user), and the
 Html unit.
 
+**Decided with the user, 2026-12-21:** the body of a `for` expression may be a block or a `case`, as #410 lets the arms of
+`case` and `if` expressions: after `do` a block on the lines below, or a `case`; an `if` in it may have block branches.
+The last line gives the item; `continue` leaves this item out; `break` ends the loop, the list holding what it had.
+`W0820` counts such a body as it counts an arm.
+
 ### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
 
 std, language · speed · filed 2026-12-21, from #400
