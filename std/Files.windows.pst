@@ -316,9 +316,6 @@ unsafe procedure destroy(var this: File)
     if this.handle <> InvalidHandle and not this.standard then
         _ := closeHandle(cast[Pointer](this.handle))
 
-unsafe function null(): Pointer
-    return cast[Pointer](0)
-
 { Frees the wide string `w` and keeps the thread's last error. }
 unsafe procedure release(w: Ptr[UInt16])
     let code := getLastError()
@@ -336,10 +333,10 @@ unsafe function openHandle(path: Path, access: Integer, disposition: Integer, fl
         w,
         CUInt(access),
         share: ShareAll,
-        security: null(),
+        security: NullPointer,
         disposition: CUInt(disposition),
         flags: CUInt(flags),
-        template: null(),
+        template: NullPointer,
     )
     release(w)
     return cast[Integer](h)
@@ -404,7 +401,7 @@ export unsafe function seek(this: ref File, position: Integer): Result[Done, Str
     if setFilePointerEx(
         cast[Pointer](this.handle),
         Int64(position),
-        position: cast[Ptr[Int64]](0),
+        position: NullPointer,
         method: FromStart,
     ) = 0 then
         return Err(lastError())
@@ -442,7 +439,7 @@ export unsafe function sync(this: ref File): Result[Done, String]
 
 { The `OVERLAPPED` that places `tryLock`'s byte. }
 function lockPlace(): Overlapped
-    return Overlapped(internal: 0, internalHigh: 0, offset: LockLow, offsetHigh: LockHigh, event: null())
+    return Overlapped(internal: 0, internalHigh: 0, offset: LockLow, offsetHigh: LockHigh, event: NullPointer)
 
 { Locks `this`, if no other handle has it locked: true if it got the lock, false if another
   has it, in this process or another. Doesn't wait. The lock goes when the file is closed
@@ -493,7 +490,7 @@ unsafe function readSome(handle: Integer, buf: Pointer, count: Integer): Integer
         buf: buf,
         count: CUInt(min(count, $7FFFFFFF)),
         done: addr(var got),
-        overlapped: null(),
+        overlapped: NullPointer,
     ) = 0 then
         return if Integer(getLastError()) = ErrorBrokenPipe then 0 else -1
     return Integer(got)
@@ -527,7 +524,7 @@ unsafe function writeHandle(handle: Integer, p: Ptr[Byte], n: Integer): Result[D
             buf: cast[Pointer](p + done),
             count: count,
             done: addr(var wrote),
-            overlapped: null(),
+            overlapped: NullPointer,
         ) = 0 then
             return Err(lastError())
         done := done + Integer(wrote)
@@ -575,14 +572,7 @@ export unsafe function readRaw(this: ref File, data: Pointer, count: Integer): R
 { Writes all of `data` to the file. }
 export unsafe function writeBytes(this: ref File, data: List[Byte]): Result[Done, String]
     let n := data.length()
-    let buf := cast[Ptr[Byte]](malloc(CSize(n + 1)))
-    var i := 0
-    while i < n do
-        deref(buf + i) := data[i]
-        i := i + 1
-    let r := this.writeTo(buf, n: n)
-    free(cast[Pointer](buf))
-    return r
+    return data.lend(p => this.writeTo(p, n: n))
 
 { Makes `this` the `count` bytes at `p`, in the block `this` has. }
 unsafe procedure fillFrom(var this: List[Byte], p: Ptr[Byte], count: Integer)
@@ -644,7 +634,7 @@ export procedure writeBytes(this: Path, data: List[Byte]): Err[String]
 
 { The current working directory (`GetCurrentDirectoryW`). }
 export unsafe function currentDirectory(): Path
-    let size := getCurrentDirectoryW(0, buf: cast[Ptr[UInt16]](0))
+    let size := getCurrentDirectoryW(0, buf: NullPointer)
     if size = 0 then return path(".")
     let buf := cast[Ptr[UInt16]](malloc(CSize(2 * size)))
     let n := getCurrentDirectoryW(size, buf: buf)
@@ -785,7 +775,7 @@ export unsafe function listDirectory(this: Path): Result[List[String], String]
   (`GetTempPathW`: `TMP`, `TEMP` or the profile's) and returns its path. Windows makes
   that directory readable only by the user, and a new directory gets its access. }
 export unsafe function tempDirectory(): Result[Path, String]
-    let size := getTempPathW(0, buf: cast[Ptr[UInt16]](0))
+    let size := getTempPathW(0, buf: NullPointer)
     let wbuf := cast[Ptr[UInt16]](malloc(CSize(2 * (size + 1))))
     let n := getTempPathW(size + 1, buf: wbuf)
     let base := path(ofWide(wbuf, count: Integer(n)))
@@ -795,7 +785,7 @@ export unsafe function tempDirectory(): Result[Path, String]
     let random := cast[Ptr[Byte]](malloc(6))
     defer free(cast[Pointer](random))
     for attempt := 1 to 100 do
-        if bcryptGenRandom(null(), buf: cast[Pointer](random), count: 6, flags: 2) <> 0 then
+        if bcryptGenRandom(NullPointer, buf: cast[Pointer](random), count: 6, flags: 2) <> 0 then
             return Err("{base}: no random numbers")
         var name := "pst-"
         for i := 0 to 5 do
@@ -803,7 +793,7 @@ export unsafe function tempDirectory(): Result[Path, String]
             name := "{name}{letters.slice(at, at + 1)}"
         let dir := base.resolve(rest: name)
         let w := toWide(dir.toString())
-        let made := createDirectoryW(w, security: null())
+        let made := createDirectoryW(w, security: NullPointer)
         release(w)
         if made <> 0 then return Ok(dir)
         if Integer(getLastError()) <> ErrorAlreadyExists then
@@ -853,22 +843,22 @@ export unsafe function removeFile(this: Path): Result[Done, String]
     return Err("{this}: {errorMessage(code)}")
 
 { Creates the directory `path`. Windows has no permission bits: `mode` is unused. }
-export unsafe function makeDirectory(path: Path, mode: Integer := $1ED): Result[Done, String]
+export function makeDirectory(path: Path, mode: Integer := $1ED): Result[Done, String]
     let w := toWide(path.toString())
-    let r := createDirectoryW(w, security: null())
+    let r := createDirectoryW(w, security: NullPointer)
     release(w)
     if r = 0 then return Err("{path}: {lastError()}")
     return Ok(Done)
 
 { Creates the directory `path` and every missing directory above it. One that exists
   already is fine. `mode` is unused, as in `makeDirectory`. }
-export unsafe function makeDirectories(path: Path, mode: Integer := $1ED): Result[Done, String]
+export function makeDirectories(path: Path, mode: Integer := $1ED): Result[Done, String]
     if path.isDirectory() then return Ok(Done)
     let up := path.parent()
     if up <> path and up.toString() <> "." then
         try makeDirectories(up, mode: mode)
     let w := toWide(path.toString())
-    let r := createDirectoryW(w, security: null())
+    let r := createDirectoryW(w, security: NullPointer)
     release(w)
     if r = 0 then
         let code := getLastError()
@@ -936,12 +926,12 @@ export unsafe function linkTarget(this: Path): Result[String, String]
     if deviceIoControl(
         cast[Pointer](h),
         code: GetReparsePoint,
-        input: null(),
+        input: NullPointer,
         inputSize: 0,
         output: cast[Pointer](buffer),
         outputSize: CUInt(ReparseBufferSize),
         returned: addr(var returned),
-        overlapped: null(),
+        overlapped: NullPointer,
     ) = 0 then
         if Integer(getLastError()) = ErrorNotAReparsePoint then return Err("{this}: not a symbolic link")
         return Err("{this}: {lastError()}")
@@ -983,7 +973,7 @@ export unsafe procedure setModified(this: Path, time: Instant): Err[String]
     if h = InvalidHandle then return Err("{this}: {lastError()}")
     defer _ := closeHandle(cast[Pointer](h))
     var written: Int64 := (time.epochSecond() + SecondsTo1970) * 10_000_000 + time.nanosecond() div 100
-    if setFileTime(cast[Pointer](h), created: null(), accessed: null(), written: addr(var written)) = 0 then
+    if setFileTime(cast[Pointer](h), created: NullPointer, accessed: NullPointer, written: addr(var written)) = 0 then
         return Err("{this}: {lastError()}")
 
 { The account name of the security identifier `sid`, without its domain; the identifier as
@@ -999,7 +989,7 @@ unsafe function accountName(sid: Pointer): String
     var domainLength := CUInt(NameLength)
     var use := CInt(0)
     if lookupAccountSidW(
-        null(),
+        NullPointer,
         sid,
         name,
         nameLength: addr(var nameLength),
@@ -1008,7 +998,7 @@ unsafe function accountName(sid: Pointer): String
         use: addr(var use),
     ) <> 0 then
         return ofWide(name)
-    var text := cast[Ptr[UInt16]](0)
+    var text: Ptr[UInt16] := NullPointer
     if convertSidToStringSidW(sid, text: addr(var text)) = 0 then return "?"
     let s := ofWide(text)
     _ := localFree(cast[Pointer](text))
@@ -1021,16 +1011,16 @@ unsafe function accountName(sid: Pointer): String
 export unsafe function owner(this: Path): Result[String, String]
     let wide := toWide(this.toString())
     defer freeWide(wide)
-    var sid := null()
-    var descriptor := null()
+    var sid := NullPointer
+    var descriptor := NullPointer
     let status := getNamedSecurityInfoW(
         wide,
         objectType: FileObject,
         information: OwnerInformation,
         owner: addr(var sid),
-        group: null(),
-        dacl: null(),
-        sacl: null(),
+        group: NullPointer,
+        dacl: NullPointer,
+        sacl: NullPointer,
         descriptor: addr(var descriptor),
     )
     if status <> 0 then return Err("{this}: {errorMessage(status)}")

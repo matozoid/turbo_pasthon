@@ -4098,7 +4098,20 @@ function calmBody(this: Lowering, c: Call): Boolean
 function isReady(this: Lowering, sym: ref Symbol): Boolean
     if sym.kind <> Kind.ConstSym or sym.id in this.l.env.embedded then return true
     if sym.node is ConstDecl(cd) then
+        if this.castOfLiteral(sym, cd) then return true
         return cd.value.atomValue() and not (cd.value.unparen() is Name(_)) and not this.putInUnion(sym, cd)
+    return false
+
+{ Whether the constant `sym` is a `cast` of a literal, as `NullPointer` is: its bits, made where it
+  is used. }
+function castOfLiteral(this: Lowering, sym: ref Symbol, cd: ConstDecl): Boolean
+    if cd.value.unparen() is Call(c) and c.args.length() = 1 and c.args[0].value.unparen() is IntLit(_) then
+        let l := this.l
+        let outer := l.at
+        l.at := l.inFile(sym.file)
+        let cast := l.isC(c, "cast")
+        l.at := outer
+        return cast
     return false
 
 { The counted value of `e`, to be read before anything else happens: a place is only borrowed,
@@ -5067,7 +5080,8 @@ function symbol(this: ref Lowering, sym: ref Symbol, t: Type, span: Span): Integ
     if sym.kind = Kind.TypeSym then return this.data(l.staticRecord(t, noSpan()))  { `None` }
     if l.env.embedded.get(sym.id) is Some(bytes) then return this.data(l.embeddedData(bytes, t: t))
     if sym.node is ConstDecl(cd) then
-        if cd.value.plainValue() and (cd.value.atomValue() or not l.managed(t)) and not this.putInUnion(sym, cd) then
+        let plain := cd.value.plainValue() and (cd.value.atomValue() or not l.managed(t))
+        if (plain and not this.putInUnion(sym, cd)) or this.castOfLiteral(sym, cd) then
             let outer := l.at
             l.at := l.inFile(sym.file)
             let v := if l.managed(t) then this.read(cd.value).v else this.value(cd.value)

@@ -2580,44 +2580,6 @@ into `Stack` for the seeds that end in 4 or 9 and are odd. `pst lsp`, `pst mcp`,
 hover, definition, references and completion know such a label, and nothing had to change. Still to do: the trial on a
 new AI session (rule 4); the other points of this issue.
 
-### #428 After the next release: `NullPointer` and `lend` in the units of the compiler
-
-library · cleanup · filed 2026-12-20, from #418
-
-v0.17 builds the compiler and the units it uses (`C`, `Files`, `Processes`, `Strings`, `LibC`, `Win32`, ...), and it
-knows neither `NullPointer` as a pointer nor the builtin under `lend`: it types `NullPointer` as an `Integer`, and its
-`Lower` stops at `elementsOf` ("no such instruction"). So those units keep their 73 casts to a null pointer (in `C`,
-`Env.windows`, `WorkerStop`, `Files` and `Files.windows`, `Win32.windows`, `Processes` and `Processes.windows`,
-`Sources.windows`, `LibC` and `LibC.windows`, `Strings`, `WorkerSystem.windows` and compiler/Explain.pst), the private
-`null()` of `Files.windows`, and std/C.pst its `sizeOf` with a cast; C.pst has no test of `NullPointer` either (case
-build.c-null-size-lend has it). After the release:
-
-- the casts become `NullPointer`, `null()` goes, and `unsafe` goes where it was only for them;
-- `NullPointer` is declared as what it is, a constant of type `Pointer` (it is written `= 0` now, which the compiler
-  turns into a pointer), with the test of each kind back in C.pst;
-- `Files`' `writeBytes` lends its list to `write` instead of copying it into memory of `malloc`:
-  `data.lend(p => writeFd(fd, p, n: n))`. Vault's backup of a tree of 60 MB, one job, best of three: 5.43 s with the
-  copy, 5.37 s lent (5.78 s and 5.66 s of user time). `read` doesn't fit: lending a list as large as the most that can
-  come, and cutting it to what came, was slower (5.55 s, 6.45 s of user time); it would need a list whose length can be
-  set without filling it, which only `System` can do.
-
-2026-12-21: v0.18 is released and is the seed from now on, so this can be done. With it: `NullPointer` is known to the
-compiler by its unit and name, as `const export NullPointer = 0`, because v0.17 couldn't read more. Declare it in `C` as
-what it is, so that the compiler matches the declaration and not a name (as directives are declared in `System`).
-
-2026-12-21: not yet after all: v0.18 (4802e119, tagged 00:05) came out before #418 (c3312fde, 00:21), so it knows
-neither `NullPointer` nor `elementsOf` under `lend`. Built with it, `NullPointer` is an `Integer` and every use in a
-unit that it builds is `E0300` ("expected CString, found Pointer"); `NullPointer: Pointer = cast[Pointer](0)` in `C`
-is `E0902` and `E0819` there. So this waits for v0.19. Tried, and to do again then: `C` declares
-`NullPointer: Pointer = cast[Pointer](0)`, its value checked as in an `unsafe` routine; `Resolve` keeps that
-declaration of std's `C` (as `systemDirectives`), and the compiler matches it, not the unit's name; `Lower` makes a
-constant that is a `cast` of a literal where it is used, as it does `= 0`, so each use stays a 0 (else it is a word
-that is filled the first time); hover shows the declaration as written. Nine routines needed `unsafe` only for the
-casts: `Processes::handTerminal`, `Strings`' `commaLocale` and `threadLocale`, and on Windows `Win32`'s `toUtf8` and
-both `ofWide`, `Files`' `makeDirectory` and `makeDirectories`, and `WorkerSystem::wake`.
-
-The work described above is on the branch `after-v0.19/428-nullpointer` (pushed), one commit on top of `fadf34ef`.
-
 ### #430 After the next release: blocks as branches in the compiler
 
 cleanup · filed 2026-12-21, from #410
@@ -2782,6 +2744,45 @@ as Pascal has none, a name of our own), or a type whose arithmetic wraps (`Word6
 and so can `Hashes`, which has the same two routines by hand.
 
 ## Closed
+
+### #428 After the next release: `NullPointer` and `lend` in the units of the compiler
+
+library · cleanup · filed 2026-12-20, from #418
+
+v0.17 builds the compiler and the units it uses (`C`, `Files`, `Processes`, `Strings`, `LibC`, `Win32`, ...), and it
+knows neither `NullPointer` as a pointer nor the builtin under `lend`: it types `NullPointer` as an `Integer`, and its
+`Lower` stops at `elementsOf` ("no such instruction"). So those units keep their 73 casts to a null pointer (in `C`,
+`Env.windows`, `WorkerStop`, `Files` and `Files.windows`, `Win32.windows`, `Processes` and `Processes.windows`,
+`Sources.windows`, `LibC` and `LibC.windows`, `Strings`, `WorkerSystem.windows` and compiler/Explain.pst), the private
+`null()` of `Files.windows`, and std/C.pst its `sizeOf` with a cast; C.pst has no test of `NullPointer` either (case
+build.c-null-size-lend has it). After the release:
+
+- the casts become `NullPointer`, `null()` goes, and `unsafe` goes where it was only for them;
+- `NullPointer` is declared as what it is, a constant of type `Pointer` (it is written `= 0` now, which the compiler
+  turns into a pointer), with the test of each kind back in C.pst;
+- `Files`' `writeBytes` lends its list to `write` instead of copying it into memory of `malloc`:
+  `data.lend(p => writeFd(fd, p, n: n))`. Vault's backup of a tree of 60 MB, one job, best of three: 5.43 s with the
+  copy, 5.37 s lent (5.78 s and 5.66 s of user time). `read` doesn't fit: lending a list as large as the most that can
+  come, and cutting it to what came, was slower (5.55 s, 6.45 s of user time); it would need a list whose length can be
+  set without filling it, which only `System` can do.
+
+2026-12-21: v0.18 is released and is the seed from now on, so this can be done. With it: `NullPointer` is known to the
+compiler by its unit and name, as `const export NullPointer = 0`, because v0.17 couldn't read more. Declare it in `C` as
+what it is, so that the compiler matches the declaration and not a name (as directives are declared in `System`).
+
+2026-12-21: not yet after all: v0.18 (4802e119, tagged 00:05) came out before #418 (c3312fde, 00:21), so it knows
+neither `NullPointer` nor `elementsOf` under `lend`. Built with it, `NullPointer` is an `Integer` and every use in a
+unit that it builds is `E0300` ("expected CString, found Pointer"); `NullPointer: Pointer = cast[Pointer](0)` in `C`
+is `E0902` and `E0819` there. So this waits for v0.19. Tried, and to do again then: `C` declares
+`NullPointer: Pointer = cast[Pointer](0)`, its value checked as in an `unsafe` routine; `Resolve` keeps that
+declaration of std's `C` (as `systemDirectives`), and the compiler matches it, not the unit's name; `Lower` makes a
+constant that is a `cast` of a literal where it is used, as it does `= 0`, so each use stays a 0 (else it is a word
+that is filled the first time); hover shows the declaration as written. Nine routines needed `unsafe` only for the
+casts: `Processes::handTerminal`, `Strings`' `commaLocale` and `threadLocale`, and on Windows `Win32`'s `toUtf8` and
+both `ofWide`, `Files`' `makeDirectory` and `makeDirectories`, and `WorkerSystem::wake`.
+
+The work described above is on the branch `after-v0.19/428-nullpointer` (pushed), one commit on top of `fadf34ef`.
+Done 2026-12-21: the branch's work, on master, built by v0.19 to the fixpoint. `C` declares `NullPointer: Pointer = cast[Pointer](0)`, its value checked as in an `unsafe` routine; `Resolve` keeps that declaration of std's `C` and the compiler matches it; `Lower` writes a constant that is a `cast` of a literal where it is used, so a `NullPointer` is a 0 (a program passing it to `strtol` builds to the same bytes as one passing `cast[Ptr[CString]](0)`). The casts to a null pointer in std are `NullPointer`, `null()` of `Files.windows` is gone, the nine routines lost the `unsafe` they had only for the casts, `sizeOf` takes a `NullPointer`, C.pst tests it of each kind, and `writeBytes` lends its list to `write`. Hover and completion show the declaration as written (`const NullPointer: Pointer = cast[Pointer](0)`). The compiler building itself: 10.90 to 10.88 billion instructions, 3876952 to 3877560 bytes. Cases re-recorded: build.c-null-size-lend, check.std-strings, resolve.std-strings, check.build.OsAndFiles (three), unit-tests and unit-tests.release.
 
 ### #405 After the next release: the compiler's tests in two steps become patterns in patterns
 

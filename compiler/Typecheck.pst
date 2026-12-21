@@ -783,10 +783,11 @@ function castable(this: Type): Boolean
 function isPointer(this: Type): Boolean
     return this = prim("Pointer") or this = prim("CString") or this.isBuiltin("Ptr")
 
-{ Whether `this` is `NullPointer` of the unit `C`: a constant of each pointer type, through which
+{ Whether `s` is `NullPointer` as `C` declares it: a constant of each pointer type, through which
   nothing can be changed (SPEC §4.13). }
-export function isNullPointer(this: Symbol): Boolean
-    return this.kind = Kind.ConstSym and this.unitName = "C" and this.name = "NullPointer"
+export function isNullPointer(this: Checker, s: ref Symbol): Boolean
+    if this.nullPointer is Some(n) then return n = s
+    return false
 
 { The number of type arguments of a builtin generic; 0 for other builtin types. }
 export function arityOf(name: String): Integer
@@ -2194,15 +2195,16 @@ export function constType(this: ref Env, sym: ref Symbol): Type
         return errorT()
     this.busy.add(sym.id)
     var t := errorT()
-    if sym.isNullPointer() then  { written 0, which the seed reads (#418) }
-        t := prim("Pointer")
-    else if sym.node is ConstDecl(cd) then
+    if sym.node is ConstDecl(cd) then
         if cd.declType is Some(dt) then
             t := this.typeOf(dt, sym.file)
             if cd.noValue then
                 t := embedded(this, sym, cd, t)
             else
-                _ := this.constChecker(sym.file).check(cd.value, t)
+                let tc := this.constChecker(sym.file)
+                tc.inUnsafe := this.c.isNullPointer(sym)  { its value is the cast that makes one }
+                _ := tc.check(cd.value, t)
+                tc.inUnsafe := false
         else
             let tc := this.constChecker(sym.file)
             tc.untyped := sym.name
@@ -2799,7 +2801,7 @@ procedure runDecl(this: ref TC, d: Decl)
             for cd in cs.decls do
                 if this.symAt(cd.name.span) is Some(s) then
                     let t := this.env.constType(s)
-                    if not t.hasError() and not this.builtinTrait(t, "Unchangeable") and not s.isNullPointer() then
+                    if not t.hasError() and not this.builtinTrait(t, "Unchangeable") and not this.c.isNullPointer(s) then
                         this.fail(
                             cd.name.span,
                             "E0819",
@@ -7047,7 +7049,7 @@ function symValue(this: ref TC, syms: List[ref Symbol], span: Span, expected: Ty
         this.noteCapture(s)
         return this.env.symTypes.getOr(s.id, default: errorT())
     if k = Kind.ConstSym then
-        if s.isNullPointer() and expected.isPointer() then return expected
+        if this.c.isNullPointer(s) and expected.isPointer() then return expected
         return this.env.constType(s)
     if k = Kind.EnumMember then
         case this.env.owner.get(s.id) of
