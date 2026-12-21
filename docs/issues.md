@@ -2577,6 +2577,17 @@ build.c-null-size-lend has it). After the release:
 compiler by its unit and name, as `const export NullPointer = 0`, because v0.17 couldn't read more. Declare it in `C` as
 what it is, so that the compiler matches the declaration and not a name (as directives are declared in `System`).
 
+2026-12-21: not yet after all: v0.18 (4802e119, tagged 00:05) came out before #418 (c3312fde, 00:21), so it knows
+neither `NullPointer` nor `elementsOf` under `lend`. Built with it, `NullPointer` is an `Integer` and every use in a
+unit that it builds is `E0300` ("expected CString, found Pointer"); `NullPointer: Pointer = cast[Pointer](0)` in `C`
+is `E0902` and `E0819` there. So this waits for v0.19. Tried, and to do again then: `C` declares
+`NullPointer: Pointer = cast[Pointer](0)`, its value checked as in an `unsafe` routine; `Resolve` keeps that
+declaration of std's `C` (as `systemDirectives`), and the compiler matches it, not the unit's name; `Lower` makes a
+constant that is a `cast` of a literal where it is used, as it does `= 0`, so each use stays a 0 (else it is a word
+that is filled the first time); hover shows the declaration as written. Nine routines needed `unsafe` only for the
+casts: `Processes::handTerminal`, `Strings`' `commaLocale` and `threadLocale`, and on Windows `Win32`'s `toUtf8` and
+both `ofWide`, `Files`' `makeDirectory` and `makeDirectories`, and `WorkerSystem::wake`.
+
 ### #430 After the next release: blocks as branches in the compiler
 
 cleanup · filed 2026-12-21, from #410
@@ -2590,6 +2601,10 @@ after it, stay as they are. After the release they become a `case` whose `None:`
 - the call of a trait's routine in compiler/Layout.pst (`found`, before `fd`).
 
 The units of std that the compiler uses had none.
+
+2026-12-21: v0.18 is the seed now, but it doesn't read them either: #410 (bf08fe7f, 01:23) came after its tag
+(00:05), and v0.18 says `E0040` "an arm of a case expression takes one expression on the same line" to a block as an
+arm. So this waits for v0.19.
 
 ### #431 What the AI trial of 2026-12-21 found: a list of `Some`s, a name in a lambda's `is`, messages without the unit
 
@@ -2656,6 +2671,10 @@ v0.18 builds the compiler and can't read a union written where a type is (#422),
 uses keep naming each union. None of theirs reads better without its name now (each is used in three places or more:
 `BlockLine`, `TokenValue`, `MatchResult`, `ExternItem`, ...), so nothing waits to be rewritten; after the release, new
 code there may write one where it is used once, as the guide says.
+
+2026-12-21: v0.18 is the seed now, but it doesn't read them either: #422 (84404f38, 02:07) came after its tag
+(00:05), and v0.18 says `E0040` "expected ')' to close the parameter list, found '|'" to
+`function label(x: Integer | String)`. So new code in compiler/ and its units of std names each union until v0.19.
 
 ### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
 
