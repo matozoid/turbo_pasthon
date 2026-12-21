@@ -1791,6 +1791,48 @@ past `FieldsGivenMax` 8), done before 4 was not as 4 was smaller and `light` nee
 The rest of Lumen's time is `span` 25%, `rt_release` 16% (blocks made in `light`, `nearest`, `Cameras.ray`,
 `normalAt`) and `Bvh.search` 14%.
 
+2026-12-21, (a) to (c) done, in the order of what they saved: a profile (`valgrind --tool=callgrind` on a
+`--profile` build, 80x60, 4 samples) counted 298 thousand blocks made, 82 of them in `nearest` (its `best` and
+`ray.inverse()`) and 28 in `search` (each `best := Hit(...)`), then `bounce` 65, `normalAt` 49 and `Cameras.ray`
+38. So (b) first, then (a), then (c), each in its own commit:
+
+- (b) A `var` kept as its fields that is given whole as a `var` argument, to a routine whose body treats that
+  parameter as such a `var`, gets the address of its fields in the caller's slots; the callee is an instance of
+  its own (`Inst.taking`) that takes them into variables, puts them back where it leaves, and gives the same
+  address on to itself. Whether a body does is assumed while it is found out, for a routine that calls itself
+  (`takesFields`, `Lay.assumed`). `nearest` and `search` make no block now.
+- (a) Not as planned with a second instance (`Taking.Fields`): a value parameter that the body only reads the
+  fields of, also by giving it on so, gets a block in the caller's frame (`onStack`) with the count of a block in
+  the data, which never reaches 0, so the callee is the same code as for any block. My decision: no copy of the
+  routine and the same speed, as the callee reads through a pointer either way.
+- (c) Records of such records (`Ray`, `Bounce`) are kept as all their numbers (`numbersIn`), up to
+  `FieldsGivenMax`, now 12: with 8 `Bounce` (9) stays a block and Lumen tiny takes 2.9% more instructions; 16 is
+  the same as 12, and the compiler the same with all three. With them came what Lumen needed for it: a
+  parameter that the body changes gets its numbers by address too (`light`'s `ray`), and a `case` statement
+  gives the item of an `Option` as its numbers where the arm puts it in such variables (`ray := bounced.next`).
+
+Measured (i5-6500, instructions best of three, ms best of three on a loaded machine), master and each step:
+
+| | master | (b) | (a) | (c) | C, `gcc -O1` |
+|---|---|---|---|---|---|
+| Lumen tiny, 320x240, 16 samples, 1 job, million instructions | 11,120 | 10,625 | 10,155 | 9,770 | 8,359 |
+| the same, ms | 1,537 | 1,474 | 1,465 | 1,318 | 1,243 |
+| Lumen room, 160x120, 8 samples, 1 job, million instructions | 7,834 | 7,556 | 7,349 | 7,181 | 7,081 |
+| the same, ms | 1,536 | 1,505 | 1,539 | 1,435 | 1,152 |
+| Synth, the minute, million instructions | 17,679 | 17,679 | 17,679 | 17,679 | |
+| the compiler building itself, million instructions | 10,646 | 10,697 | 10,726 | 10,793 | |
+| the compiler, bytes | 3,816,208 | 3,827,640 | 3,836,752 | 3,840,936 | |
+
+Lumen tiny -12.1%, room -8.3%; blocks made 298 to 109 thousand. The compiler grows by 0.65% and takes 1.4% more
+instructions to build itself; the source of master it builds in 0.55% more (10,771 to 10,831 million), the
+new questions. Case build.records-apart.
+Left: `normalAt` gives a block, as its `outward` goes into a conditional in `bounce` (`facing`), so no body takes
+it by its fields; `point` goes into `Ray(origin: point)` in `bounce`, a record that may become a block, and a
+record named as a field of a record made there counts as read whole; in `nearest` the copies of `this`, `solids`
+and `ray`, as `ray.inverse()` is computed after them; and (d), counted fields. Where Lumen's time goes now
+(tiny, `--profile`): `span` 22%, `light` 12% (with `nearest` written in it), `Bvh.search` 12%, `rt_release` 7%
+(was 14%).
+
 ### #401 Small things of the language and its messages, met while writing Lumen
 
 language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's
@@ -2634,6 +2676,16 @@ is through `System`'s routines for any `T`, or whether naming it stays the way.
 - **Whose unit is "the unit of its type"** (#378) when two units name the same union: today the one read first, which
   depends on the order of reading. A `toString` for `Piece` in one unit and for `Shown` (the same variants) in another are
   then one routine twice, or one refused, by accident of order.
+
+### #436 The pass `Rotates` makes a rotation by 0, which the IR check refuses
+
+compiler · bug · filed 2026-12-21, from a random program while doing #400
+
+`x shl (64 - n) or x shr n` where `n` turns out to be 0 (`n := list.count(_ => false)`) becomes `rotate x, 0`
+after the constants are known, and `PST_IR=check` refuses the routine: "fault in the IR of Random8305.r6#36:
+Rotates: it turns by 1 to 63 places: v805: int := rotate v147, 0 [64]". So a check build doesn't build it. Master
+does the same (RandomPrograms seed 8305, `rp pst 8305 1 dir`). With `n` 0, `x shl 64` is 0 and the expression is
+`x`, so the pass should give `x` there, or leave the shifts.
 
 ## Closed
 

@@ -319,6 +319,24 @@ numbers below with "off" or "from the tree" are of.
   `hasApart`): Lumen tiny 3.8% and room 6.4% fewer instructions, the compiler building itself +0.33%
   instructions and +15 KB (0.4%) code, as its own small routines given a made `Span` or so are written
   in place too.
+  Then (2026-12-21) such records go to routines that aren't written in place, in the order of what they
+  saved in Lumen, counted with `valgrind --tool=callgrind` on a `--profile` build (80x60, 4 samples:
+  298 thousand blocks made, 82 of them in `nearest` and 28 in `search`): a `var` given whole as a `var`
+  argument gets the address of the caller's fields, to an instance of its own (`Inst.taking`): Lumen
+  tiny -4.5% instructions; a value parameter that is only read gets a block in the caller's frame
+  with the count of a block in the data (`onStack`), no second instance: -4.4%; records of such records
+  (`Ray`, `Bounce`) kept as all their numbers, a changed parameter given its numbers by address, and the
+  item of an `Option` that a `case` statement puts in such variables: -3.9%, 188 to 109 thousand blocks.
+  `FieldsGivenMax` 8 to 12: with 8 `Bounce` (9 numbers) is a block, and Lumen tiny takes 2.9% more
+  instructions than with 12; 16 is the same as 12, and the compiler the same with any of the three.
+  Two faults met on the way: a loop over pairs of which one is such a record named the pair's numbers
+  one by one, not its fields (`for i, a in xs.indexed()` crashed); and `onlyFields` that refused a
+  counted field read whole kept iterators of lists from being kept as their fields (the compiler +2%
+  instructions, +1.8% code) until it only refused a record of numbers in a record of numbers.
+  What is left in Lumen: `normalAt` gives a block (its `outward` goes into a conditional in `bounce`, so
+  its body can't take it by fields), `point` (into `Ray(origin: point)` in `bounce`, a record made of it
+  that may become a block), and in `nearest` the copies of its arguments while `ray.inverse()` is
+  computed after them.
   Which `new` is left shows best with `PST_IR=show:Unit.routine` and counting `:= new ` in the first listing,
   against the compiler before; a fault in what is kept shows as "a variable without a value on every path"
   when a branch that leaves (`return` in a `case` arm) goes through `effect` instead of `value`.
