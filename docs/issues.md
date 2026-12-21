@@ -2583,6 +2583,20 @@ says so). A declared union with the same variants is the same type and has them 
 without a name is `Printable` (and `Equatable`, `Hashable`, `Encodable`) where each of its variants is, as `Option[T]`
 is through `System`'s routines for any `T`, or whether naming it stays the way.
 
+### #434 Gtk: a list box row with `current: true` isn't drawn as selected in did
+
+lib · gtk3 · high · filed 2026-12-21, from did
+
+did (v0.18, GTK 3, Adwaita, broadway) makes its preset list with exactly one `Row(current: true)`, confirmed by
+printing, and in a snapshot of the window that row looks like the others. did's guess: GtkListBox owns the SELECTED
+state of its rows and clears what `gtk_widget_set_state_flags` set; `gtk_list_box_select_row` or a style class of our
+own would hold.
+
+2026-12-21: not reproduced in lib alone. A program that shows such a list, on X11 (xvfb) and on broadway, also put into
+a shown window afterwards with `ui.clear`/`ui.put`/`ui.show` as did's `fill` does, and with an icon and a subtitle,
+draws the row selected in `ui.snapshot`. The test "a disabled row isn't chosen..." also sees the flag. What differs in
+did's case is asked of did (the script lines up to the snapshot); the fix waits for that.
+
 ## Closed
 
 2026-12-21, two more points that the build of #422 left, to decide with this one:
