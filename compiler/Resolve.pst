@@ -79,9 +79,9 @@ type
           checker asks for it if the matched type has no such name (SPEC §7.6). }
         labelNames: Map[String, Lookup] := [:]
         { The texts of the units of std, by unit, read once a message asks what they export
-          (`stdExports`), and what each of those that was parsed exports: name and `this` type. }
+          (`stdExports`), and what each of those that was parsed exports, by its name. }
         stdTexts: Option[List[Pair[String, String]]] := None
-        stdParsed: Map[String, List[Pair[String, String]]] := [:]
+        stdParsed: Map[String, List[Pair[String, StdExport]]] := [:]
 
     { A routine or constant that a unit of std exports, read from its file without loading the
       unit: for a message that names the unit a file doesn't use. }
@@ -89,6 +89,10 @@ type
         export unit: String
         { The name of the type of its `this` parameter, as `Path`; "" if it has none. }
         export thisType: String
+        { The names of the types that it gives, as `namesGiven` finds them. }
+        export gives: List[String]
+        { Whether it is a type, and no routine or constant. }
+        export isType: Boolean := false
 
     export Resolved = record
         export main: Option[ref Unit]
@@ -342,7 +346,7 @@ export function unitNameOf(file: String): String
         None:
             return stem
 
-{ What the units of std export as `name`, routines and constants, for this target. Only a
+{ What the units of std export as `name`, for this target. Only a
   message asks, so a check without one reads nothing: the files are read the first time, and
   only those with `name` in their text are parsed, each once. }
 export function stdExports(var this: Checker, name: String): List[StdExport]
@@ -367,39 +371,60 @@ export function stdExports(var this: Checker, name: String): List[StdExport]
         let n := unitText.first
         if unitText.second.find(part: name) is None then continue
         if not (n in this.stdParsed) then
-            var all: List[Pair[String, String]] := []
+            var all: List[Pair[String, StdExport]] := []
             let file := this.unitFile(this.stdDir, name: n).getOr("")
             for item in parse(unitText.second, file: file).file.items do
                 if item is Decl(d) then
-                    for e in d.exports() do
-                        all.add(e)
+                    all.append(d.exports(unitName: n))
             this.stdParsed[n] := all
         for e in this.stdParsed[n] do
             if e.first = name then
-                found.add(StdExport(unit: n, thisType: e.second))
+                found.add(e.second)
     return found
 
-{ The names and `this` types of the routines and constants that `this` exports. }
-function exports(this: Decl): List[Pair[String, String]]
+{ What `this`, a declaration of the unit `unitName`, exports, by name. }
+function exports(this: Decl, unitName: String): List[Pair[String, StdExport]]
     case this of
         Routine(r):
-            return if r.exported then [r.sig.exported()] else []
+            return if r.exported then [r.sig.exported(unitName)] else []
         ConstSection(c):
-            return for k in c.decls do if k.exported then Pair(first: k.name.name, second: "")
+            let plain := StdExport(unit: unitName, thisType: "", gives: [])
+            return for k in c.decls do if k.exported then Pair(first: k.name.name, second: plain)
+        TypeSection(ts):
+            let plain := StdExport(unit: unitName, thisType: "", gives: [], isType: true)
+            return for t in ts.decls do if t.exported then Pair(first: t.name.name, second: plain)
         ExternBlock(x):
-            return for item in x.decls do if item is ExternDecl(e) and e.exported then e.sig.exported()
+            return for item in x.decls do if item is ExternDecl(e) and e.exported then e.sig.exported(unitName)
         else:
             return []
 
-{ The name of a routine and that of the type of its `this` parameter, "" if it has none. }
-function exported(this: Signature): Pair[String, String]
+{ A routine of the unit `unitName` as `stdExports` has it, with its name. }
+function exported(this: Signature, unitName: String): Pair[String, StdExport]
     var own := ""
     if this.params.length() > 0 and this.params[0].isThis then
         if this.params[0].declType is Some(TypeName(t)) and t.parts.length() > 0 then
             own := t.parts[t.parts.length() - 1]
         else if this.params[0].declType is Some(RefType(r)) and r.target is TypeName(t) and t.parts.length() > 0 then
             own := t.parts[t.parts.length() - 1]
-    return Pair(first: this.name.name, second: own)
+    let given := if this.result is Some(t) then t.namesGiven() else []
+    return Pair(first: this.name.name, second: StdExport(unit: unitName, thisType: own, gives: given))
+
+{ The names of the types that a routine with the result `this` gives, as a call on a type finds
+  it by them (SPEC §4.10): the type itself, or what is in it. The error of a `Result` isn't one. }
+export function namesGiven(this: TypeExpr): List[String]
+    case this of
+        TypeName(t):
+            if t.parts.length() = 0 then return []
+            let own := t.parts[t.parts.length() - 1]
+            var names := [own]
+            for i, a in t.args.indexed() do
+                if a is TypeExpr(inner) and not (own = "Result" and i > 0) then
+                    names.append(inner.namesGiven())
+            return names
+        RefType(r):
+            return r.target.namesGiven()
+        else:
+            return []
 
 { The `T` of a platform file `X.T.pst`, known target or not; "" for `X.pst`. }
 export function platformOf(file: String): String
@@ -1961,6 +1986,14 @@ procedure unknown(this: Resolver, name: String, span: Span)
             fixes: [replaceFix(span, text: "{owner}.{name}")],
         )
         return
+    if this.readerOf(name) is Some(hint) then
+        this.fail(
+            "E0100",
+            span,
+            message: "unknown name '{name}'; {hint.first}",
+            fixes: for t in hint.second do replaceFix(span, text: t),
+        )
+        return
     let matches := closeMatches(name, this.visibleNames(), 3, num: 3, den: 4)
     var fixes: List[Fix] := []
     if matches.length() > 0 then
@@ -1981,6 +2014,33 @@ export function takesThis(this: Symbol): Boolean
         else: []
     return params.length() > 0 and params[0].isThis
 
+{ For `parseInstant`, unknown here, where a `parse` gives an `Instant` (SPEC §2.5): how that is
+  called, and the fix. The `parse` may be of a unit of std that isn't in `uses`. }
+function readerOf(this: Resolver, name: String): Option[Pair[String, List[String]]]
+    if not name.startsWith("parse") or name = "parse" then return None
+    let made := name.slice(5, stop: name.byteLength())
+    let call := "'{made}.parse(...)'"
+    for s in this.unitLevel("parse").symbols do
+        if s.node is Routine(r) and not s.takesThis() and r.sig.result is Some(t) and made in t.namesGiven() then
+            return Some(Pair(first: "write the type before the dot: {call}", second: ["{made}.parse"]))
+    if this.c.unusedStdMaker(this.cur, "parse", made: made) is Some(unitName) then
+        return Some(Pair[String, List[String]](
+            first: "write the type before the dot: {call}; it is in unit {unitName}, which this file doesn't use: 'uses {unitName}'",
+            second: [],
+        ))
+    return None
+
+{ The unit of std that exports a function `name` that gives a type of the name `made`, and that
+  `user` doesn't use, if there is just one. }
+export function unusedStdMaker(var this: Checker, user: ref Unit, name: String, made: String): Option[String]
+    let units := (
+        for e in this.stdExports(name)
+        do if e.thisType = ""
+        and made in e.gives
+        and not user.usedUnits().any(u => u.name = e.unit) then e.unit
+    ).toSet().toList()
+    return if units.length() = 1 then units.first() else None
+
 { Where `name`, unknown here, is a routine or constant that a unit exports which this file
   doesn't use: a loaded unit or one of std (`stdExports`). "" if there is none. }
 function unusedUnitOf(this: Resolver, name: String): String
@@ -1995,7 +2055,7 @@ function unusedUnitOf(this: Resolver, name: String): String
             if s.exported and not s.kind.isType() and not s.takesThis() and not (n in units) then
                 units.add(n)
     for e in this.c.stdExports(name) do
-        if e.thisType = "" and not (e.unit in units) and not used.any(v => v.name = e.unit) then
+        if e.thisType = "" and not e.isType and not (e.unit in units) and not used.any(v => v.name = e.unit) then
             units.add(e.unit)
     if units.length() = 0 then return ""
     if units.length() = 1 then return "; it is in unit {units[0]}, which this file doesn't use: 'uses {units[0]}'"
@@ -2068,6 +2128,16 @@ export function qualifierHint(
         if having.length() > 0 and holders.all(u => u.name <> qualifier.name) and this.placeOf(qualifier.name, user: user).path = "" then
             return Pair(
                 first: "; a type '{qualifier.name}' is in {having.unitNamesText()}, which this file doesn't use",
+                second: fixes,
+            )
+        let inStd := (
+            for e in this.stdExports(qualifier.name)
+            do if e.isType
+            and not user.usedUnits().any(u => u.name = e.unit) then e.unit
+        )
+        if inStd.length() = 1 and qualifier.name <> user.name then
+            return Pair(
+                first: "; a type '{qualifier.name}' is in unit {inStd[0]}, which this file doesn't use: 'uses {inStd[0]}'",
                 second: fixes,
             )
     if qualifier.name = user.name then

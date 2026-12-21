@@ -109,7 +109,7 @@ in the runtime that counts, allocates and frees the small records of each step: 
 | an `if` expression without `else`, which gives an `Option` | `Geometry.pst` (`distanceAlong`), `Bvh.pst` (`nearest`) |
 | a tree as a list of nodes that name each other by index, a `var` parameter in a recursion | `Bvh.pst` |
 | `for` expressions with a condition | `Bvh.pst` (`grow`) |
-| JSON read into records by `JsonCodec` and `Reflect`: unions, a map, defaults, `jsonKey`, an own `decode` for a distinct type | `Scenes.pst`, read in `Worlds.pst` (`parseWorld`) |
+| JSON read into records by `JsonCodec` and `Reflect`: unions, a map, defaults, `jsonKey`, an own `decode` for a distinct type | `Scenes.pst`, read in `Worlds.pst` (`World.parse`) |
 | a file's form turned into a checked value, with a `Result`; a `case` whose arm leaves; a procedure that can fail | `Worlds.pst` (`world`, `check`) |
 | `Real32` | `Images.pst` (`Pixel`) |
 | `Random`: a generator as a `var` parameter, a stream of its own for each tile | `Images.pst` (`tiles`), `Tracer.pst` |

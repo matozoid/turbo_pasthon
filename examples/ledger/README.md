@@ -59,14 +59,14 @@ pst run ../../tools/Reflect.pst -- Camt.pst
 | What | Where |
 |---|---|
 | `BitSet[Byte]` constants with ranges, a lexer as an iterator that can fail (`try for`) | `Lexer.pst` |
-| a distinct type with its own order and hash, a maker that checks (`parseAccount`) | `Accounts.pst` |
+| a distinct type with its own order and hash, a maker that checks (`Account.parse`) | `Accounts.pst` |
 | a record with operators: `plus`, `minus`, `negate`, `compare`, `hash` | `Money.pst` |
 | `Decimal` of `Numbers`, `SortedMap` in a record with a private field and a default | `Money.pst` (`Balance`) |
 | a private field without a default, so that only a maker makes the record | `Journal.pst` (`Transaction`, `transaction`) |
-| an enum with a field, and finding a member by it | `Journal.pst` (`Status`, `parseHeader`) |
+| an enum with a field, and finding a member by it | `Journal.pst` (`Status`, `Header.parse`) |
 | errors of several types in unions, converted by `try`; a union passed on to a wider one | `Journal.pst` (`EntryError`, `JournalError`, `LoadError`) |
 | a procedure that can fail (`Err[...]`) | `Journal.pst` (`close`), `Commands.pst` (`mustBeAccount`) |
-| `case` and `if` as expressions, with branches that leave | everywhere; `parseHeader` and `parseDraft` in `Journal.pst` |
+| `case` and `if` as expressions, with branches that leave | everywhere; `Header.parse` and `Draft.parse` in `Journal.pst` |
 | format widths (`{p.account:-AccountWidth}`), text blocks | `Journal.pst` (`toString`, the tests) |
 | `Time`: dates read by ISO 8601 and by a pattern, compared | `Journal.pst`, `Statements.pst` (`csvLine`) |
 | `SortedMap` and `SortedSet` | `Reports.pst` (`balances`), `Journal.pst` (`accounts`) |

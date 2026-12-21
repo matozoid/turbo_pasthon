@@ -71,7 +71,7 @@ type
         export line: Integer
         export reason: EntryError
 
-    { What `parseJournal` can find wrong in a text. }
+    { What `Journal.parse` can find wrong in a text. }
     export JournalError = SyntaxError | Rejected
 
     { A file that can't be read. }
@@ -188,14 +188,14 @@ function token(var this: Lexer, line: Integer): Result[Option[Token], SyntaxErro
         Err(e): Err(SyntaxError(line: line, column: e.column, message: e.message))
 
 { The first line of an entry: a date, perhaps a mark, and the payee. }
-function parseHeader(text: String, line: Integer): Result[Header, SyntaxError]
+function parse(text: String, line: Integer): Result[Header, SyntaxError]
     var l := lexer(text)
     let first := case try l.token(line) of
         Some(t): t
         None: return Err(SyntaxError(line: line, column: 1, message: "expected a date"))
     if first.kind <> TokenKind.Date then
         return Err(SyntaxError(line: line, column: first.column, message: "expected a date, such as 2026-01-05"))
-    let date := case parseLocalDate(first.text) of
+    let date := case LocalDate.parse(first.text) of
         Ok(d): d
         Err(_): return Err(SyntaxError(line: line, column: first.column, message: "'{first.text}' is no date"))
     { A lexer is a value, so a copy of it looks one token ahead: only a mark is taken, and
@@ -210,7 +210,7 @@ function parseHeader(text: String, line: Integer): Result[Header, SyntaxError]
 
 { A posting: an account, and perhaps a number and a commodity. `None` for a line with only
   a comment. }
-function parseDraft(text: String, line: Integer): Result[Option[Draft], SyntaxError]
+function parse(text: String, line: Integer): Result[Option[Draft], SyntaxError]
     var l := lexer(text)
     var tokens: List[Token] := []
     while try l.token(line) is Some(t) do
@@ -219,7 +219,7 @@ function parseDraft(text: String, line: Integer): Result[Option[Draft], SyntaxEr
     let kinds := for t in tokens do t.kind
     if kinds[0] <> TokenKind.Name then
         return Err(SyntaxError(line: line, column: tokens[0].column, message: "expected an account"))
-    let account := case parseAccount(tokens[0].text) of
+    let account := case Account.parse(tokens[0].text) of
         Ok(a): a
         Err(e): return Err(SyntaxError(line: line, column: tokens[0].column, message: e))
     if tokens.length() = 1 then return Ok(Some(Draft(account: account, amount: None)))
@@ -229,7 +229,7 @@ function parseDraft(text: String, line: Integer): Result[Option[Draft], SyntaxEr
             column: tokens[1].column,
             message: "expected a number and a commodity after the account, such as 23.40 EUR",
         ))
-    let amount := case parseMoney("{tokens[1].text} {tokens[2].text}") of
+    let amount := case Money.parse("{tokens[1].text} {tokens[2].text}") of
         Ok(m): m
         Err(e): return Err(SyntaxError(line: line, column: tokens[1].column, message: e))
     return Ok(Some(Draft(account: account, amount: Some(amount))))
@@ -245,18 +245,18 @@ procedure close(var this: Parser): Err[Rejected]
     this.drafts := []
 
 { The journal that `text` holds. }
-export function parseJournal(text: String): Result[Journal, JournalError]
+export function parse(text: String): Result[Journal, JournalError]
     var parser := Parser()
     for index, line in text.toLines().indexed() do
         let number := index + 1
         if line.isIndented() then
-            if try parseDraft(line, line: number) is Some(draft) then
+            if try Draft.parse(line, line: number) is Some(draft) then
                 if parser.header is None then
                     return Err(SyntaxError(line: number, column: 1, message: "a posting outside an entry"))
                 parser.drafts.add(draft)
         else if not (line.trim() = "" or line.startsWith(";") or line.startsWith("#")) then
             try parser.close()
-            parser.header := Some(try parseHeader(line, line: number))
+            parser.header := Some(try Header.parse(line, line: number))
     try parser.close()
     return Ok(Journal(transactions: parser.transactions))
 
@@ -265,12 +265,12 @@ export function loadJournal(file: Path): Result[Journal, LoadError]
     let text := case file.readText() of
         Ok(t): t
         Err(e): return Err(Unreadable(file: file, message: e))
-    return Ok(try parseJournal(text))
+    return Ok(try Journal.parse(text))
 
 { ---------------------------------------------------------------------- tests }
 
 function eur(text: String): Money
-    return Money(amount: parseDecimal(text).value(), commodity: Commodity("EUR"))
+    return Money(amount: Decimal.parse(text).value(), commodity: Commodity("EUR"))
 
 function draft(account: String, amount: String := ""): Draft
     return Draft(account: Account(account), amount: if amount = "" then None else Some(eur(amount)))
@@ -338,7 +338,7 @@ test "a journal is read and written"
             Assets:Checking
         # the end
         """
-    let journal := try parseJournal(text)
+    let journal := try Journal.parse(text)
     assert journal.transactions.length() = 2
     assert journal.transactions[1].payee = "Corner Grocer #2"
     assert journal.transactions[1].status = Status.Pending
@@ -353,7 +353,7 @@ test "a journal is read and written"
             Assets:Checking                      -23.40 EUR
 
         """
-    assert parseJournal("{journal}") = Ok(journal)
+    assert Journal.parse("{journal}") = Ok(journal)
 
 test "where a journal is wrong"
     let cases := [
@@ -368,13 +368,13 @@ test "where a journal is wrong"
         "2026-01-05 x\n    A::B  1 EUR\n": "line 2, column 5: 'A::B' is no account: a part of it is empty",
     ]
     for text, message in cases do
-        case parseJournal(text) of
+        case Journal.parse(text) of
             Ok(_): assert false, text
             Err(e): assert "{e}" = message
 
 test "a part of the year"
     let text := "2026-01-01 a\n    A  1 EUR\n    B\n2026-02-01 b\n    A  1 EUR\n    B\n2026-03-01 c\n    A  1 EUR\n    B\n"
-    let journal := try parseJournal(text)
+    let journal := try Journal.parse(text)
     let february := journal.between(Some(localDate(2026, 1, 15)), last: Some(localDate(2026, 2, 1)))
     assert (for t in february.transactions do t.payee) = ["b"]
     assert journal.between(None, last: None) = journal

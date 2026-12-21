@@ -17,10 +17,13 @@ program Rename
   if its kind is `routine`, `type`, `variant`, `parameter`, `field` or `member`; a field
   or member is written with its type (`NormalForm.NFC`), and its new name alone. A routine
   that has overloads with another meaning is written with the type of its first parameter
-  (`Option.get`): only the overloads that take that type first change. A
-  parameter is every parameter of that name in the unit. A routine of kind `moved` went to
-  `System`: a call that names the old unit (`Math.abs(x)` or `Math::abs(x)`) loses it. Rows of kind `changed`
-  and `removed` need an edit by hand, and the places that mean them are printed as
+  (`Option.get`): only the overloads that take that type first change. A routine that is
+  now called through its type has the type in its new name (`Instant.parse`), and a call
+  that names the unit (`Time::parseInstant(s)`) loses that. A parameter is every
+  parameter of that name in the unit. A routine of kind `moved` went to `System`: a call
+  that names the old unit (`Math.abs(x)` or `Math::abs(x)`) loses it. Rows of kind
+  `changed` and `removed` need an edit by hand, and the places that mean them are printed
+  as
 
       FILE:LINE:COL: by hand: Json.field
 
@@ -220,10 +223,10 @@ function piecesOf(tokens: String): List[Piece]
             let b := ends[1].split(separator: ":")
             found.add(Piece(
                 comment: not isString,
-                line: parseInteger(a[0]).value(),
-                col: parseInteger(a[1]).value(),
-                endLine: parseInteger(b[0]).value(),
-                endCol: parseInteger(b[1]).value(),
+                line: Integer.parse(a[0]).value(),
+                col: Integer.parse(a[1]).value(),
+                endLine: Integer.parse(b[0]).value(),
+                endCol: Integer.parse(b[1]).value(),
             ))
     return found
 
@@ -263,7 +266,7 @@ unsafe procedure renameIn(var this: Work, file: Path, dir: Path)
             break
     if not hasOld then
         return
-    let index := parse(said(this.compiler, "index", file, dir: dir)).getOr(JsonNull)
+    let index := JsonValue.parse(said(this.compiler, "index", file, dir: dir)).getOr(JsonNull)
     let texts := for line in text.split(separator: "\n") do line.collect()
     var rules: Map[Integer, Integer] := [:]
     for s in index.itemsOf("symbols") do
@@ -299,7 +302,12 @@ unsafe procedure renameIn(var this: Work, file: Path, dir: Path)
             if there <> rule.old then
                 writeln("{file}:{line}:{start}: by hand: {rule.unitName}.{rule.old}, written '{there}'")
                 continue
-            edits.add(Edit(line: line, start: start, stop: stop, new: rule.new))
+            { `Time::parseInstant` is `Instant.parse`: the type is found without the unit. }
+            let before := between(texts[line - 1], start: 0, stop: start - 1)
+            let unitPart := "{rule.unitName}::"
+            let typed := rule.new.find(part: ".") is Some(_) and before.endsWith(suffix: unitPart)
+            let from := if typed then start - unitPart.charCount() else start
+            edits.add(Edit(line: line, start: from, stop: stop, new: rule.new))
             inc(var this.changed)
     this.mentions(file, texts, piecesOf(said(this.compiler, "tokens", file, dir: dir)), var edits)
     if edits.length() = 0 then

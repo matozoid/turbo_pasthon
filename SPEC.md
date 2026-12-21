@@ -181,7 +181,7 @@ compiler doesn't check:
 | acquiring a resource | the act, a verb | `open(path)`, `connect(address)`, `compile(pattern)` |
 | turning a value into an `X` | `toX` | `x.toString()`, `bytes.toHex()`, `s.toUpperCase()`, `s.toLines()` |
 | the unit's type made from an `X` | `ofX` | `ofSeconds(90)`, `ofEpochDay(n)`, `ofUtf8(bytes)` |
-| reading a `T` from text | `parseT`, or `parse` in a unit with one main type | `parseInstant(s)` |
+| reading a `T` from text | `parse`, called through the type | `Instant.parse(s)`, `Integer.parse(s)` |
 | a part that a value has | the part, a noun, without `get` | `d.year()`, `p.parent()`, `e.attribute("id")` |
 | a question | `is` or `has` first | `p.isDirectory()`, `c.isLetter()` |
 | a changed copy, or a change in place | the change, a verb | `path.normalize()`, `s.trim()`; `xs.sort()`, `xs.add(x)` |
@@ -212,8 +212,8 @@ compiler doesn't check:
   has the dot: `s.trim()`, `f.close()`, `m.remove(k)`, `it.next()`. Where there is no one
   object, it has not (§6.6):
   - what makes a value, or starts from a name or a text to get something else: `deque()`,
-    `open(path)`, `parse(text)`, `ofHex(s)`. The type that is made can stand before the dot
-    (§4.10), where the arguments don't tell which one is meant: `Item.read(text)`;
+    `open(path)`, `localDate(y, m, d)`, `ofHex(s)`. The type that is made stands before the dot
+    (§4.10) where the arguments don't tell which one is meant: `Instant.parse(text)`;
   - what takes two or more of a kind that are equals: `max(a, b)`, `swap(var a, var b)`;
   - mathematics, written as mathematics writes it: `sqrt(x)`, `abs(x)`, `gcd(a, b)`,
     `isNan(x)`, `inc(var n)`;
@@ -224,6 +224,12 @@ compiler doesn't check:
   a routine takes `this: ref T` only where it needs the reference: to keep it, to pass it on or
   to compare it (`W0815`). It isn't faster for that. For a resource record there is nothing else
   (§11.1).
+- **Reading a text.** A routine that reads a text as one type is called `parse`, whatever the type:
+  `Instant.parse(text)`, `Decimal.parse(text)`. So there is one name to know, and a trait can ask
+  for it (§4.10). `parse(text)` alone is `E0510` where several are in sight, which is so wherever
+  `Strings` is used. A name that says the format stays, `parseWkt`, `parseQuery`. What
+  gives a type of another unit, as an `Integer` or a list, is named for what it reads, `parsePort`:
+  called `parse`, it would go before that of the other unit (§6.7).
 - **Making a value.** A routine that makes one in another way says what it starts from, as
   `toX` and `ofX` do. Not `newT`: `new` puts a value behind a `ref` (§4.9).
 - **Conversions.** `toX` also takes a text apart: `s.toBytes()`, `s.toLines()`.
@@ -3001,7 +3007,7 @@ A routine is first looked for that takes the `ref` itself. Only if there is none
 **When to name it `this`.** Always, unless there is no one object that the routine is about:
 
 - It makes a value, or starts from a name or a text to get something else: `deque()`,
-  `open(path)`, `parse(text)`.
+  `open(path)`, `localDate(y, m, d)`.
 - It takes two or more that are equals: `max(a, b)`, `swap(var a, var b)`, `common(a, b)`.
 - It is mathematics, which is written as mathematics writes it: `sqrt(x)`, `abs(x)`,
   `inc(var n)`.
@@ -3646,7 +3652,7 @@ assert width <= MaxWidth, "{width} is too wide"
   - Other values, such as a function, are shown as their type: `<function(Integer): Integer>`.
 
   ```
-  panic P0020: assertion failed: parse(text) = Point(x: 3, y: 6)
+  panic P0020: assertion failed: Point.parse(text) = Point(x: 3, y: 6)
     left:  Point(x: 3, y: 5)
     right: Point(x: 3, y: 6)
       at Shapes.pst:12:5
@@ -4008,7 +4014,7 @@ the function.
 ```pascal
 function load(path: Path): Result[Config, String]
     let text := try readText(path)
-    let config := try parse(text)
+    let config := try Config.parse(text)
     return Ok(config)
 ```
 
@@ -4320,7 +4326,7 @@ let result := for e in archive.entries() do e.path      { Result[List[String], S
 ```
 
 What can fail in the expression after `do` has its own `try`, which leaves the function:
-`for s in parts do try parseInteger(s)`.
+`for s in parts do try Integer.parse(s)`.
 
 **Prefer the expression.** A loop whose body only adds to a list that the statement just above
 makes empty gets warning `W0806` from `pst check`, with a fix to `let xs := for ... do e`.
@@ -4967,7 +4973,7 @@ stops.
 
 ```pascal
 function parseAge(text: String): Result[Integer, String]
-    let age := try parseInteger(text)           { the text can be anything: a Result }
+    let age := try Integer.parse(text)          { the text can be anything: a Result }
     return if age < 0 then Err("an age can't be negative") else Ok(age)
 
 function average(this: List[Integer]): Integer
@@ -5490,7 +5496,7 @@ while running and wait([ui.source(), net.source(), after(500)]) is Ok(ready) do
 ```pascal
 let fields := line.split(",")
 let name := fields[0].trim().toUpperCase()
-let count := try parseInteger(fields[1])
+let count := try Integer.parse(fields[1])
 writeln([name, "{count}"].join(separator: ": "))
 ```
 
@@ -5507,7 +5513,7 @@ writeln([name, "{count}"].join(separator: ": "))
 | `s.repeated(count)` | the text so many times |
 | `s.toUpperCase()`, `s.toLowerCase()` | for every language; of a `Char` too |
 | `s.toBytes()`, `ofBytes(data)` | the UTF-8 bytes, and the text of them |
-| `parseInteger(s, base := 10)`, `parseReal(s)` | the number, a `Result` |
+| `Integer.parse(s)`, `Integer.parse(s, base: 16)`, `Real.parse(s)` | the number, a `Result` |
 | `n.toHex(digits := 1)`, `n.toBinary(digits := 1)` | the digits of an `Integer`, with zeros in front up to that number |
 | `x.toRoundedString(maxDecimals: 2)` | a `Real` with at most so many decimals, without zeros at the end: `2.5` |
 | `s.globMatch(p)` | whether all of `s` fits a pattern with `*`, `?`, `[a-z]` and `[!...]` |
@@ -5518,8 +5524,8 @@ writeln([name, "{count}"].join(separator: ": "))
   (by the properties of Unicode). `UnicodeProperties` tells more.
 - The case of a text is changed by the full rules of Unicode: `ß` becomes `SS`, and a `Σ` at
   the end of a word `ς`. That of a `Char` stays one character.
-- `parseInteger` takes a base from 2 to 36, with letters in either case after the 9, and no
-  `0x`. `parseReal` takes `[+-]digits[.digits][(e|E)[+-]digits]`.
+- `Integer.parse` takes a base from 2 to 36, with letters in either case after the 9, and no
+  `0x`. `Real.parse` takes `[+-]digits[.digits][(e|E)[+-]digits]`.
 - `toHex` and `toBinary` write capitals, and `-` before a negative number. `toRoundedString`
   rounds as `{x:0:d}` does (§2.8).
 - `ofBytes` replaces invalid UTF-8 with U+FFFD. The separator of `split` and the target of
@@ -5598,7 +5604,7 @@ for first, last in charactersWith("Script=Greek").value() do writeln("{first} to
 **`Url`** takes an address apart, and puts it together (RFC 3986).
 
 ```pascal
-let u := try parse("https://example.org/search?q=tea&page=2")
+let u := try Url.parse("https://example.org/search?q=tea&page=2")
 writeln("{u.host.getOr("")} {u.queryValue("q").getOr("")}")    { example.org tea }
 let next := try u.resolve("../about")
 ```
@@ -5676,18 +5682,18 @@ them too. All but `PriorityQueue`, whose elements only come in order by taking t
 
 ```pascal
 let big := power(bigInt(2), 200)
-let price := try parseDecimal("19.99")
+let price := try Decimal.parse("19.99")
 writeln("{big} {price * decimal(3)}")                    { ... 59.97 }
 ```
 
-- `BigInt`: `bigInt(i)` and `parseBigInt(s, base := 10)` make one. It has `+`, `-` and `*`
+- `BigInt`: `bigInt(i)` and `BigInt.parse(s)`, also with a `base`, make one. It has `+`, `-` and `*`
   (also with an `Integer`), the comparisons and hashing; `quotient(a, b)`, `remainder(a, b)`
   and `divMod(a, b)`, which round toward 0 as `div` and `mod` do; `power(a, n)`,
   `powerModulo(a, exponent: e, modulus: m)`, `gcd(a, b)`, `abs(a)`, `sign(a)`, `isZero(a)`,
   `isOdd(a)` and `a.bitLength()`. `a.toInteger()` is an `Option`, and `a.toBase(b)` takes
   a base from 2 to 36.
 - `Decimal` is a `BigInt` divided by 10 to the power of its scale. `decimal(x, scale := 0)` and
-  `parseDecimal(s)` (`[+-]digits[.digits]`) make one. `+`, `-` and `*` are exact, and the
+  `Decimal.parse(s)` (`[+-]digits[.digits]`) make one. `+`, `-` and `*` are exact, and the
   comparisons go by value. `quotient(a, b, scale: 2)` and `a.rescale(2)` round, by a
   `Rounding`: `HalfEven` if nothing is said, or `HalfUp`, `HalfDown`, `Down`, `Up`, `Floor`,
   `Ceiling`. `a.normalize()` takes the zeros off the end, `a.unscaled()` and `a.scale()` are
@@ -5754,7 +5760,7 @@ of its own (`Clock`).
 let d := localDate(2026, 12, 18)
 writeln(d.plusMonths(2))                                     { 2027-02-18 }
 writeln(d.format("EEEE d MMMM yyyy"))                        { Friday 18 December 2026 }
-let start := try parseInstant("2026-11-10T09:30:00Z")
+let start := try Instant.parse("2026-11-10T09:30:00Z")
 writeln(start + ofHours(2))                                  { 2026-11-10T11:30:00Z }
 if localTime(9, 30) < localTime(17, 0) then
     writeln("in the morning")
@@ -5781,7 +5787,7 @@ if localTime(9, 30) < localTime(17, 0) then
 | calculate with durations | `a + b`, `a - b`, `-d`, `d * 3`, `abs(d)` |
 | get a number | `i.epochSecond()`, `i.toEpochMillisecond()`, `d.toEpochDay()`, `t.toNanosecondOfDay()`, `duration.seconds()`, `duration.nanoseconds()`, `duration.toMilliseconds()`, `duration.toNanoseconds()` |
 | write it | `"{x}"` by ISO 8601, or `x.format(pattern)` |
-| read it | `parseLocalDate(s)`, `parseLocalTime(s)`, `parseLocalDateTime(s)`, `parseInstant(s)`, `parseDateTime(s, find)`, `parseDuration(s)`, `parsePeriod(s)`, `parseInterval(s)` |
+| read it | `LocalDate.parse(s)`, `LocalTime.parse(s)`, `LocalDateTime.parse(s)`, `Instant.parse(s)`, `DateTime.parse(s, find)`, `Duration.parse(s)`, `Period.parse(s)`, `Interval.parse(s)` |
 
 Dates and times:
 
@@ -5819,7 +5825,7 @@ Text by ISO 8601:
 - `2026-11-10T09:30:00.250Z`, `PT8H6M12.500S`, `P1Y2M3D` (`P0D` for nothing), `start/end` for
   an interval. Fractions have 3, 6 or 9 digits, and years past 9999 a `+`.
 - A `DateTime` is `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`, without brackets for a fixed
-  offset and with `Z` for offset 0. In `parseDateTime(s, find)` the offset gives the instant,
+  offset and with `Z` for offset 0. In `DateTime.parse(s, find)` the offset gives the instant,
   and `find` the zone that has the name.
 - Reading gives a `Result` with the byte offset of the error. An instant has `Z` or `±hh:mm`. A
   duration is `[±]PnDTnHnMn.nS`, with days of 24 hours, a period `[±]PnYnMnWnD`, in which each
@@ -5841,9 +5847,9 @@ Patterns, after the `DateTimeFormat` of Joda-Time:
 | `'text'`, `''` | text as it is, a quote |
 
 - A number has at least as many digits as the letter is repeated. Another letter panics.
-- `parseLocalDate`, `parseLocalTime` and `parseLocalDateTime` also take a pattern,
-  `parseLocalDate(s, pattern: "dd-MM-yyyy")`, and so does
-  `parseDateTime(s, pattern, zone, find)`.
+- `LocalDate.parse`, `LocalTime.parse` and `LocalDateTime.parse` also take a pattern,
+  `LocalDate.parse(s, pattern: "dd-MM-yyyy")`, and so does
+  `DateTime.parse(s, pattern, zone, find)`.
   - A number has 1 to 9 digits, or exactly as many as the letter if another number follows at
     once (`yyyyMMdd`). `yy` is from 2000 to 2099. Names are read without regard to case.
   - What is missing is `defaultYear` (2000) for the year, and 1 or 0 for the rest. What is
@@ -5868,8 +5874,8 @@ writeln("{monotonicMilliseconds() - begun} ms")
 - `zone(name)` takes a name such as `Europe/Amsterdam`, and reads it from the files under
   `TZDIR` or `/usr/share/zoneinfo`. `systemZone()` is the zone of this computer: `TZ`, which is
   a name, a file or a rule of POSIX, or else `/etc/localtime`.
-- `parseDateTime(s)` is that of `Time`, with the zones looked up by `zone`. With a pattern it
-  is `parseDateTime(s, pattern, zone: z)`.
+- `DateTime.parse(s)` is that of `Time`, with the zones looked up by `zone`. With a pattern it
+  is `DateTime.parse(s, pattern, zone: z)`. The type is of `Time`, so that is in `uses` too.
 - On Windows:
   - The zones come from ICU, which Windows has since Windows 10 1903 (`icu.dll`). A program
     that reads a zone doesn't start without it.
@@ -5900,7 +5906,7 @@ writeln(try c.readAll())
 | `u.send(data, address, port)`, `u.receive(max, timeout)` | sends a message, and waits for one: a `Datagram` |
 | `x.close()` | closes any of the three |
 | `lookup(host)` | the `Address`es of a name |
-| `ipv4(a, b, c, d)`, `parseAddress(s)` | an `Address`, with `isIpv6`, `toBytes` and `toString` |
+| `ipv4(a, b, c, d)`, `Address.parse(s)` | an `Address`, with `isIpv6`, `toBytes` and `toString` |
 
 - A `timeout` is in milliseconds, an `Option[Integer]`, and `None` waits as long as it takes.
   When it is over the error is `"timed out"`.
@@ -6071,7 +6077,7 @@ later, or wrap one C library. `uses Json` finds them as it does a standard unit.
 ```pascal
 uses IO, Json
 
-let v := Json::parse("\{\"user\": \{\"name\": \"Ann\"}}").value()
+let v := JsonValue.parse("\{\"user\": \{\"name\": \"Ann\"}}").value()
 writeln(v.field("user").field("name").string().getOr("nobody"))
 ```
 
@@ -6104,7 +6110,7 @@ writeln(v.field("user").field("name").string().getOr("nobody"))
 **`json`**: `Json` has JSON as a tree, and `JsonCodec` reads it into your own types
 (`Reflect`).
 
-- `parse(s)` gives a `JsonValue`, which is a `JsonNull`, `JsonBoolean`, `JsonNumber`,
+- `JsonValue.parse(s)` gives the tree, a `JsonNull`, `JsonBoolean`, `JsonNumber`,
   `JsonString`, `JsonArray` or `JsonObject`. `v.toString()` is the text on one line.
 - Reading it never fails. `v.field(key)` gives the value of a member, and `JsonNull` if there is
   none, so that steps can follow each other. `v.string()`, `v.integer()`, `v.real()` and
@@ -6129,7 +6135,7 @@ writeln(v.field("user").field("name").string().getOr("nobody"))
 reads it into your own types.
 
 ```pascal
-let doc := try parse("<a><b id='1'>hi</b></a>")
+let doc := try Document.parse("<a><b id='1'>hi</b></a>")
 for b in doc.root.children("b") do
     writeln("{b.attribute("id").getOr("")}: {b.textContent()}")
 ```
@@ -6153,7 +6159,7 @@ for b in doc.root.children("b") do
   `xmlAttribute[R, F](field)`. A list is its element repeated, and `None` a field that is
   missing. `xmlName[R, F](field, name)` gives another name.
 
-**`toml`**: `Toml` has TOML 1.0. `parse(s)` gives a `TomlValue`, which is a `TomlString`,
+**`toml`**: `Toml` has TOML 1.0. `TomlValue.parse(s)` gives the tree, a `TomlString`,
 `TomlInteger`, `TomlFloat`, `TomlBoolean`, `TomlDateTime`, `TomlLocalDateTime`,
 `TomlLocalDate`, `TomlLocalTime`, `TomlArray` or `TomlTable`, with the dates and times of
 `Time`.
@@ -6248,14 +6254,14 @@ go on with other things.
   `lb.redirectUri()`, `lb.source()` and `lb.poll(state)`, which answers the browser, checks the
   state, and gives the code, the error of the server, or `None` while neither came. Then
   `codeForm(...)`.
-- For a device without a browser (RFC 8628) there are `deviceForm`, `parseDeviceCode`,
-  `d.deviceTokenForm(clientId)` and `parseDevicePoll`, which gives `Pending`, `SlowDown` or
+- For a device without a browser (RFC 8628) there are `deviceForm`, `DeviceCode.parse`,
+  `d.deviceTokenForm(clientId)` and `DevicePoll.parse`, which gives `Pending`, `SlowDown` or
   `Granted`. A service uses `clientCredentialsForm`.
-- `net.post(endpoint, form: f)` sends a form. `parseToken(body, now)` gives a `Token`, with the
+- `net.post(endpoint, form: f)` sends a form. `Token.parse(body, now)` gives a `Token`, with the
   access and the refresh token, the type, the scope and `expiresAt`. `t.authorization()` is for
   the header, `t.needsRefresh(now)` says whether it ends within a minute, and
   `t.refreshForm(clientId)` asks for a new one. As text it leaves out its secrets.
-- `discoveryUrl(issuer)` and `parseProvider(body, issuer: i)` find the addresses of a server
+- `discoveryUrl(issuer)` and `Provider.parse(body, issuer: i)` find the addresses of a server
   (RFC 8414), and check who it says it is.
 
 **`sqlite`**: `Sqlite` has SQL databases in a file, on SQLite (`libsqlite3.so.0`; on Windows
@@ -6650,7 +6656,7 @@ does.
   comment, and `entries.wrap(indent, width)` lines of at most that width.
   `generatedHeader(unitName, tool, sources)` is the start of a unit, with `generated` (§5.3).
 - Names: `s.isKeyword()`, `s.isIdentifier()`, `s.lowerCamel()` and `s.upperCamel()`, which
-  makes `MaxZoom` of `max_zoom`. `parseTypeName(text)` takes a type apart, into a `TypeName`
+  makes `MaxZoom` of `max_zoom`. `TypeName.parse(text)` takes a type apart, into a `TypeName`
   with `args`, and `s.commaSeparated()` splits a text at the commas outside brackets.
 - `writeSource(file, text, compiler, check)` formats the text with `pst fmt`, and writes the
   file if it is different. With `check` it only says whether it is.
@@ -7124,8 +7130,9 @@ in the files and which symbol it means.
 
 What to ask about:
 
-- `WHAT` is `FILE:LINE:COL` (§15.1) or a name: `restock`, `Geometry::middle` or `Item.count`.
-  `complete` takes only a position.
+- `WHAT` is `FILE:LINE:COL` (§15.1) or a name: `restock`, `Geometry::middle`, `Item.count`, or
+  `Instant.parse` for the function that gives an `Instant` (§4.10). `complete` takes only a
+  position.
 - A name is looked up among the types, traits, constants, routines, fields, enum members and
   units declared in the `.pst` files of the current directory, with `-r` also below it, and in
   the units that those use. The question is then answered at its declaration.
@@ -7675,7 +7682,7 @@ CODE` gives the same line.
 | `E0507` | a deferred statement that would leave: a `return`, a `try`, or a `break` or `continue` of a loop around it (§7.8) |
 | `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error, or of an `Option` in a test, which has no `None` to give (§9.2, §13) |
 | `E0509` | a procedure with another type after its parameters than `Err[E]` (§6.1); fix: `Err[E]` for `Result[Done, E]`, and else `function` |
-| `E0510` | a call that fits two overloads equally well (§6.7); if they only differ in what they give, write the type before the dot, `Item.read(text)` (§4.10) |
+| `E0510` | a call that fits two overloads equally well (§6.7); if they only differ in what they give, write the type before the dot, `Instant.parse(text)` (§4.10) |
 | `E0511` | a call that fits none of the overloads; the message lists them (§6.7) |
 | `E0512` | arguments that don't fit the parameters of a routine or the fields of a record: too many, one missing, one given twice, or a name that is no parameter (§6.4, §4.4); also a conversion without exactly one value |
 | `E0513` | a field of a record or an enum member given without its name (§4.3, §4.4); fix, if it is the only one: write the name |

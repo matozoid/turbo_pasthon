@@ -16,7 +16,7 @@ unit Net
 uses C, LibC, Strings, Clock, WorkerStop
 
 type
-    { An IPv4 or IPv6 address. Made by `lookup`, `ipv4` or `parseAddress`; written by
+    { An IPv4 or IPv6 address. Made by `lookup`, `ipv4` or `Address.parse`; written by
       `toString` as `127.0.0.1` or `::1`. }
     export Address = record
         { 4 or 16 bytes, in network order. }
@@ -99,7 +99,7 @@ export function ipv4(a, b, c, d: Integer): Address
 
 { The address written as `text`: IPv4 dotted (`127.0.0.1`) or IPv6 (`::1`). An error for
   anything else, host names included (`lookup` finds those). }
-export unsafe function parseAddress(text: String): Result[Address, String]
+export unsafe function parse(text: String): Result[Address, String]
     let buf := cast[Ptr[Byte]](calloc(16, 1))
     var result: Result[Address, String] := Err("'{text}' is no IPv4 or IPv6 address")
     if inetPton(CInt(AfInet), text.toCString(), cast[Pointer](buf)) = 1 then
@@ -324,7 +324,7 @@ unsafe function anyAddress(): Address
     let probe := newSocket(AfInet6, SockDgram)
     if probe < 0 then return ipv4(0, 0, 0, 0)
     _ := cClose(probe)
-    return parseAddress("::").value()
+    return Address.parse("::").value()
 
 { -------------------------------------------------------------------------- TCP }
 
@@ -755,14 +755,14 @@ function localhost(): Address
 
 test "addresses"
     assert localhost().toString() = "127.0.0.1"
-    assert parseAddress("127.0.0.1") = Ok(localhost())
-    assert parseAddress("10.1.2.3").value().toBytes() = [10, 1, 2, 3]
-    let six := try parseAddress("::1")
+    assert Address.parse("127.0.0.1") = Ok(localhost())
+    assert Address.parse("10.1.2.3").value().toBytes() = [10, 1, 2, 3]
+    let six := try Address.parse("::1")
     assert six.isIpv6() and not localhost().isIpv6()
     assert six.toString() = "::1"
-    assert parseAddress("2001:DB8::0:1").value().toString() = "2001:db8::1"
-    assert parseAddress("localhost") = Err("'localhost' is no IPv4 or IPv6 address")
-    assert parseAddress("1.2.3.256") is Err(_)
+    assert Address.parse("2001:DB8::0:1").value().toString() = "2001:db8::1"
+    assert Address.parse("localhost") = Err("'localhost' is no IPv4 or IPv6 address")
+    assert Address.parse("1.2.3.256") is Err(_)
     assert Endpoint(address: six, port: 80).toString() = "[::1]:80"
     assert "{Endpoint(address: localhost(), port: 8080)}" = "127.0.0.1:8080"
 
@@ -771,7 +771,7 @@ unsafe procedure checkSocketAddresses()
     assert writeEndpoint(buf, AfInet, a: localhost(), port: $1234) = 16
     assert copyBytes(buf, 8) = [2, 0, $12, $34, 127, 0, 0, 1]
     assert endpointAt(buf) = Endpoint(address: localhost(), port: $1234)
-    assert writeEndpoint(buf, AfInet, a: parseAddress("::1").value(), port: 1) = 0
+    assert writeEndpoint(buf, AfInet, a: Address.parse("::1").value(), port: 1) = 0
     assert writeEndpoint(buf, AfInet6, a: localhost(), port: 7) = 28
     assert copyBytes(buf + 16, 8) = [0, 0, $FF, $FF, 127, 0, 0, 1]
     assert endpointAt(buf) = Endpoint(address: localhost(), port: 7)
@@ -782,7 +782,7 @@ test "socket addresses"
 
 test "lookup"
     let found := try lookup("localhost")
-    assert localhost() in found or parseAddress("::1").value() in found
+    assert localhost() in found or Address.parse("::1").value() in found
     assert lookup("127.0.0.1").value() = [localhost()]
     assert lookup("no-such-host.invalid") is Err(_)
 
@@ -830,7 +830,7 @@ test "listening on every interface"
     assert s.readText(timeout: Some(2000)).value() = "x"
 
 test "TCP over IPv6 loopback, where there is one"
-    let six := try parseAddress("::1")
+    let six := try Address.parse("::1")
     if listen(six, 0) is Ok(l) then
         let c := try connect(six, l.localPort(), timeout: Some(2000))
         let s := try l.accept(timeout: Some(2000))
@@ -849,29 +849,29 @@ test "UDP over loopback"
     assert d.sender = Endpoint(address: localhost(), port: b.localPort())
     assert a.send([9, 8, 7], d.sender.address, d.sender.port) is Ok(_)
     assert b.receive(max: 2, timeout: Some(2000)).value().data = [9, 8]
-    assert a.send("x", parseAddress("::1").value(), b.localPort()) is Err(_)
+    assert a.send("x", Address.parse("::1").value(), b.localPort()) is Err(_)
     let any := try openUdp()
     assert b.send("all", localhost(), any.localPort()) is Ok(_)
     assert any.receive(timeout: Some(2000)).value().sender.address = localhost()
 
 test "more addresses"
-    assert ipv4(0, 0, 0, 0) = parseAddress("0.0.0.0").value()
+    assert ipv4(0, 0, 0, 0) = Address.parse("0.0.0.0").value()
     assert ipv4(255, 255, 255, 255).toString() = "255.255.255.255"
-    assert parseAddress("::").value().toBytes() = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    assert parseAddress("::ffff:1.2.3.4").value().toString() = "::ffff:1.2.3.4"
-    assert parseAddress("::ffff:1.2.3.4").value().isIpv6()
-    assert parseAddress("") is Err(_)
-    assert parseAddress("1.2.3") is Err(_)
-    assert parseAddress(" 1.2.3.4") is Err(_)
-    assert parseAddress("::1::2") is Err(_)
-    assert parseAddress("[::1]") is Err(_)
+    assert Address.parse("::").value().toBytes() = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert Address.parse("::ffff:1.2.3.4").value().toString() = "::ffff:1.2.3.4"
+    assert Address.parse("::ffff:1.2.3.4").value().isIpv6()
+    assert Address.parse("") is Err(_)
+    assert Address.parse("1.2.3") is Err(_)
+    assert Address.parse(" 1.2.3.4") is Err(_)
+    assert Address.parse("::1::2") is Err(_)
+    assert Address.parse("[::1]") is Err(_)
     assert Endpoint(address: ipv4(10, 0, 0, 1), port: 0).toString() = "10.0.0.1:0"
-    assert "{parseAddress("fe80::1").value()}" = "fe80::1"
+    assert "{Address.parse("fe80::1").value()}" = "fe80::1"
 
 test "lookup errors"
     assert lookup("") is Err(_)
     assert lookup("no-such-host.invalid") is Err(_)
-    assert lookup("::1").value() = [parseAddress("::1").value()]
+    assert lookup("::1").value() = [Address.parse("::1").value()]
 
 test "listening errors"
     let l := try listen(localhost(), 0)
@@ -974,6 +974,6 @@ test "UDP edge cases"
     assert a.receive(max: 1, timeout: Some(2000)).value().data = [1]
     { The rest of a cut datagram is gone. }
     assert a.receive(timeout: Some(50)) = Err(TimedOut)
-    assert a.send("x", parseAddress("::1").value(), b.localPort()) is Err(_)
+    assert a.send("x", Address.parse("::1").value(), b.localPort()) is Err(_)
     assert a.send("x", localhost(), 65536) = Err("port 65536 is out of range")
     assert a.fd() >= 0 and a.fd() <> b.fd()

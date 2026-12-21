@@ -1101,28 +1101,6 @@ Smaller, or not measured:
 Measured by hand or in the programs, and not worth it: leaving out bounds checks that can't fail
 (nothing in the sieve), and `unique` once before a loop (nothing).
 
-### #350 Whether `parseInstant(text)` and the like become `Instant.parse(text)`
-
-std · question for the user · filed 2026-12-19, from #332
-
-A maker is named after what it makes where a unit has several: `parseInstant`, `parseDuration`,
-`parseLocalDate` and four more in `Time`, `parseBigInt` and `parseDecimal` in `Numbers`, as the table of
-SPEC §2.5 has it. They take a text and differ only in what they give, so with #332 they could all be
-`parse`, called `Instant.parse(text)`.
-
-- For it: a generic routine can ask for one `parse` by a trait (§4.10), which `parseInstant` doesn't meet,
-  and an AI that knows one knows them all. It is what it would guess from other languages.
-- Against it: every program that uses them changes (a fix can do it), and `parse(text)` alone is `E0510` in
-  a unit with several, where `parseInstant(text)` is right at once.
-
-Proposal: yes, together with #330, which names its makers in the same way.
-
-**Decided with the user, 2026-12-21 (Claude's proposal):** a routine that reads a text as one type is called `parse`, and
-is called through its type: `Instant.parse(text)`, `Decimal.parse(text)`, `Integer.parse(text)`. A name that says the
-format and not the type stays (`parseWkt`, `parseQuery`, `parseSnippet`), as do the names that EcmaScript has
-(`parseFloat`, `parseInt` in lib/ecmascript). The old names go. Why: one name to know, which an AI guesses for a type it
-hasn't seen, and a trait can ask for it. The price: `parse(text)` alone is `E0510` where several are visible.
-
 ### #355 Jobs and workers: threads that share nothing, in the unit `Workers`
 
 language · runtime · high priority · decided with the user, 2026-12-19, from #309 and #353
@@ -2614,7 +2592,67 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+### #449 Nothing is said of a routine that can only call itself
+
+compiler · request · filed 2026-12-21, found while building #350
+
+A program's own routine goes before that of std (SPEC §6.7), so this compiles without a word and ends with `P0013`, a stack
+overflow without a place:
+
+```pascal
+function parse(text: String): Result[Integer, String]
+    case Integer.parse(text) of
+        Ok(n): return Ok(n)
+        Err(_): return Err("no number: {text}")
+```
+
+It meant the `parse` of `Strings`. The case build.is had such a `parse`, which called `parseInteger` before #350, and an AI
+may well write it. There is also no way to write which one is meant: `Strings::parse(text)` is `E0510`, as `Strings` has
+one for `Integer` and one for `Real`.
+
+Proposal: a warning for a call that a routine makes of itself on every path before it returns, whatever the arguments,
+since it can't end; where the name also fits a routine of a unit in `uses`, the warning names that one, and says to give the
+own one another name (`parsePort`). To look at too: whether a type and a unit can be written in one call.
+
 ## Closed
+
+### #350 Whether `parseInstant(text)` and the like become `Instant.parse(text)`
+
+std · question for the user · filed 2026-12-19, from #332
+
+A maker is named after what it makes where a unit has several: `parseInstant`, `parseDuration`,
+`parseLocalDate` and four more in `Time`, `parseBigInt` and `parseDecimal` in `Numbers`, as the table of
+SPEC §2.5 has it. They take a text and differ only in what they give, so with #332 they could all be
+`parse`, called `Instant.parse(text)`.
+
+- For it: a generic routine can ask for one `parse` by a trait (§4.10), which `parseInstant` doesn't meet,
+  and an AI that knows one knows them all. It is what it would guess from other languages.
+- Against it: every program that uses them changes (a fix can do it), and `parse(text)` alone is `E0510` in
+  a unit with several, where `parseInstant(text)` is right at once.
+
+Proposal: yes, together with #330, which names its makers in the same way.
+
+**Decided with the user, 2026-12-21 (Claude's proposal):** a routine that reads a text as one type is called `parse`, and
+is called through its type: `Instant.parse(text)`, `Decimal.parse(text)`, `Integer.parse(text)`. A name that says the
+format and not the type stays (`parseWkt`, `parseQuery`, `parseSnippet`), as do the names that EcmaScript has
+(`parseFloat`, `parseInt` in lib/ecmascript). The old names go. Why: one name to know, which an AI guesses for a type it
+hasn't seen, and a trait can ask for it. The price: `parse(text)` alone is `E0510` where several are visible.
+Done 2026-12-21: `Integer`, `Real` (`Strings`), `BigInt`, `Decimal` (`Numbers`), `Instant`, `Duration`, `LocalDate`,
+`LocalTime`, `LocalDateTime`, `DateTime`, `Period`, `Interval` (`Time`, `Clock`), `Address` (`Net`), `TypeName`
+(`PasthonSource`), `Token`, `DeviceCode`, `DevicePoll` and `Provider` (`OAuth2`) are read by `parse`, called through the
+type; the old names are gone. `parseNumber` of `Icu` stays, as it gives a `Real` and is named with `formatNumber`.
+`Integer` and `BigInt` have a `parse(s)` and a `parse(s, base)` instead of a default, as only a routine with just the
+parameters of the trait meets it. The examples name their readers so too. v0.19 builds it, so nothing waits for the next
+release. The messages: `E0100` for `parseInstant` names `Instant.parse(...)`, with a fix, and the unit of std if it is
+not in `uses`; so does `E0514` for `Integer.parse` without `Strings`, and `E0100` for a type of std in a unit that is
+not used (`Instant.parse` without `Time`); `E0510` names the types to write also where one of the routines has more
+parameters, with defaults, and lists six routines at most. `pst query def Instant.parse` and the MCP tools find a
+function by the type that it gives; completion after a type, hover, signature help and `pst index` knew the form
+already. The random programs read numbers and an enum so, also through a trait. `tools/Rename.pst` with the table in
+docs/renames-v0.20.md moves a program, and writes `JsonValue.parse(text)` and the like for a `parse(text)` that is
+ambiguous now. A `parse` of a program that gives an `Integer` goes before that of std, so `Integer.parse` in it calls
+itself: #449. Cases build.parse, check.parse, query.parse. The trial on a new AI session is still to be done
+(docs/language-changes.md, rule 4).
 
 ### #403 What Unicode knows of characters, available to programs: properties by name, as sets and as questions
 

@@ -8,9 +8,13 @@ program's own directory. A program on an older release first goes to v0.19
 (docs/renames-v0.19.md).
 
 1. The program checks without errors with v0.19. Commit what it has.
-2. `NEW check -r .`, and change what it names (below); `NEW query explain CODE` tells what a code
+2. Rename what has another name in std and lib: `NEW run TP/tools/Rename.pst -- --pst OLD
+   TP/docs/renames-v0.20.md .`, where `OLD` is the `pst` of v0.19 with its own `units/` and `lib/`, and `TP`
+   a checkout of v0.20, all as absolute paths. With `--check` before the table it only counts. Run it once,
+   while the program still checks with v0.19. It prints the old names in strings, for you to look at.
+3. `NEW check -r .`, and change what it names (below); `NEW query explain CODE` tells what a code
    means.
-3. Run the program's tests.
+4. `NEW fmt -r .`, and run the program's tests.
 
 ## The language
 
@@ -91,3 +95,47 @@ program's own directory. A program on an older release first goes to v0.19
   `w.join()`.
 - **`Random`**: `nextBits` gives a `Bits64` instead of a `UInt64`: the same bits. `Integer(g.nextBits() shr 1)`
   stays as it is; where a `UInt64` is needed, `UInt64(g.nextBits())`. The numbers for a seed are the same.
+- **A routine that reads a text as one type is called `parse`, through its type** (SPEC §2.5, §4.10):
+  `Instant.parse(text)`, `Integer.parse(text, base: 16)`, `LocalDate.parse(text, pattern: "dd-MM-yyyy")`. The old
+  names are gone; step 2 renames them, and `E0100` for one that is left names the new one. The arguments and the
+  results are the same. By hand:
+  - **`parse(text)` alone is `E0510` in a file that also uses `Strings`**, `Numbers` or `Time`. For that of `Json`,
+    `Toml`, `Xml` and `Url` step 2 writes the type, `JsonValue.parse(text)`. For another, as one of the
+    program itself in another unit, write it as the error shows: `Score.parse(text)`. Is the result a list?
+    Then write the unit: `Csv::parse(text)`, `Md4c::parse(text)`, `Gumbo::parse(html)`. In the unit that
+    declares a `parse` of its own, that one goes first.
+  - **As a function value** it is a lambda: `text => Integer.parse(text)` for `parseInteger` (`E0314`).
+  - **`DateTime.parse` needs `Time` in `uses`**, where the type is, besides `Clock`, whose `parseDateTime` did
+    without (`E0100`).
+  - **A `parse` of the program itself that gives an `Integer`** or another type that std reads goes before that of
+    std: `Integer.parse(text)` in it calls itself, until the stack is full (`P0013`), and the compiler doesn't
+    say so. Before step 2, name it for what it reads: `parsePort(text)`.
+    `grep -rnE "function parse\(.*(Result|Option)\[(Integer|Real|BigInt|Decimal|Instant|Local|JsonValue)" .` finds them.
+  - A routine of the program that reads a type of its own, `parseAccount(text)`, stays as it is. Called `parse`
+    it is found as the ones of std are: `Account.parse(text)`.
+
+  | Unit | Old | New | Kind |
+  |---|---|---|---|
+  | Strings | parseInteger | Integer.parse | routine |
+  | Strings | parseReal | Real.parse | routine |
+  | Numbers | parseBigInt | BigInt.parse | routine |
+  | Numbers | parseDecimal | Decimal.parse | routine |
+  | Time | parseInstant | Instant.parse | routine |
+  | Time | parseDuration | Duration.parse | routine |
+  | Time | parseLocalDate | LocalDate.parse | routine |
+  | Time | parseLocalTime | LocalTime.parse | routine |
+  | Time | parseLocalDateTime | LocalDateTime.parse | routine |
+  | Time | parseDateTime | DateTime.parse | routine |
+  | Time | parsePeriod | Period.parse | routine |
+  | Time | parseInterval | Interval.parse | routine |
+  | Clock | parseDateTime | DateTime.parse | routine |
+  | Json | parse | JsonValue.parse | routine |
+  | Toml | parse | TomlValue.parse | routine |
+  | Xml | parse | Document.parse | routine |
+  | Url | parse | Url.parse | routine |
+  | Net | parseAddress | Address.parse | routine |
+  | PasthonSource | parseTypeName | TypeName.parse | routine |
+  | OAuth2 | parseToken | Token.parse | routine |
+  | OAuth2 | parseDeviceCode | DeviceCode.parse | routine |
+  | OAuth2 | parseDevicePoll | DevicePoll.parse | routine |
+  | OAuth2 | parseProvider | Provider.parse | routine |

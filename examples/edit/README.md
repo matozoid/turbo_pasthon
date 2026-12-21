@@ -74,7 +74,7 @@ blanks (`Screens.pst`, `Editors.scroll`).
 | `Signals`: `WindowChanged` (SIGWINCH) read beside the keys with `wait`, and SIGTERM | `Terminals.pst` (`editOnTerminal`) |
 | `Unicode`: grapheme clusters, display widths, `fit` and `pad` | `Cells.pst`, `Screens.pst` (`statusLine`) |
 | unions of commands, and nested patterns that take them apart: `Change(Motion(WordForward))`, `Motion(ToLine(_))` | `Commands.pst`, `Editors.pst` (`perform`), `Motions.pst` (`isLinewise`) |
-| a parser of keys into those unions, by hand, with counts | `Commands.pst` (`parseKeys`, `parseCommandLine`) |
+| a parser of keys into those unions, by hand, with counts | `Commands.pst` (`parseKeys`, `Command.parse`) |
 | function types in records: a key map from keys to actions, with lambdas that take `var` | `KeyMaps.pst` (`KeyMap`, `InsertKeys`) |
 | an own `iter` and `contains`: `for line in buffer`, `pattern in buffer` | `Buffers.pst`, `Motions.pst` (`find`) |
 | an own `compare` (and `hash`) by two fields, with `compare` of `System` | `Buffers.pst` (`Position`) |

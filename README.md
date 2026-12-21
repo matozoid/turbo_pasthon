@@ -53,7 +53,7 @@ function area(this: Shape): Real
 
 { Errors are values; `try` returns an `Err` to the caller. }
 function parseSize(text: String): Result[Integer, String]
-    let n := try parseInteger(text.trim())
+    let n := try Integer.parse(text.trim())
     if n < 0 then
         return Err("size {n} is negative")
     return Ok(n)

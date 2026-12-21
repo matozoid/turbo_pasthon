@@ -67,7 +67,7 @@ frame header), editing tags, albums, and a larger view of a photo.
 | error unions in a union, and nested patterns that take them apart: `Err(FileError(e))`, `Err(CatalogError(e))` | `Catalogs.pst` (`ImportError`, `importDirectory`) |
 | a union of errors of a parser, each a record, with its own `toString` | `Queries.pst` (`QueryError`) |
 | typed constants: a `Map` from keys to moves, a `Set` of extensions, a `BitSet[Byte]`, bytes | `Grids.pst` (`Moves`), `Catalogs.pst` (`Extensions`), `Exif.pst` |
-| `compare` of `System` on dates | `Queries.pst` (`parseQuery`) |
+| `compare` of `System` on dates | `Queries.pst` (`Query.parse`) |
 | an enum with fields: Exif's orientations, with their turns and a label | `Exif.pst` (`Orientation`), `Thumbnails.pst` (`upright`) |
 | `external` C functions of a library that a lib unit lacks, a resource record that frees them | `SamplePhotos.pst` |
 | `Args` with subcommands and an option of the program after them | `Photos.pst` |

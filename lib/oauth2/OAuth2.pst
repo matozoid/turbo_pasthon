@@ -15,17 +15,17 @@ unit OAuth2
   4. The program waits on `lb.source()` with its other sources and calls `lb.poll(state)`, which answers the browser with a page and gives the code once it came
      (or the server's error).
   5. It posts `codeForm(…)` to the token endpoint and reads the answer with
-     `parseToken`.
+     `Token.parse`.
 
   Without a browser at hand, the device flow (RFC 8628): post `deviceForm` to the
-  device endpoint, show the `userCode` and `verificationUri` of `parseDeviceCode`, then
-  post `deviceTokenForm` every `interval` milliseconds until `parseDevicePoll` gives a
+  device endpoint, show the `userCode` and `verificationUri` of `DeviceCode.parse`, then
+  post `deviceTokenForm` every `interval` milliseconds until `DevicePoll.parse` gives a
   token. A service signs in as itself with `clientCredentialsForm`.
 
   The program sends the token as `Authorization: Bearer <token>` (`t.authorization()`).
   Before `t.needsRefresh(now)` it posts `t.refreshForm(…)`; a request answered with
   status 401 is sent once more after a refresh. A provider's endpoints come from its
-  issuer: fetch `discoveryUrl(issuer)` and read it with `parseProvider`. A `Token` is the
+  issuer: fetch `discoveryUrl(issuer)` and read it with `Provider.parse`. A `Token` is the
   program's to keep (a file of its own, or the desktop's keyring with `LibSecret`);
   `toString` never shows its secrets.
 
@@ -302,12 +302,12 @@ function failure(this: JsonValue): Option[String]
 
 { Reads a token endpoint's answer (`body`), got at `now`. A refreshed token's answer
   may leave the refresh token out: then `previous`'s is kept. }
-export function parseToken(
+export function parse(
     body: String,
     now: Instant,
     previous: String := "",
 ): Result[Token, String]
-    let j := try Json::parse(body)
+    let j := try JsonValue.parse(body)
     if j.failure() is Some(e) then
         return Err(e)
     let access := j.text("access_token")
@@ -326,8 +326,8 @@ export function parseToken(
     ))
 
 { Reads a device authorization endpoint's answer, got at `now`. }
-export function parseDeviceCode(body: String, now: Instant): Result[DeviceCode, String]
-    let j := try Json::parse(body)
+export function parse(body: String, now: Instant): Result[DeviceCode, String]
+    let j := try JsonValue.parse(body)
     if j.failure() is Some(e) then
         return Err(e)
     let code := j.text("device_code")
@@ -348,12 +348,12 @@ export function parseDeviceCode(body: String, now: Instant): Result[DeviceCode, 
 { Reads the token endpoint's answer to a device flow's poll, got at `now`: still
   `Pending`, `SlowDown` (then `d.interval` has grown by 5 seconds), the token, or an
   error (the user said no, or the code ran out). }
-export function parseDevicePoll(
+export function parse(
     body: String,
     var d: DeviceCode,
     now: Instant,
 ): Result[DevicePoll, String]
-    let j := try Json::parse(body)
+    let j := try JsonValue.parse(body)
     case j.text("error") of
         "authorization_pending":
             return Ok(Pending)
@@ -362,7 +362,7 @@ export function parseDevicePoll(
             return Ok(SlowDown)
         else:
             pass
-    let t := try parseToken(body, now: now)
+    let t := try Token.parse(body, now: now)
     return Ok(Granted(t))
 
 { Where an issuer's description is: its `.well-known` address (RFC 8414; OpenID
@@ -374,8 +374,8 @@ export function discoveryUrl(issuer: String): String
     return "{issuer.slice(0, stop)}/.well-known/oauth-authorization-server"
 
 { Reads an issuer's description; it must name `issuer` as its own (RFC 8414 §3.3). }
-export function parseProvider(body: String, issuer: String): Result[Provider, String]
-    let j := try Json::parse(body)
+export function parse(body: String, issuer: String): Result[Provider, String]
+    let j := try JsonValue.parse(body)
     let named := j.text("issuer")
     if named <> issuer then
         return Err("the description is of issuer '{named}', not '{issuer}'")
@@ -421,14 +421,14 @@ test "forms and tokens"
     let now := ofEpochSecond(1_000_000)
     let given := "\{\"access_token\":\"t\",\"token_type\":\"Bearer\",\"expires_in\":3600,"
     let answer := "{given}\"refresh_token\":\"r\",\"scope\":\"read\"}"
-    let t := try parseToken(answer, now: now)
+    let t := try Token.parse(answer, now: now)
     assert t.accessToken = "t" and t.refreshToken = "r" and t.expiresAt = Some(now + ofHours(1))
     assert t.authorization() = "Authorization: Bearer t"
     assert "{t}" = "Bearer token for 'read', until 1970-01-12T14:46:40Z, renewable"
     assert not t.needsRefresh(now: now) and t.needsRefresh(now: now + ofMinutes(59))
-    assert parseToken("\{\"error\":\"invalid_grant\"}", now: now) = Err("invalid_grant")
-    assert parseToken("\{\"token_type\":\"Bearer\"}", now: now) is Err(_)
-    let renewed := try parseToken("\{\"access_token\":\"u\"}", now: now, previous: "r")
+    assert Token.parse("\{\"error\":\"invalid_grant\"}", now: now) = Err("invalid_grant")
+    assert Token.parse("\{\"token_type\":\"Bearer\"}", now: now) is Err(_)
+    let renewed := try Token.parse("\{\"access_token\":\"u\"}", now: now, previous: "r")
     assert renewed.refreshToken = "r" and renewed.expiresAt is None and not renewed.needsRefresh(now: now)
     assert t.refreshForm("id") = "grant_type=refresh_token&refresh_token=r&client_id=id"
     assert codeForm("c", "http://127.0.0.1:1/", "id", verifier: "v") = "grant_type=authorization_code&code=c&redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2F&client_id=id&code_verifier=v"
@@ -438,32 +438,32 @@ test "the device flow"
     let now := ofEpochSecond(0)
     let codes := "\{\"device_code\":\"D\",\"user_code\":\"WDJB-MJHT\","
     let answer := "{codes}\"verification_uri\":\"https://example.com/device\",\"expires_in\":1800,\"interval\":5}"
-    var d := try parseDeviceCode(answer, now: now)
+    var d := try DeviceCode.parse(answer, now: now)
     assert d.userCode = "WDJB-MJHT" and d.interval = 5000 and d.expiresAt = now + ofMinutes(30)
     assert deviceForm("id", scope: "read") = "client_id=id&scope=read"
     assert d.deviceTokenForm("id") = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=D&client_id=id"
-    assert parseDevicePoll("\{\"error\":\"authorization_pending\"}", var d, now: now) = Ok(Pending)
-    assert parseDevicePoll(
+    assert DevicePoll.parse("\{\"error\":\"authorization_pending\"}", var d, now: now) = Ok(Pending)
+    assert DevicePoll.parse(
         "\{\"error\":\"slow_down\"}",
         var d,
         now: now,
     ) = Ok(SlowDown) and d.interval = 10_000
-    assert parseDevicePoll("\{\"error\":\"access_denied\"}", var d, now: now) = Err("access_denied")
-    let granted := try parseDevicePoll("\{\"access_token\":\"t\"}", var d, now: now)
+    assert DevicePoll.parse("\{\"error\":\"access_denied\"}", var d, now: now) = Err("access_denied")
+    let granted := try DevicePoll.parse("\{\"access_token\":\"t\"}", var d, now: now)
     if granted is Granted(t) then
         assert t.accessToken = "t"
     else
         assert false, "no token"
-    assert parseDeviceCode("\{\"device_code\":\"D\"}", now: now) is Err(_)
+    assert DeviceCode.parse("\{\"device_code\":\"D\"}", now: now) is Err(_)
 
 test "discovery"
     assert discoveryUrl("https://auth.example.com/") = "https://auth.example.com/.well-known/oauth-authorization-server"
     let issuer := "\{\"issuer\":\"https://auth.example.com\","
     let token := "\"token_endpoint\":\"https://auth.example.com/token\","
     let answer := "{issuer}{token}\"authorization_endpoint\":\"https://auth.example.com/authorize\"}"
-    let p := try parseProvider(answer, issuer: "https://auth.example.com")
+    let p := try Provider.parse(answer, issuer: "https://auth.example.com")
     assert p.tokenEndpoint = "https://auth.example.com/token" and p.deviceEndpoint = ""
-    assert parseProvider(answer, issuer: "https://evil.example.com") is Err(_)
+    assert Provider.parse(answer, issuer: "https://evil.example.com") is Err(_)
 
 test "the browser's redirect over loopback"
     let lb := try listenLoopback()

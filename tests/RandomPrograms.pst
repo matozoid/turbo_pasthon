@@ -55,7 +55,8 @@ program RandomPrograms
   for `Option[Duo]`), which are the same types. Its numbers also go through a routine
   for any `T` whose trait asks for operators and `compare`, which `System` has for them
   (SPEC §4.4), and into arrays whose lengths are computed from constant parameters
-  (`Array[T, Rows * Cols]`, §4.12). The reference doesn't know those.
+  (`Array[T, Rows * Cols]`, §4.12). And it reads numbers and a `Color` from texts, right and
+  wrong ones, with `Integer.parse(text)` and the like (§4.10). The reference doesn't know those.
 
   If the seed ends in 3 or 7, labels of `case` and the variants after `is` have patterns in them
   for a union in a union, `Ok(Some(b))`, as deep as three, also with a label after them that takes
@@ -316,6 +317,9 @@ function expr(var this: Maker, ty: String, depth: Integer): String
     if this.shares and this.roll(8) = 0 then
         let shared := this.shared(ty, d)
         if shared <> "" then return shared
+    if this.newer and this.roll(12) = 0 then
+        let read := this.parsed(ty, d)
+        if read <> "" then return read
     if ty in Wrapping then return this.integer(ty, d)
     if not (ty in Types) then return this.made(ty, d)
     if this.newer and (ty in Integers or ty = "Real" or ty = "Real32") and this.roll(10) = 0 then
@@ -432,6 +436,37 @@ function grown(var this: Maker, ty: String, d: Integer): String
             1: "allGrown[{item}]({n})"
             else: "{ty}.triedGrown({n}).getOr([])"
     return ""
+
+{ A value of type `ty` that a `parse` reads from a text, called on the type (SPEC §4.10), also by a
+  generic routine; "" if none gives one. The text is at times no value of the type. }
+function parsed(var this: Maker, ty: String, d: Integer): String
+    let n := this.expr("Integer", min(d, 1))
+    let other := this.leaf(ty)
+    let text := (
+        if this.blocks and this.roll(4) = 0 then this.expr("String", min(d, 1))
+        else if ty = "Color" then "\"\{({n}) and 3}\""
+        else if ty = "Real" and this.roll(2) = 0 then "\"\{{this.expr("Real", min(d, 1))}:0:3}\""
+        else "\"\{{n}}\""
+    )
+    case ty of
+        "Integer":
+            return case this.roll(4) of
+                0: "Integer.parse(({n}).toHex(), base: 16).getOr({other})"
+                1: "parsedAll[Integer]([{text}, \"7\"]).getOr([{other}])[0]"
+                2: "(if Integer.parse({text}) is Ok(read) then read else {other})"
+                else: "Integer.parse({text}).getOr({other})"
+        "Real", "Color":
+            return (
+                if this.roll(3) = 0 then "parsedAll[{ty}]([{text}]).getOr([{other}])[0]"
+                else "{ty}.parse({text}).getOr({other})"
+            )
+        "List[Integer]":
+            return (
+                if this.roll(2) = 0 then "parsedAll[Integer]([{text}, \"-1\"]).getOr([])"
+                else "(for s in [{text}, \"12\", \"x\"] do if Integer.parse(s) is Ok(read) then read)"
+            )
+        else:
+            return ""
 
 { A value of type `ty` that C gives; "" if no function of it does. }
 function foreignCall(var this: Maker, ty: String, d: Integer): String
@@ -2566,7 +2601,7 @@ const
 
         \{ How many jobs at once, or 0 for plain calls. }
         function atOnce(): Integer
-            return if args().length() > 0 then parseInteger(args()[0]).getOr(1) else 1
+            return if args().length() > 0 then Integer.parse(args()[0]).getOr(1) else 1
 
         function numbered[T](number: Integer, job: function(): T): Numbered[T]
             return Numbered(number: number, value: job())
@@ -2653,6 +2688,20 @@ const
             for x in this do
                 h := h * 3 xor x.weight() and $FFFFF
             return h
+
+        """
+    { For a seed that ends in 4 or 9: a type that is read from a text, for a trait too (§4.10). }
+    Parsing = """
+        type
+            Parsable = trait
+                function parse(text: String): Result[This, String]
+
+        function parse(text: String): Result[Color, String]
+            let n := try Integer.parse(text)
+            return if n >= 0 and n <= 2 then Ok(Color(n)) else Err("no color \{n}")
+
+        function parsedAll[T: Parsable](texts: List[String]): Result[List[T], String]
+            return Ok(for t in texts do try T.parse(t))
 
         """
     { For a seed that ends in 4 or 9: the operators and the order of a number through a trait
@@ -3110,6 +3159,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
         m.line(0, Sharing)
     if m.newer then
         m.line(0, Numeric)
+        m.line(0, Parsing)
     if m.blocks and m.newer then
         m.line(0, Wider)
     if m.newer then
@@ -3281,8 +3331,8 @@ for a in args() do
 if given.length() < 3 or isReference then
     fatal("usage: RandomPrograms PST FROM COUNT [--reference PST] [--windows] [DIR]")
 let pst := given[0]
-let first := parseInteger(given[1]).getOr(0)
-let most := parseInteger(given[2]).getOr(0)
+let first := Integer.parse(given[1]).getOr(0)
+let most := Integer.parse(given[2]).getOr(0)
 let dir := path(if given.length() > 3 then given[3] else ".")
 { With 2 GB at most: a string that doubles in two loops takes all there is, in each build. }
 let wine := if windows then "WINEDEBUG=-all timeout 60 wine " else "ulimit -v 2000000; timeout 20 "
@@ -3342,7 +3392,7 @@ for seed := first to first + most - 1 do
             plain := does(other, "release")
         let debug := does(way, "build")
         { A crash, or no end, is wrong also if both have it: a mistake they share. }
-        let status := parseInteger(release.trim().split(separator: " ").last().getOr("")).getOr(0)
+        let status := Integer.parse(release.trim().split(separator: " ").last().getOr("")).getOr(0)
         if release <> plain or release.startsWith("not built") or status >= 124 then
             fault := "differs:\n--- {other.ir}\n{plain}--- {way.ir}\n{release}"
         else if not release.startsWith(prefix: beforeChecks(withoutSides(debug))) then

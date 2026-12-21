@@ -112,7 +112,7 @@ where the time went. On an i5-6500 the minute takes 2.4 s.
 | a C record of callbacks (`SF_VIRTUAL_IO`), C calling Pasthon, `handle` and `ofHandle` for its user data | `Sndfile.pst` (`onWrite`, `onSeek`, `createSoundInMemory`) |
 | `unsafe` routines kept small and private: `addr`, `deref`, `cast`, memory from `malloc` | `Sndfile.pst` (`write`, `read`, `formatName`) |
 | a resource record with a destroy hook, and a `close` beside it | `Sndfile.pst` (`SoundFile`) |
-| an enum with fields, and finding a member by one | `Scores.pst` (`Waveform`, `parseWaveform`), `Sndfile.pst` (`Encoding`) |
+| an enum with fields, and finding a member by one | `Scores.pst` (`Waveform`, `Waveform.parse`), `Sndfile.pst` (`Encoding`) |
 | a distinct type with a `toString` | `Scores.pst` (`Pitch`) |
 | records with defaults, a union of records | `Scores.pst` (`Instrument`, `Item`) |
 | a trait with fields, and a generic function that asks for it | `Tokens.pst` (`Located`, `failure`) |

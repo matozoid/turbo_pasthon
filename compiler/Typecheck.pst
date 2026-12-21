@@ -7750,6 +7750,12 @@ function typeCall(
 procedure noneGives(this: ref TC, x: FieldAccess, t: Type, syms: List[ref Symbol])
     let name := x.name.name
     let what := "'{this.text(x.target.exprSpan())}'"
+    { One of std in a unit that isn't in `uses`: that of a type of `System`, as `Integer`. }
+    let there := (
+        if this.c.unusedStdMaker(this.home, name, made: t.headName()) is Some(u)
+        then "; it is in unit {u}, which this file doesn't use: 'uses {u}'"
+        else ""
+    )
     if x.target is Name(n) then
         for u in this.home.usedUnits() do
             if u.name = n.name and u.hasExport(name, types: false) and not x.separator.isUnit then
@@ -7760,7 +7766,7 @@ procedure noneGives(this: ref TC, x: FieldAccess, t: Type, syms: List[ref Symbol
     if syms.length() = 0 then
         { For an enum this is E0100, from the resolver. }
         if this.staticOwner(x.target) is None then
-            this.fail(x.name.span, "E0514", "no function '{name}' is visible that gives {what}")
+            this.fail(x.name.span, "E0514", "no function '{name}' is visible that gives {what}{there}")
         return
     let plain := for s in syms do if not s.takesThis() then s
     if plain.length() = 0 then
@@ -7771,26 +7777,32 @@ procedure noneGives(this: ref TC, x: FieldAccess, t: Type, syms: List[ref Symbol
             "'{name}' takes 'this', so it is called on a value{on} and not on a type",
         )
         return
-    var there: List[String] := []
+    var others: List[String] := []
     for s in plain do
-        if there.length() < 6 then
+        if others.length() < 6 then
             let g := this.env.sig(s)
-            there.add(if g.isFunction then g.describeSig(gives: true) else "{g.describeSig()}, a procedure")
+            others.add(if g.isFunction then g.describeSig(gives: true) else "{g.describeSig()}, a procedure")
     this.fail(
         x.name.span,
         "E0514",
-        "no function '{name}' gives {what}; there is: {there.join(separator: "; ")}",
+        "no function '{name}' gives {what}{there}; there is: {others.join(separator: "; ")}",
     )
 
 { What tells the calls `top` of `name` apart, which fit equally well: the type that each gives,
-  written before the dot. "" if that isn't all that differs, or doesn't settle it. }
+  written before the dot. "" if that isn't all that differs, or doesn't settle it. A parameter that
+  not all of them have is one with a default, as the `separator` of `Csv::parse`. }
 function byResult(this: TC, top: List[Match], name: String): String
-    let takes := for p in top[0].params do p.ty.subst(top[0].s)
+    var common := top[0].params.length()
+    for m in top do common := min(common, m.params.length())
+    let takes := for p in top[0].params.slice(0, stop: common) do p.ty.subst(top[0].s)
     var types: List[Type] := []
     for m in top do
         if m.made is Some(_) or m.sig.sym is None or not m.sig.isFunction or m.sig.sym.value().isSignatureNode() then
             return ""
-        if m.sig.sym.value().takesThis() or not ((for p in m.params do p.ty.subst(m.s)) = takes) then return ""
+        if m.sig.sym.value().takesThis() or not (
+            (for p in m.params.slice(0, stop: common) do p.ty.subst(m.s)) = takes
+        ) then
+            return ""
         types.add(this.env.writable(m.result.subst(m.s)))
     for i := 0 to top.length() - 1 do
         if types[i].isFuncT() or types[i].hasError() or types.count(t => t = types[i]) > 1 then return ""
@@ -9135,6 +9147,7 @@ function headName(this: Type): String
     case this of
         BuiltinT(b): return b.name
         NamedT(n): return n.sym.name
+        PrimT(_): return this.show()
         else: return ""
 
 { Whether `this` and `other` are the same generic type, of whatever. }
@@ -9408,9 +9421,9 @@ function convert(this: ref TC, e: Call, target: Type): Type
         if t.isReal() and target.isInteger() then
             msg := "{msg}; say how to round: trunc(x), round(x), floor(x) or ceil(x)"
         else if t = stringT() and target.isInteger() then
-            msg := "{msg}; 'parseInteger(s)', from unit Strings, reads a number from text and gives a Result"
+            msg := "{msg}; 'Integer.parse(s)', from unit Strings, reads a number from text and gives a Result"
         else if t = stringT() and target.isReal() then
-            msg := "{msg}; 'parseReal(s)', from unit Strings, reads a number from text and gives a Result"
+            msg := "{msg}; 'Real.parse(s)', from unit Strings, reads a number from text and gives a Result"
         else if target = stringT() then
             msg := "{msg}; 'x.toString()' gives a value's text"
         this.fail(x.exprSpan(), "E0300", msg)
@@ -9849,7 +9862,7 @@ function call(this: ref TC, req: CallReq): Type
     if not req.isOperator then
         top := this.nearest(top)
     if top.length() > 1 then
-        let options := for m in top do m.sig.describeSig()
+        let options := (for m in top do m.sig.describeSig()).slice(0, stop: min(top.length(), 6))
         this.fail(
             req.e.span,
             "E0510",

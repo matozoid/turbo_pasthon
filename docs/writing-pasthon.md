@@ -13,7 +13,7 @@ reference; `pst query explain CODE` explains an error code.
   `Result[Option[String], String]`: `Ok(None)` at the end of the input, `Err` when it can't
   be read (`let line := try readln()`). All of the input at once is `try stdin().readAll()`, from
   `Files`. Text helpers (`split`, `toLines`, `join`, `trim`, `find`,
-  `parseInteger`) come from `Strings`; `sqrt` from `Math` (`abs`, `min` and `max` are in
+  `Integer.parse(text)`) come from `Strings`; `sqrt` from `Math` (`abs`, `min` and `max` are in
   `System`); files and directories from `Files`, `args()` and `env` from `Env`, running
   programs from `Processes`. Only `System` is used implicitly. All units go in one `uses`, with
   commas: `uses Files, IO, Paths` (`E0044`). What a unit offers, of std, lib
@@ -274,7 +274,7 @@ Not a `let` for each step only to make lines short.
 
 - What a call is about stands before a dot: `xs.add(3)`, `line.trim()`, `file.readAll()`,
   `words.join(separator: ", ")`. Without a dot are routines that have no single object
-  (SPEC §2.5): what makes something (`open(path("a"))`, `parse(text)`, `deque()`), what
+  (SPEC §2.5): what makes something (`open(path("a"))`, `deque()`), what
   takes equals (`max(a, b)`, `swap(var a, var b)`), printing (`writeln(x)`), mathematics
   (`sqrt(x)`, `abs(n)`, `inc(var n)`) and C. The declaration says which it is: a first
   parameter named `this` is called with the dot. The other way round is `W0809`, with a
@@ -365,14 +365,30 @@ Not a `let` for each step only to make lines short.
 
   Is the size only known when the program runs, from a file or an argument? Then no parameter can say
   it: hold a `List`, with the sizes as fields.
-- Do the arguments tell which function is meant? Then call it by its name: `parse(text)`,
-  `ofSeconds(90)`. Do several of one name take the same, and differ only in what they give? Then
-  write the type before the dot: `try Item.read(text)`, `List[Item].read(text)`, in a generic
+- Is a text to be read as a type? Then it is `parse`, with the type before the dot, for every type that
+  std, lib or the program can read:
+
+  ```pascal
+  let count := try Integer.parse(text)                        { uses Strings; Real too }
+  let mask := try Integer.parse("ff", base: 16)
+  let day := try LocalDate.parse("10-12-2026", pattern: "dd-MM-yyyy")     { uses Time }
+  let settings := try JsonValue.parse(try file.readText())    { uses Json }
+  ```
+
+  Not `parse(text)` alone, which is `E0510` where several are in sight, as with `Strings` they always
+  are. As a value it is a lambda, `s => Integer.parse(s)`. Does your own type have a text form? Then its
+  reader is a `parse` beside it, a plain function, and called so:
+  `function parse(text: String): Result[Item, String]`, `try Item.parse(text)`. Does it give a type that
+  isn't yours, as an `Integer` or a list? Then the name says what is read, `parsePort(text)`: a `parse`
+  of your own for an `Integer` goes before that of std, so `Integer.parse(text)` in it calls itself. One of
+  lib that gives a list is called with its unit, `Csv::parse(text)`.
+- Do the arguments tell which function is meant? Then call it by its name: `ofSeconds(90)`,
+  `localDate(2026, 12, 21)`. Do several of one name take the same, and differ only in what they give,
+  as with `parse`? Then write the type before the dot, `List[Item].read(text)`, in a generic
   routine also `List[T].read(text)`. The type that is expected doesn't choose, so
   `let c: Result[Color, String] := read(text)` is `E0510`. It needs no trait, and nothing to
-  declare: `read` stays a plain function. Is there only one, and no trait that asks for it? Then it is
-  `parseItem(text)`, or `parse(text)` in a unit with one main type, and called so. Making a `Circle` from a radius is `Circle(radius: 2.0)`, without a function around it, from a text
-  `parseCircle(text)`, and from two points `circle(a, b)`.
+  declare: `read` stays a plain function. Making a `Circle` from a radius is `Circle(radius: 2.0)`,
+  without a function around it, from a text `Circle.parse(text)`, and from two points `circle(a, b)`.
 - `b.size` is the field and `b.size()` the routine, also if a record has both. Only a field
   that holds a function is called by `b.onClick(3)`, and then its unit can't have a routine
   of that name for the record too (`E0836`). A routine of that name in another unit is reached
@@ -711,10 +727,10 @@ Not a `let` for each step only to make lines short.
   `OrdersReflect.pst` beside it; run it again after a change of the types. The program has
   `uses JsonCodec, Orders, OrdersReflect`, and then `try decode[List[Purchase]](text)` and
   `encode(purchase)`. A field that may be missing is an `Option`.
-- Is the form not known, or are only the keys of interest? Then `uses Json`: `try parse(text)`
+- Is the form not known, or are only the keys of interest? Then `uses Json`: `try JsonValue.parse(text)`
   gives a `JsonValue`, taken apart with `case`: `JsonObject(members):` (each has a `key` and a
   `value`), `JsonArray(items):`, `JsonString(s):`, `JsonNumber(digits):` (as written:
-  `parseReal(digits)`), `JsonBoolean(b):` and `JsonNull:`.
+  `Real.parse(digits)`), `JsonBoolean(b):` and `JsonNull:`.
 
 ## Several things at once
 

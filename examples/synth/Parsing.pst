@@ -1,6 +1,6 @@
 unit Parsing
 
-{ Reads a score from its text: `parse(text)` gives the `Score`, or the first thing that is
+{ Reads a score from its text: `Score.parse(text)` gives it, or the first thing that is
   wrong with it and where. README.md describes the text; in short:
 
       score      = { "tempo" number
@@ -64,7 +64,7 @@ function number(var this: Parser, what: String, least: Real, most: Real): Result
     let token := this.advance()
     if token.kind <> TokenKind.Number then
         return Err(expected("{what}, a number", found: token))
-    let value := case parseReal(token.text) of
+    let value := case Real.parse(token.text) of
         Ok(value): value
         Err(_): return Err(failure(token, message: "{token.text} is no number"))
     if value < least or value > most then
@@ -89,7 +89,7 @@ function name(var this: Parser, what: String): Result[Token, ScoreError]
         return Err(expected("a name for {what}", found: token))
     if token.text in Starters or token.text in Reserved then
         return Err(failure(token, message: "{what} can't be named '{token.text}', a word of the score"))
-    if parsePitch(token.text) is Some(_) then
+    if Pitch.parse(token.text) is Some(_) then
         return Err(failure(token, message: "{what} can't be named '{token.text}', which is a note"))
     return Ok(token)
 
@@ -98,7 +98,7 @@ function name(var this: Parser, what: String): Result[Token, ScoreError]
 { `wave saw 0.5 detune 7`: one more oscillator. }
 procedure wave(var this: Parser, var made: Instrument): Err[ScoreError]
     let word := this.advance()
-    var partial := case parseWaveform(word.text) of
+    var partial := case Waveform.parse(word.text) of
         Some(wave): Partial(wave: wave)
         None: return Err(expected("a waveform (sine, triangle, saw, square or noise)", found: word))
     if this.peek().kind = TokenKind.Number then
@@ -111,7 +111,7 @@ procedure wave(var this: Parser, var made: Instrument): Err[ScoreError]
 { `filter lowpass 1200`. }
 procedure filter(var this: Parser, var made: Instrument): Err[ScoreError]
     let word := this.advance()
-    let kind := case parseFilterKind(word.text) of
+    let kind := case FilterKind.parse(word.text) of
         Some(kind): kind
         None: return Err(expected("'lowpass' or 'highpass'", found: word))
     made.filter := Some(Filter(kind: kind, cutoff: try this.number("the cutoff in Hz", least: 10.0, most: 20000.0)))
@@ -162,7 +162,7 @@ function chord(var this: Parser, open: Token): Result[List[Pitch], ScoreError]
     var pitches: List[Pitch] := []
     while not this.peek().isSign("]") do
         let token := this.advance()
-        case parsePitch(token.text) of
+        case Pitch.parse(token.text) of
             Some(pitch): pitches.add(pitch)
             None: return Err(expected("a note or ']' in the chord", found: token))
     _ := this.advance()
@@ -182,7 +182,7 @@ function item(var this: Parser, var beats: Real): Result[List[Item], ScoreError]
     else if token.isWord("r") then
         beats := try this.noteLength(current: beats)
         once := [Rest(beats: beats)]
-    else if token.kind = TokenKind.Word and parsePitch(token.text) is Some(pitch) then
+    else if token.kind = TokenKind.Word and Pitch.parse(token.text) is Some(pitch) then
         beats := try this.noteLength(current: beats)
         once := [Note(pitches: [pitch], beats: beats)]
     else if token.kind = TokenKind.Word and this.patterns.get(token.text) is Some(items) then
@@ -281,19 +281,19 @@ function shown(this: Item): String
 
 { The items of the one track of `text`, which gets an instrument before it. }
 function itemsOf(text: String): String
-    let score := case parse("instrument i wave sine {text}") of
+    let score := case Score.parse("instrument i wave sine {text}") of
         Ok(score): score
         Err(e): return "{e}"
     return (for item in score.tracks[0].items do item.shown()).join(separator: " ")
 
 { What is wrong with `text`. }
 function errorOf(text: String): String
-    return case parse(text) of
+    return case Score.parse(text) of
         Ok(_): "nothing"
         Err(e): "{e}"
 
 test "a whole score"
-    let score := parse("""
+    let score := Score.parse("""
         ; a short tune
         tempo 96
         master 0.5
@@ -339,7 +339,7 @@ test "patterns are written out where they are named, and anything repeats"
     assert itemsOf("track i c4/16*3 [c4 e4]*2 r*2") = "c4:0.25 c4:0.25 c4:0.25 c4+e4:0.25 c4+e4:0.25 r:0.25 r:0.25"
 
 test "an instrument may come after the track that plays it"
-    assert parse("track later c4 instrument later wave sine") is Ok(_)
+    assert Score.parse("track later c4 instrument later wave sine") is Ok(_)
 
 test "what is wrong, with its line and column"
     assert errorOf("tempo fast") = "1:7: expected the tempo, a number, but found 'fast'"

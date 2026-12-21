@@ -29,7 +29,7 @@ type
         export decimalComma: Boolean := false
 
     { A pattern and the account for what it is found in. The pattern is compiled, so only
-      `parseRules` makes a rule. }
+      `Rules.parse` makes a rule. }
     export Rule = record
         pattern: ref Regex
         export account: Account
@@ -90,22 +90,22 @@ function rule(table: TomlValue, caseSensitive: Boolean): Result[Rule, String]
         Err(e): return Err("the pattern '{source}' is wrong: {e}")
     return Ok(Rule(
         pattern: pattern,
-        account: try parseAccount(try table.requiredText("account")),
+        account: try Account.parse(try table.requiredText("account")),
         payee: try table.textAt("payee"),
     ))
 
 { The rules that the TOML `text` holds. An error says which rule it is in. }
-export function parseRules(text: String): Result[Rules, String]
-    let root := try Toml::parse(text)
+export function parse(text: String): Result[Rules, String]
+    let root := try TomlValue.parse(text)
     let caseSensitive := root.field("case-sensitive").boolean().getOr(false)
     let rules := for index, table in root.field("rule").items().indexed() do
         case rule(table, caseSensitive: caseSensitive) of
             Ok(r): r
             Err(e): return Err("rule {index + 1}: {e}")
     return Ok(Rules(
-        account: try parseAccount(try root.requiredText("account")),
-        unknown: try parseAccount((try root.textAt("unknown")).getOr(DefaultUnknown)),
-        commodity: try parseCommodity((try root.textAt("commodity")).getOr("EUR")),
+        account: try Account.parse(try root.requiredText("account")),
+        unknown: try Account.parse((try root.textAt("unknown")).getOr(DefaultUnknown)),
+        commodity: try Commodity.parse((try root.textAt("commodity")).getOr("EUR")),
         csv: try csvLayout(root.field("csv")),
         rules: rules,
     ))
@@ -148,7 +148,7 @@ function accountFor(this: Rules, text: String): String
     return if this.find(text) is Some(r) then "{r.account}" else "none"
 
 test "rules are read"
-    let rules := try parseRules(Sample)
+    let rules := try Rules.parse(Sample)
     assert rules.account = Account("Assets:Checking")
     assert rules.unknown = Account("Expenses:Unknown")
     assert rules.csv.separator = ';' and rules.csv.decimalComma
@@ -156,7 +156,7 @@ test "rules are read"
     assert rules.length() = 3
 
 test "the first rule that matches"
-    let rules := try parseRules(Sample)
+    let rules := try Rules.parse(Sample)
     assert rules.accountFor("CORNER GROCER 0042") = "Expenses:Food"
     assert rules.accountFor("Salary January") = "Income:Salary"
     assert rules.accountFor("my salary") = "none"
@@ -165,7 +165,7 @@ test "the first rule that matches"
     assert rules.find("Salary January").value().payee = Some("Employer")
 
 test "upper and lower case, when asked"
-    let rules := parseRules(
+    let rules := Rules.parse(
         "account = \"A\"\ncase-sensitive = true\n[[rule]]\nmatch = \"Rent\"\naccount = \"Expenses:Rent\"\n",
     ).value()
     assert rules.find("Rent for May") is Some(_)
@@ -181,7 +181,7 @@ test "rules that are wrong"
         "account = \"A\"\n[csv]\nseparator = \"ab\"": "'separator' must be one character",
     ]
     for text, message in cases do
-        case parseRules(text) of
+        case Rules.parse(text) of
             Ok(_): assert false, text
             Err(e): assert e = message, e
-    assert parseRules("account = ") is Err(_)
+    assert Rules.parse("account = ") is Err(_)
