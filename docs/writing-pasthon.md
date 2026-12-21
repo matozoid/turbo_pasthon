@@ -360,7 +360,8 @@ Not a `let` for each step only to make lines short.
   doesn't count: `s.find("x")`, `p.copyFile(q)`. A name may always be written, where it
   helps the reader: `parts.join(separator: ", ")`.
 - Other `var` parameters are marked at the call: `g.shuffle(var cards)`, `inc(var n)`. What
-  is before a dot has no mark.
+  is before a dot has no mark. Is it a union that the routine changes? Then the variable is declared
+  with the union, `var s: Shape := Circle(r: 1.0)`: one that is a `Circle` can't be passed.
 - A function that changes its argument has `var` in its type, in the call and in a lambda:
   `change: procedure(var Integer)`, `change(var xs[i])`, `(var n) => inc(var n)`, always with the
   parentheses. Each parameter has its own: in `(var a, b) => ...` `b` can't be changed (`E0837` if

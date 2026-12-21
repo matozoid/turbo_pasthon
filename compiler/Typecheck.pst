@@ -2872,6 +2872,12 @@ function declaredAs(this: TC, e: Expr, want: Type): Pair[String, List[Fix]]
         return none
     let have := this.types.getOr(e.exprId(), default: errorT())
     if have.hasError() or not this.sameRecord(have, want) or this.env.kindOf(want) <> "union" then return none
+    return this.declaredWith(e, have, want)
+
+{ The repair where `e` is a variable declared without a type, which is a `have`: to declare it as a
+  `want`. Nothing for anything else. }
+function declaredWith(this: TC, e: Expr, have, want: Type): Pair[String, List[Fix]]
+    let none: Pair[String, List[Fix]] := Pair(first: "", second: [])
     if e.unparen() is Name(n) and this.refAt(n.span) is Some(r) and r.targets.length() = 1 then
         if r.targets[0].node is VarDecl(v) and v.declType is None then
             let word := if v.mutable then "var" else "let"
@@ -2883,6 +2889,19 @@ function declaredAs(this: TC, e: Expr, want: Type): Pair[String, List[Fix]]
                 )],
             )
     return none
+
+{ What an error adds, with its fix, where `e` of type `have` is to be changed by a parameter of the
+  type `want`, a union with a place for a `have`: nothing is converted for that (SPEC §4.7), as the
+  routine could then leave another variant in `e`. If `e` is a variable declared without a type
+  the repair is to declare it. }
+function varRepair(this: TC, e: Expr, have, want: Type): Pair[String, List[Fix]]
+    if have = want or not this.assignable(have, want) then return Pair(first: "", second: [])
+    let declared := this.declaredWith(e, have, want)
+    if declared.second.length() > 0 then return declared
+    return Pair(
+        first: "; what is changed isn't converted, as another variant of {want.show()} could be put in it",
+        second: [],
+    )
 
 { Whether a call of `g` in a lambda for `f`, with the lambda's parameters as its arguments, can
   be right: as many parameters, `var` at the same ones, a procedure for a procedure, and for a
@@ -2896,7 +2915,8 @@ function callable(this: TC, g: Sig, f: FuncT): Boolean
             if not p.hasDefault then return false
             continue
         if p.isVar <> f.isVar[i] or not f.params[i].known() then return false
-        if g.tparams.length() = 0 and not this.fits(f.params[i], p.ty) then return false
+        if g.tparams.length() = 0 and not (if p.isVar then f.params[i] = p.ty else this.fits(f.params[i], p.ty)) then
+            return false
     return true
 
 { ------------------------------------------------------------------------ units }
@@ -10263,20 +10283,24 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             this.fromBounds(tparams, var s, vars, 0)
             continue
         s2 := s
-        if this.inject(p.ty, a.ty, var s2, vars) then
+        let injected := this.inject(p.ty, a.ty, var s2, vars)
+        if injected and not p.isVar then
             s := s2
             this.fromBounds(tparams, var s, vars, 0)
             tier := maxInt(tier, 1)
             continue
-        let want := p.ty.subst(s)
+        let want := p.ty.subst(if injected then s2 else s)
         if not want.mentions(vars) and (
-            (if p.isVar then this.fits(a.ty, want) else this.assignable(a.ty, want))
+            (if p.isVar then a.ty.hasError() or want.hasError() else this.assignable(a.ty, want))
             or this.fitsWhenExpected(a.expr, have: a.ty, want: want)
         ) then
             tier := maxInt(tier, 1)
             climb := climb + this.climbOf(a.ty, want)
             continue
-        let how := this.repair(a.expr, a.ty, want, flex: noType())
+        let how := (
+            if p.isVar then this.varRepair(a.expr, a.ty, want)
+            else this.repair(a.expr, a.ty, want, flex: noType())
+        )
         return Fail(
             code: "E0300",
             span: a.span,

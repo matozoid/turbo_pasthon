@@ -2376,23 +2376,6 @@ that nobody read, and gives the error of a worker that can fail (`Err[E]`). Why:
 values that nobody wants, and `join` is the word for it in Java, POSIX and Rust. Done the same day, in `Workers`; Runner
 uses it. It doesn't close the worker: one that takes messages needs `close` or `stop` first.
 
-### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
-
-compiler · bug · filed 2026-12-20, found while building #391
-
-A variable of a variant is taken as the `var` argument for a parameter of its union:
-
-    procedure set(var w: Wide)          { Wide = A | B | Integer }
-        w := 3
-
-    var a: A := A
-    set(var a)                          { accepted }
-
-The routine can then put any other variant in a variable whose type says that it holds an `A`. A debug build runs it
-without a word. A `var` argument should have the type of its parameter as it is (`E0300`), as a function type with
-`var` has to (SPEC §4.11). #391 doesn't convert a union to a wider one for a `var` argument; the variant is left as it
-was, since refusing it may break code that the ports have. To do: refuse it, and look in the ports for what it breaks.
-
 ### #419 Small things of the language and its messages, met while writing Synth
 
 language · diagnostics · filed 2026-12-20, from the sample Synth (#388); see #394, #401, #410 and #414
@@ -2759,6 +2742,24 @@ of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand
 block (#439).
 
 ## Closed
+
+### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
+
+compiler · bug · filed 2026-12-20, found while building #391
+
+A variable of a variant is taken as the `var` argument for a parameter of its union:
+
+    procedure set(var w: Wide)          { Wide = A | B | Integer }
+        w := 3
+
+    var a: A := A
+    set(var a)                          { accepted }
+
+The routine can then put any other variant in a variable whose type says that it holds an `A`. A debug build runs it
+without a word. A `var` argument should have the type of its parameter as it is (`E0300`), as a function type with
+`var` has to (SPEC §4.11). #391 doesn't convert a union to a wider one for a `var` argument; the variant is left as it
+was, since refusing it may break code that the ports have. To do: refuse it, and look in the ports for what it breaks.
+Done 2026-12-21: what a call changes has the type of the parameter as it is (SPEC §6.3), so a variable of a variant, or of a smaller union, is `E0300` for a union: as a `var` argument, before the dot of a `var this` routine, as a field, an item, through a `ref`, as the name of a `var` label or lambda, for a generic parameter, and for a function value with `var`. The message says why. For a variable declared without a type the fix declares it with the union, as in `var s: Option[Integer] := Some(3)`; one with a type is left to the writer. The compiler, std, lib, tools, examples and the ports had none. The language server (rule 6): `pst query accepts` and completion already left out the `var this` routines of a union for a variant, so they now say what the compiler does. Case check.var-variant. The random programs need nothing, as this only refuses (rule 5).
 
 ### #426 `Cairo` draws only into pictures: no PDF file of pages
 

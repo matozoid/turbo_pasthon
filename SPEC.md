@@ -1678,6 +1678,8 @@ Where a union is expected:
 - The conversion reaches into the literals of lists and maps where a `List[Shape]` or a
   `Map[K, Shape]` is expected, also for an argument, and of an overloaded routine too (§6.7).
 - A number in the source is converted to a union that has `Integer` or `Real` as a variant.
+- What a call changes, as a `var` argument or before the dot of a `var this` routine, is never
+  converted (`E0300`): it has the union itself as its type (§6.3).
 - Where a type is expected, that is the type, and each value must fit it. A variant made there,
   `Some(Circle(...))` where an `Option[Shape]` is expected, is made as one of that type, also as
   an item of a list literal or as an argument: `tally([Some(Circle(...)), None])`.
@@ -1697,8 +1699,7 @@ A union in a wider one:
   that the small one lacks): that takes a `case`.
 - A `Result` or an `Option` of the small union isn't one of the wide union, as type arguments
   are never converted. A `Result` passes its error on with `try`: `return Ok(try read(n))`.
-- A `var` argument isn't converted, nor is one that has to tell a type parameter of the wide
-  union, and `=` doesn't compare a value of one with a value of the other (`E0305`).
+- An argument that has to tell a type parameter of the wide union isn't converted, and `=` doesn't compare a value of one with a value of the other (`E0305`).
 - A union with the same variants as another is the same type, so nothing is converted.
 
 A variant of a union in a union:
@@ -2808,6 +2809,13 @@ The order:
   parameters. That is so too when the arguments have names and stand in another order:
   `f(b: say(2), a: say(1))` says 1 first. So `p.items.add(p.items.length())` reads the length
   before the list changes.
+
+The type of a place:
+
+- It is that of the parameter as it is (`E0300`). Nothing is converted, so where a union is changed
+  (§4.7) a variable of one of its variants is refused: with `var a := Circle(r: 1.0)` a
+  `procedure square(var s: Shape)` could leave a `Rect` in `a`, whose type is `Circle`. Declare it with
+  the union, `var a: Shape := Circle(r: 1.0)`; the fix does so for a variable without a type.
 
 How a place is passed:
 

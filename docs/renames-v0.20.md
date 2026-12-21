@@ -51,6 +51,11 @@ program's own directory. A program on an older release first goes to v0.19
 - **Messages and `pst query` name a union as it is written where its type comes from**, and an inferred one by its
   variants, `Circle | Rect`. A tool that reads the types in `pst query` or `pst index` may see that instead of a
   declared name.
+- **What a call changes isn't converted to a union** (SPEC §6.3): a variable of type `Circle` as the `var`
+  argument for a `var s: Shape`, or before the dot of a routine with `var this: Shape`, is `E0300`. The
+  routine could put a `Rect` in it. Declare the variable with the union, `var a: Shape := Circle(r: 1.0)`; the
+  fix does so where it has no type yet. Should the variable stay a `Circle`? Then pass a copy that is declared
+  as a `Shape`, and take the circle out of it with a `case`.
 
 ## The libraries
 
