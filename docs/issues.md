@@ -2679,6 +2679,12 @@ reading standard input whole, to decide.
 an `if` or `while` does, a name seen after its `and` (not after `or` or `not`); `E0809` goes for it there. A lambda's
 only restriction is that it is one expression (see #437); everything that works in an expression works in it.
 
+**Decided with the user, 2026-12-21 (Claude's proposal):** `try` may stand in a `test` block, which acts as a procedure
+that can fail with any error type (`E0508` goes there). An `Err` ends the test as failed, the next test runs, and the
+report shows the place of the `try` and the error: by its `toString`, else field by field as a failed `assert` (#393).
+Why: a test's setup calls routines that can fail (temporary directories, files, fixtures); failing at the `try` points at
+the cause, and the trial's AI wrote it by itself.
+
 ### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
 
 language · design · filed 2026-12-21, from #422
