@@ -277,6 +277,33 @@ export unsafe function read(this: ref File, var into: List[Byte], max: Integer):
 export function write(this: ref File, data: List[Byte]): Result[Done, String]
     return this.writeBytes(data)
 
+{ The whole text of the file at `this`, as `readAll` gives it; the error names the file. }
+export function readText(this: Path): Result[String, String]
+    let f := try open(this)
+    return case f.readAll() of
+        Ok(text): Ok(text)
+        Err(e): Err("{this}: {e}")
+
+{ The whole file at `this` as bytes; the error names the file. }
+export function readBytes(this: Path): Result[List[Byte], String]
+    let f := try open(this)
+    return case f.readAllBytes() of
+        Ok(bytes): Ok(bytes)
+        Err(e): Err("{this}: {e}")
+
+{ Makes the file at `this` hold `text`, in UTF-8: it is created, or emptied first, with the
+  permissions of `create`. The error names the file. }
+export procedure writeText(this: Path, text: String): Err[String]
+    let f := try create(this)
+    if f.writeAll(text) is Err(e) then return Err("{this}: {e}")
+    if f.close() is Err(e) then return Err("{this}: {e}")
+
+{ Makes the file at `this` hold `data`, as `writeText` does for a text. }
+export procedure writeBytes(this: Path, data: List[Byte]): Err[String]
+    let f := try create(this)
+    if f.writeBytes(data) is Err(e) then return Err("{this}: {e}")
+    if f.close() is Err(e) then return Err("{this}: {e}")
+
 { The current working directory. }
 export unsafe function currentDirectory(): Path
     let p := getcwd(cast[Pointer](0), CSize(0))
@@ -688,6 +715,19 @@ test "a file read and written in pieces"
     assert w.read(var piece, max: 1) is Err(_)
     assert dir.removeTree() is Ok(_)
 
+test "a whole file read and written by its path"
+    let dir := tempDirectory().value()
+    defer _ := dir.removeTree()
+    let file := dir.resolve(rest: "f.txt")
+    assert file.writeText("h\u{E9}llo\n") is Ok(_) and file.readText() = Ok("h\u{E9}llo\n")
+    assert file.writeBytes([1, 2]) is Ok(_) and file.readBytes() = Ok([1, 2]) and file.readText() = Ok("\u{1}\u{2}")
+    let missing := dir.resolve(rest: "none/f.txt")
+    let failure := case missing.readText() of
+        Ok(_): ""
+        Err(e): e
+    assert failure.startsWith("{missing}: "), failure
+    assert missing.writeText("x") is Err(_) and missing.readBytes() is Err(_)
+
 { A tree to walk, in a new temporary directory:
 
       b.txt   a/   a/z.txt   a/deep/   a/deep/x.txt   empty/   c.txt }
@@ -696,8 +736,7 @@ function sampleTree(): Result[Path, String]
     try makeDirectories(root.resolve(rest: "a/deep"))
     try makeDirectory(root.resolve(rest: "empty"))
     for name in ["b.txt", "a/z.txt", "a/deep/x.txt", "c.txt"] do
-        let file := try create(root.resolve(rest: name))
-        try file.writeAll(name)
+        try root.resolve(rest: name).writeText(name)
     return Ok(root)
 
 { What a walk gives, as the depth and the relative path of each entry. }

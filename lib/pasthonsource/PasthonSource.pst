@@ -395,19 +395,6 @@ export function generatorOptions(arguments: List[String]): GeneratorOptions
         k := k + 1
     return options
 
-{ The text of `file`. }
-unsafe function readText(file: Path): Result[String, String]
-    let f := try open(file)
-    let text := f.readAll()
-    _ := f.close()
-    return text
-
-unsafe procedure writeText(file: Path, text: String): Err[String]
-    let f := try create(file)
-    let written := f.writeAll(text)
-    _ := f.close()
-    try written
-
 { Runs `compiler` with `arguments` in a new temporary directory, which `prepare` may put
   a file in first, and gives what `collect` then reads from the directory, where
   `said.txt` holds what the compiler wrote. A status other than 0 is an error, with
@@ -428,7 +415,7 @@ unsafe function runIn(
                     if status = 127 then
                         result := Err("can't run '{compiler}': give the compiler's path with --pst")
                     else if status <> 0 then
-                        let text := readText(said).getOr(default: "")
+                        let text := said.readText().getOr(default: "")
                         result := Err("'{compiler} {arguments(dir).join(separator: " ")}' ended with status {status}: {text.trim()}")
                     else
                         result := collect(dir)
@@ -448,8 +435,8 @@ export unsafe function format(this: String, compiler: Path): Result[String, Stri
     let ran := try runIn(
         compiler,
         arguments: (dir) => ["fmt", dir.resolve("Source.pst").toString()],
-        prepare: (dir) => writeText(dir.resolve("Source.pst"), text: body),
-        collect: (dir) => readText(dir.resolve("Source.pst")),
+        prepare: (dir) => dir.resolve("Source.pst").writeText(body),
+        collect: (dir) => dir.resolve("Source.pst").readText(),
     )
     return Ok(if isGenerated then "{mark}{ran}" else ran)
 
@@ -465,11 +452,11 @@ export unsafe function writeSource(
     let code := try text.format(compiler: compiler)
     var old: Option[String] := None
     if file.isFile() then
-        old := Some(try readText(file))
+        old := Some(try file.readText())
     if old = Some(code) then
         return Ok(false)
     if not check then
-        try writeText(file, text: code)
+        try file.writeText(code)
     return Ok(true)
 
 { ------------------------------------------------------------ pst index }
@@ -603,7 +590,7 @@ export unsafe function readDeclarations(file: Path, compiler: Path): Result[Unit
         compiler,
         arguments: (dir) => ["index", file.toString()],
         prepare: (dir) => Ok(Done),
-        collect: (dir) => readText(dir.resolve("said.txt")),
+        collect: (dir) => dir.resolve("said.txt").readText(),
     )
     return Ok(declarationsOf(try Json::parse(ran), file: file))
 
@@ -629,10 +616,10 @@ test "a literal reads back as its text, through the compiler"
     var source := "program Back\n\nuses IO, Strings\n\n"
     for t in texts do
         source := "{source}for b in {literal(t)}.toBytes() do\n    write(\"\{b} \")\nwriteln(\"\")\n"
-    assert writeText(dir.resolve("Back.pst"), text: source) is Ok(_)
+    assert dir.resolve("Back.pst").writeText(source) is Ok(_)
     let said := dir.resolve("said.txt")
     let status := run(compilerPath(), ["run", dir.resolve("Back.pst").toString()], output: Some(said)).value()
-    let got := readText(said).value()
+    let got := said.readText().value()
     assert status = 0, got
     var expected := ""
     for t in texts do
@@ -677,7 +664,7 @@ test "a file is written formatted, or only checked"
     assert writeSource(file, text: text, compiler: compilerPath(), check: true).value()
     assert not file.isFile()
     assert writeSource(file, text: text, compiler: compilerPath()).value()
-    assert readText(file).value() = "generated\nunit Made\n\nexport function one(): Integer\n    return 1\n"
+    assert file.readText().value() = "generated\nunit Made\n\nexport function one(): Integer\n    return 1\n"
     assert not writeSource(file, text: text, compiler: compilerPath(), check: true).value()
     assert not writeSource(file, text: text, compiler: compilerPath()).value()
     assert dir.removeTree() is Ok(_)
@@ -697,7 +684,7 @@ test "an enum's fields and its members' values, from pst index"
                 Legacy(code: -1, label: "legacy")
                 deprecated Unknown(code: 0)
         """
-    assert writeText(file, text: source) is Ok(_)
+    assert file.writeText(source) is Ok(_)
     let u := readDeclarations(file, compiler: compilerPath()).value()
     let t := u.types[0]
     assert t.kind = TypeKind.Enum and t.members = ["Legacy", "Unknown"] and t.fields.length() = 2
@@ -756,7 +743,7 @@ test "what a unit declares, from pst index"
         \{ Where a parameter's value comes from. }
         directive[parameter] given(key: String)
         """
-    assert writeText(file, text: source) is Ok(_)
+    assert file.writeText(source) is Ok(_)
     let u := readDeclarations(file, compiler: compilerPath()).value()
     assert u.name = "Shop" and u.types.length() = 7 and u.routines.length() = 6
     let item := u.types[0]

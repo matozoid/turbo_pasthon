@@ -48,6 +48,13 @@ program's own directory. A program on an older release first goes to v0.18
 - **`Stopped` has a `toString`**, so a `Result` of `wait` or `send` can be written: `Err(Stopped)`. Nothing has to
   change.
 
+- **`Files` reads and writes a whole file by its path**: `p.readText()`, `p.readBytes()`, `p.writeText(text)` and
+  `p.writeBytes(data)` (SPEC §14). `(try open(p)).readAll()` can be `p.readText()`, and `create`, `writeAll` and
+  `close` together `p.writeText(text)`. A routine of one of these names in the file that calls it goes first, also
+  for a call with the dot. One that another unit of the program exports, as `readText(file: Path)` in a unit
+  `Disk`, is `E0510` (ambiguous) where `Files` is used too: delete it, and call the one of `Files`, which does the
+  same and names the file in its error.
+
 ## The tools
 
 - **`pst fmt` breaks a chain of calls in parentheses before its dots** (SPEC §15.3), one call to a line, and keeps a

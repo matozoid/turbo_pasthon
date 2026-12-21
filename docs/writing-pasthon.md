@@ -25,11 +25,14 @@ reference; `pst query explain CODE` explains an error code.
 - Does the program take the whole terminal, as an editor or a pager? Then it writes
   `enterAlternateScreen()` of `Terminal` at its start and `leaveAlternateScreen()` in a `defer`, so that
   the shell's lines come back; not escape codes of its own. A program that prints lines doesn't.
-- A file or directory is a `Path` (`uses Paths`), not a `String`: `open(path("data.txt"))`,
+- A file or directory is a `Path` (`uses Paths`), not a `String`: `path("data.txt").readText()`,
   `dir.resolve("a.txt")` to join, `p.name()` and `p.parent()` for its parts, and
   `"{p}"` or `p.toString()` to write one (`"{x}"` uses the `toString` of any type that has one;
   an enum without one writes the name of its member). Text from outside (an argument, an
   environment variable, a config file) becomes a `Path` where it comes in: `path(args()[0])`.
+  Is the whole file wanted at once? Then `p.readText()` or `p.readBytes()`, and `p.writeText(text)`
+  or `p.writeBytes(data)` for a whole new one, not `open` and `readAll` in a routine of your own.
+  `open` and `create` give a `File` for reading or writing in pieces, `seek`, a lock or appending.
   `listDirectory` gives names, not paths, of one directory. Every file below a directory, however
   deep? Then `try for entry in dir.walk() do`, with `entry.path` and `entry.info.kind`, not a
   routine that calls itself for each directory. The optional files of `Processes::run` are
@@ -127,8 +130,7 @@ reference; `pst query explain CODE` explains an error code.
 
   ```pascal
   procedure run(): Err[String]
-      let file := try open(path(args()[0]))
-      write(try file.readAll())
+      write(try path(args()[0]).readText())
 
   if run() is Err(e) then
       writelnError(e)
@@ -261,8 +263,7 @@ Not a `let` for each step only to make lines short.
       return Ok(Item(name: text))
 
   function load[T: Readable](file: Path): Result[T, String]
-      let f := try open(file)
-      return T.read(try f.readAll())
+      return T.read(try file.readText())
 
   let item := load[Item](path("item.txt"))
   ```

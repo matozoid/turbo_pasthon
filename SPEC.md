@@ -1719,8 +1719,7 @@ function read[T: Readable](text: String): Result[List[T], String]
     return Ok(for part in text.split(",") do try T.read(part))
 
 function load[T: Readable](file: Path): Result[T, String]
-    let f := try open(file)
-    return T.read(try f.readAll())
+    return T.read(try file.readText())
 
 let one := load[Item](path("one.txt"))
 let all := load[List[Item]](path("all.txt"))
@@ -4825,10 +4824,8 @@ if try readln() is Some(name) then
 **`Files`** has files and directories, each named by a `Path` (`Paths`).
 
 ```pascal
-let f := try open(path("notes.txt"))
-let text := try f.readAll()
-let out := try create(path("copy.txt"))
-try out.writeAll(text)
+let text := try path("notes.txt").readText()
+try path("copy.txt").writeText(text)
 for name in try path("photos").listDirectory() do
     writeln(name)
 ```
@@ -4854,6 +4851,8 @@ for name in try path("photos").listDirectory() do
 
 | With a path | Does |
 |---|---|
+| `p.readText()`, `p.readBytes()` | the whole file, without a `File` to open and close; the error names the file |
+| `p.writeText(text)`, `p.writeBytes(data)` | makes the file hold that, as `create` makes it |
 | `p.isFile()`, `p.isDirectory()` | whether it is there and is one, after following symbolic links |
 | `p.fileInfo()` | a `FileInfo`: `kind`, `size` in bytes, `modified` (an `Instant`), `permissions` |
 | `p.realPath()` | the absolute path, without symbolic links, `.` and `..` |

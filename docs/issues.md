@@ -1629,6 +1629,16 @@ routines of examples/lumen/Lumen.pst, around `open` and `readAllBytes`, and `cre
 examples/vault/SafeFiles.pst, Repositories.pst and TestTrees.pst, and a write of a whole file in three steps (`create`,
 `writeBytes`, `close`) in TestTrees.pst, Verify.pst and Commands.pst.
 
+2026-12-21: the first point done: `p.readText()`, `p.readBytes()`, `p.writeText(text)` and `p.writeBytes(data)` in
+`Files` (both platforms), on a `Path`, with the file's name in the error (SPEC §14). The private copies went from
+Ledger, Lumen, Vault, Runner, Synth, Wiki, Edit, Photos, `Duplicates.pst`, `tools/Reflect.pst`, RouteTable, Snippets,
+PasthonSource and Curl. Left as they are: helpers that end the program on an error (`readText` of tests/Run.pst,
+tools/Rename.pst, tools/ApplyFixes.pst, tests/RandomPrograms.pst, `textOf` of tools/UnicodeTables.pst) and the
+compiler's own reads, whose messages are their own. A unit that exports a routine of one of these names makes a call
+ambiguous where `Files` is used too: deflower's `Disk` and lindeboom's `OutputFiles` (docs/renames-v0.19.md). The
+guide says when. `pst query` lists them for a `Path`; `pst lsp` and `pst mcp` had nothing else to change. Left: the
+other points.
+
 ### #396 Constant type parameters: an expression as an argument stays text, and a field doesn't tell `filled` its length
 
 compiler · bugs · filed 2026-12-20, from the sample Lumen (#388); after #382
