@@ -59,6 +59,16 @@ program's own directory. A program on an older release first goes to v0.19
 - **`x in xs` asks for `Equatable` items** (SPEC §4.10) of a `List` or an `Array`, as `xs.indexOf(x)` does. In a
   generic routine without the bound it is `E0710`: write `[T: Equatable]`. For functions, or records that hold
   one, it is `E0305`: they have no `=`, so compare something else of them, as in `xs.any(p => p.id = x.id)`.
+- **A number in a type is computed** (SPEC §4.12): `Array[T, Rows * Cols]` and `Array[Byte, 2 * Side]`, with
+  constants, constant parameters and operators on them. Nothing has to change. What had to be an array of arrays for
+  it can be one array.
+  - What was compiled wrong is now `E0324`: a length below 0, a number beyond the type of its parameter (`300` for
+    `N: Byte`), a constant that isn't known when the program is compiled, a constant parameter of type `Real` or
+    `Boolean`.
+  - A list literal for an `Array[T, N]` in a routine with the parameter `N` is `E0300`, as it has one number of
+    elements for every `N`. Make it with `filled(x)`, and assign its elements.
+- **`filled(x)` as an argument takes its length from the parameter** (SPEC §8), also of a generic type:
+  `Grid[4](cells: filled(0.0))`. Nothing has to change. A `let` with the type, written only for this, can go.
 
 ## The libraries
 

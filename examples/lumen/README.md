@@ -99,7 +99,7 @@ in the runtime that counts, allocates and frees the small records of each step: 
 |---|---|
 | a record with operators: `plus`, `minus`, `times` (three of them), `divide`, `negate` | `Vectors.pst` |
 | an enum that a `for` goes over, and a `case` expression on it | `Vectors.pst` (`Axis`, `along`), `Geometry.pst` (`span`) |
-| constant type parameters: `Matrix[T, Rows, Cols]`, `Array[T, N]`, `N` as a value | `Matrices.pst` |
+| constant type parameters: `Matrix[T, Rows, Cols]`, `Array[T, Rows * Cols]`, `N` as a value | `Matrices.pst` |
 | a trait that asks for operators and makers, met by the numbers: `Scalar` with `plus`, `times`, `zero`, `one` | `Matrices.pst` |
 | `elementAt` and `setElementAt` with two keys: `m[row, column]`, `image[x, y]` | `Matrices.pst`, `Images.pst` |
 | generic operators whose types must fit: `Matrix[T, R, K] * Matrix[T, K, C]` | `Matrices.pst`, used in `Cameras.pst` (`lens`) |
@@ -123,9 +123,6 @@ in the runtime that counts, allocates and frees the small records of each step: 
 
 Each is a comment where it happens, with the number of its entry in `docs/issues.md`:
 
-- a constant type argument can't be an expression, so a matrix holds an array of rows and not one
-  `Array[Real, Rows * Cols]`; a field doesn't tell `filled` its length; an array whose length is a
-  parameter has no text (#396): `Matrices.pst`;
 - `tools/Reflect` can't take a type of another unit with a `decode` of its own, or a default that
   names something of another unit (#398): `Triple` and the `Option`s in `Scenes.pst`;
 - a list has no `slice` (#399): `part` in the tests of `Png.pst`.

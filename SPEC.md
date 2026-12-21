@@ -1265,7 +1265,7 @@ The other operators:
 | `Map[K, V]` | a value for each key, in the order in which the keys came | `["a": 1]`, `[:]` |
 | `Set[T]` | each element once, in the order in which they came | `["a", "b"]`, `[]` |
 | `BitSet[T]` | each element once, from low to high, of a small ordinal type, in a few bits | `[1..9, 32]`, `[Red, Blue]` |
-| `Array[T, N]` | exactly `N` elements, `N` being a constant | `[1, 2, 3]`, or `filled(0)` for equal ones |
+| `Array[T, N]` | exactly `N` elements, `N` being known when the program is compiled (§4.12) | `[1, 2, 3]`, or `filled(0)` for equal ones |
 
 They are values like any other: a copy has nothing to do with the original (§4.6).
 
@@ -2186,9 +2186,30 @@ type
         cells: Array[T, Rows * Cols]
 
 var names: Stack[String] := Stack(items: [])
+var turn: Matrix[Real, 3, 3] := Matrix(cells: filled(0.0))      { nine cells }
 ```
 
 §8 says how generic types and routines are compiled.
+
+**Details**
+
+A constant argument, the number that is given for a constant parameter:
+
+- It is an integer literal, a constant (§5.2) whose value is known when the program is compiled, a
+  constant parameter, or `+`, `-`, `*`, `div`, `mod`, `and`, `or`, `xor`, `not`, `shl` or `shr` on
+  those: `Array[T, Rows * Cols]`, `Array[Byte, 2 * Side]`. Anything else is `E0324`, as are a number
+  that has no value (`4 div 0`, or beyond an `Integer`) and one that doesn't fit the type of its
+  parameter.
+- A constant parameter is of an integer type (§4.1), mostly `Integer`. In a computation only
+  `Integer`s can stand.
+- An `Array` can't have fewer than 0 elements (`E0324`). Where the number follows from the
+  parameters of a routine, as in `Array[T, N - 3]`, that is found where the parameters are known: at
+  the call, or in the body when the program is built.
+- Two types with a number in them are one type if the numbers are equal: `Array[Real, 2 * 3]` is
+  `Array[Real, 6]`. While a parameter in them isn't known, they are if they are written the same:
+  `N * 2` isn't `2 * N`.
+- A list literal is no `Array` whose length is still a parameter (`E0300`), as it has one number of
+  elements: `filled(x)` makes one.
 
 ### 4.13 C types (interop only)
 
@@ -3681,8 +3702,8 @@ What can be done with a `T`:
 - Without a bound, a value of `T` can be copied, assigned, passed on as a `T` and put in a
   collection. All else, as `=`, `<`, `toString`, calls and fields, needs a bound that promises
   it.
-- A constant parameter can be used in types and as a value: `Array[T, N * 2]`,
-  `for i := 0 to N - 1 do`.
+- A constant parameter can be used in types and as a value: `Array[T, N * 2]` (§4.12),
+  `for i := 0 to N - 1 do`. As a value it has the type that is written for it.
 - A resource record can't be a type argument. A `ref` to one can (§11.1).
 
 How the type arguments are found:
@@ -3698,6 +3719,9 @@ How the type arguments are found:
 - A lambda is looked at when the types of its parameters are known, after the arguments that
   tell them, and may then tell another: in `words.groupBy(w => w.byteLength())`, with
   `key: function(T): K`, `T` is `String`, so `K` is `Integer` (§4.11).
+- The parameter of a call also tells what an argument that is a call itself leaves open, as `filled`
+  does: in `Matrix(cells: filled(0.0))`, where a `Matrix[Real, 3, 3]` is expected, there are nine.
+- A computed number doesn't tell its parameter: an argument for `Array[T, N * 2]` says nothing of `N`.
 - A type parameter that nothing tells is `E0302`.
 
 ### 8.1 Instances
@@ -4665,7 +4689,7 @@ Array fields:
 - `cc: Array[UInt8, 32]` is the `c_cc` of `struct termios`. Its elements are read and changed
   in place, `t.cc[VMin] := 1`, and an index outside it panics (`P0001`). Read whole, it is an
   `Array`.
-- `filled(x)` makes an `Array` of copies of `x`, as long as is expected:
+- `filled(x)` makes an `Array` of copies of `x`, as long as is expected (§8):
   `Termios(..., cc: filled(0), ...)`.
 
 Function fields:
@@ -7599,6 +7623,7 @@ CODE` gives the same line.
 | `E0321` | a field that is private to its unit (§4.4) |
 | `E0322` | an exported declaration shows a type that the unit doesn't export (§3.5) |
 | `E0323` | `export` on a field of a record or enum that isn't exported itself (§3.5) |
+| `E0324` | a number in a type that isn't an integer known when the program is compiled, that has no value or that doesn't fit; a constant parameter that isn't an integer; an `Array` of fewer than 0 elements (§4.12) |
 | `E0330` | making a record of another unit that has a private field without a default (§4.4) |
 | `E0340` | an assignment to something that can't change: a `let`, a loop variable, the name in a label without `var` (§7.6), a constant, or the field of an enum (§5.2) |
 | `E0341` | something that can't change where a call changes it, as a `var` argument or before the dot (§5.2, §6.6); fix for a `let`: make it a `var` |

@@ -343,6 +343,27 @@ Not a `let` for each step only to make lines short.
   ```
 
   A routine that isn't generic needs neither: it calls the function that makes an `Item`.
+- Is the size of a value fixed in the code, and may two sizes never be mixed, as a matrix of 3 by 4 and
+  one of 4 by 3? Then make the size a constant parameter, `[N: Integer]`, and hold an `Array`, whose
+  length may be computed from it. The compiler refuses a wrong size, and `filled(x)` knows how many:
+
+  ```pascal
+  type
+      Matrix[Rows: Integer, Cols: Integer] = record
+          cells: Array[Real, Rows * Cols]
+
+  function turned[Rows: Integer, Cols: Integer](this: Matrix[Rows, Cols]): Matrix[Cols, Rows]
+      var out: Matrix[Cols, Rows] := Matrix(cells: filled(0.0))
+      for row := 0 to Rows - 1 do
+          for col := 0 to Cols - 1 do
+              out.cells[col * Rows + row] := this.cells[row * Cols + col]
+      return out
+
+  let m := Matrix[2, 3](cells: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+  ```
+
+  Is the size only known when the program runs, from a file or an argument? Then no parameter can say
+  it: hold a `List`, with the sizes as fields.
 - Do the arguments tell which function is meant? Then call it by its name: `parse(text)`,
   `ofSeconds(90)`. Do several of one name take the same, and differ only in what they give? Then
   write the type before the dot: `try Item.read(text)`, `List[Item].read(text)`, in a generic

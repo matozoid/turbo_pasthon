@@ -539,6 +539,9 @@ type
         { The ids of the arguments that were tried as other types than their own
           (`fitsWhenExpected`), so that what is in them has to be typed again. }
         retyped: Set[Integer] := []
+        { How many calls, one in the other, the argument typed last has whose type parameters only the
+          parameter tells (`prepare`). }
+        untold: Integer := 0
         { How deep `widened` looks for the union of two type arguments. }
         widening: Integer := 0
         { The ids of lambdas that are the value of a variable without a type, an item of a list
@@ -844,36 +847,6 @@ procedure merge(var this: Subst, other: Subst)
 
 function substAll(this: List[Type], s: Subst): List[Type]
     return for t in this do t.subst(s)
-
-function bare(this: String): Boolean
-    if this.byteLength() = 0 then return false
-    for c in this do
-        if c = ' ' or c = '\t' or c = '\n' or c = '\r' or c = '(' or c = ')' or c = '[' or c = ']' or c = '"' then
-            return false
-    return true
-
-function dumpStr(s: String): String
-    if s.bare() then return s
-    return "\"{s}\""
-
-{ An expression in the compact s-expression form of the Python `ast.dump`, for constant
-  type arguments kept as text. }
-function dumpExpr(this: Expr): String
-    case this of
-        Name(x):
-            return "(Name {dumpStr(x.name)})"
-        IntLit(x):
-            return "(IntLit {x.value})"
-        Binary(x):
-            return "(Binary {dumpStr(x.op)} {x.left.dumpExpr()} {x.right.dumpExpr()})"
-        Unary(x):
-            return "(Unary {dumpStr(x.op)} {x.operand.dumpExpr()})"
-        Paren(x):
-            return "(Paren {x.inner.dumpExpr()})"
-        FieldAccess(x):
-            return "(FieldAccess {x.target.dumpExpr()} (Ident {dumpStr(x.name.name)}))"
-        else:
-            return "(Expr)"
 
 { An expression that names a type (`List[Integer]` in `f[List[Integer]]`), as a
   TypeName. The resolver recorded its names at the same spans. }
@@ -1659,6 +1632,8 @@ procedure checkBounds(this: ref Env)
                             "{s[p.id].show()} doesn't satisfy {b.subst(s).show()}, required by '{n.sym.name}'",
                         )
                         break
+            if n.args.any(a => a.isNumber()) and this.badLength(w.ty) is Some(why) then
+                this.envError(w.span, w.file, "E0324", why)
 
 { The instances of generics the check met: calls of generic routines, constructions of
   generic records, and generic types written with arguments. }
@@ -1817,12 +1792,25 @@ function typeName(this: ref Env, t: TypeName, file: String, thisOk, value: Boole
         let want := arityOf(sym.name)
         if args.length() <> want then
             return this.arity(t.span, file, name, want, args.length())
-        if want > 0 then return builtin(sym.name, args: args)
+        if want > 0 then
+            for i, a in args.indexed() do
+                let wrong := if i = 1 then a.unfitNumber(this, "N", owner: name, ty: integerT()) else a.unfitType()
+                if wrong is Some(w) then
+                    this.envError(t.args[i].itemSpan(), file, w.first, w.second)
+                    return errorT()
+            if this.badLength(builtin(sym.name, args: args)) is Some(why) then
+                this.envError(t.args[1].itemSpan(), file, "E0324", why)
+                return errorT()
+            return builtin(sym.name, args: args)
         return prim(sym.name)
     if sym.kind = Kind.TypeSym or sym.kind = Kind.TraitSym then
         let d := this.decl(sym)
         if args.length() <> d.params.length() then
             return this.arity(t.span, file, name, d.params.length(), args.length())
+        for i, a in args.indexed() do
+            if this.unfitArg(d.params[i], a, owner: name) is Some(w) then
+                this.envError(t.args[i].itemSpan(), file, w.first, w.second)
+                return errorT()
         if d.kind = "trait" then
             return this.traitType(TraitT(sym: sym, args: args), file, t.span, value)
         if d.kind = "alias" then
@@ -1875,30 +1863,177 @@ function arity(this: Env, span: Span, file, name: String, want, got: Integer): T
     this.envError(span, file, "E0303", msg)
     return errorT()
 
+{ A type argument in `file`: a type, or a number for a constant parameter (SPEC §4.12). }
 function typeArg(this: ref Env, a: TypeOrExpr, file: String, thisOk: Boolean): Type
     case a of
         TypeExpr(t):
-            if t is TypeName(n) then
-                if n.parts.length() = 1 and n.args.length() = 0 and n.parts[0] <> "This" then
-                    let found := this.index.lookup(file, n.firstSpan())
-                    if found is Some(_) and found.value().targets.length() = 1 then
-                        let sym := found.value().targets[0]
-                        if sym.kind = Kind.ConstSym then
-                            case sym.symConstInt() of
-                                Some(v):
-                                    return constInt(v)
-                                None:
-                                    return constText(sym.name)
-                        if sym.kind = Kind.TypeParamSym and this.isConstParam(sym) then
-                            return sym.param()
+            if t is TypeName(n) and n.args.length() = 0 and n.parts[0] <> "This" then
+                if this.constArgAt(n.lastSpan(), t.typeSpan(), file, alone: true) is Some(found) then return found
             return this.typeOfFull(t, file, thisOk, true)
         Expr(e):
-            case e of
-                IntLit(_):
-                    return constInt(e.literalValue().litInt())
-                else:
-                    return constText(e.dumpExpr())
+            let t := this.constArg(e, file, alone: true)
+            if t is ConstOpT(_) then
+                var found: List[Integer] := []
+                t.paramsIn(var found)
+                if found.length() = 0 then
+                    this.envError(
+                        e.exprSpan(),
+                        file,
+                        "E0324",
+                        "{t.show()} has no value: it divides by zero, or is beyond an Integer",
+                    )
+                    return errorT()
+            return t
+
+{ The number that `e` in `file` stands for in a type (SPEC §4.12): an integer, a constant, a
+  constant parameter, or operators on these. E0324 for anything else. `alone` says that it is
+  the whole argument, and no operand. }
+function constArg(this: ref Env, e: Expr, file: String, alone: Boolean): Type
+    let literal := e.literalValue()
+    if literal.kind = 1 and literal.fits("Int64") then return constInt(literal.wholeBits())
+    var operands: List[Type] := []
+    case e of
+        Paren(x): return this.constArg(x.inner, file, alone: alone)
+        Unary(x):
+            if x.op = "-" or x.op = "not" then
+                operands := [this.constArg(x.operand, file, alone: false)]
+                return if operands.hasErrorIn() then errorT() else constOp(x.op, operands)
+        Binary(x):
+            if x.op in ["+", "-", "*", "div", "mod", "and", "or", "xor", "shl", "shr"] then
+                operands := [this.constArg(x.left, file, alone: false), this.constArg(x.right, file, alone: false)]
+                return if operands.hasErrorIn() then errorT() else constOp(x.op, operands)
+        Name(_):
+            if this.index.lookup(file, e.exprSpan()) is None then return errorT()  { E0100 }
+            if this.constArgAt(e.exprSpan(), e.exprSpan(), file, alone) is Some(t) then return t
+        FieldAccess(f):
+            if this.constArgAt(f.name.span, e.exprSpan(), file, alone) is Some(t) then return t
+        else: pass
+    this.envError(
+        e.exprSpan(),
+        file,
+        "E0324",
+        "a number in a type is an integer, a constant, a constant parameter, or 'div', '*' and the like on those: this isn't one",
+    )
     return errorT()
+
+{ The number that the name at `span`, all of which is at `whole`, stands for as a constant argument
+  (`constArg`); None if it names neither a constant nor a constant parameter. }
+function constArgAt(this: ref Env, span, whole: Span, file: String, alone: Boolean): Option[Type]
+    let found := this.index.lookup(file, span)
+    if found is None or found.value().targets.length() <> 1 then return None
+    let sym := found.value().targets[0]
+    let isParam := sym.kind = Kind.TypeParamSym and this.isConstParam(sym)
+    if sym.kind <> Kind.ConstSym and not isParam then return None
+    let t := if isParam then this.constParamType(sym) else this.constType(sym)
+    if t.hasError() then return Some(errorT())
+    if not t.isInteger() then
+        this.envError(whole, file, "E0324", "a number in a type is an integer, and '{sym.name}' is {t.withArticle()}")
+        return Some(errorT())
+    if not alone and t <> integerT() then
+        this.envError(
+            whole,
+            file,
+            "E0324",
+            "a number in a type is computed from Integers, and '{sym.name}' is {t.withArticle()}",
+        )
+        return Some(errorT())
+    if isParam then return Some(sym.param())
+    let v := this.fixedSym(span, file, home: -1)
+    if v.kind = "int" and v.wholeOf().fits("Int64") then return Some(constInt(v.i))
+    if v.kind = "int" or v.why <> "" then
+        let why := (
+            if v.kind = "int" then "is beyond an Integer"
+            else if v.misfit then "has no value: {v.why}"
+            else "isn't known when the program is compiled: it takes a literal, or operators and conversions on such constants"
+        )
+        this.envError(whole, file, "E0324", "the constant '{sym.name}' {why}")
+    return Some(errorT())
+
+{ The code and message of the error where `t` is given for the type parameter `tp` of `of`, and one
+  of the two is a number and the other a type, or the number doesn't fit; None if it is right. }
+function unfitArg(this: ref Env, tp: ref Symbol, t: Type, owner: String): Option[Pair[String, String]]
+    if t.hasError() then return None
+    if not t.isNumber() and not t.isParam() and not this.mayBeConst(tp) then return None
+    return (
+        if this.isConstParam(tp) then t.unfitNumber(this, tp.name, owner: owner, ty: this.constParamType(tp))
+        else (if t is ParamT(p) and not this.isConstParam(p) then None else t.unfitType())
+    )
+
+{ Whether the bounds of `tp` may be the type of a constant parameter, without a look at what they
+  declare, which may be just being read. }
+function mayBeConst(this: Env, tp: ref Symbol): Boolean
+    if tp.node is TypeParam(node) and node.bounds.length() > 0 and node.bounds[0] is TypeName(n) then
+        if this.index.lookup(tp.file, n.lastSpan()) is Some(found) and found.targets.length() = 1 then
+            let k := found.targets[0].kind
+            return k = Kind.BuiltinType or k = Kind.TypeSym
+    return false
+
+{ Whether `t`, a type argument, is for a constant parameter. }
+function isNumberArg(this: ref Env, t: Type): Boolean
+    return t.isNumber() or (if t is ParamT(p) then this.isConstParam(p) else false)
+
+{ `unfitArg` where a type is asked for. }
+function unfitType(this: Type): Option[Pair[String, String]]
+    if not this.isNumber() then return None
+    return Some(Pair(first: "E0304", second: "{this.show()} is a number, not a type"))
+
+{ `unfitArg` for a constant parameter `name` of type `ty`. }
+function unfitNumber(this: Type, env: ref Env, name, owner: String, ty: Type): Option[Pair[String, String]]
+    if this.hasError() or not ty.isInteger() then return None
+    let range := env.ordinalRange(ty).value()
+    var why := ""
+    case this of
+        ConstT(c):
+            if c.value < range.lo or c.value > range.hi then
+                why := "{c.value} doesn't fit in {ty.show()}, the type of '{name}'"
+        ConstOpT(_):
+            if ty <> integerT() then
+                why := "{this.show()} is an Integer, and '{name}' {ty.withArticle()}"
+        else:
+            if this is ParamT(p) and env.isConstParam(p) then
+                let own := env.constParamType(p)
+                let r := env.ordinalRange(own).getOr(range)
+                if r.lo < range.lo or r.hi > range.hi then
+                    why := "'{p.name}' is {own.withArticle()}, and '{name}' {ty.withArticle()}"
+            else
+                why := "'{name}' is a number, and {this.show()} a type"
+    return if why = "" then None else Some(Pair(first: "E0324", second: "'{owner}' can't have this argument: {why}"))
+
+{ What is wrong with the numbers in type `t`, once they are known: an `Array` of less than no
+  elements, or a number that has no value (`constOp`), also in the fields and variants of the types in it
+  that take a number. None if nothing is. }
+function badLength(this: ref Env, t: Type): Option[String]
+    var seen: Set[String] := []
+    return this.badLength(t, var seen)
+
+function badLength(this: ref Env, t: Type, var seen: Set[String]): Option[String]
+    if t.hasError() then return None
+    if t is ConstOpT(_) then
+        var open: List[Integer] := []
+        t.paramsIn(var open)
+        return if open.length() > 0 then None else Some(
+            "{t.show()} has no value: it divides by zero, or is beyond an Integer",
+        )
+    if t is BuiltinT(b) and b.name = "Array" and b.args[1] is ConstT(n) and n.value < 0 then
+        return Some("an Array can't have {n.value} elements")
+    for p in t.partTypes() do
+        if this.badLength(p, var seen) is Some(why) then return Some(why)
+    if t is NamedT(n) and n.args.any(a => a is ConstT(_)) and seen.length() < 32 and not (t.key() in seen) then
+        seen.add(t.key())
+        let d := this.decl(n.sym)
+        let s := d.params.zipSubst(n.args)
+        for x in concat(for f in d.fields do f.ty, d.variants) do
+            if this.badLength(x.subst(s), var seen) is Some(why) then return Some("{t.show()}: {why}")
+    return None
+
+{ The types that type `this` is made of. }
+function partTypes(this: Type): List[Type]
+    return case this of
+        BuiltinT(b): b.args
+        NamedT(n): n.args
+        RefT(r): [r]
+        FuncT(f): concat(f.params, [f.result])
+        else: []
 
 { ----------------------------------------------------------------- declarations }
 
@@ -3201,7 +3336,7 @@ function unsendableField(this: ref TC, t, subject: Type, var seen: Set[String]):
         return None
     if t.isBuiltin("Weak") or t.isBuiltin("Ptr") then return None
     for p in (if kind = "union" then this.env.variants(t) else if t is BuiltinT(b) then b.args else []) do
-        if p is ConstT(_) then continue
+        if this.env.isNumberArg(p) then continue
         if this.unsendableField(p, subject, var seen) is Some(deeper) then return Some(deeper)
     return None
 
@@ -4018,11 +4153,9 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
     let found := this.symAt(d.name.span)
     if found is None then return
     let sym := found.value()
-    for p in d.params do
-        if this.symAt(p.name.span) is Some(tp) then
-            _ := this.env.bounds(tp)
     this.besideSystem(sym, d.name.span)
     let info := this.env.decl(sym)
+    this.constBounds(info.params)
     if info.isDistinct and info.fields.length() <> 1 then  { only a `wrapper` can }
         this.fail(
             d.name.span,
@@ -4314,10 +4447,23 @@ procedure requireUnsafe(this: TC, span: Span, what: String)
     if not this.inUnsafe then
         this.fail(span, "E0902", "{what} is only allowed inside an 'unsafe' function or procedure")
 
+{ Reads the bounds of `tparams`, which are declared here. A constant parameter has the type that it is
+  given there as a value, too: E0324 if that is no integer (SPEC §4.12). }
+procedure constBounds(this: ref TC, tparams: List[ref Symbol])
+    for tp in tparams do
+        if tp.node is TypeParam(node) and this.env.isConstParam(tp) then
+            let t := this.env.constParamType(tp)
+            this.env.symTypes[tp.id] := t
+            if not t.isInteger() then
+                this.fail(
+                    node.bounds[0].typeSpan(),
+                    "E0324",
+                    "a constant parameter is an integer, '{tp.name}: Integer', and a bound is a trait: {t.show()} is neither",
+                )
+
 function signature(this: ref TC, sym: ref Symbol): Sig
     let g := this.env.sig(sym)
-    for tp in g.tparams do
-        _ := this.env.bounds(tp)
+    this.constBounds(g.tparams)
     var done: Set[Integer] := []
     for p in g.params do
         if p.default is Some(x) then
@@ -5638,6 +5784,9 @@ function givesItself(this: ref Env, f: ref Symbol): Boolean
     return f.unitName = "System" and this.sig(f).params[0].ty is ParamT(_)
 
 const
+    { How many calls, one in the other, may wait for what a parameter tells: each is typed twice. }
+    UntoldMax = 5
+
     { The routines of operators whose types `formOf` can't tell: a trait that asks for one says them. }
     Operands = ["plus", "minus", "times", "divide", "negate"]
 
@@ -7152,13 +7301,22 @@ function listLit(this: ref TC, x: ListLit, expected: Type): Type
         for item in x.items do
             _ := this.check(item, ea[0])
         if expected.isBuiltin("Array") then
-            if ea[1] is ConstT(n) then
-                if n.isInt and n.value <> x.items.length() then
+            case ea[1] of
+                ConstT(n):
+                    if n.value <> x.items.length() then
+                        this.fail(
+                            x.span,
+                            "E0300",
+                            "{expected.show()} needs {n.value} elements, found {x.items.length()}",
+                        )
+                ParamT(_), ConstOpT(_):
                     this.fail(
                         x.span,
                         "E0300",
-                        "{expected.show()} needs {n.value} elements, found {x.items.length()}",
+                        "{expected.show()} needs {ea[1].show()} elements, a number that each call can have another, found {x.items.length()}; make it with 'filled(x)' and assign its elements",
                     )
+                else:
+                    pass
         return expected
     if this.env.isSet(expected) then
         let elem := expected.argsOf()[0]
@@ -7391,6 +7549,11 @@ function routineValue(
     var sigs := for s in syms do if not s.isSignatureNode() then this.env.sig(s)
     case targs of
         Some(ta):
+            if sigs.length() = 1 and sigs[0].tparams.length() = ta.length() then
+                for i, t in ta.indexed() do
+                    if this.env.unfitArg(sigs[0].tparams[i], t, owner: sigs[0].name) is Some(w) then
+                        this.fail(span, w.first, w.second)
+                        return errorT()
             sigs := for g in sigs do if g.tparams.length() = ta.length() then g.instantiate(ta)
         None:
             let plain := for g in sigs do if g.tparams.length() = 0 then g
@@ -9348,18 +9511,27 @@ function argHints(this: Cand, args: List[Arg], pos: Integer, s: Subst := [:]): L
 
 { The arguments of a call, typed as far as they are without their parameters, `hints`
   being the types of those known already. With `trial`, one whose branches don't agree by
-  themselves gets `branchesT`, without its errors, for the parameter to type. }
+  themselves gets `branchesT`, without its errors, for the parameter to type, and so does a call
+  whose type parameters only the parameter tells: `Grid(cells: filled(0.0))`. }
 function prepare(this: ref TC, args: List[Arg], hints: List[Type] := [], trial: Boolean := false): List[CArg]
     var out: List[CArg] := []
     var i := -1
     for a in args do
         i := i + 1
         let hinted := i < hints.length() and hints[i].known()
-        if trial and not hinted and a.value.hasBranches() then
+        let branched := a.value.hasBranches()
+        if trial and not hinted and (branched or a.value.unparen() is Call(_)) then
             let n := this.c.diagnostics.length()
             let refs := this.env.index.refs.length()
+            let before := this.untold
+            this.untold := 0
             var alone := this.prepare([a])[0]
-            if this.failedSince(n) then
+            let failed := this.failedSince(n)
+            if failed then
+                inc(var this.untold)
+            let few := this.untold <= UntoldMax
+            this.untold := max(before, this.untold)
+            if failed and (branched or few and this.onlyUntold(n)) then
                 while this.c.diagnostics.length() > n do
                     this.c.diagnostics.removeLast()
                 this.env.index.truncate(refs)
@@ -9410,6 +9582,13 @@ function prepare(this: ref TC, args: List[Arg], hints: List[Type] := [], trial: 
             itemFlex: itemFlex,
         ))
     return out
+
+{ Whether the errors since the first `n` are only of type parameters that nothing tells (E0302). }
+function onlyUntold(this: TC, n: Integer): Boolean
+    for i := n to this.c.diagnostics.length() - 1 do
+        let d := this.c.diagnostics[i]
+        if d.severity = Severity.Error and d.code <> "E0302" then return false
+    return true
 
 { Types the items of a list literal argument; they may differ (variants that fit a union
   parameter). A type's name may be an enum's member (`bareItems`), so `finish` reports it
@@ -9700,6 +9879,14 @@ function call(this: ref TC, req: CallReq): Type
             file: this.file,
             span: req.refSpan.getOr(req.e.span),
         ))
+        { Where the type that is expected is wrong already, that is the error. }
+        let told := req.expected.known() and this.env.badLength(req.expected) is Some(_)
+        if told then return errorT()
+        if targs.any(t => t.isNumber()) then
+            for t in concat([m.result], for p in m.params do p.ty) do
+                if this.env.badLength(t.subst(m.s)) is Some(why) then
+                    this.fail(req.e.span, "E0324", "'{m.sig.name}' can't be called with these numbers: {why}")
+                    return errorT()
     if unsure and m.sig.kind = "routine" then
         for a in args do
             let bare := a.flex = listLitT() and not this.types.getOr(a.expr.exprId(), default: errorT()).hasError()
@@ -10174,6 +10361,11 @@ function matchGiven(this: ref TC, c: Cand, r: MatchReq): MatchResult
     if r.explicit is None and r.expected.known() and not r.expected.hasError() then
         let m := this.matchWith(c, r, true)
         if m is Match(_) then return m
+        let alone := this.matchWith(c, r, false)
+        { What the arguments don't tell, the type that is expected may have told: then what doesn't
+          fit it is the error. }
+        if alone is Fail(f) and f.code = "E0302" and m is Fail(e) and e.message <> "" then return m
+        return alone
     return this.matchWith(c, r, false)
 
 function failure(span: Span, code, message: String, bound: Boolean): MatchResult
@@ -10224,6 +10416,9 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                 "'{g.name}' takes {n} type argument{ss}, not {ex.length()}",
                 false,
             )
+        for i, t in ex.indexed() do
+            if this.env.unfitArg(tparams[i], t, owner: g.name) is Some(w) then
+                return failure(r.span, w.first, w.second, false)
         s := tparams.zipSubst(ex)
         vars := []
         for id, t in c.told do
@@ -10319,13 +10514,29 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
     var tier := 0
     var climb := 0
     var flexes: List[Integer] := []
-    for i := 0 to params.length() - 1 do
-        if slots[i] is None then continue
+    var order := for i := 0 to params.length() - 1 do if slots[i] is Some(_) then i
+    let count := order.length()
+    var next := 0
+    while next < order.length() do
+        let i := order[next]
+        inc(var next)
         let a := slots[i].value()
         let p := params[i]
         if a.flex.known() then
             flexes.add(i)
             continue
+        { `Array[T, N * 2]` doesn't tell `N`: once the other arguments had their turn. }
+        if p.ty.hasOpenConst(vars, s) then
+            if next <= count then
+                order.add(i)
+                continue
+            if not a.ty.hasError() then
+                return failure(
+                    a.span,
+                    "E0302",
+                    "{g.what(p.name)} is {p.ty.subst(s).show()}, which doesn't tell what is computed in it; give it explicitly: '{g.name}[{tparams.tparamNames()}](...)'",
+                    true,
+                )
         var s2 := s
         if unify(p.ty, a.ty, var s2, vars) then
             s := s2
@@ -10362,7 +10573,7 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         this.fromBounds(tparams, var s, vars, 0)
     { A lambda whose parameters have types that aren't known yet waits for the others. }
     while flexes.length() > 0 do
-        var next := 0
+        next := 0
         for j := flexes.length() - 1 downto 0 do
             let waits := slots[flexes[j]].value().flex = lambdaT() and params[flexes[j]].ty.takesUnbound(vars, s)
             if not waits then
@@ -10398,7 +10609,7 @@ function matchWith(this: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                     else if this.why <> "" then
                         msg := "{msg}: {this.why}"
                     return failure(r.span, "E0700", msg, true)
-    var errors := false
+    var errors := r.expected.known() and r.expected.hasError()
     for sl in slots do
         if sl is Some(a) then
             if a.ty.known() and a.ty.hasError() then
@@ -10474,7 +10685,23 @@ function flexFit(this: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): I
     if k = mapLitT() then return this.mapFit(a, want, var s, vars)
     if k = branchesT() then
         let w := want.subst(s)
-        if w.mentions(vars) then return -1
+        if w.mentions(vars) then
+            { `filled(0.0)` for an `Array[T, 2]`: the 2 is a hint, and what it gives tells `T`. }
+            if a.expr.unparen() is Call(_) and not w.isParam() then
+                var open: List[Integer] := []
+                w.paramsIn(var open)
+                var hole: Subst := [:]
+                for id in open do
+                    if id in vars then
+                        hole[id] := openT()
+                let before := this.untold
+                let made := this.quietly(a.expr, w.subst(hole))
+                this.untold := before
+                var s2 := s
+                if made.known() and made.key().find(part: openT().key()) is None and unify(w, made, var s2, vars) then
+                    s := s2
+                    return 1
+            return -1
         let t := this.quietly(a.expr, w)
         return if t.known() and this.assignable(t, w) then 1 else -1
     if k = lambdaT() then  { its body is checked once the call is chosen (`finish`) }
@@ -12018,11 +12245,8 @@ function builtinTraitOf(this: ref TC, t: Type, name: String): Boolean
         parts := this.env.variants(t)
     else if t is BuiltinT(b) then
         for a in b.args do
-            case a of
-                ConstT(_):
-                    pass
-                else:
-                    parts.add(a)
+            if not this.env.isNumberArg(a) then
+                parts.add(a)
     let eq := this.env.userOp(t, "equals")
     { The `=` of a union is that of its variants, also where it has an order (SPEC §4.7). }
     let cmp := if kind = "union" then None else this.env.userOp(t, "compare")

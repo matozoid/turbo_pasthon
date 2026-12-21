@@ -1577,28 +1577,6 @@ ambiguous where `Files` is used too: deflower's `Disk` and lindeboom's `OutputFi
 guide says when. `pst query` lists them for a `Path`; `pst lsp` and `pst mcp` had nothing else to change. Left: the
 other points.
 
-### #396 Constant type parameters: an expression as an argument stays text, and a field doesn't tell `filled` its length
-
-compiler · bugs · filed 2026-12-20, from the sample Lumen (#388); after #382
-
-Met while writing a `Matrix[Rows, Cols]`:
-
-- `cells: Array[T, Rows * Cols]`, the example of SPEC §4.12, and the `Array[T, N * 2]` of §8: a constant argument that
-  isn't a number or a name is kept as the text of its tree and never worked out. So
-  `var m: Matrix[2, 3] := Matrix(cells: filled[Real, 6](0.0))` is `E0300`: "expected Array[Real, (Binary * (Name Rows)
-  (Name Cols))], found Array[Real, 6]", which also shows the tree to the reader. No value of such a type can be made.
-  Lumen's `Matrix` holds `Array[Array[Real, Cols], Rows]`, which costs nothing, but a type whose size is a sum or a
-  product of its parameters can't be written.
-- A field of a generic record doesn't tell `filled` how many: with `Grid[N: Integer] = record` and `cells: Array[Real,
-  N]`, `let g: Grid[4] := Grid(cells: filled(1.5))` and `Grid[4](cells: filled(1.5))` are `E0302`, "can't infer 'N' for
-  'filled'". So is `Box(items: filled(1.5))` for `Box[T]` with `items: Array[T, 2]`, where nothing is open but `T`. A
-  list literal in the same place is fine, and so is a record that isn't generic. What works is a `let` with the type
-  first: `let cells: Array[Real, N] := filled(0.0)`, then `Grid(cells: cells)`.
-- `pst query type FILE:LINE:COL` on a constant parameter used as a value gives no type; it is an `Integer`.
-- An array whose length is a parameter has no text: `"{row}"` for a `row: Array[Real, Cols]` in a routine with `[Cols:
-  Integer]` is `E0421`, "'System' has no 'toString' for Array[Real, Cols]", though every `Array[Real, 4]` has one.
-  `toString` of `Matrix` in examples/lumen/Matrices.pst goes through the numbers one by one.
-
 ### #398 `tools/Reflect` knows only the types of the unit that it reads
 
 tools · shortcoming · filed 2026-12-20, from the sample Lumen (#388)
@@ -2719,6 +2697,35 @@ of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand
 block (#439).
 
 ## Closed
+
+### #396 Constant type parameters: an expression as an argument stays text, and a field doesn't tell `filled` its length
+
+compiler · bugs · filed 2026-12-20, from the sample Lumen (#388); after #382
+
+Met while writing a `Matrix[Rows, Cols]`:
+
+- `cells: Array[T, Rows * Cols]`, the example of SPEC §4.12, and the `Array[T, N * 2]` of §8: a constant argument that
+  isn't a number or a name is kept as the text of its tree and never worked out. So
+  `var m: Matrix[2, 3] := Matrix(cells: filled[Real, 6](0.0))` is `E0300`: "expected Array[Real, (Binary * (Name Rows)
+  (Name Cols))], found Array[Real, 6]", which also shows the tree to the reader. No value of such a type can be made.
+  Lumen's `Matrix` holds `Array[Array[Real, Cols], Rows]`, which costs nothing, but a type whose size is a sum or a
+  product of its parameters can't be written.
+- A field of a generic record doesn't tell `filled` how many: with `Grid[N: Integer] = record` and `cells: Array[Real,
+  N]`, `let g: Grid[4] := Grid(cells: filled(1.5))` and `Grid[4](cells: filled(1.5))` are `E0302`, "can't infer 'N' for
+  'filled'". So is `Box(items: filled(1.5))` for `Box[T]` with `items: Array[T, 2]`, where nothing is open but `T`. A
+  list literal in the same place is fine, and so is a record that isn't generic. What works is a `let` with the type
+  first: `let cells: Array[Real, N] := filled(0.0)`, then `Grid(cells: cells)`.
+- `pst query type FILE:LINE:COL` on a constant parameter used as a value gives no type; it is an `Integer`.
+- An array whose length is a parameter has no text: `"{row}"` for a `row: Array[Real, Cols]` in a routine with `[Cols:
+  Integer]` is `E0421`, "'System' has no 'toString' for Array[Real, Cols]", though every `Array[Real, 4]` has one.
+  `toString` of `Matrix` in examples/lumen/Matrices.pst goes through the numbers one by one.
+
+Done 2026-12-21: a constant argument is worked out as soon as its parameters are known (SPEC §4.12), and what can't be
+one is E0324; a call as an argument, as `filled(x)`, takes what it leaves open from the parameter (§8), also in a
+generic record; `pst query type` gives the type of a constant parameter. The fourth point is wrong: no `Array` has a
+`toString`, also not `Array[Real, 4]`. Lumen's `Matrix` holds one `Array[T, Rows * Cols]` now.
+Checked for rule 6: `pst query type` and `complete` know a constant parameter's type now; signature help, `pst index` and the MCP
+tools show it as before. Cases build.constant-parameters and check.constant-arguments; tests/RandomPrograms.pst writes them.
 
 ### #384 An operator's operands are checked against the type that its result should have
 

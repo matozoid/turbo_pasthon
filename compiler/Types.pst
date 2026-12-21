@@ -7,6 +7,9 @@ unit Types
   declaring symbol plus type arguments. Aliases are expanded when a type expression is
   evaluated, so `Integer` *is* `Int64`.
 
+  A constant argument (`4` in `Array[Real, 4]`) stands among the type arguments: a `ConstT`, a
+  `ParamT` for a constant parameter by itself, or a `ConstOpT` for what is computed from one.
+
   Type parameters appear as `ParamT`. During inference, the parameters of the generic
   being called act as variables: `unify` binds them in a substitution, which maps symbol
   ids to types (`This` has id 0). }
@@ -54,11 +57,15 @@ type
     export ParamT = wrapper
         export sym: ref Symbol
 
-    { A constant type argument: `5`, or an expression like `N * 2` kept as text. }
+    { A constant type argument: a whole number, `5`. }
     export ConstT = record
-        export isInt: Boolean
         export value: Integer
-        export text: String
+
+    { One that isn't known yet, as it has a constant parameter in it: `N * 2`, or `-N` with one
+      operand (`constOp`). Without a parameter in it it has no value: `1 div 0`. }
+    export ConstOpT = record
+        export op: String
+        export args: List[Type]
 
     export SpecialT = wrapper
         export name: String
@@ -72,7 +79,8 @@ type
         export syms: List[ref Symbol]
 
     export Type = (
-        PrimT | BuiltinT | RefT | FuncT | NamedT | TraitT | ParamT | ConstT | SpecialT | TypeValueT | OverloadsT
+        PrimT | BuiltinT | RefT | FuncT | NamedT | TraitT | ParamT | ConstT | ConstOpT | SpecialT | TypeValueT
+        | OverloadsT
     )
 
     { Symbol id to type; `This` is id 0. }
@@ -158,11 +166,65 @@ export function named(this: ref Symbol, args: List[Type]): Type
 export function param(this: ref Symbol): Type
     return ParamT(sym: this)
 
-export function constInt(v: Integer): Type
-    return ConstT(isInt: true, value: v, text: v.toString())
+{ A part of the type of an argument that isn't known yet, where the rest of it is a hint for what
+  gives the argument (`flexFit` in Typecheck): it fits anything and tells nothing. }
+export function openT(): Type
+    return SpecialT(name: "<open>")
 
-export function constText(s: String): Type
-    return ConstT(isInt: false, value: 0, text: s)
+function isOpenT(this: Type): Boolean
+    return if this is SpecialT(x) then x = "<open>" else false
+
+export function constInt(v: Integer): Type
+    return ConstT(value: v)
+
+{ The constant argument `args[0] op args[1]`, or `op args[0]`: the number, once the operands are
+  known, unless it has none (`worked`). }
+export function constOp(op: String, args: List[Type]): Type
+    let known := for a in args do if a is ConstT(c) then c.value
+    if known.length() = args.length() and worked(op, known) is Some(v) then return constInt(v)
+    return ConstOpT(op: op, args: args)
+
+{ What `op` gives for the integers `xs`, one or two; None for a division by zero, for what is beyond
+  an `Integer`, and for an `op` that isn't one of these. }
+function worked(op: String, xs: List[Integer]): Option[Integer]
+    let least := -9223372036854775807 - 1
+    let a := xs[0]
+    if xs.length() = 1 then
+        if op = "not" then return Some(not a)
+        return if op = "-" and a <> least then Some(-a) else None
+    let b := xs[1]
+    case op of
+        "+":
+            let isOver := if b > 0 then a > 9223372036854775807 - b else a < least - b
+            return if isOver then None else Some(a + b)
+        "-":
+            let isOver := if b < 0 then a > 9223372036854775807 + b else a < least + b
+            return if isOver then None else Some(a - b)
+        "*":
+            if a = 0 or b = 0 then return Some(0)
+            if a = -1 or b = -1 then
+                let other := if a = -1 then b else a
+                return if other = least then None else Some(-other)
+            let isOver := (
+                if (a > 0) = (b > 0)
+                then (if a > 0 then a > 9223372036854775807 div b else a < 9223372036854775807 div b)
+                else (if a > 0 then b < least div a else a < least div b)
+            )
+            return if isOver then None else Some(a * b)
+        "div", "mod":
+            if b = 0 or b = -1 and a = least then return None
+            return Some(if op = "div" then a div b else a mod b)
+        "and": return Some(a and b)
+        "or": return Some(a or b)
+        "xor": return Some(a xor b)
+        "shl": return Some(a shl b)
+        "shr": return Some(a shr b)
+        else: return None
+
+{ Whether `this` is a number that is given for a constant parameter, known or not; a parameter by
+  itself is a `ParamT`. }
+export function isNumber(this: Type): Boolean
+    return this is ConstT(_) or this is ConstOpT(_)
 
 { The name of an integer primitive, or "". }
 export function integerName(this: Type): String
@@ -334,7 +396,11 @@ export function show(this: Type): String
         ParamT(p):
             return p.name
         ConstT(c):
-            return c.text
+            return "{c.value}"
+        ConstOpT(c):
+            let parts := for a in c.args do if a is ConstOpT(_) then "({a.show()})" else a.show()
+            if parts.length() = 2 then return "{parts[0]} {c.op} {parts[1]}"
+            return if c.op = "-" then "-{parts[0]}" else "{c.op} {parts[0]}"
         SpecialT(s):
             return s
         TypeValueT(v):
@@ -378,7 +444,9 @@ export function key(this: Type): String
         ParamT(p):
             return "P#{p.id}"
         ConstT(c):
-            return "C{c.isInt}:{c.text}"
+            return "C:{c.value}"
+        ConstOpT(c):
+            return keyArgs("C:{c.op}", c.args)
         SpecialT(s):
             return "S:{s}"
         TypeValueT(v):
@@ -412,6 +480,8 @@ export function subst(this: Type, s: Subst): Type
                 isVar: f.isVar,
                 result: f.result.subst(s),
             )
+        ConstOpT(c):
+            return constOp(c.op, c.args.substAll(s))
         SpecialT(x):
             if x = "This" and ThisId in s then return s[ThisId]
             return this
@@ -431,6 +501,9 @@ export procedure paramsIn(this: Type, var out: List[Integer])
                 a.paramsIn(var out)
         TraitT(r):
             for a in r.args do
+                a.paramsIn(var out)
+        ConstOpT(c):
+            for a in c.args do
                 a.paramsIn(var out)
         RefT(r):
             r.paramsIn(var out)
@@ -455,6 +528,9 @@ export procedure paramSymsIn(this: Type, var out: List[ref Symbol])
                 a.paramSymsIn(var out)
         TraitT(r):
             for a in r.args do
+                a.paramSymsIn(var out)
+        ConstOpT(c):
+            for a in c.args do
                 a.paramSymsIn(var out)
         RefT(r):
             r.paramSymsIn(var out)
@@ -510,6 +586,18 @@ export function mentionsUnbound(this: Type, vars: Vars, s: Subst): Boolean
         if id in vars and not (id in s) then return true
     return false
 
+{ Whether `this` has a constant argument in it, as `N * 2`, whose parameters are in `vars` and not all
+  bound in `s`: nothing that is given for it tells them. }
+export function hasOpenConst(this: Type, vars: Vars, s: Subst): Boolean
+    return case this of
+        ConstOpT(_): this.mentionsUnbound(vars, s)
+        BuiltinT(b): b.args.any(a => a.hasOpenConst(vars, s))
+        NamedT(n): n.args.any(a => a.hasOpenConst(vars, s))
+        TraitT(r): r.args.any(a => a.hasOpenConst(vars, s))
+        RefT(r): r.hasOpenConst(vars, s)
+        FuncT(f): f.params.any(p => p.hasOpenConst(vars, s)) or f.result.hasOpenConst(vars, s)
+        else: false
+
 function unifyAll(patterns, actuals: List[Type], var s: Subst, vars: Vars): Boolean
     if patterns.length() <> actuals.length() then return false
     for i := 0 to patterns.length() - 1 do
@@ -520,7 +608,7 @@ function unifyAll(patterns, actuals: List[Type], var s: Subst, vars: Vars): Bool
   structure matches; implicit conversions are the caller's business. }
 export function unify(pattern, actual: Type, var s: Subst, vars: Vars): Boolean
     let err := errorT()
-    if actual = err or pattern = err then return true
+    if actual = err or pattern = err or actual.isOpenT() then return true
     if pattern is ParamT(p) then
         if p.id in vars then
             case s.get(p.id) of
@@ -565,5 +653,7 @@ export function unify(pattern, actual: Type, var s: Subst, vars: Vars): Boolean
                     )
                 else:
                     return false
+        ConstOpT(_):
+            return pattern.subst(s) = actual
         else:
             return pattern = actual
