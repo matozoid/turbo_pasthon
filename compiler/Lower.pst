@@ -263,6 +263,8 @@ type
         parts: Map[Integer, Parts] := [:]
         { The `let`s that keep their records as their fields (`keptApart`). }
         apart: Set[Integer] := []
+        { The `let`s whose lists are blocks in the frame (`framed`). }
+        inFrame: Set[Integer] := []
         { The function parameters that are a lambda, whose body is written where they are
           called. }
         lams: Map[Integer, ref Known] := [:]
@@ -1152,6 +1154,8 @@ procedure stmts(this: ref Lowering, ss: List[Stmt])
             this.keepStrings(s.ownExprs())
         if s is VarDecl(x) and this.keptApart(x, ss.slice(i + 1, stop: ss.length())) then
             this.apart.add(this.l.refSym(x.name.span).value().id)
+        else if s is VarDecl(x) and this.framed(x, ss.slice(i + 1, stop: ss.length())) then
+            this.inFrame.add(this.l.refSym(x.name.span).value().id)
         this.stmt(s)
 
 { Whether the `let` or `var` of `x`, after which come the statements `rest`, can keep its record,
@@ -1183,6 +1187,47 @@ function keptApart(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
     if not made and x.mutable then return false
     var names := w.names
     return this.gathers(rest, id, var names) <= 1 and this.onlyFields(es, id, whole: names, passing: true)
+
+{ Whether the `let` of `x`, after which come the statements `rest`, can have its list in a block in
+  the frame, which is never counted or freed: it is a list literal of up to `FramedMax` elements
+  that aren't counted, and the rest only reads its elements and its length, also by giving it to
+  routines that only do that (`onlyElements`), so that nothing keeps it. Not in a debug build. }
+function framed(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
+    let l := this.l
+    if l.strict or x.mutable or x.directives.length() > 0 then return false
+    let sym := l.refSym(x.name.span)
+    if sym is None or sym.value().id in this.toPin then return false
+    let t := l.subT(l.symType(sym.value()))
+    if not this.listForFrame(x.value, t) then return false
+    return this.onlyElements(Block(span: x.span, stmts: rest).bodyExprs(), sym.value().id)
+
+{ Whether `e` is a list literal of type `t` that can be a block in the frame (`framed`). }
+function listForFrame(this: Lowering, e: Expr, t: Type): Boolean
+    let l := this.l
+    if not t.isList() or l.managed(t.arg0()) or l.typeOfExpr(e) <> t then return false
+    if e.unparen() is ListLit(lit) then
+        return lit.items.length() > 0 and lit.items.length() <= FramedMax
+    return false
+
+{ The list literal `x`, of type `t`, in a block in the frame (`framed`): its count is that of a block in
+  the data, which never reaches 0, as it isn't freed. }
+function listInFrame(this: ref Lowering, x: ListLit, t: Type): Integer
+    let l := this.l
+    let item := t.arg0()
+    let vs := for e in x.items do this.coerce(e, item)
+    if this.at < 0 then return this.f.constant(0)
+    let size := l.sizeLog(item)
+    let n := vs.length()
+    this.f.slots.add(Elems + ((n shl size) + 7) div 8 * 8)
+    let block := this.f.row(Op.Slot, Ty.Address, n: this.f.slots.length() - 1)
+    let header := [l.immortal(), 0, n, n]
+    for k, word in header.indexed() do
+        let v := if k = 1 then this.data(l.listDesc(t)) else this.f.constant(word)
+        _ := this.put(Op.Store, Ty.Nothing, x: block, z: v, n: memoryAt(Memory.Slot, disp: 8 * k))
+    for i, v in vs.indexed() do
+        let at := memoryAt(Memory.Slot, disp: Elems + (i shl size), size: size)
+        _ := this.put(Op.Store, Ty.Nothing, x: block, z: v, n: at)
+    return block
 
 { Whether `e`, a record of type `t`, is made where it is: by its type, or by a routine that can
   give it as its fields (`givenApart`). }
@@ -1467,6 +1512,11 @@ procedure stmtHere(this: ref Lowering, s: Stmt)
                     let p := this.allotted(l.inFields(t))
                     this.keep(x.value, p)
                     this.names(sym.id, p)
+                    return
+                if sym.id in this.inFrame and x.value.unparen() is ListLit(lit) then  { `framed` }
+                    let block := this.listInFrame(lit, t)
+                    if this.at >= 0 then
+                        this.declare(sym.id, block, Ty.Borrowed)
                     return
                 var v := this.coerce(x.value, t)
                 { Where there is one thread, a count costs less than memory that is never freed. }
@@ -2608,6 +2658,62 @@ function onlyFieldsIn(this: Lowering, c: Call, k: ref Known, id: Integer): Boole
             if not ok then return false
         else if not this.onlyFields([e], id) then
             return false
+    return true
+
+{ Whether the routine `callee` only reads the elements and the length of its parameter `i`, a
+  list, which it doesn't change, also by giving it on so: then it can have a block in the caller's
+  frame (`framed`), as it never keeps it. A routine that calls itself so is taken not to, while it
+  is found out. }
+function readsElements(this: Lowering, callee: Callee, i: Integer): Boolean
+    let l := this.l
+    let sym := callee.sym
+    if i >= 64 or not (sym.node is Routine(_)) then return false
+    let key := sym.id * 64 + i
+    if l.byElements.get(key) is Some(known) then return known
+    l.byElements[key] := false
+    var ok := false
+    let p := l.env.sig(sym).params[i]
+    if sym.node is Routine(r) and not p.isVar and not l.takesAddress(sym, r) then
+        let pid := p.sym.value().id
+        if not (pid in l.env.changedParams) then
+            let outer := l.at
+            l.at := l.inside(callee)
+            ok := this.onlyElements(r.body.bodyExprs(), pid)
+            l.at := outer
+    l.byElements[key] := ok
+    return ok
+
+{ Whether the expressions `es` only read elements of the list variable with symbol `id`, and its
+  `length()`, outside lambdas, or give it to parameters that only do that (`readsElements`). }
+function onlyElements(this: Lowering, es: List[Expr], id: Integer): Boolean
+    let l := this.l
+    for e in es do
+        if l.callIn(e) is Some(c) and this.known(c) is None and l.routineCalled(c) is Some(callee) then
+            let m := l.callOf(c).value()
+            for i, sl in m.slots.indexed() do
+                if sl is Some(a) then
+                    if this.isNameOf(a.expr, id) then
+                        if m.params[i].isVar or not this.readsElements(callee, i) then return false
+                    else if not this.onlyElements([a.expr], id) then
+                        return false
+            for x in m.extra do
+                if not this.onlyElements([x.expr], id) then return false
+            continue
+        case e of
+            Name(_):
+                if l.countUses(e, id) > 0 then return false
+            Index(x):
+                if this.isNameOf(x.target, id) and x.items.length() = 1 then
+                    if not this.onlyElements([x.items[0].itemExpr()], id) then return false
+                    continue
+            Call(c):
+                if c.callee is FieldAccess(x) and x.name.name = "length" and c.args.length() = 0 then
+                    if this.isNameOf(x.target, id) and l.routineCalled(c) is None then continue
+            Lambda(x):
+                if l.countUses(x.body, id) > 0 then return false
+            else:
+                pass
+        if not this.onlyElements(e.exprKids(), id) then return false
     return true
 
 { The character of the string `text` at the offset in variable `i`, which goes on to the next
@@ -5429,7 +5535,7 @@ function callTo(
     let placed := if sink is Some(_) then this.placedHere(callee, m) else None
     let first := this.now.length()
     var shared := if here is Some(_) or placed is Some(_) then this.sharedArgs(callee, m, types) else []
-    let stacked := if here is None and placed is None then this.stackedArgs(callee, m, types) else 0
+    let stacked := this.stackedArgs(callee, m, types, lists: here is Some(_) or placed is Some(_))
     let taking := if here is None and placed is None then this.takenApart(callee, m, types) else 0
     var args := this.argumentsHere(callee, m, types, var shared, stacked: stacked, taking: taking)
     if this.at < 0 then
@@ -5656,6 +5762,8 @@ function argumentsHere(
                 let parts := this.allotted(q)
                 this.keep(m.slots[i].slotExpr(), parts)
                 roots[i] := Some(parts)
+        else if (stacked shr i) mod 2 = 1 and m.slots[i].slotExpr().unparen() is ListLit(lit) then
+            args[i] := Reading(v: this.listInFrame(lit, types[i]))
         else if (stacked shr i) mod 2 = 1 then
             args[i] := Reading(v: this.onStack(m.slots[i].slotExpr(), types[i]))
         else if not p.isVar and (taking shr i) mod 2 = 1 then
@@ -5668,14 +5776,19 @@ function argumentsHere(
 { The value parameters of the call `m` of `callee`, whose parameters have the `types`, one bit each,
   that get a block in the frame of the caller (`onStack`): the argument is a record of numbers that
   is kept as its fields or made there (`isMade`), and the body only reads its fields
-  (`takesFields`). }
-function stackedArgs(this: Lowering, callee: Callee, m: Match, types: List[Type]): Integer
+  (`takesFields`); or a list literal of numbers, of which the body only reads the elements
+  (`listInFrame`), the only ones with `lists`, for a body written here. }
+function stackedArgs(this: Lowering, callee: Callee, m: Match, types: List[Type], lists: Boolean): Integer
     let l := this.l
     if l.strict then return 0
     var bits := 0
     for i, p in m.params.indexed() do
         if p.isVar or i >= 62 or m.slots[i] is None then continue
         let x := m.slots[i].slotExpr().unparen()
+        if this.listForFrame(x, types[i]) and this.readsElements(callee, i) then
+            bits := bits or (1 shl i)
+            continue
+        if lists then continue
         let named := x is Name(_) or x is FieldAccess(_)
         if named then
             if this.parts.length() = 0 or this.partOf(x) is None or this.partOf(x).value().fields.length() = 0 then
