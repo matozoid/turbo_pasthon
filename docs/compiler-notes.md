@@ -303,6 +303,15 @@ numbers below with "off" or "from the tree" are of.
   +0.1% instructions, +0.1% larger), as the `var`s of Lumen are given whole to operators (`sum + x`); its use is
   with the next step. A `var` that only ever borrowed records and is returned whole is left a block: kept as its
   fields it would make one at the `return`, where it was only counted.
+  Such records given to routines written in place (step 2, 2026-12-21): the parameter names the caller's
+  variables if the body only reads its fields, and a record made for one (`sum + filter * s`) is made in new
+  variables. Lumen's tiny scene 14.24 to 11.75 thousand million instructions (-17.5%); the compiler +0.2% of
+  code for the same source (second instances that give fields, more routines written in place) and +0.4%
+  instructions for building itself, most of that the new questions (`plainRecord` is kept per type for it:
+  without, +1%). Writing in place only routines of up to 20 expressions for such an argument, and not 80,
+  made Lumen 7% slower and the compiler no smaller. A call whose result's address nothing read after it had
+  that address given no register (`Registers.reads` didn't count it), which a `var` first given a record it
+  never read showed: the call took its out-address from nowhere.
 - **Step 1, routines with only numbers** (2026-12-19, i5-6500, best of five, ms), without and with
   the IR, and C at `gcc -O1`:
 

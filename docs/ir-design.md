@@ -191,7 +191,11 @@ arguments, and whole records put in it: each new field is computed before any is
 made there, as the one of a `let` always is: by its type, by a routine written in place, or by a
 function of up to 80 expressions, which then puts the fields in slots of the caller (`Giving.Fields`)
 and is an instance of its own beside the one that gives a block. A routine that gives its record as
-its fields returns such a variable without a block.
+its fields returns such a variable without a block. Such a variable may also be an argument of a
+routine written in place whose body only reads the fields of that parameter (`readsByFields`): the
+parameter is then a name for the caller's variables, and a record that is made for it, as in
+`a + b * s`, is made in new variables first. A small routine that isn't written in place otherwise is
+so for such an argument (`hasApart`).
 
 **Iterators and lambdas.** An iterator is kept as its fields, each a variable, if `next` is written in
 the loop and it and what it calls only use the fields; so is an item of which the loop only uses the

@@ -22,8 +22,9 @@ unit Lower
   (`staysIn`), and so is the name for what is in it.
 
   An iterator and its items are kept as their fields (`Parts`) where a loop only uses those, and
-  so is a record of numbers in a `let` (`keptApart`), which a small function then gives as its
-  fields in slots of the caller (`Giving.Fields`). A
+  so is a record of numbers in a `let` or `var` (`keptApart`), which a small function then gives as
+  its fields in slots of the caller (`Giving.Fields`), and which a routine written in place reads
+  through its parameter (`sharedArgs`). A
   lambda that a small routine only calls needs no block: the routine is written where it is
   called, and the lambda's body (`Known`) where the routine calls it.
 
@@ -180,9 +181,10 @@ type
         fin: ref Join
 
     { What an argument is for a body that is written where it is called: a value; a lambda that
-      is only called, whose own body is written there; or an iterator that a loop goes over once,
-      as its fields. }
-    Kept = (AsValue, AsLambda, AsFields)
+      is only called, whose own body is written there; an iterator that a loop goes over once, as
+      its fields; or a record that the caller keeps as its fields, which the body only reads
+      (`sharedArg`). }
+    Kept = (AsValue, AsLambda, AsFields, AsParts)
 
     { A lambda that is written where it is called: what the names in it mean. }
     Known = record
@@ -885,10 +887,13 @@ procedure keep(this: ref Lowering, e: Expr, p: Parts)
         if l.calleeOf(c) is Some(callee) and this.calledHere(callee) is Some(value) then
             let count := this.held.length()
             let types := for q in m.params do l.subT(q.ty.subst(m.s))
-            let args := this.arguments(m, types, callee.sym.file)
+            let first := this.now.length()
+            var roots := this.sharedArgs(callee, m, types)
+            let args := this.argumentsHere(callee, m, types, var roots)
             if this.at >= 0 then
-                _ := this.valueIn(callee, value, args, types, c.span, into: Some(p))
+                _ := this.valueIn(callee, value, args, types, c.span, into: Some(p), roots: roots)
             this.release(count)
+            this.cutTo(first)
             return
         if this.givenApart(m, p) then
             let sym := m.sig.sym.value()
@@ -1084,7 +1089,7 @@ function keptApart(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
     if not x.mutable or w.returned and this.exit.fields is None then
         for e in w.values do
             if not this.isMade(e, t) then return false
-    return this.onlyFields(Block(span: x.span, stmts: rest).bodyExprs(), id, whole: w.names)
+    return this.onlyFields(Block(span: x.span, stmts: rest).bodyExprs(), id, whole: w.names, passing: true)
 
 { Whether `e`, a record of type `t`, is made where it is: by its type, or by a routine that can
   give it as its fields (`givenApart`). }
@@ -1370,8 +1375,13 @@ procedure returns(this: ref Lowering, v: Integer)
     this.finish(Op.Return, x: v)
 
 { Leaves the routine with the record `e`, which goes to the caller as its fields, kept as `p` is, at
-  the address `exit.out`: the first there, and each other 8 bytes before the last (`placeFor`). }
+  the address `exit.out`: the first there, and each other 8 bytes before the last (`placeFor`). In
+  a body that is written where it is called, they go in the caller's variables `p`. }
 procedure fieldsOut(this: ref Lowering, e: Expr, p: Parts)
+    if this.exit.goal is Some(_) then  { a body written here, whose caller has the variables `p` }
+        this.keep(e, p)
+        this.returns(-1)
+        return
     let count := this.now.length()
     let q := this.allotted(p)
     this.keep(e, q)
@@ -2142,9 +2152,21 @@ function handedOn(this: Lowering, calls: List[Call], t: Type): Parts
     return if this.small(step, InPlaceMax) is Some(r) then this.keptAs(step, r, t) else Parts(ty: t)
 
 { Whether the expressions `es` only read fields of the record variable with symbol `id`,
-  outside lambdas, but for the names in `whole` (`wholeIn`): then it needs no block. }
-function onlyFields(this: Lowering, es: List[Expr], id: Integer, whole: Set[Integer] := []): Boolean
+  outside lambdas, but for the names in `whole` (`wholeIn`): then it needs no block. With
+  `passing`, it may also be an argument for a parameter of a routine that only reads its fields
+  and is written where it is called (`passesFields`). }
+function onlyFields(
+    this: Lowering,
+    es: List[Expr],
+    id: Integer,
+    whole: Set[Integer] := [],
+    passing: Boolean := false,
+): Boolean
     for e in es do
+        if passing and this.l.callIn(e) is Some(c) and this.known(c) is None then
+            if this.passesFields(c, id, whole) is Some(ok) then
+                if not ok then return false
+                continue
         case e of
             Name(x):
                 if this.l.countUses(e, id) > 0 and not (x.id in whole) then return false
@@ -2160,8 +2182,48 @@ function onlyFields(this: Lowering, es: List[Expr], id: Integer, whole: Set[Inte
                 if this.l.countUses(x.body, id) > 0 then return false
             else:
                 pass
-        if not this.onlyFields(e.exprKids(), id, whole: whole) then return false
+        if not this.onlyFields(e.exprKids(), id, whole: whole, passing: passing) then return false
     return true
+
+{ For `onlyFields`, with `passing`: whether the call `c`, of a routine with a body, gives the
+  record variable `id` only to parameters that only read its fields, and its other arguments
+  only read them too; `None` if it calls no such routine. What is before the dot is an argument. }
+function passesFields(this: Lowering, c: Call, id: Integer, whole: Set[Integer]): Option[Boolean]
+    let l := this.l
+    let callee := l.calleeOf(c)
+    if callee is None or not (callee.value().sym.node is Routine(_)) then return None
+    let m := l.callOf(c).value()
+    for i, sl in m.slots.indexed() do
+        if sl is Some(a) then
+            if this.isNameOf(a.expr, id) and not (a.expr.unparen().exprId() in whole) then
+                if not this.readsByFields(callee.value(), i) then return Some(false)
+            else if not this.onlyFields([a.expr], id, whole: whole, passing: true) then
+                return Some(false)
+    for x in m.extra do
+        if not this.onlyFields([x.expr], id, whole: whole, passing: true) then return Some(false)
+    return Some(true)
+
+{ Whether the routine `callee` is written where it is called, and its body only reads the fields
+  of its parameter `i`, which it doesn't change: then it can have those of a record that the
+  caller keeps as its fields, instead of a block. }
+function readsByFields(this: Lowering, callee: Callee, i: Integer): Boolean
+    let l := this.l
+    let sym := callee.sym
+    if i >= 64 or not (sym.node is Routine(_)) then return false
+    let key := sym.id * 64 + i
+    if l.byFields.get(key) is Some(known) then return known
+    l.byFields[key] := false  { while it is found out, for a routine that calls itself }
+    var ok := false
+    let p := l.env.sig(sym).params[i]
+    if sym.node is Routine(r) and not p.isVar and l.small(sym, r) and not l.takesAddress(sym, r) then
+        let pid := p.sym.value().id
+        if not (pid in l.env.changedParams) then
+            let outer := l.at
+            l.at := l.inside(callee)
+            ok := this.onlyFields(r.body.bodyExprs(), pid, passing: true)
+            l.at := outer
+    l.byFields[key] := ok
+    return ok
 
 { The same for the arguments of the call `c` of the lambda `k`: one that is the variable itself
   can go on as its fields if the lambda only reads those. }
@@ -4864,24 +4926,28 @@ function callTo(
         m.params[0].isVar := false
     let count := this.held.length()
     let types := for p in m.params do l.subT(p.ty.subst(m.s))
-    if this.worthPlacing(m, types) and this.small(callee, InPlaceMax) is Some(node) then
+    let here := if sink is None then this.calledHere(callee) else None
+    let apart := here is None and this.hasApart(m, types)
+    if (apart or this.worthPlacing(m, types)) and this.small(callee, InPlaceMax) is Some(node) then
         let kept := this.keptArgs(callee, node, m, types)
         if kept.any(k => k <> Kept.AsValue) then
-            let v := this.placedCall(c, m, callee, node, kept, types, sink)
-            if into is Some(p) and this.at >= 0 then
-                this.spread(v, p)
-                this.drop(v, l.dropFlags(p.ty))
-            return v
-    var args := this.arguments(m, types, callee.sym.file)
+            return this.placedCall(c, m, callee, node, kept, types, sink, into: into)
+    let placed := if sink is Some(_) then this.placedHere(callee, m) else None
+    let first := this.now.length()
+    var shared := if here is Some(_) or placed is Some(_) then this.sharedArgs(callee, m, types) else []
+    var args := this.argumentsHere(callee, m, types, var shared)
     if this.at < 0 then
         this.forgetHeld(count)
         return this.f.constant(0)
-    if sink is Some(d) and this.placedHere(callee, m) is Some(node) then
-        let roots := for i, p in m.params.indexed() do if p.isVar then this.variablesOf(m.slots[i].slotExpr()) else None
+    if sink is Some(d) and placed is Some(node) then
+        var roots := shared
+        for i, p in m.params.indexed() do
+            if p.isVar then
+                roots[i] := this.variablesOf(m.slots[i].slotExpr())
         this.optionHere(callee, node, args, types, roots, [:], d, count, c.span)
+        this.cutTo(first)
         return 0
     let places := this.placesOf(m, types, var args)
-    let here := if sink is None and places.length() = 0 then this.calledHere(callee) else None
     var out := if sink is Some(d) then this.placeFor(d.item) else -1
     if into is Some(p) and here is None then
         out := this.placeFor(p)
@@ -4892,7 +4958,8 @@ function callTo(
         ty := Ty.Nothing
     var v := 0
     if here is Some(e) then
-        v := this.valueIn(callee, e, args, types, c.span, into: into)
+        v := this.valueIn(callee, e, args, types, c.span, into: into, roots: shared)
+        this.cutTo(first)
     else
         let giving := (
             if sink is Some(d) then d.item.giving()
@@ -5010,6 +5077,72 @@ function arguments(this: ref Lowering, m: Match, types: List[Type], file: String
             this.hold(args[i], types[i])
     return args
 
+{ For the call `m` of `callee`, whose body is written here, with parameters of the `types`: the
+  variables of each argument that is a record of numbers (`plainRecord`) for a parameter that the
+  body only reads the fields of (`readsByFields`), which no argument changes, if it is kept as its
+  fields; or for one that is made there (`isMade`), the fields that it is to be kept in
+  (`argumentsHere`). }
+function sharedArgs(this: ref Lowering, callee: Callee, m: Match, types: List[Type]): List[Option[Parts]]
+    var roots: List[Option[Parts]] := for _ in m.params do None
+    var any := false
+    for i := 0 to m.params.length() - 1 do
+        if this.sharedArg(callee, m, types, i) is Some(q) then
+            roots[i] := Some(q)
+            any := any or not q.unmade()
+    if not any then return roots
+    var ids: Set[Integer] := []
+    for i, p in m.params.indexed() do
+        if m.slots[i] is Some(sl) then
+            this.changedIn(sl.expr, var ids)
+            if p.isVar then
+                this.changes(sl.expr, var ids)
+    for i := 0 to roots.length() - 1 do
+        if roots[i] is Some(q) and not q.unmade() and this.l.rootOf(m.slots[i].slotExpr()) in ids then
+            roots[i] := None
+    return roots
+
+{ What `sharedArgs` has for argument `i` of the call `m`, if it can have something. }
+function sharedArg(this: Lowering, callee: Callee, m: Match, types: List[Type], i: Integer): Option[Parts]
+    let l := this.l
+    if m.params[i].isVar or m.slots[i] is None or l.strict then return None
+    let e := m.slots[i].slotExpr()
+    let x := e.unparen()
+    if x is Name(_) then
+        if this.parts.length() = 0 then return None
+        let q := this.partOf(e)
+        if q is None or q.value().fields.length() = 0 or not l.plainRecord(types[i]) then return None
+        if l.typeOfExpr(e) = types[i] and this.readsByFields(callee, i) then return q
+    else if x is Call(_) or x is Binary(_) or x is Unary(_) then
+        if not l.plainRecord(types[i]) or l.typeOfExpr(e) <> types[i] then return None
+        if this.readsByFields(callee, i) and this.isMade(e, types[i]) then return Some(l.inFields(types[i]))
+    return None
+
+{ Whether `this`, from `sharedArgs`, is a record that is still to be made. }
+function unmade(this: Parts): Boolean
+    return this.fields.length() > 0 and this.fields[0].at < 0
+
+{ The value arguments of the call `m` of `callee`, whose body is written here, with parameters of
+  the `types`, in order, held from then on (`arguments`): but those that `roots` has variables for
+  (`sharedArgs`). A record that is to be made goes in new variables, which `roots` has then. }
+function argumentsHere(
+    this: ref Lowering,
+    callee: Callee,
+    m: Match,
+    types: List[Type],
+    var roots: List[Option[Parts]],
+): List[Reading]
+    var args := for _ in m.params do Reading(v: -1)
+    for i, p in m.params.indexed() do
+        if i < roots.length() and roots[i] is Some(q) then
+            if q.unmade() then
+                let parts := this.allotted(q)
+                this.keep(m.slots[i].slotExpr(), parts)
+                roots[i] := Some(parts)
+        else if not p.isVar or m.slots[i] is None then
+            args[i] := this.argument(i, m, types, callee.sym.file)
+            this.hold(args[i], types[i])
+    return args
+
 { The variables that the `var` argument `e` is in, if it is in any. }
 function variablesOf(this: Lowering, e: Expr): Option[Parts]
     if this.partOf(e) is Some(p) then return Some(p)
@@ -5112,6 +5245,16 @@ function worthPlacing(this: Lowering, m: Match, types: List[Type]): Boolean
             if e is Lambda(_) or this.knownAs(e) is Some(_) or this.l.isIterator(types[i]) then return true
     return false
 
+{ Whether the call `m` has an argument that is a record of numbers kept as its fields, which a
+  routine written here could read without a block for it (`sharedArg`). }
+function hasApart(this: Lowering, m: Match, types: List[Type]): Boolean
+    if this.parts.length() = 0 or this.l.strict then return false
+    for i, p in m.params.indexed() do
+        if not p.isVar and m.slots[i] is Some(sl) and sl.expr.unparen() is Name(_) then
+            if this.partOf(sl.expr) is Some(q) and q.fields.length() > 0 and this.l.plainRecord(types[i]) then
+                return true
+    return false
+
 { Whether `t` is an iterator that can be kept as its fields. }
 function isIterator(var this: Lay, t: Type): Boolean
     if not this.comesApart(t) then return false
@@ -5172,6 +5315,8 @@ function keptArgs(this: Lowering, callee: Callee, node: Routine, m: Match, types
             l.at := outer
             if once and this.iteratorShape(types[i]).fields.length() > 0 then
                 out[i] := Kept.AsFields
+        else if this.sharedArg(callee, m, types, i) is Some(_) and not (l.rootOf(e) in ids) then
+            out[i] := Kept.AsParts
     return out
 
 function lambdaIn(this: Lowering, e: Expr): Lambda
@@ -5240,7 +5385,7 @@ function iteratorShape(this: Lowering, t: Type): Parts
     return Parts(ty: t)
 
 { Writes the body `node` of `callee` here for the call `c`, whose match is `m`, as `callTo` calls
-  it, with its arguments as `kept` says. }
+  it, with its arguments as `kept` says; with `into`, its record goes there as its fields. }
 function placedCall(
     this: ref Lowering,
     c: Call,
@@ -5250,6 +5395,7 @@ function placedCall(
     kept: List[Kept],
     types: List[Type],
     sink: Option[Sink],
+    into: Option[Parts] := None,
 ): Integer
     let l := this.l
     let sg := l.env.sig(callee.sym)
@@ -5265,6 +5411,12 @@ function placedCall(
             let parts := this.allotted(this.iteratorShape(types[i]))
             this.keep(e, parts)
             roots[i] := Some(parts)
+        else if kept[i] = Kept.AsParts then
+            roots[i] := this.sharedArg(callee, m, types, i)
+            if roots[i] is Some(q) and q.unmade() then
+                let parts := this.allotted(q)
+                this.keep(e, parts)
+                roots[i] := Some(parts)
         else if kept[i] = Kept.AsValue then
             args[i] := this.argument(i, m, types, callee.sym.file)
             this.hold(args[i], types[i])
@@ -5290,7 +5442,8 @@ function placedCall(
         this.optionHere(callee, node, args, types, roots, lams, d, held, c.span)
         this.cutTo(count)
         return 0
-    let exit := this.bodyExit(result, fails: sg.fails)
+    var exit := this.bodyExit(if into is Some(_) then voidT() else result, fails: sg.fails)
+    exit.fields := into
     this.bodyHere(callee, node, args, types, roots, lams, exit, c.span)
     let v := this.landBody(exit)
     this.release(held)
@@ -5718,20 +5871,26 @@ function valueIn(
     types: List[Type],
     span: Span,
     into: Option[Parts] := None,
+    roots: List[Option[Parts]] := [],
 ): Integer
     let l := this.l
     let sg := l.env.sig(callee.sym)
     let count := this.now.length()
     let outer := this.enterBody(callee, span)
+    var at := for _ in sg.params do -1
     for i, p in sg.params.indexed() do
-        this.declare(p.sym.value().id, args[i].v, l.borrowedTy(types[i]))
+        if i < roots.length() and roots[i] is Some(root) then
+            this.names(p.sym.value().id, root)
+        else
+            this.declare(p.sym.value().id, args[i].v, l.borrowedTy(types[i]))
+            at[i] := this.now.length() - 1
     { What is in a box has to stay for as long as `e` takes. }
     let calm := this.isCalm(e)
     for i, a in args.indexed() do
-        if not calm and l.managed(types[i]) and this.f.isOutside(a.v) then
+        if at[i] >= 0 and not calm and l.managed(types[i]) and this.f.isOutside(a.v) then
             let own := Reading(v: this.owned(a.v, types[i]), own: true)
             this.hold(own, types[i])
-            this.now[count + i] := Int32(own.v)
+            this.now[at[i]] := Int32(own.v)
     let first := this.now.length()
     this.keepStrings([e])
     var v := 0

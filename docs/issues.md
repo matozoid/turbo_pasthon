@@ -1760,6 +1760,17 @@ returned whole to a caller that takes a block, each record put in it must be mad
 changes little (Lumen within noise; the compiler +0.1% in size and instructions), as Lumen's `var`s are given
 whole to operators: `sum := sum + x`. Case build.records-apart.
 
+2026-12-21, step 2, first half: such a record kept as its fields is given to a routine written in place without a
+block, if the body only reads the fields of that parameter and doesn't change it (`readsByFields`, which also
+looks through the routines it gives it to): the parameter names the caller's variables (`sharedArgs`). A record
+that is made for such a parameter, as `filter * s` in `sum + filter * s`, is made in new variables first, and a
+small routine that would be called otherwise is written in place for an argument kept so (`hasApart`, up to 80
+expressions; 20 made Lumen 7% slower). With `let x := f(a)` where `f` is written so, its `return`s put the
+fields in `x` (`Exit.fields` with a `goal`). Lumen's tiny scene takes 17.5% fewer instructions. The compiler
+building itself showed a fault from step 1: a call whose result nothing read had no register for the address of
+its result (`Registers.reads`), fixed with a case. Left of step 2: `Taking.Fields`, the same for small routines
+that aren't written in place (Lumen's `span`, given `ray.inverse()`).
+
 ### #401 Small things of the language and its messages, met while writing Lumen
 
 language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #394 for Ledger's
