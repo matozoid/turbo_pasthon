@@ -1406,20 +1406,6 @@ Left: a routine for each type (#346), and the order. A dead block's children are
 when it is freed itself; Nim frees a child at once, while it is still in the cache. That needs a way back to the parent
 without the stack, such as the slot that was just emptied.
 
-### #384 An operator's operands are checked against the type that its result should have
-
-compiler · bug · filed 2026-12-20, found by the random programs of #378
-
-`operands` in compiler/Typecheck.pst gives both operands the type that is expected of the result, as a literal needs it:
-`let x: Real := 2.0 * (1.0 + y)`. For an operator of a record that is another type, and an `if` among the operands takes
-it as a demand. With `divide(a, b: P): Integer` this is `E0300`, "expected Integer, found P", for each branch:
-
-```pascal
-let y: Integer := (2 * (if b then p else q)) / x
-```
-
-Without the `: Integer` it is right. In tests/RandomPrograms.pst `oneOf` goes around it.
-
 ### #385 After the next release: `System`'s `contains(x, xs)` and the external `hash` get other names
 
 library · filed 2026-12-20, from #378
@@ -2733,6 +2719,21 @@ of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand
 block (#439).
 
 ## Closed
+
+### #384 An operator's operands are checked against the type that its result should have
+
+compiler · bug · filed 2026-12-20, found by the random programs of #378
+
+`operands` in compiler/Typecheck.pst gives both operands the type that is expected of the result, as a literal needs it:
+`let x: Real := 2.0 * (1.0 + y)`. For an operator of a record that is another type, and an `if` among the operands takes
+it as a demand. With `divide(a, b: P): Integer` this is `E0300`, "expected Integer, found P", for each branch:
+
+```pascal
+let y: Integer := (2 * (if b then p else q)) / x
+```
+
+Without the `: Integer` it is right. In tests/RandomPrograms.pst `oneOf` goes around it.
+Done 2026-12-21: what is expected of an operator's result is only a hint for its operands (SPEC §4.4): it says what a literal in them is, and an `if` or `case` that can't be it is what it is by itself. So it is for the right operand too, which was held to the type of the left one: `p * (if b then 2 else 3)` with a `times(a: P, b: Integer)` was `E0300`. A sum of literals or a generic call that the hint made another number, `let z: Byte := (2 + 3) * r` with a `times(a: Integer, b: R): Byte`, is typed again without it where no routine takes that. `-x` with a `negate` goes the same way. Without a routine for the operands the branch that is of another type is named as before, and two types that no operator joins are `E0305` for a record. `oneOf` is gone from tests/RandomPrograms.pst, which writes such an `if` as an operand. Checked for rule 6: nothing in the language server or the MCP tools depends on it. Case build.operator-operands.
 
 ### #381 `x in xs` doesn't ask that the items are `Equatable`
 

@@ -7924,7 +7924,7 @@ function unary(this: ref TC, u: Unary, e: Expr, expected: Type): Type
         let t := this.realLit(expected)
         _ := this.expr(u.operand, t)  { the literal has the type of its negation: `Real32(-7.0)` }
         return t
-    let t := this.value(u.operand, expected)
+    let t := this.maybe(u.operand, expected)
     let ops := this.opRoutines([t], "negate")
     if ops.length() > 0 then
         return this.opCall(
@@ -8129,14 +8129,46 @@ procedure tryReturns(this: ref TC, span: Span, t: Type)
                 "'try' would return an error of type {args[1].show()}, {why}{this.climbAdvice(args[1], given)}",
             )
 
+{ The types of the operands of `b`, whose result should be a `hint`, if that is known. It tells what a
+  literal in them is, `2.0 * (1.0 + y)` for a `Real32`, and asks nothing of them: an operator of a
+  record can take other types than it gives. }
 function operands(this: ref TC, b: Binary, hint: Type): List[Type]
-    if (b.left.isLiteral() or b.left.isListLit()) and not (b.right.isLiteral() or b.right.isListLit()) then
-        let rt := this.value(b.right, hint)
+    if b.isRightFirst() then
+        let rt := this.maybe(b.right, hint)
         let lt := this.value(b.left, rt)
         return [lt, rt]
-    let lt := this.value(b.left, hint)
-    let rt := this.value(b.right, lt)
+    let lt := this.maybe(b.left, hint)
+    let rt := if b.op.isArith() then this.maybe(b.right, lt) else this.value(b.right, lt)
     return [lt, rt]
+
+{ Whether the right operand of `this` is typed first, as it tells what the literal on the left is. }
+function isRightFirst(this: Binary): Boolean
+    return ((this.left.isLiteral() or this.left.isListLit()) and not (this.right.isLiteral() or this.right.isListLit()))
+
+{ The type of `e`, an operand of type `t` for which no record has the operator, so that it should
+  have been a `want`. Its branches say which of them isn't (E0300), but for a record the operator is
+  what is wrong. }
+function demanded(this: ref TC, e: Expr, t, want: Type): Type
+    if e.conditionalIn() is None or not want.known() or t.hasError() or this.env.kindOf(t) = "record" then return t
+    if this.assignable(t, want) then return t
+    let n := this.c.diagnostics.length()
+    let asked := this.value(e, want)
+    return if this.failedSince(n) then errorT() else asked
+
+{ The type of `e` where a `hint` may be meant: it is one if it can be, and else what it is by
+  itself. }
+function maybe(this: ref TC, e: Expr, hint: Type): Type
+    return if hint.known() and not hint.hasError() then this.beside(e, Shared(types: [hint])) else this.value(e, hint)
+
+{ The type of `e`, operand `i` of an operator for which there are the routines `ops`. It was typed
+  as a `t`. If none of them takes that there, the type of the result may have made it one, as
+  `2 + 3` where a `Byte` is expected: then what it is by itself, if one takes that. }
+function byItself(this: ref TC, e: Expr, t: Type, ops: List[Cand], i: Integer): Type
+    if t.hasError() or this.flex(e).known() then return t
+    let asked := for c in ops do if i < c.sig.params.length() then c.sig.params[i].ty.subst(c.pre)
+    if ops.any(c => c.sig.tparams.length() > 0) or asked.any(p => this.assignable(t, p)) then return t
+    let alone := this.quietly(e, noType())
+    return if alone.known() and asked.containsType(alone) then this.value(e, noType()) else t
 
 function binary(this: ref TC, b: Binary, expected: Type): Type
     let op := b.op
@@ -8161,20 +8193,25 @@ function binary(this: ref TC, b: Binary, expected: Type): Type
     if op.isArith() then
         hint := expected
     let ts := this.operands(b, hint)
-    let lt := ts[0]
-    let rt := ts[1]
+    var lt := ts[0]
+    var rt := ts[1]
     this.testOperand(b.left)
     this.testOperand(b.right)
     if op in ["+", "-", "*", "/"] then
         let name := arithName(op)
         let ops := this.opRoutines([lt, rt], name)
         if ops.length() > 0 then
+            let left := this.byItself(b.left, lt, ops, i: 0)
+            let right := this.byItself(b.right, rt, ops, i: 1)
             return this.opCall(
                 OpCall(span: b.span, id: b.id, opSpan: b.opSpan, name: name, cands: ops),
-                [this.given(b.left, lt, isVar: false), this.given(b.right, rt, isVar: false)],
+                [this.given(b.left, left, isVar: false), this.given(b.right, right, isVar: false)],
                 [],
                 expected,
             )
+    if op.isArith() then
+        lt := this.demanded(b.left, lt, want: hint)
+        rt := this.demanded(b.right, rt, want: if b.isRightFirst() then hint else lt)
     if b.isComparisonExpr() then  { a bound's `equals` or `compare`; a record's is in its `=` and `<` }
         for name in if op = "=" or op = "<>" then ["equals", "compare"] else ["compare"] do
             let ops := this.boundOps([lt, rt], name)

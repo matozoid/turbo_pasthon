@@ -1246,6 +1246,9 @@ The other operators:
 - The operator chooses among the overloads of the name in the units of the operands, as a call
   does: `2 * m` and `m * 2` need a `times` each. Two that fit equally well are `E0510`. The
   routines can be called by their names too.
+- The operands needn't have the type of the result, as with a `divide(a, b: Money): Real`. A type
+  that is expected of the result says what a literal in them is, as for numbers, and asks nothing
+  of them: `let share: Real := (if whole then all else part) / all`.
 - An arithmetic operator on a record means only its own routine: `a - b` isn't `a + (-b)`.
 - `c[k]` is one element, to read and to write: if there are an `elementAt` and a `setElementAt`
   for the same keys, what the one gives is what the other takes (`E0732`). Without a
