@@ -2675,6 +2675,10 @@ check.type-brings-unit). `pst lsp` shows the new fix of `E0052` as a code action
 `pst query` had nothing to change. Left of this issue: the name bound by `is` in a lambda, `try` in a test, and
 reading standard input whole, to decide.
 
+**Decided with the user, 2026-12-21:** a lambda whose body is a condition may bind names with `is`, as the condition of
+an `if` or `while` does, a name seen after its `and` (not after `or` or `not`); `E0809` goes for it there. The user:
+the only restriction on a lambda is that it is one expression; everything that works in an expression works in it.
+
 ### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
 
 language · design · filed 2026-12-21, from #422
