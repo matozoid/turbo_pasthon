@@ -171,6 +171,10 @@ type
         goal: Option[Goal] := None
         fields: Option[Parts] := None
         out: Integer := -1
+        { The block in the caller's frame that the variable with symbol id `variable` is, which a
+          `return` leaves there (`Giving.Into`); -1 for none. }
+        into: Integer := -1
+        variable: Integer := -1
 
     { The names of a variable that stand for its whole record (`wholeIn`), the records put in it, and
       whether a `return` gives it. }
@@ -265,6 +269,9 @@ type
         apart: Set[Integer] := []
         { The `let`s whose lists are blocks in the frame (`framed`). }
         inFrame: Set[Integer] := []
+        { The place in `now` of the variable whose block is the caller's, which is changed where it is
+          (`intoVariable`); -1 for none. }
+        inPlace: Integer := -1
         { The function parameters that are a lambda, whose body is written where they are
           called. }
         lams: Map[Integer, ref Known] := [:]
@@ -457,7 +464,7 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
     if result <> voidT() then
         this.valueType(result, named, what: "a result")
     let item := inst.giving = Giving.Item or inst.giving = Giving.ItemFields
-    let apart := inst.giving = Giving.Fields
+    let apart := inst.giving = Giving.Fields or inst.giving = Giving.Into
     let f := this.newBody(
         name,
         if result = voidT() or apart then Ty.Nothing else if item then Ty.Int else this.ownedTy(result),
@@ -484,11 +491,16 @@ export function lowered(this: ref Lay, inst: Inst, node: Routine, name: String):
         if p.isVar then Ty.Address else this.borrowedTy(types[i]),
         n: i,
     )
-    let out := if item or apart then w.put(Op.Arg, Ty.Address, n: OutArgument) else -1
+    { The block of `Giving.Into` is the caller's: it is never counted, and this one only borrows it. }
+    let outTy := if inst.giving = Giving.Into then Ty.Borrowed else Ty.Address
+    let out := if item or apart then w.put(Op.Arg, outTy, n: OutArgument) else -1
     if item then
         w.exit.sink := Some(w.newSink(result, apart: inst.giving = Giving.ItemFields))
         w.exit.count := w.now.length()
-    if apart then
+    if inst.giving = Giving.Into then
+        w.exit.into := out
+        w.exit.variable := this.intos[inst.sym.id]
+    else if apart then
         w.exit.fields := Some(this.inFields(result))
         w.exit.out := out
     for i, p in sg.params.indexed() do
@@ -952,7 +964,8 @@ procedure keep(this: ref Lowering, e: Expr, p: Parts)
             let types := for q in m.params do l.subT(q.ty.subst(m.s))
             let first := this.now.length()
             var roots := this.sharedArgs(callee, m, types)
-            let args := this.argumentsHere(callee, m, types, var roots)
+            let stacked := this.stackedArgs(callee, m, types, lists: true)
+            let args := this.argumentsHere(callee, m, types, var roots, stacked: stacked)
             if this.at >= 0 then
                 _ := this.valueIn(callee, value, args, types, c.span, into: Some(p), roots: roots)
             this.release(count)
@@ -1201,13 +1214,130 @@ function framed(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
     if not this.listForFrame(x.value, t) then return false
     return this.onlyElements(Block(span: x.span, stmts: rest).bodyExprs(), sym.value().id)
 
-{ Whether `e` is a list literal of type `t` that can be a block in the frame (`framed`). }
+{ Whether `e` is a list of type `t` that can be a block in the frame (`framed`): a list literal, or a
+  call of a routine that can give its `Array` there (`intoCall`). }
 function listForFrame(this: Lowering, e: Expr, t: Type): Boolean
     let l := this.l
     if not t.isList() or l.managed(t.arg0()) or l.typeOfExpr(e) <> t then return false
     if e.unparen() is ListLit(lit) then
         return lit.items.length() > 0 and lit.items.length() <= FramedMax
+    return this.intoCall(e, t) is Some(_)
+
+{ The list `e` of type `t` in a block in the frame (`listForFrame`). }
+function framedList(this: ref Lowering, e: Expr, t: Type): Integer
+    if e.unparen() is ListLit(lit) then return this.listInFrame(lit, t)
+    let callee := this.intoCall(e, t).value()
+    let c := this.l.callIn(e.unparen()).value()
+    let block := this.frameBlock(t, t.arrayCount())
+    if this.at >= 0 then
+        _ := this.callTo(c, this.l.callOf(c).value(), callee, None, frame: block)
+    return block
+
+{ The routine that `e` calls, if it gives its result, an `Array` of type `t` of up to `FramedMax`
+  elements that aren't counted, in a block of the caller (`intoVariable`). }
+function intoCall(this: Lowering, e: Expr, t: Type): Option[Callee]
+    let l := this.l
+    let n := t.arrayCount()
+    if n <= 0 or n > FramedMax or l.managed(t.arg0()) then return None
+    if l.callIn(e.unparen()) is Some(c) and l.callOf(c) is Some(m) and m.sig.sym is Some(sym) then
+        if m.sig.kind = "routine" and sym.node is Routine(_) and l.builtinOf(sym, m) = "" then
+            let callee := l.instance(sym, m.sig.tparams, m.s)
+            if this.readsEntry(c.id) is None and this.intoVariable(callee) >= 0 then return Some(callee)
+    return None
+
+{ The symbol id of the variable that the routine `callee`, a function, gives in a block of its
+  caller's (`Giving.Into`), or -1: one that its last statement returns, a `var` of the type of its
+  result in its body that a list literal or `filled` makes, which the rest only reads and changes
+  the elements of, also by giving it to routines that only read them (`onlyElements`), and returns. A
+  `return` of something else copies that into the block. }
+function intoVariable(this: Lowering, callee: Callee): Integer
+    let l := this.l
+    let sym := callee.sym
+    if l.intos.get(sym.id) is Some(known) then return known
+    l.intos[sym.id] := -1
+    let sg := l.env.sig(sym)
+    if not (sym.node is Routine(_)) or not sg.isFunction or sg.fails then return -1
+    let r := case sym.node of
+        Routine(x): x
+        else: return -1
+    let ss := r.body.stmts
+    if ss.length() < 2 or l.takesAddress(sym, r) or not (ss[ss.length() - 1] is Return(_)) then return -1
+    var found := -1
+    let outer := l.at
+    l.at := l.inside(callee)
+    for i, s in ss.indexed() do
+        if s is VarDecl(x) and x.mutable and x.directives.length() = 0 and l.refSym(x.name.span) is Some(v) then
+            let rest := ss.slice(i + 1, stop: ss.length())
+            if l.symType(v) = sg.result and this.madeInPlace(x.value) and this.returnsName(rest, v.id) then
+                var whole: Set[Integer] := []
+                this.returnedNames(rest, v.id, var whole)
+                if this.onlyElements(Block(span: x.span, stmts: rest).bodyExprs(), v.id, whole: whole) then
+                    found := v.id
+            break
+    l.at := outer
+    l.intos[sym.id] := found
+    return found
+
+{ Whether `e` is a list literal or `filled(x)`, which `fillInto` writes where it goes. }
+function madeInPlace(this: Lowering, e: Expr): Boolean
+    let x := e.unparen()
+    if x is ListLit(_) then return true
+    if x is Call(c) and this.l.callOf(c) is Some(m) and m.sig.sym is Some(sym) then
+        return this.l.builtinOf(sym, m) = "filled"
     return false
+
+{ Whether the last of `ss` returns the variable `id`. }
+function returnsName(this: Lowering, ss: List[Stmt], id: Integer): Boolean
+    if ss.length() = 0 then return false
+    if ss[ss.length() - 1] is Return(x) and x.value is Some(e) then return this.isNameOf(e, id)
+    return false
+
+{ Adds the expression ids of the names of the variable `id` that `return` statements in `ss`, and in
+  the blocks in them, give. }
+procedure returnedNames(this: Lowering, ss: List[Stmt], id: Integer, var out: Set[Integer])
+    for s in ss do
+        case s of
+            Return(x):
+                if x.value is Some(e) and this.isNameOf(e, id) then
+                    out.add(e.unparen().exprId())
+            If(x):
+                for b in x.branches do this.returnedNames(b.body.stmts, id, var out)
+                if x.elseBody is Some(eb) then this.returnedNames(eb.stmts, id, var out)
+            While(x): this.returnedNames(x.body.stmts, id, var out)
+            Repeat(x): this.returnedNames(x.body.stmts, id, var out)
+            ForRange(x): this.returnedNames(x.body.stmts, id, var out)
+            ForIn(x): this.returnedNames(x.body.stmts, id, var out)
+            else: pass
+
+{ Writes the list `e`, a list literal or `filled(x)` of type `t`, in the block at `block`, whose
+  header the caller has written (`intoVariable`). }
+procedure fillInto(this: ref Lowering, e: Expr, t: Type, block: Integer)
+    let l := this.l
+    let item := t.arg0()
+    let size := l.sizeLog(item)
+    let x := e.unparen()
+    var vs: List[Integer] := []
+    if x is ListLit(lit) then
+        vs := for y in lit.items do this.coerce(y, item)
+    else if x is Call(c) and c.args.length() = 1 then
+        let v := this.coerce(c.args[0].value, item)
+        vs := for k := 1 to t.arrayCount() do v
+    if this.at < 0 then return
+    for i, v in vs.indexed() do
+        let at := memoryAt(Memory.Block, disp: Elems + (i shl size), size: size)
+        _ := this.put(Op.Store, Ty.Nothing, x: block, z: v, n: at)
+
+{ A block in the frame for a list of type `t` with `n` elements, with its header: its count is that of
+  a block in the data, which never reaches 0, as it isn't freed. }
+function frameBlock(this: ref Lowering, t: Type, n: Integer): Integer
+    let l := this.l
+    this.f.slots.add(Elems + ((n shl l.sizeLog(t.arg0())) + 7) div 8 * 8)
+    let block := this.f.row(Op.Slot, Ty.Address, n: this.f.slots.length() - 1)
+    let header := [l.immortal(), 0, n, n]
+    for k, word in header.indexed() do
+        let v := if k = 1 then this.data(l.listDesc(t)) else this.f.constant(word)
+        _ := this.put(Op.Store, Ty.Nothing, x: block, z: v, n: memoryAt(Memory.Slot, disp: 8 * k))
+    return block
 
 { The list literal `x`, of type `t`, in a block in the frame (`framed`): its count is that of a block in
   the data, which never reaches 0, as it isn't freed. }
@@ -1217,13 +1347,7 @@ function listInFrame(this: ref Lowering, x: ListLit, t: Type): Integer
     let vs := for e in x.items do this.coerce(e, item)
     if this.at < 0 then return this.f.constant(0)
     let size := l.sizeLog(item)
-    let n := vs.length()
-    this.f.slots.add(Elems + ((n shl size) + 7) div 8 * 8)
-    let block := this.f.row(Op.Slot, Ty.Address, n: this.f.slots.length() - 1)
-    let header := [l.immortal(), 0, n, n]
-    for k, word in header.indexed() do
-        let v := if k = 1 then this.data(l.listDesc(t)) else this.f.constant(word)
-        _ := this.put(Op.Store, Ty.Nothing, x: block, z: v, n: memoryAt(Memory.Slot, disp: 8 * k))
+    let block := this.frameBlock(t, vs.length())
     for i, v in vs.indexed() do
         let at := memoryAt(Memory.Slot, disp: Elems + (i shl size), size: size)
         _ := this.put(Op.Store, Ty.Nothing, x: block, z: v, n: at)
@@ -1513,10 +1637,16 @@ procedure stmtHere(this: ref Lowering, s: Stmt)
                     this.keep(x.value, p)
                     this.names(sym.id, p)
                     return
-                if sym.id in this.inFrame and x.value.unparen() is ListLit(lit) then  { `framed` }
-                    let block := this.listInFrame(lit, t)
+                if sym.id in this.inFrame then  { `framed` }
+                    let block := this.framedList(x.value, t)
                     if this.at >= 0 then
                         this.declare(sym.id, block, Ty.Borrowed)
+                    return
+                if sym.id = this.exit.variable and this.exit.into >= 0 then  { `intoVariable` }
+                    this.fillInto(x.value, t, this.exit.into)
+                    if this.at >= 0 then
+                        this.declare(sym.id, this.exit.into, Ty.Borrowed)
+                        this.inPlace := this.vars[sym.id]
                     return
                 var v := this.coerce(x.value, t)
                 { Where there is one thread, a count costs less than memory that is never freed. }
@@ -1609,6 +1739,8 @@ procedure stmtHere(this: ref Lowering, s: Stmt)
                     this.optionIn(e, d)
                 else if this.exit.fields is Some(p) then
                     this.fieldsOut(e, p)
+                else if this.exit.into >= 0 then
+                    this.intoOut(e)
                 else
                     this.returns(this.coerce(e, this.exit.result))
             else if this.exit.fails then
@@ -1707,6 +1839,23 @@ procedure fieldsOut(this: ref Lowering, e: Expr, p: Parts)
                 n: memoryAt(Memory.Place, disp: -8 * i),
             )
     this.cutTo(count)
+    this.returns(-1)
+
+{ Leaves the routine with the list `e`, which goes to the caller in its block at the address
+  `exit.into` (`Giving.Into`): it is there already if it is the variable that is that block, else its
+  elements are copied there. }
+procedure intoOut(this: ref Lowering, e: Expr)
+    let l := this.l
+    if not this.isNameOf(e, this.exit.variable) then
+        let t := this.exit.result
+        let r := this.read(e)
+        if this.at < 0 then return
+        let size := l.sizeLog(t.arg0())
+        for i := 0 to t.arrayCount() - 1 do
+            let at := memoryAt(Memory.Block, disp: Elems + (i shl size), size: size)
+            let v := this.put(Op.Load, tyOf(t.arg0()), x: r.v, n: at)
+            _ := this.put(Op.Store, Ty.Nothing, x: this.exit.into, z: v, n: at)
+        this.letGo(r, t)
     this.returns(-1)
 
 { The `Ok(Done)` of the procedure being written, which can fail. }
@@ -2685,7 +2834,7 @@ function readsElements(this: Lowering, callee: Callee, i: Integer): Boolean
 
 { Whether the expressions `es` only read elements of the list variable with symbol `id`, and its
   `length()`, outside lambdas, or give it to parameters that only do that (`readsElements`). }
-function onlyElements(this: Lowering, es: List[Expr], id: Integer): Boolean
+function onlyElements(this: Lowering, es: List[Expr], id: Integer, whole: Set[Integer] := []): Boolean
     let l := this.l
     for e in es do
         if l.callIn(e) is Some(c) and this.known(c) is None and l.routineCalled(c) is Some(callee) then
@@ -2694,17 +2843,17 @@ function onlyElements(this: Lowering, es: List[Expr], id: Integer): Boolean
                 if sl is Some(a) then
                     if this.isNameOf(a.expr, id) then
                         if m.params[i].isVar or not this.readsElements(callee, i) then return false
-                    else if not this.onlyElements([a.expr], id) then
+                    else if not this.onlyElements([a.expr], id, whole: whole) then
                         return false
             for x in m.extra do
-                if not this.onlyElements([x.expr], id) then return false
+                if not this.onlyElements([x.expr], id, whole: whole) then return false
             continue
         case e of
-            Name(_):
-                if l.countUses(e, id) > 0 then return false
+            Name(x):
+                if l.countUses(e, id) > 0 and not (x.id in whole) then return false
             Index(x):
                 if this.isNameOf(x.target, id) and x.items.length() = 1 then
-                    if not this.onlyElements([x.items[0].itemExpr()], id) then return false
+                    if not this.onlyElements([x.items[0].itemExpr()], id, whole: whole) then return false
                     continue
             Call(c):
                 if c.callee is FieldAccess(x) and x.name.name = "length" and c.args.length() = 0 then
@@ -2713,7 +2862,7 @@ function onlyElements(this: Lowering, es: List[Expr], id: Integer): Boolean
                 if l.countUses(x.body, id) > 0 then return false
             else:
                 pass
-        if not this.onlyElements(e.exprKids(), id) then return false
+        if not this.onlyElements(e.exprKids(), id, whole: whole) then return false
     return true
 
 { The character of the string `text` at the offset in variable `i`, which goes on to the next
@@ -4820,7 +4969,9 @@ function reach(this: ref Lowering, var s: Spot): Word
                 { What looked for it may have put something else in the box. }
                 return this.reach(var s)
         let step := s.steps[k]
-        if isRoot then
+        if isRoot and s.root = this.inPlace then  { `intoVariable`: the block is the caller's, for this }
+            block := Integer(this.now[s.root])
+        else if isRoot then
             block := this.put(Op.Unique, Ty.Owned, x: Integer(this.now[s.root]))
             this.now[s.root] := Int32(block)
         else if block < 0 or not this.l.looksQuietly(step.map) then
@@ -5518,6 +5669,7 @@ function callTo(
     callee: Callee,
     sink: Option[Sink],
     into: Option[Parts] := None,
+    frame: Integer := -1,
 ): Integer
     let l := this.l
     { A plain `ref` meets `var this` (SPEC §4.10): the reference is passed, not its place. }
@@ -5526,9 +5678,9 @@ function callTo(
         m.params[0].isVar := false
     let count := this.held.length()
     let types := for p in m.params do l.subT(p.ty.subst(m.s))
-    let here := if sink is None then this.calledHere(callee) else None
+    let here := if sink is None and frame < 0 then this.calledHere(callee) else None
     let apart := here is None and this.hasApart(m, types)
-    if (apart or this.worthPlacing(m, types)) and this.small(callee, InPlaceMax) is Some(node) then
+    if frame < 0 and (apart or this.worthPlacing(m, types)) and this.small(callee, InPlaceMax) is Some(node) then
         let kept := this.keptArgs(callee, node, m, types)
         if kept.any(k => k <> Kept.AsValue) then
             return this.placedCall(c, m, callee, node, kept, types, sink, into: into)
@@ -5556,8 +5708,10 @@ function callTo(
     var ty := if m.sig.isFunction or m.sig.fails then l.ownedTy(l.subT(m.result.subst(m.s))) else Ty.Nothing
     if sink is Some(_) then
         ty := Ty.Int
-    if into is Some(_) then
+    if into is Some(_) or frame >= 0 then
         ty := Ty.Nothing
+    if frame >= 0 then
+        out := frame
     var v := 0
     if here is Some(e) then
         v := this.valueIn(callee, e, args, types, c.span, into: into, roots: shared)
@@ -5566,6 +5720,7 @@ function callTo(
         let giving := (
             if sink is Some(d) then d.item.giving()
             else if into is Some(_) then Giving.Fields
+            else if frame >= 0 then Giving.Into
             else Giving.Whole
         )
         let target := l.labelOf(c.span, callee.sym, callee.targs, sites: callee.sites, giving: giving, taking: taking)
@@ -5762,8 +5917,8 @@ function argumentsHere(
                 let parts := this.allotted(q)
                 this.keep(m.slots[i].slotExpr(), parts)
                 roots[i] := Some(parts)
-        else if (stacked shr i) mod 2 = 1 and m.slots[i].slotExpr().unparen() is ListLit(lit) then
-            args[i] := Reading(v: this.listInFrame(lit, types[i]))
+        else if (stacked shr i) mod 2 = 1 and types[i].isList() then
+            args[i] := Reading(v: this.framedList(m.slots[i].slotExpr(), types[i]))
         else if (stacked shr i) mod 2 = 1 then
             args[i] := Reading(v: this.onStack(m.slots[i].slotExpr(), types[i]))
         else if not p.isVar and (taking shr i) mod 2 = 1 then
