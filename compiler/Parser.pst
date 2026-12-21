@@ -1069,15 +1069,9 @@ function distinctType(this: ref State): Parsed[RecordType]
         return this.fail(
             "E0040",
             word,
-            message: "'distinct' goes before the name of a type; a record, an enum or a union is a type of its own without it",
+            message: "'distinct' goes before the name of a type, or a union of them; a record or an enum is a type of its own without it",
         )
     let held := try this.typeExpr()
-    if this.at(TokenKind.Pipe) then
-        return this.fail(
-            "E0040",
-            this.peek().span,
-            message: "'distinct' goes before the name of one type: declare the union first, and write its name here",
-        )
     _ := try this.endLine()
     let value := FieldDecl(
         span: join(word, b: held.wholeSpan()),
@@ -1158,9 +1152,9 @@ function typeBody(this: ref State): Parsed[TypeBody]
     if this.at(TokenKind.KwEnum) then return Ok(try this.longEnum(start))
     if this.at(TokenKind.Lparen) and this.parenUnion() then
         this.step()
-        var variants := [try this.typeExpr()]
+        var variants := [try this.typeAtom()]
         while this.accept(TokenKind.Pipe) do
-            variants.add(try this.typeExpr())
+            variants.add(try this.typeAtom())
         _ := try this.expect(TokenKind.Rparen, what: "')' to close the union")
         _ := try this.endLine()
         return Ok(UnionType(span: this.finish(start), variants: variants))
@@ -1182,9 +1176,9 @@ function typeBody(this: ref State): Parsed[TypeBody]
             memberDirectives: if any then memberDirectives else [],
         ))
 
-    var variants := [try this.typeExpr()]
+    var variants := [try this.typeAtom()]
     while this.accept(TokenKind.Pipe) do
-        variants.add(try this.typeExpr())
+        variants.add(try this.typeAtom())
     _ := try this.endLine()
     if variants.length() > 1 then
         return Ok(UnionType(span: this.finish(start), variants: variants))
@@ -1328,11 +1322,28 @@ function typeParams(this: ref State): Parsed[List[TypeParam]]
     _ := try this.expect(TokenKind.Rbracket, what: "']' to close the type parameters")
     return Ok(params)
 
+{ A type: one, or a union without a name, `A | B` (SPEC §4.7). }
 function typeExpr(this: ref State): Parsed[TypeExpr]
     let start := this.peek().span
+    let first := try this.typeAtom()
+    if not this.at(TokenKind.Pipe) then return Ok(first)
+    var variants := [first]
+    while this.accept(TokenKind.Pipe) do
+        variants.add(try this.typeAtom())
+    return Ok(NamelessUnion(span: this.finish(start), variants: variants))
+
+{ A type that is no union without a name, unless it is in parentheses: `(A | B)`. }
+function typeAtom(this: ref State): Parsed[TypeExpr]
+    let start := this.peek().span
+    if this.accept(TokenKind.Lparen) then
+        let inner := try this.typeExpr()
+        _ := try this.expect(TokenKind.Rparen, what: "')' to close the type")
+        if inner is NamelessUnion(u) then
+            return Ok(NamelessUnion(span: this.finish(start), variants: u.variants))
+        return Ok(inner)
     if this.accept(TokenKind.KwRef) then
         let span := this.finish(start)
-        let inner := try this.typeExpr()
+        let inner := try this.typeAtom()
         return Ok(RefType(span: span, target: inner))
     if this.at(TokenKind.KwFunction) or this.at(TokenKind.KwProcedure) then
         let isFunction := this.advance().kind = TokenKind.KwFunction
@@ -1348,9 +1359,15 @@ function typeExpr(this: ref State): Parsed[TypeExpr]
         var result: Option[TypeExpr] := None
         if isFunction then
             _ := try this.expect(TokenKind.Colon, what: "':' and the result type")
-            result := Some(try this.typeExpr())
+            result := Some(try this.typeAtom())
         else if this.accept(TokenKind.Colon) then
-            result := Some(try this.typeExpr())
+            result := Some(try this.typeAtom())
+        if result is Some(_) and this.at(TokenKind.Pipe) then
+            return this.fail(
+                "E0040",
+                this.peek().span,
+                message: "a union after a function type is in parentheses: a result that is one as 'function(A): (B | C)', a function type that is a variant as '(function(A): B) | C'",
+            )
         let made := FuncType(
             span: this.finish(start),
             isFunction: isFunction,
@@ -1391,11 +1408,16 @@ function bracketItems(this: ref State, asTypes: Boolean): Parsed[List[TypeOrExpr
     this.step()
     var items: List[TypeOrExpr] := []
     while not this.at(TokenKind.Rbracket) do
-        if this.peek().kind.isTypeOnlyStart() then
+        let first := this.i
+        if this.peek().kind.isTypeOnlyStart() or this.at(TokenKind.Lparen) and this.parenUnion() then
             items.add(typeItem(try this.typeExpr()))
         else
             let e := try this.expr()
-            items.add(if asTypes then exprItem(e).asType() else exprItem(e))
+            if this.at(TokenKind.Pipe) then  { a union without a name, `f[A | B]`: read again as a type }
+                this.i := first
+                items.add(typeItem(try this.typeExpr()))
+            else
+                items.add(if asTypes then exprItem(e).asType() else exprItem(e))
         if not this.accept(TokenKind.Comma) then break
     _ := try this.expect(TokenKind.Rbracket, what: "']'")
     return Ok(items)

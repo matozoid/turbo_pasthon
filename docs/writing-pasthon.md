@@ -447,6 +447,12 @@ Not a `let` for each step only to make lines short.
   (`E0610`): do that after it. Is it only read, or is the change for a value of its own? Then the
   name is without `var`, a copy that can't change. Not a copy that is changed and put back with
   `this := Echoing(...)`, which copies the whole variant.
+- Is a union used in one place, as the items of one field or what one routine takes? Then write
+  it there, without a name: `pieces: List[WikiLink | String]`, `function label(this: Integer | String)`.
+  Is it in several places, the error of a layer, or does it need a routine that the language calls
+  (`toString` for `"{x}"`)? Then name it, `Piece = WikiLink | String`, and write the name. The two
+  are one type, in any order, so routines for `Piece` and for `WikiLink | String` clash; two unions
+  that must stay apart get other variants, or one is `distinct`.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.

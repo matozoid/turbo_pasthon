@@ -23,6 +23,19 @@ program's own directory. A program on an older release first goes to v0.18
   FileError | CatalogError`, `Err(NotAPhoto(p)):` is `Err(FileError(NotAPhoto(p))):`. Nothing has to change; the
   unions on the way can be left out of a label. A variant that two unions on the way both have is `E0603`, which
   names both ways: there the label stays written out. Before, such a label was `E0603` in every case.
+- **A union is written where a type is, without a name** (SPEC §4.7): `List[WikiLink | String]`, a parameter
+  `this: Integer | String`, `function(A): (B | C)`. Two unions with the same variants are one type, in any order,
+  and a declared union is a name of the type of its variants, as an alias is: `Pet = Cat | Dog` and
+  `Animal = Dog | Cat` are one type, and so are `Maybe[T] = Some[T] | None` and `Option[T]`. What changes:
+  - Routines of one name for two such unions take the same type, so a call of them is `E0510`: one goes.
+  - Two generic unions that would be one type with some type arguments are `E0318`, a generic union whose
+    variants don't tell its type parameters (`T | E`, or a parameter in no variant) `E0317`: one of the unions
+    goes or gets other variants.
+  - Messages may name the first of such unions for the other: a value of `Animal` is shown as `Pet` where it
+    went through a routine that takes a `Pet`.
+  - `distinct Cat | Dog` is a distinct type that holds a union, where it was `E0040`; with it, two unions with
+    the same variants stay apart.
+  - A union that was declared for one place, as a field or a parameter, can be written there instead.
 
 ## The libraries
 

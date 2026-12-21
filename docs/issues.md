@@ -2318,6 +2318,16 @@ language · library · diagnostics · filed 2026-12-20, from the sample Wiki (#3
   expression can't hold (#410). examples/wiki/Server.pst has a function `start` that gives a `Result` instead, and
   `serve` takes it apart.
 
+2026-12-21: the union written where a type is, done: `A | B` stands wherever a type may, two unions with the same
+variants are one type, a declared union is a name of the type of its variants (SPEC §4.7, E0317, E0318, E0319), and
+`distinct` takes a union. Rule 6 checked: hover and `pst query type` show it (the declarations of a union without a name
+are its variants'; case build.nameless-unions), completion, definition and rename find the variants in it, `pst index`
+gives its text as written, the MCP tools' descriptions needed no change. Read narrowly, and to be confirmed: a generic
+union has at most one variant that is a type parameter, and two generic unions that are one type with some arguments
+are refused (E0318), where they could be one type in a way that the checker can't keep (its instances are by name);
+a union without a name has type parameters only where a declared one has those variants (E0319). Of two declared unions
+with the same variants, messages name the one read first. Follow-ups: #432, #433. Left: the other points above.
+
 ### #423 The wiki serves a page 4,500 times a second over one connection: `join` checks the UTF-8 it made, `Json.quote` makes a string of each character
 
 library · speed · filed 2026-12-20, from the sample Wiki (#388); see #346 and #400
@@ -2551,6 +2561,27 @@ task was written with a statement `if`, which is right there) and `_ :=` in a la
 - **Standard input whole**: no routine reads all of it at once; the program gathered `readln` lines.
 - **A temporary file in a test**: none found by the AI (`tempDirectory` exists; the guide could name it where tests are).
 - A failed `assert` on records showed no values (decided, being built: #393).
+
+### #432 After the next release: unions without a name in the compiler
+
+cleanup · filed 2026-12-21, from #422
+
+v0.18 builds the compiler and can't read a union written where a type is (#422), so compiler/ and the units of std that it
+uses keep naming each union. None of theirs reads better without its name now (each is used in three places or more:
+`BlockLine`, `TokenValue`, `MatchResult`, `ExternItem`, ...), so nothing waits to be rewritten; after the release, new
+code there may write one where it is used once, as the guide says.
+
+### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
+
+language · design · filed 2026-12-21, from #422
+
+The routines that the language calls (`toString` for `"{x}"`, `equals`, `hash`, ...) and those that a trait asks for
+stand in the unit of their type (SPEC §4.10). A union written without a name (#422) is in no unit, so
+`function label(x: Integer | String): String` can't `return "{x}"` (`E0421`, whose message says to name the union), a
+`List[Integer | String]` can't be written with `writeln`, and tools/Reflect can't give a field of such a type a codec (it
+says so). A declared union with the same variants is the same type and has them in its unit. Asked: whether a union
+without a name is `Printable` (and `Equatable`, `Hashable`, `Encodable`) where each of its variants is, as `Option[T]`
+is through `System`'s routines for any `T`, or whether naming it stays the way.
 
 ## Closed
 

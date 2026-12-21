@@ -1129,7 +1129,7 @@ Making a record:
 Distinct types:
 
 - `distinct` stands before any type that a field can have: `distinct List[Tree]`,
-  `distinct ref Node`, `distinct function(Integer): Integer`. A union gets a name first. The
+  `distinct ref Node`, `distinct function(Integer): Integer`, `distinct Cat | Dog`. The
   type can be generic, `Held[T] = distinct T`, and hold itself through a list, a map or a `ref`:
   `Tree = distinct List[Tree]`.
 - What it holds is always called `value`, and can be read wherever the type can be named. In a
@@ -1440,7 +1440,8 @@ Strings:
 
 ### 4.7 Unions (tagged)
 
-A union holds a value of one of several types, its variants, and knows which.
+A union holds a value of one of several types, its variants, and knows which. It is written
+`A | B` wherever a type can stand, and a declaration gives it a name.
 
 ```pascal
 type
@@ -1456,8 +1457,20 @@ function area(this: Shape): Real
         Circle(c): Pi * c.r * c.r
         Rect(r): r.w * r.h
 
+function label(this: Integer | String): String
+    return case this of
+        Integer(n): "#{n}"
+        String(s): s
+
 let shapes: List[Shape] := [Circle(r: 1.0), Rect(w: 1.0, h: 2.0)]
 ```
+
+**One type for one set of variants.** A union is the type of its variants, in whatever order
+they are written, and a declared union is a name of that type, as an alias is a name of its
+type (§4.2): `Circle | Rect`, `Rect | Circle` and `Shape` are one type, and so are
+`Some[Integer] | None` and `Option[Integer]`. A generic union names each union whose variants
+are its own with some type arguments. Two unions that are to stay apart need variants of their
+own, or one of them is a distinct type (§4.4): `Kept = distinct Circle | Rect`.
 
 A `Circle` is converted to a `Shape` wherever a `Shape` is expected. It comes out again with
 `case` (§7.6), which has to treat every variant, or with `is` for one of them (§9.1):
@@ -1514,9 +1527,23 @@ and `best := None` is `E0300`. The fix writes the union as the type of the varia
 
 **Details**
 
+Writing a union:
+
+- Each variant is a type, and no two are the same (`E0313`).
+- Where a `|` would end something else, the union stands in parentheses: the result of a
+  function type is `function(A): (B | C)`, a function type as a variant is
+  `(function(A): B) | C` (`E0040` without them), and `ref A | B` is a `ref A` or a `B`. A union
+  in parentheses as a variant of another stays one variant: `(Cat | Dog) | Bird` has two.
+- Without a name, a union has type parameters in its variants only where a declared generic
+  union has those variants: in a generic routine `Some[T] | None` is `Option[T]`, and
+  `T | String` is `E0319`.
+- A union without a name is in no unit, so it has none of the routines that the language calls
+  by itself (§4.10), such as `toString` for `"{x}"`: one that needs them gets a name, and they
+  stand beside it.
+- Messages show a union by the name that the program wrote for it, else as it is written.
+
 Declaring a union:
 
-- Each variant is a type that is declared elsewhere, and no two are the same.
 - A long one is put in parentheses, so that it can go over several lines (§2.2). `(A | B)` is a
   union, `(A, B)` an enum. The formatter breaks it before `|`, each line as full as fits:
   ```pascal
@@ -1525,6 +1552,17 @@ Declaring a union:
       | ArrowUp | ArrowDown | ArrowLeft | ArrowRight | Home | End | Delete
   )
   ```
+- The variants tell a generic union's type parameters: at most one variant is a type parameter
+  itself, and each parameter is in a variant (`E0317`).
+- Of two declared unions with the same variants, messages name the one that is read first:
+  `System`'s before those of other units, and a program's last; of each unit the generic ones
+  first.
+- Two generic unions that would be one type with some type arguments, as `With[T] = Cat | T` and
+  `Without[T] = Dog | T` are with `Dog` and `Cat`, are `E0318`, as one couldn't be told from the
+  other: one of them goes, or gets other variants. A generic union that is another with some
+  type arguments is a name of it: `Maybe[U] = None | Some[U]` is `Option[U]`.
+- Routines of one name for `Piece` and for `WikiLink | String`, where `Piece = WikiLink | String`,
+  take the same type, so a call of them is `E0510` (§6.7).
 
 Where a union is expected:
 
@@ -1548,7 +1586,7 @@ A union in a wider one:
   are never converted. A `Result` passes its error on with `try`: `return Ok(try read(n))`.
 - A `var` argument isn't converted, nor is one that has to tell a type parameter of the wide
   union, and `=` doesn't compare a value of one with a value of the other (`E0305`).
-- Two unions that name the same variants convert to each other.
+- A union with the same variants as another is the same type, so nothing is converted.
 
 A variant of a union in a union:
 
@@ -7047,8 +7085,8 @@ typeDecl     = { directive [NEWLINE] } ["export"] IDENT [typeParams] "=" typeBod
 typeBody     = typeExpr NEWLINE                                               (* alias, §4.2 *)
              | "(" enumName { "," enumName } ")" NEWLINE                       (* enum, §4.3 *)
              | "enum" NEWLINE fields "of" NEWLINE INDENT enumMember { enumMember } DEDENT
-             | typeExpr "|" typeExpr { "|" typeExpr } NEWLINE                 (* union, §4.7 *)
-             | "(" typeExpr "|" typeExpr { "|" typeExpr } ")" NEWLINE
+             | typeAtom "|" typeAtom { "|" typeAtom } NEWLINE                 (* union, §4.7 *)
+             | "(" typeAtom "|" typeAtom { "|" typeAtom } ")" NEWLINE
              | "distinct" typeExpr NEWLINE                                            (* §4.4 *)
              | (["const" | "resource"] "record" | "wrapper") NEWLINE [fields] (* §4.4, §11.1 *)
              | "trait" NEWLINE [INDENT traitMember { traitMember } DEDENT] ;        (* §4.10 *)
@@ -7059,11 +7097,13 @@ field        = { directive [NEWLINE] } ["export"] FIELD ":" typeExpr [":=" expr]
 traitMember  = field | { directive [NEWLINE] } signature NEWLINE ;
                (* `this` without a type, or a function with "This" in its result, §4.10 *)
 
-typeExpr     = [IDENT "::"] IDENT ["[" typeArg { "," typeArg } "]"]
+typeExpr     = typeAtom { "|" typeAtom } ;                  (* a union without a name, §4.7 *)
+typeAtom     = [IDENT "::"] IDENT ["[" typeArg { "," typeArg } "]"]
              | "This"                                                     (* in a trait only *)
-             | "ref" typeExpr                                                        (* §4.9 *)
-             | "function" "(" [funcParam { "," funcParam }] ")" ":" typeExpr        (* §4.11 *)
-             | "procedure" "(" [funcParam { "," funcParam }] ")" [":" typeExpr] ;   (* §6.1 *)
+             | "(" typeExpr ")"
+             | "ref" typeAtom                                                        (* §4.9 *)
+             | "function" "(" [funcParam { "," funcParam }] ")" ":" typeAtom        (* §4.11 *)
+             | "procedure" "(" [funcParam { "," funcParam }] ")" [":" typeAtom] ;   (* §6.1 *)
 funcParam    = ["var"] typeExpr ;
 typeArg      = typeExpr | expr ;                     (* an expr for a constant number, §4.12 *)
 typeParams   = "[" typeParam { "," typeParam } "]" ;                                   (* §8 *)
@@ -7280,6 +7320,9 @@ CODE` gives the same line.
 | `E0314` | an overloaded or generic routine used as a value, where nothing says which one is meant (§4.11) |
 | `E0315` | an index that isn't one value, `a[i, j]` or a type, where no `elementAt` takes that (§4.4) |
 | `E0316` | several values that must share a type, where more than one union fits, or where they leave a type argument open, `[None, None]`: give the type (§4.7) |
+| `E0317` | a union whose type parameters its variants don't tell: two variants that are type parameters, `T | E`, or a parameter in no variant (§4.7) |
+| `E0318` | two generic unions that are one type for some type arguments, or a union without type parameters that is a generic one with some: as a union is a name of the type of its variants, one couldn't be told from the other (§4.7) |
+| `E0319` | a union without a name whose variants have type parameters, where no declared union has those variants: declare it (§4.7) |
 | `E0320` | a type has no field of this name: after a dot, in making a record (§4.4), or in a member of an enum (§4.3) |
 | `E0321` | a field that is private to its unit (§4.4) |
 | `E0322` | an exported declaration shows a type that the unit doesn't export (§3.5) |

@@ -515,21 +515,25 @@ export function typeOfSym(this: ref Env, sym: ref Symbol): Option[Type]
     return None
 
 { The declared types a type is made of: `ref Item` and `List[Item]` lead to `Item`. }
-export procedure typeSyms(this: Type, var out: List[ref Symbol])
+export procedure typeSyms(this: Type, env: ref Env, var out: List[ref Symbol])
     case this of
         NamedT(n):
-            out.add(n.sym)
+            if n.sym.file = "" and n.sym.span is None then  { a union without a name: its variants' (SPEC §4.7) }
+                for v in env.variants(this) do
+                    v.typeSyms(env, out: var out)
+            else
+                out.add(n.sym)
             for x in n.args do
-                x.typeSyms(var out)
+                x.typeSyms(env, out: var out)
         BuiltinT(b):
             for x in b.args do
-                x.typeSyms(var out)
+                x.typeSyms(env, out: var out)
         RefT(r):
-            r.typeSyms(var out)
+            r.typeSyms(env, out: var out)
         ParamT(p):
             out.add(p)
         TypeValueT(v):
-            v.typeSyms(var out)
+            v.typeSyms(env, out: var out)
         else:
             pass
 
@@ -542,7 +546,7 @@ function typeDefinition(this: Server, path: String, params: JsonValue): String
         var syms: List[ref Symbol] := []
         for sym in r.targets do
             if env.typeOfSym(sym) is Some(t) then
-                t.typeSyms(var syms)
+                t.typeSyms(env, out: var syms)
         var seen: Set[Integer] := []
         for sym in syms do
             if sym.span is Some(_) and sym.file in a.texts and not (sym.id in seen) then
@@ -1012,7 +1016,7 @@ export function valueTypeOf(this: ref Env, sym: ref Symbol): Option[Type]
         let d := this.decl(sym)
         if d.kind = "alias" then return Some(d.alias)
         let args := for _ in d.params do errorT()
-        return Some(sym.named(args))
+        return Some(this.typeNamed(sym, args))
     if sym.kind = Kind.BuiltinType then
         if arityOf(sym.name) = 0 then return Some(prim(sym.name))
         var args: List[Type] := []

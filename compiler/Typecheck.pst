@@ -89,6 +89,11 @@ type
         export isDistinct: Boolean
         { A `const record`: an unchangeable resource record (§11.1). }
         export isConst: Boolean := false
+        { A union: whether `sameAs` is known (`classify`). }
+        export classed: Boolean := false
+        { A union that is a name of the type of its variants, which another union is (SPEC §4.7):
+          that type, with the union's own parameters in it. }
+        export sameAs: Option[Type] := None
 
     { An overload candidate. `pre` binds `This` and the trait's parameters for a bound
       member, or a generic record's parameters for an alias. }
@@ -462,6 +467,13 @@ type
         guest: Option[ref Unit] := None
         found: Map[String, List[Diagnostic]] := [:]
         refs: RefUse := RefUse()
+        { The unions that are types of their own (SPEC §4.7): those without type parameters by
+          the `setKey` of their variants, and the generic ones, which a set of variants matches by
+          unification. }
+        unionsByKey: Map[String, Type] := [:]
+        genericUnions: List[ref Symbol] := []
+        { The unions of the units added that aren't read yet, in the order `warmUnions` reads them. }
+        unread: List[ref Symbol] := []
 
     { The checker of one unit. }
     export TC = record
@@ -928,6 +940,25 @@ procedure addUnits(this: ref Env, units: List[ref Unit])
                     for x in b.decls do
                         if x is TypeSection(ts) then
                             this.ownMembers(u, ts)
+    for place := 0 to 2 do
+        for u in units do
+            if (if u.name = "System" then 0 else if u.parsed.file.kind = "program" then 2 else 1) <> place then continue
+            for item in u.parsed.file.items do
+                if item is Decl(dd) and dd is TypeSection(ts) then
+                    for d in ts.decls do
+                        if d.body is UnionType(_) and this.defSym(u.path, d.name.span) is Some(sym) then
+                            this.unread.add(sym)
+
+{ Reads the unions of the units added (SPEC §4.7), first System's, then those of other units and
+  last those of the program; of each the generic ones first. So a union is a name of one that is
+  read before it, and `Option` and `Result` are the types of their variants. }
+procedure warmUnions(this: ref Env)
+    let todo := this.unread
+    this.unread := []
+    for generic in [true, false] do
+        for sym in todo do
+            if sym.node is TypeDecl(td) and (td.params.length() > 0) = generic then
+                _ := this.decl(sym)
 
 { Records each member of the types of `ts` as belonging to its type. }
 procedure ownMembers(this: ref Env, u: ref Unit, ts: TypeSection)
@@ -1610,6 +1641,44 @@ function typeOfFull(this: ref Env, t: TypeExpr, file: String, thisOk, value: Boo
             )
         TypeName(n):
             return this.typeName(n, file, thisOk, value)
+        NamelessUnion(u):
+            return this.namelessUnion(u, file, thisOk)
+
+{ The type of a union written without a name (SPEC §4.7): the union type of its variants, of which a
+  declared union may be a name. }
+function namelessUnion(this: ref Env, u: NamelessUnion, file: String, thisOk: Boolean): Type
+    let vs := for v in u.variants do this.typeOfFull(v, file, thisOk, true)
+    if vs.hasErrorIn() then return errorT()
+    for i, v in vs.indexed() do
+        if vs.slice(0, stop: i).containsType(v) then
+            this.envError(u.variants[i].typeSpan(), file, "E0313", "variant {v.show()} appears twice in the union")
+            return errorT()
+    if this.unionWith(vs) is Some(t) then return t
+    var found: List[Integer] := []
+    for v in vs do
+        v.paramsIn(var found)
+    if found.length() > 0 or vs.any(v => v.mentionsThis()) then
+        this.envError(
+            u.span,
+            file,
+            "E0319",
+            "no declared union has the variants {vs.shownUnion()}, and a union without a name has type parameters in its variants only where one has them: declare it, as 'Name[T] = ...', and write its name here",
+        )
+        return errorT()
+    let sym := this.c.newSymbol(Kind.TypeSym, vs.shownUnion(), span: None, file: "", unitName: "")
+    let d := emptyInfo("union", [], false)
+    d.variants := vs
+    d.classed := true
+    this.declCache[sym.id] := d
+    let t := sym.named([])
+    this.unionsByKey[vs.setKey()] := t
+    return t
+
+{ `A | B`: the union of the variants `this` as a type is written, with a variant that is a union
+  without a name or a function type in parentheses. }
+function shownUnion(this: List[Type]): String
+    let parts := for v in this do if v.show().find(" | ") is Some(_) or v.isFuncT() then "({v.show()})" else v.show()
+    return parts.join(separator: " | ")
 
 function typeName(this: ref Env, t: TypeName, file: String, thisOk, value: Boolean): Type
     if t.parts.length() = 1 and t.parts[0] = "This" then
@@ -1646,7 +1715,7 @@ function typeName(this: ref Env, t: TypeName, file: String, thisOk, value: Boole
                 span: t.span,
                 ty: sym.named(args: args),
             )
-        return sym.named(args: args)
+        return this.typeNamed(sym, args)
     if sym.kind = Kind.BuiltinTrait then
         return this.traitType(TraitT(sym: sym, args: args), file, t.span, value)
     if sym.kind = Kind.TypeParamSym then
@@ -1814,6 +1883,7 @@ procedure typeParts(this: ref Env, sym: ref Symbol)
             UnionType(ut):
                 for v in ut.variants do
                     d.variants.add(this.typeOf(v, file))
+                this.classify(sym)
             TypeExpr(_):
                 pass
 
@@ -1842,6 +1912,171 @@ function findFieldInfo(this: TypeInfo, name: String): Option[FieldInfo]
     for f in this.fields do
         if f.name = name then return Some(f)
     return None
+
+{ The type that the declared type `sym` is with the type arguments `args`: of a union that is a
+  name of another's type, that type (SPEC §4.7). }
+export function typeNamed(this: ref Env, sym: ref Symbol, args: List[Type]): Type
+    let d := this.decl(sym)
+    if d.sameAs is None then return sym.named(args)
+    let t := d.sameAs.value().subst(d.params.zipSubst(args))
+    var found: List[Integer] := []
+    for a in args do
+        a.paramsIn(var found)
+    if t is NamedT(n) and found.length() = 0 then
+        return NamedT(sym: n.sym, args: n.args, shown: showArgs(sym.name, args))
+    return t
+
+{ A text that is the same for two lists of variants in any order, of types without parameters. }
+function setKey(this: List[Type]): String
+    var keys := for v in this do v.key()
+    keys.sort()
+    return keys.join(separator: "|")
+
+{ The union type that has the variants `vs` (SPEC §4.7): one without type parameters that has
+  them, or an instance of a generic one; None if no union that is read has them. }
+export function unionWith(this: ref Env, vs: List[Type]): Option[Type]
+    this.warmUnions()
+    if this.unionsByKey.get(vs.setKey()) is Some(t) then return Some(t)
+    for g in this.genericUnions do
+        let d := this.decl(g)
+        if d.variants.length() <> vs.length() then continue
+        var s: Subst := [:]
+        if pairOff(d.variants, vs, 0, [], var s, vars: setOf(d.params), both: false) then
+            return Some(g.named(for p in d.params do s.getOr(p.id, default: errorT())))
+    return None
+
+{ Whether each of `ps`, from the `i`th on, unifies with another of `vs` than those `used`, binding
+  the parameters in `vars` into `s`: those of `ps` only, or with `both` those of either. }
+function pairOff(ps, vs: List[Type], i: Integer, used: Set[Integer], var s: Subst, vars: Vars, both: Boolean): Boolean
+    if i = ps.length() then return true
+    for j, v in vs.indexed() do
+        if j in used then continue
+        var tried := s
+        if both and unifyBoth(ps[i], v, var tried, vars) or not both and unify(ps[i], v, var tried, vars) then
+            var more := used
+            more.add(j)
+            if pairOff(ps, vs, i + 1, more, var tried, vars: vars, both: both) then
+                s := tried
+                return true
+    return false
+
+{ `t`, with the parameters bound in `s` replaced, as deep as they are bound. }
+function bound(this: Type, s: Subst): Type
+    var steps := 0
+    while this is ParamT(p) and p.id in s and steps < 64 do
+        this := s[p.id]
+        inc(var steps)
+    return this
+
+{ Whether `a` and `b` are one type for some types of the parameters in `vars`, which may be in
+  either, binding them into `s`. }
+function unifyBoth(a, b: Type, var s: Subst, vars: Vars): Boolean
+    let x := a.bound(s)
+    let y := b.bound(s)
+    if x = y then return true
+    if x is ParamT(p) and p.id in vars then
+        s[p.id] := y
+        return true
+    if y is ParamT(q) and q.id in vars then
+        s[q.id] := x
+        return true
+    case x of
+        NamedT(m):
+            if y is NamedT(n) and m.sym = n.sym then return unifyAllBoth(m.args, n.args, var s, vars)
+        BuiltinT(m):
+            if y is BuiltinT(n) and m.name = n.name then return unifyAllBoth(m.args, n.args, var s, vars)
+        RefT(m):
+            if y is RefT(n) then return unifyBoth(m, n, var s, vars)
+        FuncT(m):
+            if y is FuncT(n) and m.isFunction = n.isFunction and m.isVar = n.isVar then
+                return unifyAllBoth(m.params, n.params, var s, vars) and unifyBoth(m.result, n.result, var s, vars)
+        else:
+            pass
+    return false
+
+function unifyAllBoth(xs, ys: List[Type], var s: Subst, vars: Vars): Boolean
+    if xs.length() <> ys.length() then return false
+    for i, x in xs.indexed() do
+        if not unifyBoth(x, ys[i], var s, vars) then return false
+    return true
+
+{ Decides what the union `sym`, whose variants are read, is (SPEC §4.7): a name of the type of
+  its variants where another union is that type already, or where they are those of a generic one
+  with some type arguments. Else it is that type itself, if its type parameters can be told from
+  the variants (E0317) and no generic union is the same type for some type arguments (E0318). }
+procedure classify(this: ref Env, sym: ref Symbol)
+    let d := this.decl(sym)
+    if d.classed or d.kind <> "union" then return
+    d.classed := true
+    let vs := d.variants
+    if vs.length() = 0 or vs.hasErrorIn() then return
+    let at := if sym.node is TypeDecl(td) then td.name.span else sym.span.value()
+    let bare := for v in vs do if v is ParamT(p) and d.params.containsSym(p) then p.name
+    if bare.length() > 1 then
+        this.envError(
+            at,
+            sym.file,
+            "E0317",
+            "the union '{sym.name}' has the type parameters {bare.join(separator: " and ")} as variants: where they are given the same type, or a variant's, it couldn't tell which is which; keep at most one",
+        )
+        return
+    for p in d.params do
+        if not vs.any(v => v.mentions(setOf([p]))) then
+            this.envError(
+                at,
+                sym.file,
+                "E0317",
+                "the type parameter {p.name} of the union '{sym.name}' is in none of its variants, so the variants don't tell it",
+            )
+            return
+    if this.unionWith(vs) is Some(t) then
+        var inside: List[ref Symbol] := []
+        t.namedIn(var inside)
+        if not inside.containsSym(sym) then
+            d.sameAs := Some(t)
+            return
+    if d.params.length() = 0 then
+        this.unionsByKey[vs.setKey()] := sym.named([])
+        return
+    let vars := setOf(d.params)
+    for g in this.genericUnions do
+        let other := this.decl(g)
+        var s: Subst := [:]
+        if other.variants.length() = vs.length() and pairOff(
+            other.variants,
+            vs,
+            0,
+            [],
+            var s,
+            vars: vars + setOf(other.params),
+            both: true,
+        ) then
+            this.envError(
+                at,
+                sym.file,
+                "E0318",
+                "the unions '{sym.name}' and '{g.name}' ({g.location()}) are the same type where {this.sameWhere(sym, g, s)}: a union is a name of the type of its variants, so one can't be told from the other; leave one out, or give it other variants",
+            )
+            return
+    for _, t in this.unionsByKey do
+        var s: Subst := [:]
+        let others := this.variants(t)
+        if others.length() = vs.length() and pairOff(vs, others, 0, [], var s, vars: vars, both: false) then
+            this.envError(
+                at,
+                sym.file,
+                "E0318",
+                "the union {t.show()} is '{sym.name}' with some type arguments: a union is a name of the type of its variants, so declare it as '{sym.name}[...]', or give one other variants",
+            )
+            return
+    this.genericUnions.add(sym)
+
+{ `a[...] and b[...]`, the generic unions `a` and `b` with the type arguments in `s` that make them
+  one type. }
+function sameWhere(this: ref Env, a, b: ref Symbol, s: Subst): String
+    let x := a.named(for p in this.decl(a).params do p.param().bound(s))
+    let y := b.named(for p in this.decl(b).params do p.param().bound(s))
+    return "{x.show()} and {y.show()}"
 
 export function variants(this: ref Env, t: Type): List[Type]
     case t of
@@ -2889,6 +3124,10 @@ function privateType(this: TC, t: TypeExpr): Option[Ident]
             for p in f.params do
                 if this.privateType(p.ty) is Some(x) then return Some(x)
             if f.result is Some(res) then return this.privateType(res)
+            return None
+        NamelessUnion(u):
+            for v in u.variants do
+                if this.privateType(v) is Some(x) then return Some(x)
             return None
         TypeName(n):
             let spans := if n.partSpans.length() > 0 then n.partSpans else [n.span]
@@ -4122,6 +4361,9 @@ procedure walkType(this: ref TC, t: TypeExpr, parent: Parent)
                 this.walkType(p.ty, noParent())
             if f.result is Some(x) then
                 this.walkType(x, noParent())
+        NamelessUnion(u):
+            for v in u.variants do
+                this.walkType(v, noParent())
 
 procedure walkTypeOrExpr(this: ref TC, x: TypeOrExpr, parent: Parent)
     case x of
@@ -5172,6 +5414,8 @@ function without(this: TC, name: String, t: Type): String
     if t is ParamT(p) then
         return "'{p.name}' has no bound {if name = "toString" then "Printable" else if name = "iter" then "Iterable[J]" else "that asks for '{name}'"}"
     let home := homeOf(t)
+    if home = "" and t is NamedT(_) then  { a union without a name (SPEC §4.7) }
+        return "a union without a name is in no unit, which could have its '{name}': give it a name, 'Name = {t.show()}', and declare '{formOf(name, "Name")}' beside it"
     if home = this.home.name then return "declare '{formOf(name, t.show())}'"
     if home = "System" or home = "C" then return "'{home}' has no '{name}' for {t.show()}"
     return "its unit, '{home}', has no '{formOf(name, t.show())}'"
@@ -5959,6 +6203,7 @@ function labelHead(this: TC, sym: ref Symbol): String
     if sym.kind = Kind.TypeSym then
         let d := this.env.decl(sym)
         if d.kind = "alias" and d.params.length() = 0 then return d.alias.head()
+        if d.sameAs is Some(t) then return t.head()
         return "#{sym.id}"
     if sym.kind = Kind.BuiltinType then return sym.name
     return ""
@@ -6635,7 +6880,7 @@ function symValue(this: ref TC, syms: List[ref Symbol], span: Span, expected: Ty
             if this.fieldless(d.alias) then  { an alias is its type, so this one is a value too }
                 return d.alias
             return TypeValueT(inner: d.alias)
-        return TypeValueT(inner: s.named(d.params.paramTypes()))
+        return TypeValueT(inner: this.env.typeNamed(s, d.params.paramTypes()))
     if k = Kind.BuiltinType then
         if arityOf(s.name) = 0 then return TypeValueT(inner: prim(s.name))
         return TypeValueT(inner: builtin(s.name, []))
@@ -7805,7 +8050,11 @@ function holders(this: ref TC, types: List[Type]): List[Type]
     for t in types do
         if this.env.kindOf(t) = "union" then
             if not types.any(other => not this.fits(other, t)) then return [t]
-    return for u in this.visibleUnions() do if this.holding(u, types) is Some(t) then t
+    var out: List[Type] := []
+    for u in this.visibleUnions() do
+        if this.holding(u, types) is Some(t) and not out.containsType(t) then
+            out.add(t)
+    return out
 
 { Union `u`, with the type arguments with which each of `types` is a variant of it. }
 function holding(this: TC, u: ref Symbol, types: List[Type]): Option[Type]
@@ -7820,7 +8069,7 @@ function holding(this: TC, u: ref Symbol, types: List[Type]): Option[Type]
                 s := s2
                 found := true
         if not found then return None
-    return Some(u.named(for p in d.params do p.param().subst(s)))
+    return Some(this.env.typeNamed(u, for p in d.params do p.param().subst(s)))
 
 { Whether a type argument of `t`, from `holders`, isn't known. }
 function isOpen(this: TC, t: Type): Boolean
@@ -7928,7 +8177,7 @@ function index(this: ref TC, ix: Index, expected: Type): Type
                 d.params.length(),
                 ta.length(),
             )
-        return TypeValueT(inner: syms[0].named(ta))
+        return TypeValueT(inner: this.env.typeNamed(syms[0], ta))
     let t := this.value(ix.target, noType())
     let b := t.unref()
     var name := "elementAt"
@@ -10501,7 +10750,7 @@ function satisfies(
   that provides each of the trait's routines. None if it doesn't satisfy it. }
 export function implementation(this: ref TC, typeSym, tr: ref Symbol): Option[List[ref Symbol]]
     let targs: List[Type] := for p in this.env.decl(typeSym).params do ParamT(sym: p)
-    let t := typeSym.named(targs)
+    let t := this.env.typeNamed(typeSym, targs)
     var vars: Vars := []
     var wargs: List[Type] := []
     for p in this.env.decl(tr).params do
@@ -11552,6 +11801,7 @@ export function typecheck(
 { Type-checks `units`, just resolved; with W0815 if `lints`, which a build doesn't show. }
 procedure checkUnits(this: ref Env, units: List[ref Unit], lints: Boolean)
     this.addUnits(units)
+    this.warmUnions()
     for u in units do
         this.checker(u).run()
     this.c.checkCasing()
@@ -11652,6 +11902,13 @@ procedure leave(this: ref Env)
             if not k.startsWith(prefix: "{m.name}|") then
                 rest[k] := syms
         this.opRoutines := rest
+        { Its unions, which the units of the next program mustn't be names of. }
+        var unions: Map[String, Type] := [:]
+        for k, t in this.unionsByKey do
+            if t.namedSym() is Some(s) and s.unitName <> m.name then
+                unions[k] := t
+        this.unionsByKey := unions
+        this.genericUnions := for g in this.genericUnions do if g.unitName <> m.name then g
 
 { `this` without the diagnostics that, in a file with syntax errors, usually follow from
   what the parser had to leave out: an unknown name (its declaration didn't parse), an
