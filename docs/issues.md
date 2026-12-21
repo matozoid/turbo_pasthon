@@ -2723,6 +2723,10 @@ around, so that it is one instruction in both builds: routines in System (`wrapp
 as Pascal has none, a name of our own), or a type whose arithmetic wraps (`Word64`?). Then `Random` uses it,
 and so can `Hashes`, which has the same two routines by hand.
 
+**Decided with the user, 2026-12-21:** types whose arithmetic wraps, not routines: a variable that is to wrap around is used
+for that case and always needs it, so the type says it once and the operators stay `+`, `-` and `*`. Each operation is
+the bare instruction, without a check, in both builds. Names and set of types: still to settle.
+
 ## Closed
 
 ### #432 After the next release: unions without a name in the compiler
