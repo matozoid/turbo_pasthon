@@ -1141,7 +1141,9 @@ procedure stmts(this: ref Lowering, ss: List[Stmt])
   fields, gives it back with `return`, or, a `var`, changes them or puts a whole record in it.
   Each record that is put in it is made there (`isMade`) if it is a `let`, or if a `return` gives
   it to a caller that doesn't take its fields: that makes a block, where it would only be counted
-  if it had been one all along. Not in a debug build. }
+  if it had been one all along. The conditional of a `let` may have branches that are variables
+  or fields, if one makes its record (`madePartly`). One that is made may also go on whole once
+  (`gathers`). Not in a debug build. }
 function keptApart(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
     let l := this.l
     if l.strict or x.directives.length() > 0 then return false
@@ -1155,10 +1157,17 @@ function keptApart(this: Lowering, x: VarDecl, rest: List[Stmt]): Boolean
     if this.exit.sink is Some(d) then
         given := d.item.fields.length() > 0
     this.wholeIn(rest, id, x.mutable, var w, givesFields: given)
-    if not x.mutable or w.returned then
-        for e in w.values do
-            if not this.isMade(e, t) then return false
-    return this.onlyFields(Block(span: x.span, stmts: rest).bodyExprs(), id, whole: w.names, passing: true)
+    var made := true
+    for e in w.values do
+        if not this.isMade(e, t) then
+            made := false
+            if x.mutable and not w.returned then continue
+            if w.returned or x.mutable or not this.madePartly(e, t) then return false
+    let es := Block(span: x.span, stmts: rest).bodyExprs()
+    if this.onlyFields(es, id, whole: w.names, passing: true) then return true
+    if not made and x.mutable then return false
+    var names := w.names
+    return this.gathers(rest, id, var names) <= 1 and this.onlyFields(es, id, whole: names, passing: true)
 
 { Whether `e`, a record of type `t`, is made where it is: by its type, or by a routine that can
   give it as its fields (`givenApart`). }
@@ -1246,6 +1255,110 @@ function isPathOf(this: Lowering, e: Expr, id: Integer): Boolean
         let t := this.l.typeOfExpr(x.target)
         return this.l.kind(t) = "record" and this.l.fields(t).any(f => f.name = x.name.name)
     return false
+
+{ How often at most, on one path, the statements `ss` give the whole record variable `id` on into
+  a record that is made there, as one of its fields, or as a branch of a conditional
+  (`goesInto`); 2 for more than once, or once in a loop or a lambda. Adds those names to
+  `names`. Kept as its fields, it is then put in the variables of what it goes into, if that is
+  kept so too; if not, it makes a block there once, as it would have made one where it was
+  made. }
+function gathers(this: Lowering, ss: List[Stmt], id: Integer, var names: Set[Integer]): Integer
+    var n := 0
+    for s in ss do
+        var own := 0
+        for e in s.ownExprs() do
+            inc(var own, this.goesInto(e, id, var names))
+        inc(var n, if s is While(_) or s is Repeat(_) then 2 * own else own)
+        case s of
+            If(x):
+                var most := 0
+                for b in x.branches do
+                    most := max(most, this.gathers(b.body.stmts, id, var names))
+                if x.elseBody is Some(eb) then
+                    most := max(most, this.gathers(eb.stmts, id, var names))
+                inc(var n, most)
+            Case(x):
+                var most := 0
+                for arm in x.arms do
+                    most := max(most, this.gathers(arm.body.asBlock().stmts, id, var names))
+                inc(var n, most)
+            While(x): inc(var n, 2 * this.gathers(x.body.stmts, id, var names))
+            Repeat(x): inc(var n, 2 * this.gathers(x.body.stmts, id, var names))
+            ForRange(x): inc(var n, 2 * this.gathers(x.body.stmts, id, var names))
+            ForIn(x): inc(var n, 2 * this.gathers(x.body.stmts, id, var names))
+            Defer(x): inc(var n, this.gathers(x.body.asBlock().stmts, id, var names))
+            else: pass
+        if n > 1 then return 2
+    return n
+
+{ For `gathers`: the same for the expression `e`. }
+function goesInto(this: Lowering, e: Expr, id: Integer, var names: Set[Integer]): Integer
+    let l := this.l
+    let x := e.unparen()
+    case x of
+        IfExpr(ix):
+            var n := 0
+            var most := 0
+            for b in ix.branches do
+                inc(var n, this.goesInto(b.cond, id, var names))
+                most := max(most, this.branchInto(b.value, id, var names))
+            if ix.hasElse then
+                most := max(most, this.branchInto(ix.elseValue, id, var names))
+            return min(n + most, 2)
+        CaseExpr(cx):
+            var most := 0
+            for arm in cx.arms do
+                most := max(most, this.branchInto(arm.value, id, var names))
+            return min(this.goesInto(cx.subject, id, var names) + most, 2)
+        Lambda(lx):
+            return if l.countUses(lx.body, id) > 0 then 2 else 0
+        ForExpr(fx):
+            return if this.gathers([fx.loop], id, var names) > 0 then 2 else 0
+        BlockValue(bx):
+            return min(this.gathers(bx.body.stmts, id, var names) + this.goesInto(bx.value, id, var names), 2)
+        else: pass
+    var n := 0
+    if l.callIn(x) is Some(c) and l.callOf(c) is Some(m) and m.sig.kind = "record" and l.plainRecord(l.typeOfExpr(x)) then
+        for sl in m.slots do
+            if sl is Some(a) then
+                inc(var n, this.branchInto(a.expr, id, var names))
+        return min(n, 2)
+    for k in x.exprKids() do
+        inc(var n, this.goesInto(k, id, var names))
+    return min(n, 2)
+
+{ For `goesInto`: the value `e` of a branch, or of a field of a record that is made: 1 if it is the
+  variable `id`, or a record of numbers in it. }
+function branchInto(this: Lowering, e: Expr, id: Integer, var names: Set[Integer]): Integer
+    let l := this.l
+    if this.isNameOf(e, id) or this.isPathOf(e, id) and l.managed(l.typeOfExpr(e)) and l.plainRecord(l.typeOfExpr(e)) then
+        names.add(e.unparen().exprId())
+        return 1
+    return this.goesInto(e, id, var names)
+
+{ Whether `e`, a record of type `t`, is a conditional of which some branch makes one (`madeIn`) and
+  each other is a variable or a field: kept as its fields, those are only read. }
+function madePartly(this: Lowering, e: Expr, t: Type): Boolean
+    let l := this.l
+    var values: List[Expr] := []
+    var bounds: List[Option[ref Symbol]] := []
+    case e.unparen() of
+        IfExpr(ix):
+            if not ix.hasElse then return false
+            values := concat(for b in ix.branches do b.value, [ix.elseValue])
+            bounds := for _ in values do None
+        CaseExpr(cx):
+            values := for arm in cx.arms do arm.value
+            bounds := for arm in cx.arms do arm.labels.bound(l)
+        else:
+            return false
+    var made := false
+    for i, v in values.indexed() do
+        if not v.leaves() and this.madeIn(v, t, bound: bounds[i]) then
+            made := true
+        else if not v.leaves() and not (v.unparen() is Name(_) or v.unparen() is FieldAccess(_)) then
+            return false
+    return made
 
 { Whether `e` is the name of the variable `id`. }
 function isNameOf(this: Lowering, e: Expr, id: Integer): Boolean
@@ -2385,8 +2498,9 @@ function takenApart(this: Lowering, callee: Callee, m: Match, types: List[Type])
                     apart := q.fields.length() > 0
             else if not p.isVar and (x is Call(_) or x is Binary(_) or x is Unary(_)) then
                 apart := l.plainRecord(types[i]) and this.isMade(x, types[i])
-            if not apart or not p.isVar and not (formals[i].sym.value().id in l.env.changedParams) then continue
-            if l.typeOfExpr(e) = types[i] and l.plainRecord(types[i]) and this.takesFields(callee, i) then
+            if not apart or l.typeOfExpr(e) <> types[i] or not l.plainRecord(types[i]) then continue
+            if not this.takesFields(callee, i) then continue
+            if p.isVar or formals[i].sym.value().id in l.env.changedParams or this.byAddress(callee, i) then
                 bits := bits or (1 shl i)
     return bits
 
@@ -2398,7 +2512,8 @@ function takenApart(this: Lowering, callee: Callee, m: Match, types: List[Type])
   a block in the caller's frame (`onStack`), which the body only reads the fields of, also by
   giving it on where that can be done so too: it is never counted or kept. A routine that calls
   itself so is assumed to, while it is found out; what was found from that is taken back if it
-  doesn't (`Lay.assumed`). }
+  doesn't (`Lay.assumed`). One that the body gives whole on once (`gathers`) gets the address of
+  the fields as a changed one does (`byAddress`). }
 function takesFields(this: Lowering, callee: Callee, i: Integer): Boolean
     let l := this.l
     let sym := callee.sym
@@ -2406,6 +2521,7 @@ function takesFields(this: Lowering, callee: Callee, i: Integer): Boolean
     let key := -1 - (sym.id * 64 + i)
     if l.byFields.get(key) is Some(known) then return known
     l.byFields[key] := true
+    l.byAddress.remove(key)
     let mark := l.assumed.length()
     inc(var l.findingOut)
     var ok := false
@@ -2417,7 +2533,13 @@ function takesFields(this: Lowering, callee: Callee, i: Integer): Boolean
         var w := Wholes()
         if p.isVar or pid in l.env.changedParams then
             this.wholeIn(r.body.stmts, pid, true, var w)
-        ok := not w.returned and this.onlyFields(r.body.bodyExprs(), pid, whole: w.names, passing: true)
+        let es := r.body.bodyExprs()
+        ok := not w.returned and this.onlyFields(es, pid, whole: w.names, passing: true)
+        if not ok and not w.returned and not p.isVar then
+            var names := w.names
+            if this.gathers(r.body.stmts, pid, var names) <= 1 and this.onlyFields(es, pid, whole: names, passing: true) then
+                ok := true
+                l.byAddress.add(key)
         l.at := outer
     dec(var l.findingOut)
     if ok then
@@ -2431,6 +2553,13 @@ function takesFields(this: Lowering, callee: Callee, i: Integer): Boolean
             l.assumed.removeLast()
     l.byFields[key] := ok
     return ok
+
+{ Whether parameter `i` of `callee`, which takes the fields of a record (`takesFields`) and isn't
+  `var` or changed, gives the record whole on into one that is made, or as a branch of a
+  conditional (`gathers`): it then gets the address of the fields, as a changed one does, and
+  keeps them as its own, as a block in the caller's frame can't go on into a record. }
+function byAddress(this: Lowering, callee: Callee, i: Integer): Boolean
+    return (-1 - (callee.sym.id * 64 + i)) in this.l.byAddress
 
 { The same for the arguments of the call `c` of the lambda `k`: one that is the variable itself
   can go on as its fields if the lambda only reads those. }
@@ -5454,7 +5583,8 @@ function stackedArgs(this: Lowering, callee: Callee, m: Match, types: List[Type]
             continue
         if not l.plainRecord(types[i]) or l.typeOfExpr(x) <> types[i] then continue
         if (named or this.isMade(x, types[i])) and this.takesFields(callee, i) then
-            if not (l.env.sig(callee.sym).params[i].sym.value().id in l.env.changedParams) then
+            let changed := l.env.sig(callee.sym).params[i].sym.value().id in l.env.changedParams
+            if not changed and not this.byAddress(callee, i) then
                 bits := bits or (1 shl i)
     return bits
 

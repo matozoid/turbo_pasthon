@@ -197,6 +197,11 @@ instance of its own beside the one that gives a block. A routine that gives its 
 numbers, or the item of its `Option` so, returns such a variable without a block, also as a branch
 of a conditional. The record of a `let` may also be an `if` or `case` expression whose branches each
 make one, leave, or give what their label names: each branch puts its record in the same variables.
+If one branch makes one, the others may be variables or fields, whose numbers are read
+(`madePartly`). One that is made may also go on whole, at most once on each path and not in a loop
+(`gathers`), into a record that is made, as one of its fields, or as a branch of a conditional:
+where that is kept as its numbers too, its numbers are put in those; where it is a block, the
+record is made into a block there, once, as it would have been where it was made.
 An `Option` that a `case` takes apart where it is made gives its item as its numbers
 (`Giving.ItemFields`) if the arm only reads those or is the item itself, or, in a `case` statement,
 puts it in variables that are kept so.
@@ -211,6 +216,8 @@ Such a record goes to a routine without a block where the body of that takes its
   other 8 bytes before the last. The callee is an instance of its own (`Inst.taking`), which takes
   them into variables; for a `var` it puts them back where it leaves, as for any `var` parameter,
   and gives the same address on;
+- a parameter that the body gives on whole once, as above, gets the address of the numbers so too
+  (`byAddress`): a block in the caller's frame can't go into a record that may outlive the call;
 - any other parameter of which the body only reads the fields, also by giving the record or one in
   it on to such parameters (`takesFields`), gets a block in the caller's frame (`onStack`), and one
   for each record in it: a header with the count of a block in the data, which never reaches 0,
