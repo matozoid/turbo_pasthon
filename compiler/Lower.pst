@@ -401,7 +401,9 @@ function builtinOf(this: Lay, sym: ref Symbol, m: Match): String
     if n in ["abs", "min", "max"] then
         return if t = integerT() or t = realT() then n else ""
     if not sym.isExtern then return ""
-    if n in ["new", "hash", "toString", "fail", "utf8Width", "weak", "alive", "target", "halt", "filled"] then
+    if n in [
+        "new", "hash", "toString", "fail", "utf8Width", "weak", "alive", "target", "halt", "filled", "shownParts",
+    ] then
         return n
     if n = "bitOf" or n = "ofBit" then
         return if this.env.ordinalRange(this.targ0(m)) is Some(_) then n else ""
@@ -1291,15 +1293,13 @@ procedure asserted(this: ref Lowering, cond: Expr, x: Assert)
         return
     this.check(this.value(cond), "P0020", message, x.span)
 
-{ `cond` as a comparison whose two sides a failed `assert` can show: values that are `Printable`,
-  shown as of the union where one is a variant of the other (SPEC §7.10). }
+{ `cond` as a comparison whose two sides a failed `assert` shows: by their `toString`, or else by
+  `assertShown` of System, as of the union where one is a variant of the other (SPEC §7.10). }
 function shownSides(this: Lowering, cond: Expr): Option[Binary]
     case cond.unparen() of
         Binary(b):
             if not b.op.isCompare() then return None
-            let shown := this.shownAs(b)
-            let site := if shown = this.l.typeOfExpr(b.left) then b.left else b.right
-            return if this.printable(shown, site: site) then Some(b) else None
+            return if this.shownAs(b).hasError() then None else Some(b)
         else:
             return None
 
@@ -1356,15 +1356,25 @@ procedure comparison(this: ref Lowering, b: Binary, cond: Expr, x: Assert, messa
         this.hold(a, stringT())
         let c := Reading(v: this.textOfValue(right, rt, shown, site, b.span), own: true)
         this.forgetHeld(count2)
-        let texts := this.f.constant(Integer(shown = stringT()))
-        parts.add(this.callSystem(
-            "assertedSides",
-            [],
-            [a, c, Reading(v: texts)],
-            types: [stringT(), stringT(), booleanT()],
-            result: stringT(),
-            span: b.span,
-        ))
+        if this.printable(shown, site: site) then
+            let texts := this.f.constant(Integer(shown = stringT()))
+            parts.add(this.callSystem(
+                "assertedSides",
+                [],
+                [a, c, Reading(v: texts)],
+                types: [stringT(), stringT(), booleanT()],
+                result: stringT(),
+                span: b.span,
+            ))
+        else
+            parts.add(this.callSystem(
+                "assertedValues",
+                [],
+                [a, c],
+                types: [stringT(), stringT()],
+                result: stringT(),
+                span: b.span,
+            ))
         parts.add(this.data(l.literal(this.placeOfPanic(x.span))))
         this.panicOf(this.callRuntime("rt_concat", this.laidOut(parts), Ty.Owned))
     this.land(yes)
@@ -1385,6 +1395,11 @@ function textOfValue(this: ref Lowering, i: Integer, have, want: Type, site: Exp
         own: true,
     ))
     if want = stringT() then return if r.own then r.v else this.another(r.v, want)
+    if not this.printable(want, site: site) then
+        let depth := Reading(v: this.f.constant(0))
+        let shown := this.called(this.shownLabel(want, l.siteOfExpr(site), span), [r.v, depth.v], Ty.Owned)
+        this.letGo(r, want)
+        return shown
     let found := l.printer(site, want)
     if l.kind(want) = "enum" and (if found is Some(f) then f.sym.unitName = "System" else true) then
         let name := this.callRuntime("rt_enum_name", [r.v, this.data(l.memberNames(want))], Ty.Owned)
@@ -1402,6 +1417,122 @@ function textOfValue(this: ref Lowering, i: Integer, have, want: Type, site: Exp
     let text := this.put(Op.Call, Ty.Owned, x: from, y: 1, n: this.f.text(target))
     this.letGo(steady, want)
     return text
+
+{ The label of `assertShown` of System for values of type `t`, whose routines are found from the
+  file `site`. }
+function shownLabel(this: Lowering, t: Type, site: String, span: Span): String
+    let l := this.l
+    let sym := l.env.sys("assertShown").value()
+    var sites: Map[Integer, String] := [:]
+    for tp in l.env.sig(sym).tparams do
+        sites[tp.id] := site
+    return l.labelOf(span, sym, [t], sites: sites)
+
+{ The text of `x`, of type `t`, `depth` levels down in a value, for the panic of a failed `assert`
+  (`shownParts` of System, SPEC §7.10): by its `toString`, else for a record its name and fields,
+  only its name and `(…)` if `cut`, for a union that of the variant it holds, for a list, map or set
+  its items. Owned. }
+function shownParts(this: ref Lowering, t: Type, x: Expr, depth, cut: Integer, span: Span): Integer
+    let l := this.l
+    let site := l.siteOfExpr(x)
+    if this.printable(t, site: x) then return this.owned(this.textOf(x), stringT())
+    let r := this.steady(this.read(x), t)
+    if this.at < 0 then return this.f.constant(0, Ty.Owned)
+    var text := -1
+    if t.isList() or l.env.isMap(t) or l.env.isAnySet(t) then
+        let name := (
+            if t.isList() then "assertShownItems"
+            else if l.env.isMap(t) then "assertShownEntries"
+            else "assertShownElements"
+        )
+        let sym := l.env.sys(name).value()
+        var sites: Map[Integer, String] := [:]
+        for tp in l.env.sig(sym).tparams do
+            sites[tp.id] := site
+        text := this.called(l.labelOf(span, sym, t.argsOf(), sites: sites), [r.v, depth], Ty.Owned)
+    else if t.isRef() then
+        let inner := t.unboxed()
+        let v := this.put(Op.Load, l.borrowedTy(inner), x: r.v, n: memoryAt(Memory.Box, disp: Value))
+        let shown := this.called(
+            this.shownLabel(inner, site, span),
+            [v, this.arith(Op.Add, depth, this.f.constant(1))],
+            Ty.Owned,
+        )
+        text := this.callRuntime("rt_concat", this.laidOut([this.data(l.literal("ref ")), shown]), Ty.Owned)
+    else if l.kind(t) = "union" then
+        text := this.shownVariant(r.v, t, depth, site, span)
+    else if l.kind(t) = "record" and not l.isCRecord(t) then
+        text := this.shownRecord(r.v, t, depth, cut, site, span)
+    else
+        text := this.callRuntime("rt_concat", this.laidOut([this.data(l.literal("<{t.show()}>"))]), Ty.Owned)
+    this.letGo(r, t)
+    return text
+
+{ The variant that the union `v`, of type `t`, holds, as `assertShown` writes it. }
+function shownVariant(this: ref Lowering, v: Integer, t: Type, depth: Integer, site: String, span: Span): Integer
+    let l := this.l
+    let vs := l.env.variants(t)
+    let r := this.variable(-1, Ty.Owned, flags: l.dropFlags(stringT()))
+    let fin := this.join()
+    for i := 0 to vs.length() - 1 do
+        let next := this.join()
+        if i < vs.length() - 1 then
+            let here := this.join()
+            this.branch(this.holding(v, t, i: i), here, next)
+            this.land(here)
+        let inside := this.variantIn(v, t, i: i)
+        this.now[r] := Int32(this.called(this.shownLabel(vs[i], site, span), [inside, depth], Ty.Owned))
+        this.jump(fin)
+        if i < vs.length() - 1 then
+            this.land(next)
+    this.land(fin)
+    return this.lastVariable(Ty.Owned)
+
+{ The record `v`, of type `t`, as `assertShown` writes it: `Point(x: 3, y: 5)`, `None` without
+  fields, `Meters(3.0)` for a distinct type, and `Point(…)` if `cut`. }
+function shownRecord(this: ref Lowering, v: Integer, t: Type, depth, cut: Integer, site: String, span: Span): Integer
+    let l := this.l
+    let name := t.namedSym().value().name
+    let fields := l.fields(t)
+    if fields.length() = 0 then
+        return this.callRuntime("rt_concat", this.laidOut([this.data(l.literal(name))]), Ty.Owned)
+    let distinct := l.env.decl(t.namedSym().value()).isDistinct
+    let r := this.variable(-1, Ty.Owned, flags: l.dropFlags(stringT()))
+    let deep := this.join()
+    let near := this.join()
+    let fin := this.join()
+    this.branch(cut, deep, near)
+    this.land(deep)
+    this.now[r] := Int32(this.callRuntime("rt_concat", this.laidOut([this.data(l.literal("{name}(…)"))]), Ty.Owned))
+    this.jump(fin)
+    this.land(near)
+    let count := this.held.length()
+    var parts := [this.data(l.literal("{name}("))]
+    let deeper := this.arith(Op.Add, depth, this.f.constant(1))
+    let inside := l.transparent(t)
+    for i, f in fields.indexed() do
+        let label := "{if i > 0 then ", " else ""}{if distinct then "" else "{f.name}: "}"
+        if label <> "" then
+            parts.add(this.data(l.literal(label)))
+        let field := (if inside then v else this.put(
+            Op.Load,
+            l.borrowedTy(f.ty),
+            x: v,
+            n: memoryAt(Memory.Block, disp: Fields + 8 * i),
+        ))
+        let shown := this.called(
+            this.shownLabel(f.ty, site, span),
+            [field, if distinct then depth else deeper],
+            Ty.Owned,
+        )
+        this.hold(Reading(v: shown, own: true), stringT())
+        parts.add(shown)
+    parts.add(this.data(l.literal(")")))
+    this.forgetHeld(count)
+    this.now[r] := Int32(this.callRuntime("rt_concat", this.laidOut(parts), Ty.Owned))
+    this.jump(fin)
+    this.land(fin)
+    return this.lastVariable(Ty.Owned)
 
 procedure holds(this: ref Lowering, cond: Expr, code, message: String, span: Span)
     if cond.unparen() is Binary(b) and b.op = "and" then
@@ -5610,6 +5741,9 @@ function builtinCall(this: ref Lowering, c: Call, m: Match, name: String): Integ
     case name of
         "toString":
             return this.owned(this.textOf(x), stringT())
+        "shownParts":
+            let depth := this.value(m.slots[1].slotExpr())
+            return this.shownParts(t, x, depth: depth, cut: this.value(m.slots[2].slotExpr()), span: c.span)
         "fail":
             this.panicWith("panic ", x, c.span)
             return f.constant(0)

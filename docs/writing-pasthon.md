@@ -120,10 +120,11 @@ reference; `pst query explain CODE` explains an error code.
   routines: a test checks a `Result` with `assert load(file) is Ok(_)`, or takes the value with
   `.value()`, which fails the test on an `Err`.
 - What does a test check? A value: compare it whole, `assert total(cart) = 12`,
-  `assert report = """` with a text block. A failed comparison shows both sides in `pst test`, the
-  lines where two texts differ, so it needs no message that repeats them; only a record without
-  `toString` isn't shown. A variant, `assert level(n) is Err(_)`: then a message says what was
-  tested, as `"{n}"` above.
+  `assert report = """` with a text block, `assert decode(file) = Ok(picture)` with a record. A
+  failed comparison shows both sides in `pst test`, the lines where two texts differ, and a record
+  without `toString` by its fields, so it needs no message that repeats them, nor a `toString` only
+  for the test. A variant, `assert level(n) is Err(_)`: then a message says what was tested, as
+  `"{n}"` above.
 - May other units make any value of a record? Then export its fields, and they write `Room(name: "hall")`.
   Are some values wrong (a level of 9)? Then leave a field without a default private, and export a
   function that checks and gives a `Result`, as `level` does: no other unit can make a `Level`

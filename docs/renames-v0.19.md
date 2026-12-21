@@ -40,6 +40,10 @@ program's own directory. A program on an older release first goes to v0.18
   `[Some(Circle(...)), None, Some(Rect(...))]` is a `List[Option[Shape]]`, also as an argument where one is
   expected, where it was `E0300`. Nothing has to change; a typed `let` or a variable declared only to give such a
   list its type can go.
+- **A failed `assert` shows a value without a `toString` by what it holds** (SPEC §7.10), in a debug build and
+  `pst test`: `Point(x: 3, y: 5)`, three levels deep, ten items of a collection, a long side over lines, and the
+  path to the first difference. Nothing has to change. A `toString` written only so that a test shows a value,
+  or a message that repeats a side, can go; `"{p}"` of such a record stays `E0421`.
 
 ## The libraries
 

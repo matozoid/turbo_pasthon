@@ -1641,3 +1641,183 @@ export directive[parameter] sendable
   `frozen let presets := loadPresets()`. It holds only what is `Sendable`, and means the same
   without the directive (SPEC §11.2). }
 export directive[let] frozen
+
+{ ------------------------------------------------- values in a failed assert }
+
+const
+    { How a failed `assert` shows a value without a `toString` (SPEC §7.10): the levels of records
+      and collections inside each other, the items of a list, map or set, and the lines of a side. }
+    ShownDepth = 3
+    ShownItems = 10
+    ShownLines = 20
+    ShownWidth = 100
+
+external "pst"
+    { The text of `x` for the panic of a failed `assert` (`assertShown`): its `toString`, or for a
+      record its type and fields, each by `assertShown` a level deeper, or only `Name(…)` if `cut`;
+      for a union that of its variant, for a list, map or set `assertShownItems` and the others. }
+    function shownParts[T](x: T, depth: Integer, cut: Boolean): String
+
+{ The text of `x`, `depth` levels down in a value, for the panic of a failed `assert` (SPEC §7.10):
+  its `toString` if it has one, and else its type and fields, `Point(x: 3, y: 5)`. }
+function assertShown[T](x: T, depth: Integer): String
+    return shownParts(x, depth, depth >= ShownDepth)
+
+{ The items of a list or set, `depth` levels down, for `assertShown`: the first `ShownItems`, and
+  how many more there are. }
+function assertShownItems[T](xs: List[T], depth: Integer): String
+    if depth >= ShownDepth then return if xs.length() = 0 then "[]" else "[…]"
+    var out := "["
+    for i := 0 to min(xs.length(), b: ShownItems) - 1 do
+        out := "{out}{if i > 0 then ", " else ""}{assertShown(xs[i], depth: depth + 1)}"
+    if xs.length() > ShownItems then
+        out := "{out}, … and {xs.length() - ShownItems} more"
+    return "{out}]"
+
+{ The entries of a map, `depth` levels down, for `assertShown`, as `assertShownItems` shows items. }
+function assertShownEntries[K: Hashable, V](m: Map[K, V], depth: Integer): String
+    if depth >= ShownDepth then return if m.length() = 0 then "[:]" else "[…]"
+    if m.length() = 0 then return "[:]"
+    var out := "["
+    var i := 0
+    for k, v in m do
+        if i = ShownItems then
+            out := "{out}, … and {m.length() - ShownItems} more"
+            break
+        out := "{out}{if i > 0 then ", " else ""}{assertShown(k, depth: depth + 1)}: {assertShown(v, depth: depth + 1)}"
+        i := i + 1
+    return "{out}]"
+
+{ The elements of a set, for `assertShown`, as `assertShownItems` shows items. }
+function assertShownElements[T: Hashable](xs: Set[T], depth: Integer): String
+    if depth >= ShownDepth then return if xs.length() = 0 then "[]" else "[…]"
+    var out := "["
+    var i := 0
+    for x in xs do
+        if i = ShownItems then
+            out := "{out}, … and {xs.length() - ShownItems} more"
+            break
+        out := "{out}{if i > 0 then ", " else ""}{assertShown(x, depth: depth + 1)}"
+        i := i + 1
+    return "{out}]"
+
+{ What the panic of a failed `assert` says of two values of a type without `toString`, as
+  `assertShown` writes them. A side longer than `ShownWidth` is laid out over lines, a part inside it
+  that is too long over more of them; of two that are long the path to the first place where they
+  differ is shown, `.lines[2].count`, and of a side of more than `ShownLines` lines those around it. }
+function assertedValues(left, right: String): String
+    let a := laidOutValue(left, indent: "")
+    let b := laidOutValue(right, indent: "")
+    var out := ""
+    if a.length() > 1 or b.length() > 1 then
+        let path := differenceIn(left, right)
+        if path <> "" then
+            out := "  the first difference is at {path}\n"
+        else if left = right then
+            out := "  the two differ in what isn't shown\n"
+    var at := 0
+    while at < a.length() and at < b.length() and a[at] = b[at] do
+        at := at + 1
+    let from := if a.length() <= ShownLines and b.length() <= ShownLines then 0 else max(at - 3, b: 0)
+    return "{out}{shownSide("left", a, from)}{shownSide("right", b, from)}"
+
+{ One side of a failed `assert` of values, named `name`: `ShownLines` of `lines` from line `from`
+  on, after its name if it is the one line there is, else below it. }
+function shownSide(name: String, lines: List[String], from: Integer): String
+    if lines.length() = 1 then return "  {name}:{if name = "left" then "  " else " "}{lines[0]}\n"
+    var out := "  {name}:\n"
+    if from > 0 then
+        out := "{out}    … {from} line{if from = 1 then "" else "s"}\n"
+    let stop := min(from + ShownLines, b: lines.length())
+    for i := from to stop - 1 do
+        out := "{out}    {lines[i]}\n"
+    if stop < lines.length() then
+        out := "{out}    … {lines.length() - stop} more line{if lines.length() - stop = 1 then "" else "s"}\n"
+    return out
+
+{ The value `text`, as `assertShown` writes it, in lines of at most `ShownWidth` after `indent`
+  where it can: what is between its first bracket and the last one goes below it, a part a line, and
+  so on inside a part that is still too long. }
+function laidOutValue(text: String, indent: String): List[String]
+    if byteLength(indent) + byteLength(text) <= ShownWidth then return ["{indent}{text}"]
+    var head := ""
+    var inner: List[Char] := []
+    var opened := false
+    for c in text do
+        if opened then
+            inner.add(c)
+        else
+            head := "{head}{c}"
+            opened := c = '(' or c = '['
+    if not opened or inner.length() = 0 then return ["{indent}{text}"]
+    let closing := inner[inner.length() - 1]
+    if closing <> ')' and closing <> ']' then return ["{indent}{text}"]
+    { The parts between ", " outside brackets. }
+    var parts: List[String] := []
+    var part := ""
+    var depth := 0
+    for i := 0 to inner.length() - 2 do
+        let c := inner[i]
+        if c = '(' or c = '[' then
+            depth := depth + 1
+        else if c = ')' or c = ']' then
+            depth := depth - 1
+        if depth = 0 and c = ',' and i + 1 < inner.length() - 1 and inner[i + 1] = ' ' then
+            parts.add(part)
+            part := ""
+        else if not (depth = 0 and c = ' ' and i > 0 and inner[i - 1] = ',' and part = "") then
+            part := "{part}{c}"
+    parts.add(part)
+    var lines := ["{indent}{head}"]
+    for i, p in parts.indexed() do
+        var sub := laidOutValue(p, indent: "{indent}    ")
+        if i < parts.length() - 1 then
+            sub[sub.length() - 1] := "{sub[sub.length() - 1]},"
+        for line in sub do
+            lines.add(line)
+    lines.add("{indent}{closing}")
+    return lines
+
+{ The path in a value, as `assertShown` writes it, to the first place where the texts `a` and `b`
+  differ: the fields by name and the items by place, `.lines[2].count`. "" if they don't. }
+function differenceIn(a, b: String): String
+    { One per level: '(' and the field's name, or '[' and the item's place. }
+    var kinds: List[Char] := []
+    var labels: List[String] := []
+    var places: List[Integer] := []
+    var word := ""
+    var before := ' '
+    var other := b.iter()
+    for c in a do
+        if other.next() <> Some(c) then return pathOf(kinds, labels, places)
+        if c = '(' or c = '[' then
+            kinds.add(c)
+            labels.add("")
+            places.add(0)
+            word := ""
+        else if (c = ')' or c = ']') and kinds.length() > 0 then
+            kinds.remove(kinds.length() - 1)
+            labels.remove(labels.length() - 1)
+            places.remove(places.length() - 1)
+        else if c = ':' and kinds.length() > 0 and kinds[kinds.length() - 1] = '(' then
+            labels[labels.length() - 1] := word
+        else if c = ' ' and before = ',' and kinds.length() > 0 then
+            word := ""
+            if kinds[kinds.length() - 1] = '[' then
+                places[places.length() - 1] := places[places.length() - 1] + 1
+            else
+                labels[labels.length() - 1] := ""
+        else if c <> ',' then
+            word := "{word}{c}"
+        before := c
+    return if other.next() is Some(_) then pathOf(kinds, labels, places) else ""
+
+{ The path that `differenceIn` has found. }
+function pathOf(kinds: List[Char], labels: List[String], places: List[Integer]): String
+    var path := ""
+    for i, k in kinds.indexed() do
+        if k = '(' and labels[i] <> "" then
+            path := "{path}.{labels[i]}"
+        else if k = '[' then
+            path := "{path}[{places[i]}]"
+    return path

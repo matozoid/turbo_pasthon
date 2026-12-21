@@ -1538,51 +1538,6 @@ Asked: a mark for the field that is the text of its element, beside `xmlAttribut
 `xmlText[Amount, Decimal]((a) => a.value)`; the name is the user's to choose. And `readString` on an element with
 attributes that nobody read should say so, naming the element, unless `skipUnknown`.
 
-### #393 A failed `assert a = b` doesn't show the two values
-
-tooling · request · filed 2026-12-20, from the sample Ledger (#388)
-
-    panic P0020: assertion failed: balanceTable(journal, depth: Some(1), borders: Borders.Ascii).toReport() = """
-            +----------+-------------+
-            ...
-
-The message has the text of the source, which the test already shows, and not what the left side was. For a test that
-compares a report with a text block that is all one wants to know: Ledger's author wrote a program beside the test to
-print the value, three times. `assert x = y, "{x}"` shows one of them, if one thinks of it before the test fails. Asked:
-when the condition of an `assert` is a comparison with `=`, `<>`, `<` and so on of two `Printable` values, the panic of a
-debug build and of `pst test` shows both, each on its own lines, as `printDifference` of `Snippets` does for a golden file.
-
-2026-12-20, from Lumen: and where the values are records there is no `"{x}"` to add by hand either, as a record has no
-text unless it declares a `toString` (`E0421`). For `assert decode(file) = Ok(picture)` in examples/lumen/Png.pst the
-test was taken apart into a `case` to see that the error was "incorrect data check" (#397). A text for every record,
-made of its fields as `=` is, would let the panic show any two values.
-
-2026-12-20, from Vault: three more times, among them `assert first.byteCount = 600_000 + 11 + 11 + 4 + 5 + 14 + 9 +
-10 and deref(seen) = first.byteCount`, where the two numbers differed by 2 and the panic showed neither, and a list of
-16 lines of a tar archive compared with its first line, shown by adding `, lines.join(separator: "\n")` to the
-`assert` and taking it out again.
-
-2026-12-20, from Runner: twice more, for the text that a run printed against a text block of twelve lines
-(examples/runner/Scheduler.pst), seen by adding the text as the message of the `assert` and taking it out again.
-
-2026-12-20: the request done. In a debug build, and so in `pst test`, a failed `assert` whose condition compares two
-`Printable` values shows them, `left:` and `right:`, each computed once; a value of several lines goes below its name,
-and two texts of which one has more lines are shown from the first line that differs, after the two before it
-(`assertedSides` in System). In an `and` chain it names the part that failed. A variant compared with its union is
-shown as the union, `Err(no)` against `Ok(5)`. A release build says what it said (SPEC §7.10, case build.assert-values;
-re-recorded: the panics of test.shop, cli.test, Panics.*, StringsUnit.test_split_needs_a_separator, and the Windows
-recording of build.workers' Ends). `pst mcp`'s `pst_run` keeps the lines in its `message` and still finds the place
-(case mcp.run); `pst lsp` and `pst query` had nothing to change. Three messages that only repeated a side went (Gtk,
-Ledger, Synth). Left, to decide with the user: a text for every record, made of its fields as `=` is, so that a record
-without `toString` is shown too (Lumen's paragraph above); now it isn't shown.
-
-**Decided with the user, 2026-12-20, the part for records:** in the panic of a failed `assert`, and only there, a value
-without a `toString` is written as its type and its fields, `Point(x: 3, y: 5)`; inside it a value with a `toString` uses
-that, the rest goes the same way; records, unions, lists and maps. `"{p}"` and `writeln(p)` stay `E0421`. The user added:
-no massive nested structures. So with limits, to be chosen when building and stated in SPEC: a few levels deep, then `…`; a
-list or map shows its first items and how many more there are; a whole side stays within some lines. Where the two sides
-differ deep inside, showing the path to the first difference may say more than both values whole.
-
 ### #394 Messages that don't name the repair, met while writing Ledger
 
 diagnostics · filed 2026-12-20, from the sample Ledger (#388); after #387
@@ -2631,6 +2586,52 @@ draws the row selected in `ui.snapshot`. The test "a disabled row isn't chosen..
 did's case is asked of did (the script lines up to the snapshot); the fix waits for that.
 
 ## Closed
+
+### #393 A failed `assert a = b` doesn't show the two values
+
+tooling · request · filed 2026-12-20, from the sample Ledger (#388)
+
+    panic P0020: assertion failed: balanceTable(journal, depth: Some(1), borders: Borders.Ascii).toReport() = """
+            +----------+-------------+
+            ...
+
+The message has the text of the source, which the test already shows, and not what the left side was. For a test that
+compares a report with a text block that is all one wants to know: Ledger's author wrote a program beside the test to
+print the value, three times. `assert x = y, "{x}"` shows one of them, if one thinks of it before the test fails. Asked:
+when the condition of an `assert` is a comparison with `=`, `<>`, `<` and so on of two `Printable` values, the panic of a
+debug build and of `pst test` shows both, each on its own lines, as `printDifference` of `Snippets` does for a golden file.
+
+2026-12-20, from Lumen: and where the values are records there is no `"{x}"` to add by hand either, as a record has no
+text unless it declares a `toString` (`E0421`). For `assert decode(file) = Ok(picture)` in examples/lumen/Png.pst the
+test was taken apart into a `case` to see that the error was "incorrect data check" (#397). A text for every record,
+made of its fields as `=` is, would let the panic show any two values.
+
+2026-12-20, from Vault: three more times, among them `assert first.byteCount = 600_000 + 11 + 11 + 4 + 5 + 14 + 9 +
+10 and deref(seen) = first.byteCount`, where the two numbers differed by 2 and the panic showed neither, and a list of
+16 lines of a tar archive compared with its first line, shown by adding `, lines.join(separator: "\n")` to the
+`assert` and taking it out again.
+
+2026-12-20, from Runner: twice more, for the text that a run printed against a text block of twelve lines
+(examples/runner/Scheduler.pst), seen by adding the text as the message of the `assert` and taking it out again.
+
+2026-12-20: the request done. In a debug build, and so in `pst test`, a failed `assert` whose condition compares two
+`Printable` values shows them, `left:` and `right:`, each computed once; a value of several lines goes below its name,
+and two texts of which one has more lines are shown from the first line that differs, after the two before it
+(`assertedSides` in System). In an `and` chain it names the part that failed. A variant compared with its union is
+shown as the union, `Err(no)` against `Ok(5)`. A release build says what it said (SPEC §7.10, case build.assert-values;
+re-recorded: the panics of test.shop, cli.test, Panics.*, StringsUnit.test_split_needs_a_separator, and the Windows
+recording of build.workers' Ends). `pst mcp`'s `pst_run` keeps the lines in its `message` and still finds the place
+(case mcp.run); `pst lsp` and `pst query` had nothing to change. Three messages that only repeated a side went (Gtk,
+Ledger, Synth). Left, to decide with the user: a text for every record, made of its fields as `=` is, so that a record
+without `toString` is shown too (Lumen's paragraph above); now it isn't shown.
+
+**Decided with the user, 2026-12-20, the part for records:** in the panic of a failed `assert`, and only there, a value
+without a `toString` is written as its type and its fields, `Point(x: 3, y: 5)`; inside it a value with a `toString` uses
+that, the rest goes the same way; records, unions, lists and maps. `"{p}"` and `writeln(p)` stay `E0421`. The user added:
+no massive nested structures. So with limits, to be chosen when building and stated in SPEC: a few levels deep, then `…`; a
+list or map shows its first items and how many more there are; a whole side stays within some lines. Where the two sides
+differ deep inside, showing the path to the first difference may say more than both values whole.
+Done 2026-12-21 (the day it is): the part for records, as decided. In the panic of a failed `assert` (debug build, `pst test`), and only there, a value without a `toString` is shown by what it holds: a record as `Point(x: 3, y: 5)` with its private fields, one without fields as its name, a distinct type as `Meters(3.0)`, a union as its variant, lists and sets as `[a, b]`, maps as `[k: v]`, a `ref` as `ref` and its target, anything else as its type in angle brackets; inside, a value with a `toString` by that. The limits, stated in SPEC §7.10 (my choice): three levels of records, collections and `ref`s (a distinct type adds none), then `Point(…)` or `[…]`; ten items, then `… and N more`; a side longer than 100 characters laid out over lines, a part a line, recursively; of more than 20 lines the 20 from a few before the first differing line; and for sides laid out so the path to the first difference, `the first difference is at .lines[3].count`, or `the two differ in what isn't shown`. `"{p}"` and `writeln(p)` stay `E0421`. Built as `assertShown[T]` and its helpers at the end of System (so no line of System that cases cite moved), with `shownParts`, which the compiler supplies per type (Lower `shownParts`, `shownRecord`, `shownVariant`). The guide says it where tests are. Case build.assert-records (debug, release, `PST_IR=check`, valgrind); re-recorded build.assert-values (`Plain` is shown now), check.std-strings and resolve.std-strings (the new routines of System). `pst mcp`'s `pst_run` keeps the lines in its message as before; `pst lsp` and `pst query` had nothing to change.
 
 ### #413 `Args`: a command has subcommands or arguments, not both
 

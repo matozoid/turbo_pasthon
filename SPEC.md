@@ -3445,8 +3445,8 @@ assert width <= MaxWidth, "{width} is too wide"
   message.
 - The message is any `String` expression. It is evaluated only when the check fails.
 - In a debug build, and so in `pst test`, a condition that compares two values with `=`, `<>`,
-  `<`, `<=`, `>` or `>=` shows them too, each as `"{x}"` writes it, if both are `Printable`
-  (§4.10). Each side is computed once, before they are compared:
+  `<`, `<=`, `>` or `>=` shows them too, each as `"{x}"` writes it if it is `Printable` (§4.10).
+  Each side is computed once, before they are compared:
 
   ```
   panic P0020: assertion failed: total(cart) = 12
@@ -3458,8 +3458,29 @@ assert width <= MaxWidth, "{width} is too wide"
   A value of several lines goes on the lines below its name. Two texts of which one has more
   lines are shown from the first line in which they differ, three lines of each, after the two
   lines before it.
-- A variant compared with its union is shown as a value of the union: `Err(no)` and `Ok(5)`. A
-  value that isn't `Printable`, as a record without a `toString`, isn't shown.
+- A variant compared with its union is shown as a value of the union: `Err(no)` and `Ok(5)`.
+- A value that isn't `Printable` is shown there, and only there, by what it holds: a record as
+  its type and its fields, private ones too, `Point(x: 3, y: 5)`, one without fields as its name,
+  `None`, and one of a distinct type as `Meters(3.0)`; a union as the variant it holds; a list or
+  set as `[a, b]` and a map as `[k: v]`; a `ref` as `ref` and what it refers to. Inside it, a
+  value with a `toString` is written by that, and the others the same way. `"{p}"` and
+  `writeln(p)` stay `E0421`. So that no side is too large to read:
+  - Records, lists, maps, sets and `ref`s inside each other are shown three levels deep; further
+    in, a record is `Point(…)` and a collection `[…]`. A distinct type, as `Some`, adds no level.
+  - A list, map or set shows its first 10 items, then `… and 15 more`.
+  - A side longer than 100 characters is laid out over lines, what is between its brackets a part
+    a line, and so on inside a part that is still too long. Of a side of more than 20 lines, the
+    20 from a few before the first line where the two sides differ are shown.
+  - Of two sides laid out so, the panic names the path to the first place where they differ,
+    `the first difference is at .lines[3].count`, or says that they differ in what isn't shown.
+  - Other values, such as a function, are shown as their type: `<function(Integer): Integer>`.
+
+  ```
+  panic P0020: assertion failed: parse(text) = Point(x: 3, y: 6)
+    left:  Point(x: 3, y: 5)
+    right: Point(x: 3, y: 6)
+      at Shapes.pst:12:5
+  ```
 - In an `and` chain each part is checked in turn, and the panic names the part that failed
   (`failed: ...`) and shows its values.
 - A release build shows only the condition and the message.
