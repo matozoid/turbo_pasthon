@@ -1617,7 +1617,11 @@ Writing a union:
   `T | String` is `E0319`.
 - A union without a name is in no unit, so none of the routines that the language calls by itself
   can be declared for it (`E0734`). It gets a name for that, and they stand beside it.
-- Messages show a union by the name that the program wrote for it, else as it is written.
+- Messages show a union as it is written where its type comes from: at the parameter, field,
+  result or variable that was declared with it, by name or as `Cat | Dog`. Where the type was
+  inferred, as that of `[Circle(r: 2.0), Rect(w: 1.0, h: 3.0)]`, they show its variants,
+  `Circle | Rect`, or `Option[T]` and `Result[T, E]` for those of `System`. A name that another unit
+  has for the same variants is never shown for it.
 
 Declaring a union:
 
@@ -1631,9 +1635,6 @@ Declaring a union:
   ```
 - The variants tell a generic union's type parameters: at most one variant is a type parameter
   itself, and each parameter is in a variant (`E0317`).
-- Of two declared unions with the same variants, messages name the one that is read first:
-  `System`'s before those of other units, and a program's last; of each unit the generic ones
-  first.
 - Two generic unions that would be one type with some type arguments, as `With[T] = Cat | T` and
   `Without[T] = Dog | T` are with `Dog` and `Cat`, are `E0318`, as one couldn't be told from the
   other: one of them goes, or gets other variants. A generic union that is another with some

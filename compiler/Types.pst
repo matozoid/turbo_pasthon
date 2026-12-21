@@ -39,10 +39,11 @@ type
     export NamedT = record
         export sym: ref Symbol
         export args: List[Type]
-        { How messages show it, if not by `sym` and `args`: the name that the program wrote for
-          it, of a union that is a name of another's type (SPEC §4.7). Two types that differ
-          only in it are one (`equals`). }
-        export shown: String := ""
+        { Of a union, how the program wrote it, if not by `sym` and `args` (SPEC §4.7): one type, the
+          declared union that is another name of it, or its variants, as they are written there or
+          as it was inferred. Messages show it so. Two types that differ only in it are one
+          (`equals`). }
+        export written: List[Type] := []
 
     { A trait, as used in a bound. Never the type of a value (E0420). }
     export TraitT = record
@@ -316,18 +317,19 @@ export function show(this: Type): String
         BuiltinT(b):
             return showArgs(b.name, b.args)
         NamedT(n):
-            return if n.shown <> "" then n.shown else showArgs(n.sym.name, n.args)
+            if n.written.length() = 0 then return showArgs(n.sym.name, n.args)
+            return if n.written.length() = 1 then n.written[0].show() else n.written.shownUnion()
         TraitT(r):
             return showArgs(r.sym.name, r.args)
         RefT(r):
-            return "ref {r.show()}"
+            return "ref {if r.isWrittenOut() then "({r.show()})" else r.show()}"
         FuncT(f):
             let parts := for i, p in f.params.indexed() do if f.isVar[i] then "var {p.show()}" else p.show()
             if f.result.failure() is Some(e) then
                 return "procedure({parts.join(separator: ", ")}): Err[{e.show()}]"
             if f.isFunction then
                 let shown := f.result.show()
-                return "function({parts.join(separator: ", ")}): {if shown.find(" | ") is Some(_) then "({shown})" else shown}"
+                return "function({parts.join(separator: ", ")}): {if f.result.isWrittenOut() then "({shown})" else shown}"
             return "procedure({parts.join(separator: ", ")})"
         ParamT(p):
             return p.name
@@ -340,6 +342,16 @@ export function show(this: Type): String
         OverloadsT(o):
             return "routine '{o[0].name}'"
     return ""
+
+{ Whether `show` writes the union `this` as its variants. }
+function isWrittenOut(this: Type): Boolean
+    return if this is NamedT(n) then n.written.length() > 1 or n.written.length() = 0 and n.sym.unitName = "" else false
+
+{ `A | B`: the union of the variants `this` as a type is written, with a variant that is written
+  so itself, or a function type, in parentheses. }
+export function shownUnion(this: List[Type]): String
+    let parts := for v in this do if v.isWrittenOut() or v.isFuncT() then "({v.show()})" else v.show()
+    return parts.join(separator: " | ")
 
 function keyArgs(head: String, args: List[Type]): String
     if args.length() = 0 then return "{head}[]"
@@ -388,7 +400,7 @@ export function subst(this: Type, s: Subst): Type
         BuiltinT(b):
             return BuiltinT(name: b.name, args: b.args.substAll(s))
         NamedT(n):
-            return NamedT(sym: n.sym, args: n.args.substAll(s), shown: n.shown)
+            return NamedT(sym: n.sym, args: n.args.substAll(s), written: n.written.substAll(s))
         TraitT(r):
             return TraitT(sym: r.sym, args: r.args.substAll(s))
         RefT(r):

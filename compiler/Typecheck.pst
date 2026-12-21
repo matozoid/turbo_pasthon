@@ -1776,7 +1776,7 @@ function namelessUnion(this: ref Env, u: NamelessUnion, file: String, thisOk: Bo
         if vs.slice(0, stop: i).containsType(v) then
             this.envError(u.variants[i].typeSpan(), file, "E0313", "variant {v.show()} appears twice in the union")
             return errorT()
-    if this.unionWith(vs) is Some(t) then return t
+    if this.unionWith(vs) is Some(t) then return t.writtenAs(vs)
     var found: List[Integer] := []
     for v in vs do
         v.paramsIn(var found)
@@ -1795,13 +1795,7 @@ function namelessUnion(this: ref Env, u: NamelessUnion, file: String, thisOk: Bo
     this.declCache[sym.id] := d
     let t := sym.named([])
     this.unionsByKey[vs.setKey()] := t
-    return t
-
-{ `A | B`: the union of the variants `this` as a type is written, with a variant that is a union
-  without a name or a function type in parentheses. }
-function shownUnion(this: List[Type]): String
-    let parts := for v in this do if v.show().find(" | ") is Some(_) or v.isFuncT() then "({v.show()})" else v.show()
-    return parts.join(separator: " | ")
+    return t.writtenAs(vs)
 
 function typeName(this: ref Env, t: TypeName, file: String, thisOk, value: Boolean): Type
     if t.parts.length() = 1 and t.parts[0] = "This" then
@@ -2042,18 +2036,22 @@ export function typeNamed(this: ref Env, sym: ref Symbol, args: List[Type]): Typ
     let d := this.decl(sym)
     if d.sameAs is None then return sym.named(args)
     let t := d.sameAs.value().subst(d.params.zipSubst(args))
-    var found: List[Integer] := []
-    for a in args do
-        a.paramsIn(var found)
-    if t is NamedT(n) and found.length() = 0 then
-        return NamedT(sym: n.sym, args: n.args, shown: showArgs(sym.name, args))
-    return t
+    return t.writtenAs([sym.named(args)])
 
 { A text that is the same for two lists of variants in any order, of types without parameters. }
 function setKey(this: List[Type]): String
     var keys := for v in this do v.key()
     keys.sort()
     return keys.join(separator: "|")
+
+{ The union `t` as the program wrote it, `written` (`NamedT`). }
+function writtenAs(this: Type, written: List[Type]): Type
+    return if this is NamedT(n) then NamedT(sym: n.sym, args: n.args, written: written) else this
+
+{ The union `t` as an inferred type is shown (SPEC §4.7): by its variants, as no code there gave it a
+  name; one of `System`, such as `Option`, by that. }
+function inferred(this: ref Env, t: Type): Type
+    return if homeOf(t) = "System" then t else t.writtenAs(this.variants(t))
 
 { The union type that has the variants `vs` (SPEC §4.7): one without type parameters that has
   them, or an instance of a generic one; None if no union that is read has them. }
@@ -2208,9 +2206,15 @@ export function variants(this: ref Env, t: Type): List[Type]
     case t of
         NamedT(n):
             let d := this.decl(n.sym)
-            if d.kind = "union" then
-                return d.variants.substAll(d.params.zipSubst(n.args))
-            return []
+            if d.kind <> "union" then return []
+            let vs := d.variants.substAll(d.params.zipSubst(n.args))
+            if n.written.length() = 0 then return vs
+            { Each as the program wrote it there. }
+            var named := n.written
+            if n.written.length() = 1 and n.written[0] is NamedT(w) then
+                let by := this.decl(w.sym)
+                named := by.variants.substAll(by.params.zipSubst(w.args))
+            return for v in vs do if named.indexOf(v) is Some(i) then named[i] else v
         else:
             return []
 
@@ -2772,7 +2776,7 @@ function lacking(this: TC, actual, expected: Type): String
     if wide.length() = 0 or actual.namedSym() = expected.namedSym() then return ""
     { an `Option` or a `Result` isn't taken apart into a wider union }
     if this.env.isSysType(actual, "Option") or this.env.isSysType(actual, "Result") then return ""
-    let names := for v in this.env.variants(actual) do if not wide.containsType(v) then v.show()
+    let names := for v in this.env.variants(actual) do if v <> expected and not wide.containsType(v) then v.show()
     return names.join(separator: ", ")
 
 { What an error adds where a function with a `var` parameter is given for one without, or the
@@ -6604,7 +6608,7 @@ function closeVariants(this: CaseInfo, name: String, span: Span): List[Fix]
 export function variantName(this: Type): String
     case this of
         NamedT(n):
-            return n.sym.name
+            return if n.written.length() = 1 then n.written[0].variantName() else n.sym.name
         PrimT(p):
             return p
         BuiltinT(b):
@@ -8456,7 +8460,7 @@ function sharedType(this: ref TC, all: Shared, span: Span): Type
         { `[None, None]`: a list of nothing but `None` is of no use. }
         if open.length() = 0 or open.length() < found.length() then return all.types[0]
     else if found.length() = 1 and open.length() = 0 then
-        return found[0]
+        return if all.types.indexOf(found[0]) is Some(i) then all.types[i] else this.env.inferred(found[0])
     if not all.failed then
         let shown := for t in all.types do t.show()
         let unions := for t in found do t.show()
@@ -11588,15 +11592,17 @@ function satisfies(
     if not wanted.mentions(vars) then
         ck := "{this.home.name}|{t.key()}|{wanted.key()}"
         if this.env.satCache.get(ck) is Some(v) then
-            if not v then
-                this.why := this.env.satWhy.getOr(ck, default: "")
-            return v
+            if v then return true
+            { Why, in the words of this place: a union has several names (SPEC §4.7). }
+            if this.env.satWhy.get("{ck}|{t.show()}") is Some(why) then
+                this.why := why
+                return false
         this.env.satCache[ck] := true  { assume while checking (recursive types) }
     let ok := this.structural(t, wanted, var s, vars, depth)
     if ck <> "" then
         this.env.satCache[ck] := ok
         if not ok then
-            this.env.satWhy[ck] := this.why
+            this.env.satWhy["{ck}|{t.show()}"] := this.why
     return ok
 
 { How the type declared by `typeSym` (with its own parameters as arguments) satisfies the
