@@ -471,10 +471,11 @@ Not a `let` for each step only to make lines short.
   write `return Ok(try load(n))`, not `return load(n)`.
 - Values that must have one type, the items of `[...]` or the branches of an `if`, get the
   union that they are variants of: `[Circle(r: 1.0), Rect(w: 1.0, h: 2.0)]` is a
-  `List[Shape]` and `if n > 0 then Some(n) else None` an `Option[Integer]`. With more than
-  one such union, or only `None`s, give the type (`E0316`). One value alone stays what it
-  is: a variable that gets another variant later is declared
-  `var best: Option[Integer] := Some(3)`.
+  `List[Shape]`, `if n > 0 then Some(n) else None` an `Option[Integer]`, and
+  `[Some(Circle(r: 1.0)), None, Some(Rect(w: 1.0, h: 2.0))]` a `List[Option[Shape]]`, also as an
+  argument. With more than one such union, or only `None`s, give the type (`E0316`). One value
+  alone stays what it is: a variable that gets another variant later, or goes into a list of
+  `Option[Shape]`, is declared `var best: Option[Integer] := Some(3)`.
 - Where `try` doesn't fit, because the function gives no `Result` or a different error, an
   arm or a branch may leave: `let r := case load(s) of`, then `Ok(x): x` and
   `Err(e): return failure(e)`. So what the caller knows is added to an error:

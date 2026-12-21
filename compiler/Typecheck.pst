@@ -516,6 +516,8 @@ type
         { The ids of the arguments that were tried as other types than their own
           (`fitsWhenExpected`), so that what is in them has to be typed again. }
         retyped: Set[Integer] := []
+        { How deep `widened` looks for the union of two type arguments. }
+        widening: Integer := 0
         { The ids of lambda parameters written without the `var` of the type expected. }
         meantVar: Set[Integer]
         { What else than its body's value the lambda being checked gives, while what it gives
@@ -2720,7 +2722,33 @@ function repair(this: TC, e: Expr, have, want: Type, flex: Type): Pair[String, L
             first: "; a routine with several of its name is called in a lambda: '{lambda}'",
             second: [Fix(description: "write '{lambda}'", edits: [Edit(span: span, text: lambda)])],
         )
-    return Pair(first: "", second: [])
+    return this.declaredAs(e, want)
+
+{ The repair where `e`, or an item of it as a list literal, is a variable declared without a
+  type whose value is a variant of a generic union with other type arguments than `want`
+  has, `let a := Some(Circle(...))` where an `Option[Shape]` is expected: its type declared. }
+function declaredAs(this: TC, e: Expr, want: Type): Pair[String, List[Fix]]
+    let none: Pair[String, List[Fix]] := Pair(first: "", second: [])
+    if e.unparen() is ListLit(l) and want.isBuiltin("List") then
+        let elem := want.argsOf()[0]
+        for item in l.items do
+            let t := this.types.getOr(item.exprId(), default: errorT())
+            if t.known() and not t.hasError() and not this.assignable(t, elem) then
+                return this.declaredAs(item, elem)
+        return none
+    let have := this.types.getOr(e.exprId(), default: errorT())
+    if have.hasError() or not this.sameRecord(have, want) or this.env.kindOf(want) <> "union" then return none
+    if e.unparen() is Name(n) and this.refAt(n.span) is Some(r) and r.targets.length() = 1 then
+        if r.targets[0].node is VarDecl(v) and v.declType is None then
+            let word := if v.mutable then "var" else "let"
+            return Pair(
+                first: "; '{n.name}' is {have.show()} as declared, so declare its type: '{word} {n.name}: {want.show()} := ...'",
+                second: [Fix(
+                    description: "declare '{n.name}' as {want.show()}",
+                    edits: [Edit(span: v.name.span.pointAfter(), text: ": {want.show()}")],
+                )],
+            )
+    return none
 
 { Whether a call of `g` in a lambda for `f`, with the lambda's parameters as its arguments, can
   be right: as many parameters, `var` at the same ones, a procedure for a procedure, and for a
@@ -6788,7 +6816,20 @@ function sharedItems(this: ref TC, items: List[Expr], span: Span): Type
         let t := this.beside(item, all)
         if not this.joins(var all, t) then
             this.mismatch(item.exprSpan(), t, all.types[0])
-    return this.sharedType(all, span)
+    let shared := this.sharedType(all, span)
+    this.widenedItems(items, shared)
+    return shared
+
+{ Checks again, as `shared` is expected, those of `values` that are of a type in a union that
+  isn't `shared` itself nor a variant of it: `Some(Circle(...))`, which by itself is a
+  `Some[Circle]`, among values of an `Option[Shape]`. }
+procedure widenedItems(this: ref TC, values: List[Expr], shared: Type)
+    if not shared.known() or shared.hasError() then return
+    for v in values do
+        if v.leaves() then continue
+        let t := this.types.getOr(v.exprId(), default: errorT())
+        if t.known() and not t.hasError() and not this.assignable(t, shared) then
+            _ := this.check(v, shared)
 
 { `Red` in a literal of a `BitSet[Color]` is the member of that name, as in a label, also
   where something else called `Red` is visible; what Resolve said of the name goes.
@@ -7974,7 +8015,10 @@ function branches(this: ref TC, values: List[Expr], expected: Type, span: Span, 
         fits := fits and this.assignable(t, expected)
         if not this.joins(var all, t) then
             this.unlikeBranch(v, t, first: all.types[0])
-    return if fits then expected else this.sharedType(all, span)
+    if fits then return expected
+    let shared := this.sharedType(all, span)
+    this.widenedItems(for v in values do if not (v.exprId() in this.tried) then v, shared)
+    return shared
 
 { ------------------------------------------------------ one type for several values }
 
@@ -8056,20 +8100,45 @@ function holders(this: ref TC, types: List[Type]): List[Type]
             out.add(t)
     return out
 
-{ Union `u`, with the type arguments with which each of `types` is a variant of it. }
-function holding(this: TC, u: ref Symbol, types: List[Type]): Option[Type]
+{ Union `u`, with the type arguments with which each of `types` is a variant of it. Where
+  two of them give a type argument different types, it is the union that holds both:
+  `Some[Circle]` and `Some[Rect]` are variants of `Option[Shape]`. }
+function holding(this: ref TC, u: ref Symbol, types: List[Type]): Option[Type]
     let d := this.env.decl(u)
     let vars := setOf(d.params)
     var s: Subst := [:]
+    let whole := this.env.typeNamed(u, for p in d.params do p.param())
     for t in types do
         var found := false
-        for v in d.variants do
+        for v in concat(d.variants, [whole]) do
             var s2 := s
             if not found and unify(v, t, var s2, vars) then
                 s := s2
                 found := true
+        for v in concat(d.variants, [whole]) do
+            if not found and this.widened(v, t, var s, vars) then
+                found := true
         if not found then return None
     return Some(this.env.typeNamed(u, for p in d.params do p.param().subst(s)))
+
+{ Whether `t` is the variant `v` with type arguments that, joined with those `s` has, have a
+  union of their own; then `s` holds the unions. }
+function widened(this: ref TC, v: Type, t: Type, var s: Subst, vars: Vars): Boolean
+    var own: Subst := [:]
+    if not unify(v, t, var own, vars) then return false
+    var s2 := s
+    for id, ty in own do
+        if s2.get(id) is Some(had) and had <> ty then
+            if this.widening >= 4 then return false
+            inc(var this.widening)
+            let found := this.holders([had, ty])
+            dec(var this.widening)
+            if found.length() <> 1 or this.isOpen(found[0]) then return false
+            s2[id] := found[0]
+        else
+            s2[id] := ty
+    s := s2
+    return true
 
 { Whether a type argument of `t`, from `holders`, isn't known. }
 function isOpen(this: TC, t: Type): Boolean
@@ -9757,7 +9826,11 @@ function itemsFit(this: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): 
             s2 := s3
         else
             let w := elem.subst(s2)
-            if w.mentions(vars) or not this.assignable(t, w) then return -1
+            if w.mentions(vars) then return -1
+            if not this.assignable(t, w) then
+                { `Some(Circle(...))` where an `Option[Shape]` is expected; `finish` checks the list again. }
+                if not this.fitsWhenExpected(a.expr.listItemAt(i), have: t, want: w) then return -1
+                this.retyped.add(a.expr.exprId())
     for i in literals do
         let item := CArg(
             span: a.span,
@@ -9859,7 +9932,11 @@ procedure finish(this: ref TC, e: Call, name: String, m: Match, refSpan: Option[
                 _ := this.check(a.expr, want)
         else if a.flex = listLitT() then
             let again := a.hasLiteralItem() or this.bareItems(a).length() > 0
-            if want.isBuiltin("Array") or this.env.isAnySet(want) or again then
+            let widened := (
+                want.isBuiltin("List")
+                and a.items.any(t => t.known() and not t.hasError() and not this.assignable(t, want.argsOf()[0]))
+            )
+            if want.isBuiltin("Array") or this.env.isAnySet(want) or again or widened then
                 _ := this.check(a.expr, want)
             else if (not a.ty.known() or not this.assignable(a.ty, want)) and a.expr.hasBranches() then
                 _ := this.check(a.expr, want)

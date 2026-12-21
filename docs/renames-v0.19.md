@@ -36,6 +36,10 @@ program's own directory. A program on an older release first goes to v0.18
   - `distinct Cat | Dog` is a distinct type that holds a union, where it was `E0040`; with it, two unions with
     the same variants stay apart.
   - A union that was declared for one place, as a field or a parameter, can be written there instead.
+- **Variants of a generic union with other type arguments get the union of those** (SPEC §4.7):
+  `[Some(Circle(...)), None, Some(Rect(...))]` is a `List[Option[Shape]]`, also as an argument where one is
+  expected, where it was `E0300`. Nothing has to change; a typed `let` or a variable declared only to give such a
+  list its type can go.
 
 ## The libraries
 

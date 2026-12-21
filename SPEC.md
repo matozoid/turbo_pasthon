@@ -1569,8 +1569,12 @@ Where a union is expected:
 - The conversion reaches into the literals of lists and maps where a `List[Shape]` or a
   `Map[K, Shape]` is expected, also for an argument, and of an overloaded routine too (§6.7).
 - A number in the source is converted to a union that has `Integer` or `Real` as a variant.
-- Type arguments are never converted: `[Some(1), Some("a")]` is `E0300`.
-- Where a type is expected, that is the type, and each value must fit it.
+- Where a type is expected, that is the type, and each value must fit it. A variant made there,
+  `Some(Circle(...))` where an `Option[Shape]` is expected, is made as one of that type, also as
+  an item of a list literal or as an argument: `tally([Some(Circle(...)), None])`.
+- The type arguments of a value made elsewhere are never converted: after
+  `let a := Some(Circle(...))`, `a` is a `Some[Circle]`, which isn't an `Option[Shape]` (`E0300`,
+  which says to declare the type of `a`). `[Some(1), Some("a")]` is `E0300` too.
 
 A union in a wider one:
 
@@ -1610,6 +1614,10 @@ Several values without an expected type:
   `[Some(1), Some(2)]` is a `List[Some[Integer]]`.
 - If one of the values has the union itself as its type, that is the type of all:
   `[xs.first(), None]`, where `first` gives an `Option`.
+- Variants of one generic union whose type arguments differ, made there, get the union with
+  the union of those as its type argument, as deep as they go: `[Some(Circle(...)), None,
+  Some(Rect(...))]` is a `List[Option[Shape]]`, and `if c then Some(Circle(...)) else
+  Some(Rect(...))` an `Option[Shape]`. A variable of such a variant keeps its type, as above.
 
 ### 4.8 Option and Result
 

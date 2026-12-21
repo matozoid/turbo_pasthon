@@ -2562,6 +2562,15 @@ task was written with a statement `if`, which is right there) and `_ :=` in a la
 - **A temporary file in a test**: none found by the AI (`tempDirectory` exists; the guide could name it where tests are).
 - A failed `assert` on records showed no values (decided, being built: #393).
 
+2026-12-21: the first point done. Variants of a generic union whose type arguments differ, made where they stand, get
+the union with the union of those as its argument, as deep as they go: `[Some(Circle(..)), None, Some(Rect(..))]` is a
+`List[Option[Shape]]` without a type, as an argument (also of a generic routine) and in a typed `let`, and an `if` of
+`Some(Circle(..))` and `Some(Rect(..))` an `Option[Shape]`; `Result` and any other generic union the same. Each such
+item is then checked again as the union is expected. A variable of such a variant keeps its type: the `E0300` says to
+declare it, `'a' is Some[Circle] as declared, so declare its type: 'let a: Option[Shape] := ...'`, with that as its fix
+(SPEC §4.7, the guide, case build.variants-of-generic-union). `pst lsp` and `pst mcp` take the fix as any other;
+nothing else to change.
+
 ### #432 After the next release: unions without a name in the compiler
 
 cleanup · filed 2026-12-21, from #422
