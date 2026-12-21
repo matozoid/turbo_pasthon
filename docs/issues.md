@@ -2725,7 +2725,16 @@ and so can `Hashes`, which has the same two routines by hand.
 
 **Decided with the user, 2026-12-21:** types whose arithmetic wraps, not routines: a variable that is to wrap around is used
 for that case and always needs it, so the type says it once and the operators stay `+`, `-` and `*`. Each operation is
-the bare instruction, without a check, in both builds. Names and set of types: still to settle.
+the bare instruction, without a check, in both builds.
+
+**Decided with the user, 2026-12-21, the types:** `Bits8`, `Bits16`, `Bits32` and `Bits64`, unsigned, declared in
+`System` with their docs: a number of bits with no meaning beyond them. `+`, `-` and `*` wrap around in both builds
+without a check; `div` and `mod` as on the unsigned types (by 0 panics). A conversion with a `Bits` type on either side
+keeps the bits and never panics: of the same size the same bits (`Int8(Bits8(200))` is -56, `Bits8(Int8(-56))` is 200),
+to a smaller type the low bits, to a bigger type the value (no sign: `Int16(Bits8(200))` is 200; through the signed type
+of the same size for the sign, `Int16(Int8(b))`). Other conversions keep their meaning. `Random` and `Hashes` keep their
+state in `Bits64` and drop `wrappedProduct`/`wrappedSum`; the guide says when (hashes, checksums, random generators,
+signed fields read from bytes). The docs say how `Bits64` differs from `BitSet`.
 
 ## Closed
 
