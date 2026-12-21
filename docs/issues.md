@@ -1117,6 +1117,12 @@ SPEC §2.5 has it. They take a text and differ only in what they give, so with #
 
 Proposal: yes, together with #330, which names its makers in the same way.
 
+**Decided with the user, 2026-12-21 (Claude's proposal):** a routine that reads a text as one type is called `parse`, and
+is called through its type: `Instant.parse(text)`, `Decimal.parse(text)`, `Integer.parse(text)`. A name that says the
+format and not the type stays (`parseWkt`, `parseQuery`, `parseSnippet`), as do the names that EcmaScript has
+(`parseFloat`, `parseInt` in lib/ecmascript). The old names go. Why: one name to know, which an AI guesses for a type it
+hasn't seen, and a trait can ask for it. The price: `parse(text)` alone is `E0510` where several are visible.
+
 ### #355 Jobs and workers: threads that share nothing, in the unit `Workers`
 
 language · runtime · high priority · decided with the user, 2026-12-19, from #309 and #353
