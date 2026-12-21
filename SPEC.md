@@ -2020,7 +2020,11 @@ updateAll(var xs, (var n) => inc(var n))
   - This holds for lambdas only. The name of a procedure that can't fail has another type than
     that of one that can, and is `E0300` there.
 - The types of the parameters come from the function type that is expected, so a lambda can
-  only stand where one is (`E0806`), with as many parameters (`E0807`).
+  only stand where one is (`E0806`), with as many parameters (`E0807`). That is also the element
+  type of a list or the value type of a map where the literal is expected as one, as the type of
+  a variable, a parameter, a result or a field: `notifyAll([m => m <> "", m => m = "x"])` for a
+  `List[function(String): Boolean]`. `E0806` says what to give a type: the variable, the list or
+  the map that the lambda is in.
 - `var` in a function type goes for one parameter, the type after it: `function(var T, U): V`.
   `procedure(var T)` and `procedure(T)` are different types, and one is `E0300` where the other
   is expected.

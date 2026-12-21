@@ -521,6 +521,9 @@ type
         retyped: Set[Integer] := []
         { How deep `widened` looks for the union of two type arguments. }
         widening: Integer := 0
+        { The ids of lambdas that are the value of a variable without a type, an item of a list
+          or a value of a map, with which of these, for E0806 to say what to give a type. }
+        lambdaPlaces: Map[Integer, String] := [:]
         { Whether a `test` block is being checked. }
         inTest: Boolean := false
         { The ids of lambda parameters written without the `var` of the type expected. }
@@ -4675,6 +4678,7 @@ function stmt(this: ref TC, s: Stmt): Boolean
                     t := this.env.typeOf(dt, this.file)
                     _ := this.check(v.value, t)
                 None:
+                    this.placeLambda(v.value, "variable")
                     t := this.value(v.value, noType())
             this.setType(this.symAt(v.name.span), t)
             if v.directives.length() > 0 then
@@ -4780,11 +4784,12 @@ function lambda(this: ref TC, x: Lambda, expected: Type): Type
                 )
         else:
             if not expected.hasError() then
-                this.fail(
-                    x.span,
-                    "E0806",
-                    "a lambda needs a function type here, to know its parameter types; give the variable a type",
-                )
+                let repair := case this.lambdaPlaces.getOr(x.id, default: "") of
+                    "variable": "give the variable a type"
+                    "list item": "it is an item of a list whose type isn't known, so give the list a type, as 'let checks: List[function(String): Boolean] := [...]'"
+                    "map value": "it is a value of a map whose type isn't known, so give the map a type, as 'let actions: Map[String, function(Integer): Integer] := [...]'"
+                    else: "put it in a variable of a function type first"
+                this.fail(x.span, "E0806", "a lambda needs a function type here, to know its parameter types; {repair}")
     for i := 0 to x.params.length() - 1 do
         var t := errorT()
         if ok then
@@ -6921,6 +6926,8 @@ function listLit(this: ref TC, x: ListLit, expected: Type): Type
         return errorT()
     let outer := this.rangeOf
     this.rangeOf := x.span
+    for item in x.items do
+        this.placeLambda(item, "list item")
     let item := this.sharedItems(x.items, x.span)
     this.rangeOf := outer
     return builtin("List", [item])
@@ -6994,6 +7001,8 @@ function mapLit(this: ref TC, x: MapLit, expected: Type): Type
             "the type of '[:]' isn't known here; declare it: '{this.declared(x.span, "m", ty: "Map[K, V]", value: "[:]")}'",
         )
         return errorT()
+    for en in x.entries do
+        this.placeLambda(en.value, "map value")
     let k := this.sharedItems(for en in x.entries do en.key, x.span)
     let v := this.sharedItems(for en in x.entries do en.value, x.span)
     return this.env.sys("Map").value().named([k, v])
@@ -9033,18 +9042,18 @@ function prepare(this: ref TC, args: List[Arg], hints: List[Type] := [], trial: 
         var itemFlex: List[Type] := []
         case a.value of
             ListLit(l):
-                let byHint := l.hasConditional() or hinted and this.env.isBitSet(hints[i])
+                let byHint := l.hasConditional() or l.hasLambda() or hinted and this.env.isBitSet(hints[i])
                 if l.items.length() > 0 and hinted and byHint then
                     { An `if` of different variants gets the element type from the one
                       candidate's parameter, not from the other items (#185), and so do
-                      the bare members of a `BitSet` literal. }
+                      the bare members of a `BitSet` literal and lambdas. }
                     t := this.value(a.value, hints[i])
                 else if l.items.length() > 0 then
                     items := this.listItems(l)
                     for item in l.items do
                         itemFlex.add(this.flex(item))
                     f := listLitT()
-                    if items.same() then
+                    if items.same() and not l.hasLambda() then
                         t := builtin("List", [items[0]])
                         this.types[a.value.exprId()] := t
             MapLit(m):
@@ -9073,12 +9082,16 @@ function prepare(this: ref TC, args: List[Arg], hints: List[Type] := [], trial: 
 
 { Types the items of a list literal argument; they may differ (variants that fit a union
   parameter). A type's name may be an enum's member (`bareItems`), so `finish` reports it
-  when it isn't. }
+  when it isn't. A lambda isn't typed: its parameter's element type gives it its type
+  (`itemsFit`). }
 function listItems(this: ref TC, l: ListLit): List[Type]
     var types: List[Type] := []
     for item in l.items do
         let first := if types.length() = 0 then noType() else types[0]
-        types.add(if this.isTypeName(item) then errorT() else this.beside(item, Shared(types: [first])))
+        if item.unparen() is Lambda(_) then
+            types.add(noType())
+        else
+            types.add(if this.isTypeName(item) then errorT() else this.beside(item, Shared(types: [first])))
     return types
 
 { Whether `e` is the bare name of a type that isn't a value. }
@@ -9115,12 +9128,21 @@ function hasConditional(this: ListLit): Boolean
         if item.unparen() is IfExpr(_) then return true
     return false
 
+{ Whether an item of `this` is a lambda. }
+function hasLambda(this: ListLit): Boolean
+    return this.items.any(item => item.unparen() is Lambda(_))
+
 { Whether list literal items share one type. }
 function same(this: List[Type]): Boolean
     for t in this do
         if not t.hasError() and not this[0].hasError() and not (t = this[0]) then
             return false
     return true
+
+{ Notes `e`, if it is a lambda, as being in `place` (`lambdaPlaces`). }
+procedure placeLambda(this: ref TC, e: Expr, place: String)
+    if e.unparen() is Lambda(l) then
+        this.lambdaPlaces[l.id] := place
 
 function argDesc(this: CArg): String
     if not this.flex.known() then return this.ty.show()
@@ -9139,7 +9161,7 @@ function argDesc(this: CArg): String
     if this.flex = branchesT() then return "an expression whose branches differ"
     if this.flex = listLitT() then
         if this.ty.known() then return this.ty.show()
-        let shown := for t in this.items do t.show()
+        let shown := for i, t in this.items.indexed() do if this.itemFlex[i] = lambdaT() then "a lambda" else t.show()
         return "[{shown.join(separator: ", ")}]"
     return "overloaded function"
 
@@ -9768,7 +9790,7 @@ function flexFit(this: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): I
         return if t.known() and this.assignable(t, w) then 1 else -1
     if k = lambdaT() then  { its body is checked once the call is chosen (`finish`) }
         if want is FuncT(f) then
-            if a.expr is Lambda(l) then
+            if a.expr.unparen() is Lambda(l) then
                 if f.params.length() = l.params.length() then
                     let fit := this.lambdaFit(l, f, var s, vars)
                     let same := (for p in l.params do p.isVar) = f.isVar
@@ -9963,11 +9985,11 @@ function itemsFit(this: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): 
     let elem := want.argsOf()[0]
     var s2 := s
     var tier := 1
-    { Items of fixed types first, so they decide `T`; then the literals take theirs. }
+    { Items of fixed types first, so they decide `T`; then the literals and lambdas take theirs. }
     var literals: List[Integer] := []
     for i := 0 to a.items.length() - 1 do
         let t := a.items[i]
-        if i < a.itemFlex.length() and (a.itemFlex[i] = intLitT() or a.itemFlex[i] = realLitT()) then
+        if i < a.itemFlex.length() and (a.itemFlex[i] in [intLitT(), realLitT(), lambdaT()]) then
             literals.add(i)
             continue
         var s3 := s2
@@ -10052,11 +10074,11 @@ procedure variantTest(this: TC, t: VariantTest)
         fixes: [Fix(description: "write '{shown}'", edits: [Edit(span: t.span, text: asked)])],
     )
 
-{ Whether a list literal argument has integer or real literal items, which are checked
-  again once their element type is known. }
+{ Whether a list literal argument has integer or real literal items or lambdas, which are
+  checked again once their element type is known. }
 function hasLiteralItem(this: CArg): Boolean
     for f in this.itemFlex do
-        if f = intLitT() or f = realLitT() then return true
+        if f in [intLitT(), realLitT(), lambdaT()] then return true
     return false
 
 { Item `i` of the list literal `this` (in parentheses or not). }
