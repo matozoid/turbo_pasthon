@@ -4166,8 +4166,9 @@ let adults := for p in people do if p.age >= 18 then p.name
 or to end the list on what is found? Then the body is a block below `do`, as the branch of an
 `if` expression can be (§9.3). Its last line gives the item, as a body after `do` would;
 `continue` leaves the item out, and `break` ends the list with the items so far. A `case` may be
-the whole body, its arms as those of a `case` expression, and a branch of an `if` there may be a
-block:
+the whole body: each arm gives the item as a body after `do` would, on its line or as a block
+below whose last line gives it, so an `if` without `else` there leaves the item out too. A branch
+of an `if` there may be a block:
 
 ```pascal
 let entries := for line in lines do
@@ -4230,7 +4231,8 @@ The loops:
 Leaving items out:
 
 - The value of a branch is the value of the `for` expression too, so an `if` without `else`
-  leaves items out there as well, and so does one in parentheses:
+  leaves items out there as well, as does one that is an arm of a `case` that is the body or the
+  last line of such an arm's block, and one in parentheses:
   ```pascal
   for x in xs do if x > 0 then if x < 9 then x         { those from 1 to 8 }
   for x in xs do if x > 0 then if x < 9 then x else 9  { the `else` is the inner `if`'s }
@@ -4250,8 +4252,8 @@ Layout:
 
 Bodies as blocks:
 
-- The block is below `do`, or below a `then` or `else` of the `if` after `do` or of an `if` on
-  the last line of such a block. Its last line is what could stand after `do`: an expression, an
+- The block is below `do`, below an arm of a `case` that is the body, or below a `then` or
+  `else` of the `if` after `do` or of an `if` on the last line of such a block. Its last line is what could stand after `do`: an expression, an
   `if` that leaves items out, a `case`, or it is `continue`, `break` or `return`. A declaration,
   an assignment, a loop there is `E0842`, and the call of a procedure `E0306`.
 - A `case` stands as the whole body, or as the last line of a block; as a branch of an `if` on

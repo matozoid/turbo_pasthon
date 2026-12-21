@@ -2715,16 +2715,6 @@ seed that builds the compiler with System, refuses (`E0305`). So a generic routi
 take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
 lose "but the `Bits` types".
 
-### #441 The random programs write a `for` expression whose arm ends in an `if` without `else`
-
-tests · bug · filed 2026-12-21, from the random programs while doing #400
-
-Seeds 6343, 6457 and 6463 (`RandomPrograms build/pst 6000 500`) give programs that the compiler refuses, the
-compiler of master too: `E0300` "expected Duo, found Option[Duo]" (and `Shape`, `function(Integer): Integer`). Each
-is a `for` expression with a `case` whose `else` arm is a block (#437) that ends in an `if ... then Duo(...)` without
-`else`, which gives an `Option` (SPEC §9.3), or in a statement. The writer of those arms (tests/RandomPrograms.pst)
-should end such a block with a value of the item's type, or `continue`.
-
 ### #442 "b66 is reached with other owned values" in a random program, on master too
 
 compiler · bug · filed 2026-12-21, from the random programs while doing #400
@@ -2735,6 +2725,17 @@ b65(v1464, v1445)", with the compiler of master (7301787c) as with the one of #4
 program is RandomPrograms' seed 6083, and its `build` is where to start.
 
 ## Closed
+
+### #441 The random programs write a `for` expression whose arm ends in an `if` without `else`
+
+tests · bug · filed 2026-12-21, from the random programs while doing #400
+
+Seeds 6343, 6457 and 6463 (`RandomPrograms build/pst 6000 500`) give programs that the compiler refuses, the
+compiler of master too: `E0300` "expected Duo, found Option[Duo]" (and `Shape`, `function(Integer): Integer`). Each
+is a `for` expression with a `case` whose `else` arm is a block (#437) that ends in an `if ... then Duo(...)` without
+`else`, which gives an `Option` (SPEC §9.3), or in a statement. The writer of those arms (tests/RandomPrograms.pst)
+should end such a block with a value of the item's type, or `continue`.
+Done 2026-12-21: the compiler was wrong, not the writer. SPEC §9.4 says the last line of a block in a `for` expression is what could stand after `do`, an `if` that leaves items out among them, and that the value of a branch is the value of the `for` expression; the arms of a `case` that is the body were still checked as those of a `case` expression, where such an `if` gives an `Option`. The parser now makes that `case` a `case` statement whose arms give the item as a body after `do` does: an `if` without `else` as an arm, or as the last line of an arm's block, leaves the item out; `continue`, `break` and `return` there are statements; an arm's block counts for `W0820` as a block of the body. SPEC §9.4 says it of the arms in so many words. Case build.for-blocks (debug and release, valgrind); seeds 6343, 6457 and 6463 now build and agree. `pst lsp`, `pst mcp`, `query` and `index` were checked: they see the arms as before, nothing to change.
 
 ### #438 `Random` multiplies and adds `UInt64`s that wrap around by hand: 5.6% of Lumen
 

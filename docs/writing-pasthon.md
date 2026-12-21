@@ -191,7 +191,8 @@ statement. A block of more than ten lines is a routine of its own, called in the
 
 Does the item of a `for` expression need statements first, or is it at times left out or the end
 of the list? Then the body is a block below `do`, whose last line gives the item; `continue` leaves
-it out and `break` ends the list. A `case` can be the body, and a branch of its `if` a block:
+it out and `break` ends the list. A `case` can be the body, each arm giving the item as the body
+does (an `if` without `else` there leaves it out too), and a branch of its `if` a block:
 
 ```pascal
 let entries := for line in lines do

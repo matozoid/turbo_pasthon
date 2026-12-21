@@ -2320,6 +2320,11 @@ procedure placeItems(var this: State, s: Stmt)
             if x.elseBody is Some(eb) then
                 for b in eb.stmts do
                     this.placeItems(b)
+        Case(x):
+            for arm in x.arms do
+                if arm.body is Block(body) then
+                    for b in body.stmts do
+                        this.placeItems(b)
         else:
             pass
 
@@ -2637,7 +2642,7 @@ function forBody(this: ref State, branch: Boolean := false): Parsed[Block]
                 message: "a 'case' can be the whole body of a 'for' expression, or the last line of a block, but not a branch of its 'if' on the line; write the branch as a block below 'then' or 'else', whose last line is the 'case'",
             )
         let c := try this.caseExpr()
-        return Ok(alone(ForValue(span: c.exprSpan(), value: c)))
+        return Ok(alone(this.itemCase(c)))
     if not this.at(TokenKind.KwIf) then return Ok(alone(forValue(try this.expr())))
     this.step()
     var conds: List[Expr] := []
@@ -2675,6 +2680,55 @@ function forBody(this: ref State, branch: Boolean := false): Parsed[Block]
         return Ok(alone(ForValue(span: span, value: e)))
     this.continues(conds, items, skips, hasElse: hasElse)
     return Ok(alone(itemIf(span, conds, items, hasElse: hasElse)))
+
+{ The `case` that is the body of a `for` expression, or the last line of a block of it, as the
+  `case` statement that gives the item in each arm: an arm's value, or the last line of its
+  block, gives it as a body after `do` would, so an `if` without `else` there leaves the item
+  out (SPEC §9.4). }
+function itemCase(var this: State, c: CaseExpr): Stmt
+    var arms: List[CaseArm] := []
+    for arm in c.arms do
+        arms.add(CaseArm(span: arm.span, labels: arm.labels, body: this.itemOf(arm.value)))
+    return Case(span: c.span, subject: c.subject, arms: arms)
+
+{ The statements that give `e`, an arm of a `case` that is the body of a `for` expression or a
+  branch of an `if` in such an arm, as the item. A block is a block of the body (`W0820`). }
+function itemOf(var this: State, e: Expr): Block
+    case e of
+        BlockValue(b):
+            this.placed.add(b.id)
+            let first := if b.body.stmts.length() > 0 then b.body.stmts[0].stmtSpan() else b.value.exprSpan()
+            let span := join(first, b: b.value.exprSpan())
+            this.forBlocks.add(span)
+            var stmts := b.body.stmts
+            stmts.append(this.itemOf(b.value).stmts)
+            return Block(span: span, stmts: stmts)
+        Leave(l):
+            this.placed.add(l.id)
+            return alone(l.stmt)
+        CaseExpr(c):
+            return alone(this.itemCase(c))
+        else:
+            pass
+    if e.unparen() is IfExpr(x) then
+        var plain := x.hasElse and x.elseValue.plainItem()
+        for b in x.branches do
+            plain := plain and b.value.plainItem()
+        if not plain then
+            var conds: List[Expr] := []
+            var items: List[Block] := []
+            for b in x.branches do
+                conds.add(b.cond)
+                items.add(this.itemOf(b.value))
+            if x.hasElse then
+                items.add(this.itemOf(x.elseValue))
+            return alone(itemIf(x.span, conds, items, hasElse: x.hasElse))
+    return alone(ForValue(span: e.exprSpan(), value: e))
+
+{ Whether `this`, a branch of an `if` in an arm of a `case` that is a `for` expression's body,
+  is a value on the line that has a value for every case, and so needs no statement. }
+function plainItem(this: Expr): Boolean
+    return not (this is BlockValue(_) or this is Leave(_) or this is CaseExpr(_) or this.leavesOut())
 
 { A body of a `for` expression that is one statement. }
 function alone(s: Stmt): Block
