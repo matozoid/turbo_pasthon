@@ -2720,6 +2720,49 @@ arm was `assert false` in Gexiv2, Gtk and Binary is a `try`; not in the units th
 else to change. The random programs have no tests, so they don't write it. Left: reading standard input whole, to
 decide.
 
+### #439 After the next release: `for` expressions with blocks in the compiler and `Paths`
+
+cleanup · filed 2026-12-21, from #437
+
+v0.19 builds the compiler and can't read the body of a `for` expression that is a block (#437), so compiler/ and the
+units of std that it uses keep the `for` statements that only fill a list because the item needs lines before it.
+`W0806` points at them with "write '... := for ... do', with the lines below it and the item on the last", and
+check.repo leaves those warnings out for compiler/ and std/Paths.pst (`later` in its case). After the release: take
+the fixes where the block reads better, as std, lib and examples did, and drop that filter.
+
+### #440 After the next release: `plus`, `minus`, `times` and `negate` of the `Bits` types in System
+
+std · filed 2026-12-21, from #438
+
+System has the routines that the operators are (SPEC §4.4) for each number type, so a number meets a trait that asks
+for an operator. The `Bits` types (#438) have none yet: their bodies would be `a + b` on a `Bits8`, which v0.19, the
+seed that builds the compiler with System, refuses (`E0305`). So a generic routine whose trait asks for `plus` doesn't
+take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
+lose "but the `Bits` types".
+
+### #443 After the next release: `try` in the tests of the units that the compiler uses
+
+cleanup · filed 2026-12-21, from #431
+
+v0.19 builds the compiler and checks the tests of the units that it uses, and refuses `try` in a test (#431). So the
+tests of those units keep taking the values of their setups with `.value()` on a `Result`, which fails without the
+error, where std, lib and examples now write `let x := try f()`: System, Files, Paths, Env, Processes, Time and Clock
+of std, lib/json, and the others that the seed compiles with the compiler. After the release: their
+`let x := ....value()` of a `Result` in a test become `try`, as `pst check` tells which `.value()` are of an `Option`
+(`E0508`).
+
+### #444 After the next release: the compiler's routines that only pass on to the variants go
+
+cleanup · filed 2026-12-21, from #433
+
+v0.19 builds the compiler and doesn't know a call on a union that goes to its variant (#433), so compiler/AstDump.pst keeps
+two routines whose `case` only passes on: `typeOrExpr(this: TypeOrExpr, ...)` and `armBody(this: ArmBody, ...)`. After the
+release: give the variants' routines one name each and call that on the union, and look for others in compiler/ and the units
+of std that it uses. Also `withType` in Typecheck and `with` in Lsp, which stand for the body of a `for` expression as a
+block (#439).
+
+## Closed
+
 ### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
 
 language · design · filed 2026-12-21, from #422
@@ -2762,39 +2805,19 @@ union's decision, as `None` against `Some(3)` shows; the user turned down a defa
 implicit, and it would clash with #422's variants having no order). Two units that declare one of these for the same set of
 variants are an error as soon as both are in one program, whatever the order of reading. A union without a name has no unit
 and declares none; it gets a name for that.
-
-### #439 After the next release: `for` expressions with blocks in the compiler and `Paths`
-
-cleanup · filed 2026-12-21, from #437
-
-v0.19 builds the compiler and can't read the body of a `for` expression that is a block (#437), so compiler/ and the
-units of std that it uses keep the `for` statements that only fill a list because the item needs lines before it.
-`W0806` points at them with "write '... := for ... do', with the lines below it and the item on the last", and
-check.repo leaves those warnings out for compiler/ and std/Paths.pst (`later` in its case). After the release: take
-the fixes where the block reads better, as std, lib and examples did, and drop that filter.
-
-### #440 After the next release: `plus`, `minus`, `times` and `negate` of the `Bits` types in System
-
-std · filed 2026-12-21, from #438
-
-System has the routines that the operators are (SPEC §4.4) for each number type, so a number meets a trait that asks
-for an operator. The `Bits` types (#438) have none yet: their bodies would be `a + b` on a `Bits8`, which v0.19, the
-seed that builds the compiler with System, refuses (`E0305`). So a generic routine whose trait asks for `plus` doesn't
-take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
-lose "but the `Bits` types".
-
-### #443 After the next release: `try` in the tests of the units that the compiler uses
-
-cleanup · filed 2026-12-21, from #431
-
-v0.19 builds the compiler and checks the tests of the units that it uses, and refuses `try` in a test (#431). So the
-tests of those units keep taking the values of their setups with `.value()` on a `Result`, which fails without the
-error, where std, lib and examples now write `let x := try f()`: System, Files, Paths, Env, Processes, Time and Clock
-of std, lib/json, and the others that the seed compiles with the compiler. After the release: their
-`let x := ....value()` of a `Result` in a test become `try`, as `pst check` tells which `.value()` are of an `Option`
-(`E0508`).
-
-## Closed
+Done 2026-12-21, as decided: (1) a call on a union of a routine that each variant has goes to that of the variant, `E0515` where one
+has none or one that differs, and a union meets a trait so (SPEC §4.7; cases build.shared-routines and lsp.union-shared); (2) a union
+declares `equals`, `compare` and `hash` in its unit too, and two units that declare one of the routines for the same variants are
+`E0731`, whichever is read first (case build.union-own); (3) messages and hover name a union as the declaration that its type comes
+from writes it, and an inferred one by its variants (case build.union-names; build.union-deep says `GraphError`). Read so: a value's
+type comes from the parameter, field, result or variable that declares it, so `let v := parse(text)` is a `JsonValue`; `Option` and
+`Result` keep their names where they are inferred. A `compare` of a union gives no `=`, unlike that of a record: `=` stays that of
+the variants until there is an `equals`. The routine takes exactly the variant as `this`, no conversion. Of what the language calls
+only `toString` follows from the variants besides `=` and the hash, not `iter` or `next`. The examples lost their six routines that only
+passed on to the variants; those of the compiler wait for the release (#444). The random programs write shared calls and a union with
+its own `=`, hash and order. `pst query`, `index` and the MCP tools give the routine of each variant for such a call, and completion
+offers what the variants share. A label `List(x)` over `List[Integer] | String` no longer makes the compiler panic. tools/Reflect still
+asks for a name, since a decoder has to make the union.
 
 ### #442 "b66 is reached with other owned values" in a random program, on master too
 
