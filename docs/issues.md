@@ -2637,19 +2637,6 @@ check.type-brings-unit). `pst lsp` shows the new fix of `E0052` as a code action
 `pst query` had nothing to change. Left of this issue: the name bound by `is` in a lambda, `try` in a test, and
 reading standard input whole, to decide.
 
-### #432 After the next release: unions without a name in the compiler
-
-cleanup · filed 2026-12-21, from #422
-
-v0.18 builds the compiler and can't read a union written where a type is (#422), so compiler/ and the units of std that it
-uses keep naming each union. None of theirs reads better without its name now (each is used in three places or more:
-`BlockLine`, `TokenValue`, `MatchResult`, `ExternItem`, ...), so nothing waits to be rewritten; after the release, new
-code there may write one where it is used once, as the guide says.
-
-2026-12-21: v0.18 is the seed now, but it doesn't read them either: #422 (84404f38, 02:07) came after its tag
-(00:05), and v0.18 says `E0040` "expected ')' to close the parameter list, found '|'" to
-`function label(x: Integer | String)`. So new code in compiler/ and its units of std names each union until v0.19.
-
 ### #433 A union without a name has no unit: no `toString`, no codec, no routine that a trait asks for
 
 language · design · filed 2026-12-21, from #422
@@ -2726,6 +2713,20 @@ as Pascal has none, a name of our own), or a type whose arithmetic wraps (`Word6
 and so can `Hashes`, which has the same two routines by hand.
 
 ## Closed
+
+### #432 After the next release: unions without a name in the compiler
+
+cleanup · filed 2026-12-21, from #422
+
+v0.18 builds the compiler and can't read a union written where a type is (#422), so compiler/ and the units of std that it
+uses keep naming each union. None of theirs reads better without its name now (each is used in three places or more:
+`BlockLine`, `TokenValue`, `MatchResult`, `ExternItem`, ...), so nothing waits to be rewritten; after the release, new
+code there may write one where it is used once, as the guide says.
+
+2026-12-21: v0.18 is the seed now, but it doesn't read them either: #422 (84404f38, 02:07) came after its tag
+(00:05), and v0.18 says `E0040` "expected ')' to close the parameter list, found '|'" to
+`function label(x: Integer | String)`. So new code in compiler/ and its units of std names each union until v0.19.
+Done 2026-12-21: looked again with v0.19 as the seed, nothing to change. Each union that compiler/ and its units of std name is used in three places or more, and the least used ones are in a field and in routines' results (`BlockLine`, `ExternItem`, `MatchResult`, `TypeBody`) or have routines of their own (`TokenValue`'s `valueOf`), which a union without a name can't have (#433). New code there may write one where it is used once, as the guide says.
 
 ### #430 After the next release: blocks as branches in the compiler
 
