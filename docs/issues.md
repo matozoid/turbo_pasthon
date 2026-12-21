@@ -2365,6 +2365,11 @@ went: Display's `trimEnd`, Runner's `withoutLastLineEnds`, Edit's `withoutTraili
 LibXml2; compiler/Parser.pst keeps its own (spaces and tabs only), as another change works there. The guide says when.
 `pst query complete` offers them after the dot; `pst lsp` and `pst mcp` have nothing else to change.
 
+**Decided with the user, 2026-12-21 (Claude's proposal):** `w.join()` waits until a worker has ended. It drops the messages
+that nobody read, and gives the error of a worker that can fail (`Err[E]`). Why: to wait for the end took a loop over
+values that nobody wants, and `join` is the word for it in Java, POSIX and Rust. Done the same day, in `Workers`; Runner
+uses it. It doesn't close the worker: one that takes messages needs `close` or `stop` first.
+
 ### #415 A `var` argument is converted to the union of the parameter: `set(var circle)` for a `var s: Shape`
 
 compiler · bug · filed 2026-12-20, found while building #391

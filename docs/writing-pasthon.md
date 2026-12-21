@@ -719,6 +719,9 @@ Not a `let` for each step only to make lines short.
   raise it: 4 to 8 for jobs that wait for a disk or a server, `coreCount()` for jobs that compute.
   Then the answers come in any order, so a job gives a record that says what its answer is about, as
   `Count` does. Never pair them with the jobs by their place.
+- Must a worker have ended before the program goes on, for instance to remove the files it writes? Then
+  `w.join()` after `w.close()` or `w.stop()`, and `try w.join()` for one that can fail. It drops the
+  messages that nobody read, so to use them, loop over `w.awaited()`, which waits for the end as well.
 - Starting programs is waiting too: for commands that mostly sleep or wait for a server, `atOnce`
   can be as high as the number of them that the machine can hold, such as 32.
 - A program that also waits for something else, such as a window or its standard input, never calls

@@ -5968,6 +5968,9 @@ for f in searcher.awaited() do writeln(f.title)
 - `x.stop()` asks to stop. Then each wait in it ends: its loop over messages, `awaited()` of
   its own jobs and workers, `send`, and `pause(milliseconds)`. One that computes long asks `stopping()`. Jobs in line never start. What
   was sent before can still be read.
+- `w.join()` waits until the worker has ended, and lets go the messages that nobody read: for what may
+  only happen after it, such as removing its files. For a worker that takes messages, `close` or `stop`
+  comes first. For a `FallibleWorker` it gives the error of the worker, if that wasn't read yet: `try w.join()`.
 - When the last copy of a group or a worker goes, it is asked to stop, and the program waits until it
   has ended. So none is left over, also after a `return` in the middle.
 - A worker that gives another error than `Stopped` is a `FallibleWorker[In, Out, E]`. Its messages

@@ -54,5 +54,8 @@ program's own directory. A program on an older release first goes to v0.19
 
 ## The libraries
 
+- **`Workers`**: `w.join()` waits until a worker has ended and drops what it sent and nobody read; it gives the
+  error of a worker that can fail. Nothing has to change. A loop over `awaited()` whose body does nothing can be
+  `w.join()`.
 - **`Random`**: `nextBits` gives a `Bits64` instead of a `UInt64`: the same bits. `Integer(g.nextBits() shr 1)`
   stays as it is; where a `UInt64` is needed, `UInt64(g.nextBits())`. The numbers for a seed are the same.
