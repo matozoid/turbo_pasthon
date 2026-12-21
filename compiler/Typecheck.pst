@@ -27,6 +27,8 @@ const
     FormWidth = 100
     { The most lines of a branch written as a block without W0820 (SPEC §9.3). }
     LongBranch = 10
+    { The operator routines that a type has for itself, and that not only a record can have. }
+    Own = ["equals", "compare", "hash"]
 
 type
     { ----------------------------------------------------------- signatures }
@@ -455,9 +457,9 @@ type
         unoperated: List[ref Unit] := []
         { Resource record id -> its destroy hook. }
         hookMap: Map[Integer, ref Symbol]
-        { "record id|equals" (or compare, hash) -> the record's own operator routine
-          (SPEC §4.4). }
-        opMap: Map[String, ref Symbol]
+        { "type id|equals" (or compare, hash) -> the own operator routine of the record
+          (SPEC §4.4) or union (§4.7). Only two units that name the same union have two. }
+        opMap: Map[String, List[ref Symbol]]
         { "unit name|plus" (or another operator routine that isn't a record's own
           `=`, `<` or hash) -> the unit's routines of that name. }
         opRoutines: Map[String, List[ref Symbol]]
@@ -482,6 +484,14 @@ type
           unification. }
         unionsByKey: Map[String, Type] := [:]
         genericUnions: List[ref Symbol] := []
+        { By the id of a union in one of those two: the other unions that are names of it, or of an
+          instance of it. }
+        unionNames: Map[Integer, List[ref Symbol]] := [:]
+        { In a run over several files: the names of the units of the file checked last. Those
+          that only other files use declare nothing for its unions. Empty: all units. }
+        within: Set[String] := []
+        { The pairs of routines of two units for one union that are reported. }
+        clashes: Set[String] := []
         { The unions of the units added that aren't read yet, in the order `warmUnions` reads them. }
         unread: List[ref Symbol] := []
 
@@ -1087,7 +1097,7 @@ export function hooks(this: ref Env): Map[Integer, ref Symbol]
   give record R its own `=`, `<` and hash, by "record id|name". The others (`plus`, `minus`,
   `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt`) are what `+`,
   `-`, `*`, `/`, unary `-`, `in`, `c[k]` and `c[k] := v` stand for, by "unit name|name". }
-export function userOps(this: ref Env): Map[String, ref Symbol]
+export function userOps(this: ref Env): Map[String, List[ref Symbol]]
     if this.unoperated.length() = 0 then return this.opMap
     let units := this.unoperated
     this.unoperated := []
@@ -1134,14 +1144,17 @@ export function operatorOf(this: ref Env, sym: ref Symbol): String
 procedure addOp(this: ref Env, u: ref Unit, sym: ref Symbol)
     let name := sym.name
     let self := this.forType(u.name, this.sig(sym), name)
-    if self is None or this.kindOf(self.value()) <> "record" or this.misuse(u, sym) is Some(_) then return
-    if name in ["equals", "compare", "hash"] then
+    if self is None or this.misuse(u, sym) is Some(_) then return
+    let kind := this.kindOf(self.value())
+    if kind <> "record" and (kind <> "union" or not (name in Own)) then return
+    if name in Own then
         let rs := self.value().namedSym().value()
         let k := "{rs.id}|{name}"
-        if k in this.opMap then
+        this.opMap.putIfAbsent(k, [])
+        if this.opMap[k].any(s => s.unitName = sym.unitName) then
             this.envError(sym.span.value(), u.path, "E0731", "'{rs.name}' already has a '{name}'")
             return
-        this.opMap[k] := sym
+        this.opMap[k].add(sym)
     else
         let k := "{u.name}|{name}"
         this.opRoutines.putIfAbsent(k, [])
@@ -1161,6 +1174,90 @@ function homeOf(t: Type): String
         BuiltinT(b): if b.name = "Ptr" then "C" else "System"
         else: "System"
 
+{ The units in which `t` is declared: that of `homeOf`, and for a union each that has a name for it
+  (SPEC §4.7), in the order of their names; "" if it is in none, as a union without a name. }
+function homes(this: ref Env, t: Type): List[String]
+    if t is RefT(r) then return this.homes(r)
+    if this.kindOf(t) <> "union" then return [homeOf(t)]
+    var out: List[String] := []
+    for s in this.namesOf(t) do
+        if not (s.unitName in out) then
+            out.add(s.unitName)
+    out.sort()
+    return if out.length() = 0 then [""] else out
+
+{ The declared unions of the units of this program that are the union `t`. }
+function namesOf(this: ref Env, t: Type): List[ref Symbol]
+    let own := t.namedSym().value()
+    var out := if own.unitName <> "" and this.isWithin(own.unitName) then [own] else []
+    for a in this.unionNames.getOr(own.id, default: []) do
+        let d := this.decl(a)
+        var s: Subst := [:]
+        if this.isWithin(a.unitName) and unify(d.sameAs.value(), t, var s, setOf(d.params)) then
+            out.add(a)
+    return out
+
+{ Whether the program checked now has the unit `name`. }
+function isWithin(this: Env, name: String): Boolean
+    return this.within.length() = 0 or name in this.within
+
+{ E0731 for each routine that the language calls by itself that two units declare for one union,
+  each having a name for it (SPEC §4.7): at the one of the later unit, in the order of their names
+  with `System` first and the program last. }
+procedure declaredTwice(this: ref Env)
+    if this.unionNames.length() = 0 then return
+    for _, names in this.unionNames do
+        for a in names do
+            if not this.isWithin(a.unitName) then continue
+            let t := this.decl(a).sameAs.value()
+            let homes := this.homes(t)
+            if homes.length() < 2 then continue
+            var units := for n in homes do if this.units.get(n) is Some(u) then u
+            units.sort(less: (u, v) => u.reportOrder() < v.reportOrder())
+            for name in concat(Own, ["toString", "iter", "entries", "next"]) do
+                var first: Option[ref Symbol] := None
+                for u in units do
+                    for sym in u.top.getOr(name, default: []) do
+                        if not sym.kind.isRoutine() or not this.isFor(sym, t) then continue
+                        if first is None then
+                            first := Some(sym)
+                        if first is Some(f) and f.unitName <> sym.unitName then
+                            this.clash(f, sym, t)
+
+function reportOrder(this: Unit): String
+    let place := if this.name = "System" then 0 else if this.parsed.file.kind = "program" then 2 else 1
+    return "{place} {this.name}"
+
+{ Whether the routine `sym`, which the language calls by itself, is one for the union `t`, or for an
+  instance that it and `t` both can be. }
+function isFor(this: ref Env, sym: ref Symbol, t: Type): Boolean
+    let g := this.sig(sym)
+    var open: List[Integer] := []
+    t.paramsIn(var open)
+    let vars := setOf(g.tparams) + open.toSet()
+    for p in this.forTypes(g, sym.name) do
+        var s: Subst := [:]
+        if this.kindOf(p) = "union" and unifyBoth(p, t, var s, vars) then return true
+    return false
+
+procedure clash(this: ref Env, first, second: ref Symbol, t: Type)
+    let key := "{first.id}|{second.id}"
+    if key in this.clashes then return
+    this.clashes.add(key)
+    { As the unit of the second writes it, so that it isn't by which one is read first. }
+    let own := t.namedSym().value()
+    let written := for s in this.namesOf(t) do if s.unitName = second.unitName and s <> own then s
+    let vs := (
+        if own.unitName = second.unitName or written.length() = 0 then this.variants(t)
+        else this.decl(written[0]).variants
+    )
+    this.envError(
+        second.span.value(),
+        second.file,
+        "E0731",
+        "the union {vs.shownUnion()} already has a '{first.name}', in unit '{first.unitName}' ({first.location()}): a union that two units name is one type, so one of them declares it",
+    )
+
 { The types of the parameters of `g`, called `name`, that can be the one that it is for: either
   operand of an operator with two, for `hash` what comes with the `Hasher`, else the first. }
 function forTypes(this: Env, g: Sig, name: String): List[Type]
@@ -1172,9 +1269,9 @@ function forTypes(this: Env, g: Sig, name: String): List[Type]
     )
 
 { The type for which unit `home` declares `g`, called `name`; None if it is for another unit's. }
-function forType(this: Env, home: String, g: Sig, name: String): Option[Type]
+function forType(this: ref Env, home: String, g: Sig, name: String): Option[Type]
     for t in this.forTypes(g, name) do
-        if homeOf(t) = home then return Some(t)
+        if home in this.homes(t) then return Some(t)
     return None
 
 { What is wrong with `sym`, a routine of unit `u` that has the name of one that the language calls
@@ -1200,25 +1297,30 @@ function misuse(this: ref Env, u: ref Unit, sym: ref Symbol): Option[Misuse]
         return None
     if found is None and types.length() > 0 then
         let first := types[0]
-        let home := homeOf(first)
-        if home = "" then
+        let homes := this.homes(first)
+        if homes[0] = "" and this.kindOf(first.unref()) = "union" then
+            return Some(Misuse(
+                code: "E0734",
+                message: "'{name}' for {first.show()} belongs in the unit of that type, and a union without a name is in none: give it a name, 'Name = {first.unref().show()}', and declare '{formOf(name, "Name")}' beside it",
+            ))
+        if homes[0] = "" then
             return Some(Misuse(
                 code: "E0734",
                 message: "'{name}' for any type, as '{first.show()}' is, belongs in 'System': the language calls it by itself, and the same one from every unit. Declare one for each type, in its unit, or give this one another name",
             ))
-        let others := (
-            for t in types
-            do if name <> "hash"
-            and homeOf(t) <> home
-            and homeOf(t) <> "" then " or '{homeOf(t)}'"
-        )
+        var shown: List[String] := []
+        for t in if name = "hash" then [first] else types do
+            for home in this.homes(t) do
+                if home <> "" and not ("'{home}'" in shown) then
+                    shown.add("'{home}'")
         return Some(Misuse(
             code: "E0734",
-            message: "'{name}' for {first.show()} belongs in the unit of that type, '{home}'{others.join()}: the language calls it by itself, and the same one from every unit. Give this one another name, or declare a type of your own",
+            message: "'{name}' for {first.show()} belongs in the unit of that type, {shown.join(separator: " or ")}: the language calls it by itself, and the same one from every unit. Give this one another name, or declare a type of your own",
         ))
     let self := found.getOr(thisT())
     let rec := if found is None then "T" else if name.isOpName() then self.unref().show() else self.show()
-    if found is Some(_) and name.isOpName() and not (self is RefT(_)) and this.kindOf(self) <> "record" then
+    let kind := this.kindOf(self)
+    if found is Some(_) and name.isOpName() and not (self is RefT(_)) and kind <> "record" and (kind <> "union" or not (name in Own)) then
         return Some(Misuse(
             code: "E0730",
             message: "'{name}' is the operator {opText(name)} of a record, and {rec} is none: give this routine another name",
@@ -1228,9 +1330,10 @@ function misuse(this: ref Env, u: ref Unit, sym: ref Symbol): Option[Misuse]
     if found is None or name.isOpName() and self is RefT(_) then
         ok := false
     { One equality for all `Ring[T]`. }
-    if name in ["equals", "compare", "hash"] and self is NamedT(n) then
-        ok := ok and n.args = (for p in g.tparams do p.param())
     var why := ""
+    if name in Own and self is NamedT(n) and ok and n.args <> (for p in g.tparams do p.param()) then
+        ok := false
+        why := ", for every '{n.sym.name}[...]'"
     if name = "destroy" then
         if g.tparams.length() > 0 then
             ok := false
@@ -1390,10 +1493,13 @@ function opText(name: String): String
         else:
             return "'c[k] := v'"
 
-{ Record `t`'s own `equals`, `compare` or `hash`, if it has one. }
+{ The own `equals`, `compare` or `hash` of the record or union `t`, if it has one. }
 export function userOp(this: ref Env, t: Type, name: String): Option[ref Symbol]
-    if this.kindOf(t) <> "record" then return None
-    return this.userOps().get("{t.namedSym().value().id}|{name}")
+    let kind := this.kindOf(t)
+    if kind <> "record" and kind <> "union" then return None
+    for s in this.userOps().getOr("{t.namedSym().value().id}|{name}", default: []) do
+        if this.isWithin(s.unitName) then return Some(s)
+    return None
 
 { The operator routines called `name` that can apply to operands of types `ts`: those of
   the units of the records among them, which the records bring (SPEC §4.10), whose
@@ -1405,7 +1511,8 @@ function opRoutines(this: TC, ts: List[Type], name: String): List[Cand]
     var units: List[String] := []
     var out := this.boundOps(ts, name)
     for t in ts do
-        if this.env.kindOf(t) = "record" and this.env.typeUnit(t) is Some(u) then
+        if this.env.kindOf(t) <> "record" then continue
+        for u in this.env.typeUnits(t) do
             if not (u.name in units) then
                 units.add(u.name)
                 for s in this.env.opRoutines.getOr("{u.name}|{name}", default: []) do
@@ -2050,6 +2157,9 @@ procedure classify(this: ref Env, sym: ref Symbol)
         t.namedIn(var inside)
         if not inside.containsSym(sym) then
             d.sameAs := Some(t)
+            if t.namedSym() is Some(own) then
+                this.unionNames.putIfAbsent(own.id, [])
+                this.unionNames[own.id].add(sym)
             return
     if d.params.length() = 0 then
         this.unionsByKey[vs.setKey()] := sym.named([])
@@ -2462,16 +2572,16 @@ export function visibleRoutines(this: ref TC, name: String): List[ref Symbol]
     return for s in this.visible(name) do if s.kind.isRoutine() then s
 
 { The unit that declares `t` (behind a `ref`, its target's), which a value of type `t`
-  brings along (SPEC §4.10). None for primitives, System's generic types and type
-  parameters. }
-function typeUnit(this: Env, t: Type): Option[ref Unit]
+  brings along (SPEC §4.10); for a union, each that has a name for it. None for primitives,
+  System's generic types and type parameters. }
+function typeUnits(this: ref Env, t: Type): List[ref Unit]
     case t of
-        NamedT(n):
-            return this.units.get(n.sym.unitName)
+        NamedT(_):
+            return for home in this.homes(t) do if this.units.get(home) is Some(u) then u
         RefT(r):
-            return this.typeUnit(r)
+            return this.typeUnits(r)
         else:
-            return None
+            return []
 
 { The routines called `name` that count for a value of type `t` where the code doesn't name one
   (SPEC §4.10). One that the language calls by itself is in the unit of `t`, exported or not, or is
@@ -2480,18 +2590,19 @@ function typeUnit(this: Env, t: Type): Option[ref Unit]
   for them, by the unit `asking` that declares the trait. }
 export function typeRoutines(this: ref TC, t: Type, name: String, asking: String := ""): List[ref Symbol]
     if name.isLanguageName() then
-        let home := homeOf(t)
+        let homes := this.env.homes(t)
         var own: List[ref Symbol] := []
-        for u in [this.env.units.get(home), this.env.units.get("System")] do
-            if u is Some(x) then
+        for n in if "System" in homes then homes else concat(homes, ["System"]) do
+            if this.env.units.get(n) is Some(x) then
                 for s in x.top.getOr(name, default: []) do
                     if not s.kind.isRoutine() or own.containsSym(s) then continue
-                    if x.name <> "System" or s.exported and (home = "System" or this.env.sig(s).generality() = 2) then
+                    if x.name <> "System" or s.exported and ("System" in homes or this.env.sig(s).generality() = 2) then
                         own.add(s)
         return own
     var out := this.visibleRoutines(name)
-    for found in [this.env.typeUnit(t), this.env.units.get(asking)] do
-        if found is Some(u) and u <> this.home then
+    let asked := for u in [this.env.units.get(asking)] do if u is Some(x) then x
+    for u in concat(this.env.typeUnits(t), asked) do
+        if u <> this.home then
             for s in u.exports(name) do
                 if s.kind.isRoutine() and not out.containsSym(s) then
                     out.add(s)
@@ -2524,9 +2635,9 @@ export function ownAnswers(this: ref TC): List[Answer]
     return out
 
 { Whether `f`, a routine for a `t`, is seen from every unit that has a `t`. }
-function isBrought(this: Env, f: ref Symbol, t: Type): Boolean
+function isBrought(this: ref Env, f: ref Symbol, t: Type): Boolean
     if not f.exported then return false
-    return f.unitName = "System" or (if this.typeUnit(t) is Some(u) then u.name = f.unitName else false)
+    return f.unitName = "System" or this.typeUnits(t).any(u => u.name = f.unitName)
 
 { What `f` would be for, if it can be what the trait's routine `m` asks for and not every unit
   sees it. }
@@ -5507,7 +5618,8 @@ const
 function without(this: TC, name: String, t: Type, form: String := ""): String
     if t is ParamT(p) then
         return "'{p.name}' has no bound {if name = "toString" then "Printable" else if name = "iter" then "Iterable[J]" else "that asks for '{name}'"}"
-    let home := homeOf(t)
+    let homes := this.env.homes(t)
+    let home := if this.home.name in homes then this.home.name else homes[0]
     if home = "" and t is NamedT(_) then  { a union without a name (SPEC §4.7) }
         if name = "toString" then
             return "none of its variants has a 'toString', and a union without a name is in no unit, which could have one: declare it for each variant, or give the union a name and declare '{formOf(name, "Name")}' beside it"
@@ -7417,7 +7529,7 @@ function makers(this: ref Env, syms: List[ref Symbol], t: Type): List[Cand]
 { The functions of `syms` that a call on the type `t` can mean, for completion: not those that
   give any type at all. }
 export function makersOf(this: ref Env, syms: List[ref Symbol], t: Type): List[ref Symbol]
-    if this.typeUnit(t) is Some(u) then
+    for u in this.typeUnits(t) do
         for _, own in u.top do
             for s in own do
                 if s.exported and s.kind.isRoutine() and not syms.containsSym(s) then
@@ -8067,7 +8179,12 @@ function binary(this: ref TC, b: Binary, expected: Type): Type
             ParamT(p):
                 this.fail(b.opSpan, "E0710", "'{op}' needs '{p.name}: {wanted}'; add the bound")
             else:
-                this.fail(b.opSpan, "E0305", "'{op}' doesn't work on {t.show()}: it isn't {wanted}")
+                { An order isn't made of the variants' (SPEC §4.7): say so. }
+                let how := (
+                    if wanted = "Ordered" and this.env.kindOf(t) = "union" then " ({this.without("compare", t)})"
+                    else ""
+                )
+                this.fail(b.opSpan, "E0305", "'{op}' doesn't work on {t.show()}: it isn't {wanted}{how}")
     return booleanT()
 
 { Whether `this` is a `[...]` literal with a range `a..b` in it: a set. }
@@ -8737,9 +8854,9 @@ function calledOnType(this: TC, t: Type, name: String): String
   a unit that doesn't export it, or in the unit of the type, which isn't in `uses`. }
 function outOfSight(this: TC, t: Type, name: String): String
     var units := this.home.usedUnits()
-    let ofType := this.env.typeUnit(t)
-    if ofType is Some(u) and not units.any(v => v = u) then
-        units.add(u)
+    for u in this.env.typeUnits(t) do
+        if not units.any(v => v = u) then
+            units.add(u)
     for u in units do
         if u = this.home or u.std then continue
         for s in u.top.getOr(name, default: []) do
@@ -11825,7 +11942,8 @@ function builtinTraitOf(this: ref TC, t: Type, name: String): Boolean
                 else:
                     parts.add(a)
     let eq := this.env.userOp(t, "equals")
-    let cmp := this.env.userOp(t, "compare")
+    { The `=` of a union is that of its variants, also where it has an order (SPEC §4.7). }
+    let cmp := if kind = "union" then None else this.env.userOp(t, "compare")
     if name = "Equatable" and eq is Some(_) then
         return this.opHolds(t, eq.value())
     if name = "Equatable" and cmp is Some(_) then  { `=` is `compare(a, b) = Order.Equal` }
@@ -12552,6 +12670,7 @@ procedure checkUnits(this: ref Env, units: List[ref Unit], lints: Boolean)
         this.checker(u).run()
     this.c.checkCasing()
     this.checkBounds()
+    this.declaredTwice()
     this.deprecations()
     if lints then
         this.needlessRefs(units, shared: this.c.isShared())
@@ -12587,6 +12706,10 @@ export function checkNext(var this: Session, path: String, target: String := "")
         r := env.c.resolveInto(path)
     this.envs[target] := env
     if r.main is Some(m) then
+        env.within := (for u in m.closure() do u.name).toSet() + ["System"]
+        if env.unionNames.length() > 0 then  { what they have may be another unit's now }
+            env.satCache := [:]
+            env.satWhy := [:]
         env.checkUnits(r.units, lints: not this.keep)
         if m.parsed.file.kind = "program" then
             env.guest := Some(m)
@@ -12655,6 +12778,10 @@ procedure leave(this: ref Env)
                 unions[k] := t
         this.unionsByKey := unions
         this.genericUnions := for g in this.genericUnions do if g.unitName <> m.name then g
+        for id, syms in this.unionNames do
+            this.unionNames[id] := for s in syms do if s.unitName <> m.name then s
+        for k, syms in this.opMap do
+            this.opMap[k] := for s in syms do if s.unitName <> m.name then s
         for k, sym in this.sharedByKey do
             if sym.unitName = m.name then
                 this.shared.remove(sym.id)

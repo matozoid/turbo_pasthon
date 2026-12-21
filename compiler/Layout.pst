@@ -751,8 +751,15 @@ export function lambdaDesc(var this: Lay, label: String, types: List[Type], name
     return this.descriptorOf("lambda|{label}", kinds, name: "lambda", eq: "", drop: "", slots: concat([""], b: shown))
 
 { The descriptor of union `t`'s blocks holding variant `i`. }
-export function variantDesc(var this: Lay, t: Type, i: Integer, v: Type): String
-    return this.descriptor("{t.key()}/{i}", [v], name: t.show(), slots: [this.nameInside(v)])
+export function variantDesc(this: ref Lay, t: Type, i: Integer, v: Type): String
+    return this.descriptor(
+        "{t.key()}/{i}",
+        [v],
+        name: t.show(),
+        eq: if this.heldOp(t, "equals", noSpan()) then this.opLabel(noSpan(), t, "equals") else "",
+        hash: this.hashStub(t, noSpan()),
+        slots: [this.nameInside(v)],
+    )
 
 { The descriptor of lists of type `t`. }
 export function listDesc(var this: Lay, t: Type): String
@@ -1843,14 +1850,7 @@ export function recordDesc(this: ref Lay, t: Type, span: Span): String
         eq := this.opLabel(span, t, "equals")
     else if this.heldOp(t, "compare", span) then
         eq := this.stubLabel("eq", this.opLabel(span, t, "compare"))
-    var hash := ""
-    if this.heldOp(t, "hash", span) then
-        hash := this.stubLabel(
-            "hash",
-            this.opLabel(span, t, "hash"),
-            start: this.sysLabel(span, "newHasher", []),
-            finish: this.sysLabel(span, "hashed", []),
-        )
+    let hash := this.hashStub(t, span)
     return this.descriptor(
         t.key(),
         this.fieldTypes(t),
@@ -1860,7 +1860,17 @@ export function recordDesc(this: ref Lay, t: Type, span: Span): String
         slots: if this.checked then this.slotNames(t) else [],
     )
 
-{ Whether record `t` has an own `equals`, `compare` or `hash`, called `name`, that takes it. What its
+{ The label of the routine that gives a hash by the own `hash` of `t`, or "" if it has none. }
+function hashStub(this: ref Lay, t: Type, span: Span): String
+    if not this.heldOp(t, "hash", span) then return ""
+    return this.stubLabel(
+        "hash",
+        this.opLabel(span, t, "hash"),
+        start: this.sysLabel(span, "newHasher", []),
+        finish: this.sysLabel(span, "hashed", []),
+    )
+
+{ Whether record or union `t` has an own `equals`, `compare` or `hash`, called `name`, that takes it. What its
   bounds ask for is then looked up from the file `opSites` (SPEC §4.4). `span` needs it: where two
   parts of the program see different routines for it, it can't be the same everywhere. }
 export function heldOp(var this: Lay, t: Type, name: String, span: Span): Boolean
@@ -1909,10 +1919,15 @@ export function staticList(var this: Lay, t: Type): String
         this.descs[k] := lbl
     return this.descs[k]
 
-{ Whether union variant `v` is its own value in the union, not put in a block of the
+{ Whether variant `v` of the union `t` is its own value in the union, not put in a block of the
   union: a record, whose descriptor tells it from the other variants. }
-export function bare(var this: Lay, v: Type): Boolean
-    return this.kind(v) = "record" and not this.isCRecord(v) and not this.transparent(v)
+export function bare(var this: Lay, t, v: Type): Boolean
+    return not this.isBoxed(t) and this.kind(v) = "record" and not this.isCRecord(v) and not this.transparent(v)
+
+{ Whether each variant of the union `t` is in a block of the union, whose descriptor has the
+  union's own `=` or hash (SPEC §4.7). It asks `userOp`, as `isTransparent` does. }
+function isBoxed(this: Lay, t: Type): Boolean
+    return this.env.userOp(t, "equals") is Some(_) or this.env.userOp(t, "hash") is Some(_)
 
 { Whether record type `t` is represented by its only field's value, without a block:
   the field's type is never null (`nonNull`), and `t` has no `=`, `compare` or `hash` of
@@ -1965,7 +1980,7 @@ export function nonNull(var this: Lay, t: Type): Boolean
   `Option[ref Node]`): the first is 0 and the second is its field's value, so neither
   needs a block. }
 export function nullable(var this: Lay, t: Type): Boolean
-    if this.kind(t) <> "union" then return false
+    if this.kind(t) <> "union" or this.isBoxed(t) then return false
     let vs := this.env.variants(t)
     if vs.length() <> 2 then return false
     for i := 0 to 1 do
@@ -1979,7 +1994,7 @@ export function fieldCount(this: Lay, t: Type): Integer
 
 { The descriptor that a value of union `t` holding variant `i` (of type `v`) has. }
 export function variantTag(this: ref Lay, t: Type, i: Integer, v: Type, span: Span): String
-    if this.bare(v) then return this.recordDesc(v, span)
+    if this.bare(t, v) then return this.recordDesc(v, span)
     return this.variantDesc(t, i, v: v)
 
 { ------------------------------------------------------------------ arguments }
@@ -2406,8 +2421,8 @@ export function sysLabel(this: ref Lay, span: Span, name: String, targs: List[Ty
         sites[tp.id] := this.at.file
     return this.labelOf(span, sym, targs, sites: sites)
 
-{ The label of record `t`'s own `equals`, `compare` or `hash` routine (SPEC §4.4), for
-  its type arguments: `heldOp` says that there is one. }
+{ The label of the own `equals`, `compare` or `hash` of `t`, a record or a
+  union (SPEC §4.4), for its type arguments: `heldOp` says that there is one. }
 export function opLabel(var this: Lay, span: Span, t: Type, name: String): String
     let sym := this.env.userOp(t, name).value()
     var sites: Map[Integer, String] := [:]

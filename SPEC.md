@@ -1202,7 +1202,8 @@ Operator routines:
 - Their names, places and forms are fixed, as for everything that the language calls by itself
   (§4.10): in the unit of the record, or of one of the two operands, and as in the table, `R`
   being the record itself and not a `ref`. No other parameter is `var`, and none has a default.
-- Only a record has them: one for an enum or a union is `E0730`.
+- Only a record has them, and a union `equals`, `compare` and `hash` (§4.7): any other, and one for
+  an enum, is `E0730`.
 - The numbers, `Char`, `String` and enums have their operators from the compiler. `System`
   declares the routines for them too, which the operators don't call: `compare(a, b)` gives the
   `Order` of two integers, reals, characters, texts or members of an enum, and `plus`, `minus`,
@@ -1538,6 +1539,21 @@ that all of them have needs a `case`. `shapes[0].scaled(2.0)` is `E0515`: a `Rec
 `"{x}"` writes a union by the `toString` of its variants in the same way, and it meets a trait
 (§4.10) whose routines its variants have.
 
+**What the language calls for a union** (§4.10) can be declared for the union itself, in the unit
+that declares it:
+
+```pascal
+function toString(this: Shape): String
+    return "a shape of {this.area()}"
+
+function compare(a, b: Shape): Order            { by size }
+    return compare(a.area(), b.area())
+```
+
+Without an own `toString`, `=` or hash the union has those of its variants, and values of
+different variants are unequal. It never has an order without a `compare` of its own: `<` is
+`E0305` then, and the message shows what to declare.
+
 **A union in a wider one.** A value of a union is converted in the same way to a union that
 has all its variants, and holds there the variant that it held:
 
@@ -1600,8 +1616,7 @@ Writing a union:
   union has those variants: in a generic routine `Some[T] | None` is `Option[T]`, and
   `T | String` is `E0319`.
 - A union without a name is in no unit, so none of the routines that the language calls by itself
-  (§4.10) can be declared for it. It has the text and the `=` of its variants; one that needs
-  another `toString` gets a name, and that stands beside it.
+  can be declared for it (`E0734`). It gets a name for that, and they stand beside it.
 - Messages show a union by the name that the program wrote for it, else as it is written.
 
 Declaring a union:
@@ -1641,8 +1656,21 @@ What the variants share:
 - The parameters may have other names for each variant, unless the call gives one by name or needs
   it (§6.4). A parameter that the call leaves out has the default of the variant's own routine.
 - Of what the language calls by itself (§4.10) this gives a union a `toString`, and no `iter`,
-  `next`, `compare` or operator. `=` and the hash go by the variants in any case: two values are
-  equal if they hold the same variant and that is equal. `<` on a union is `E0305`.
+  `next` or `compare`.
+
+What the language calls for a union:
+
+- Of the operators a union can have its own `=`, order and hash, `equals`, `compare` and `hash`, in
+  the forms of §4.4; of the other routines that the language calls (§4.10) all but `destroy`.
+- They hold for every value of the type, also in a list, as a key, and in a record or another union
+  that has a value of it. A wider union, which has its variants, is another type and has its own.
+- A `compare` gives the order alone: `=` is still that of the variants, unless there is an
+  `equals`. The two should agree. With an own `equals` the union is `Hashable` only with an own
+  `hash`.
+- Each unit that declares a union with the same variants has a name for the one type, and can
+  declare them. If two of them declare the same one, that is `E0731` as soon as both units are in one
+  program. It is so for an instance too: `Maybe = None | Some[Integer]` is an `Option[Integer]`,
+  for which `System` has the `toString`.
 
 Where a union is expected:
 
@@ -1894,7 +1922,7 @@ as `toString` for `"{x}"`. These are they:
 | `for x in c` | `function iter(this: X): J`, with an iterator for `J` (§4.14) |
 | `for a, b in c` | `function entries(this: X): J`, with an iterator for `J` (§4.14) |
 | each turn of a loop over an iterator | `function next(var this: X): Option[T]`, or one that gives a `Result[Option[T], E]` for a `try for` (§4.14) |
-| an operator on a record, and the hash of a key | `equals`, `compare`, `hash`, `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt` (§4.4) |
+| an operator on a record or a union, and the hash of a key | `equals`, `compare`, `hash`, `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt` (§4.4) |
 | the end of a resource record | `procedure destroy(var this: X)` (§11.1) |
 
 Such a routine is declared in the unit of `X`, in exactly this form. So `"{x}"`, a loop and `a + b`
@@ -1972,7 +2000,8 @@ A call on a type, `X.name(...)`:
 
 What the language calls by itself:
 
-- The unit of a type is the one that declares it, for a `ref` that of what it refers to, and
+- The unit of a type is the one that declares it, for a union each that has a name for it (§4.7), for
+  a `ref` that of what it refers to, and
   `System` or `C` for what they declare: numbers, `String`, `List[Order]`, function types. An
   alias is the type that it stands for. Of an operator with two operands it is the unit of either.
 - Only `System` has such a routine for any type, such as the `iter` of an iterator. In another
@@ -7569,9 +7598,9 @@ CODE` gives the same line.
 | `E0710` | a generic routine does something with a `T` that its bounds don't promise (§8) |
 | `E0720` | instances of a generic in each other, more than 64 deep (§8.1) |
 | `E0730` | a routine with the name of one that the language calls by itself, such as `toString`, `next` or `plus`, in another form than is called (§4.10): give it another name |
-| `E0731` | a second `equals`, `compare` or `hash` for one record (§4.4) |
+| `E0731` | a second `equals`, `compare` or `hash` for one record or union (§4.4), or a second routine that the language calls by itself for a union that two units name (§4.7) |
 | `E0732` | an `elementAt` and a `setElementAt` for the same keys, but with different types of element (§4.4) |
-| `E0733` | an `equals`, `compare` or `hash` of a generic record for which two units see different routines, so that `=` wouldn't be the same everywhere (§4.4) |
+| `E0733` | an `equals`, `compare` or `hash` of a generic type for which two units see different routines, so that `=` wouldn't be the same everywhere (§4.4) |
 | `E0734` | a routine that the language calls by itself, such as `toString`, `next` or `plus`, in another unit than its type (§4.10): give it another name, or declare a type of your own |
 | `E0802` | branches of an `if`, `case` or `for` expression with different types that no union joins (§9.3, §4.7) |
 | `E0803` | an `if` or `for` expression as an operand, without parentheses (§9.3, §9.4) |

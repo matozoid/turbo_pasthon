@@ -586,7 +586,7 @@ export function loweredShared(this: ref Lay, inst: Inst, name: String): ref Fun
             w.declare(local.exprId(), only, Ty.Owned, flags: this.dropFlags(variant))
         else
             var place := Spot(root: root)
-            if not this.nullable(t) and not this.bare(variant) then
+            if not this.nullable(t) and not this.bare(t, variant) then
                 place.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields)))
             w.aliases[local.exprId()] := place
         var given := [local]
@@ -3363,7 +3363,7 @@ function steps(var this: Lay, t: Type, lb: Label): List[PatStep]
 function inVariant(var this: Lay, s: Spot, steps: List[PatStep]): Spot
     for st in steps do
         let variant := this.env.variants(st.t)[st.i]
-        if not this.nullable(st.t) and not this.bare(variant) then
+        if not this.nullable(st.t) and not this.bare(st.t, variant) then
             s.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields)))
         if variant.namedSym() is Some(sym) and this.env.decl(sym).isDistinct and not this.transparent(variant) then
             s.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields)))
@@ -3714,7 +3714,7 @@ function variantIn(this: ref Lowering, v: Integer, t: Type, i: Integer): Integer
     let variant := l.env.variants(t)[i]
     if l.nullable(t) then
         return if l.fieldCount(variant) = 0 then this.data(l.staticRecord(variant, noSpan())) else v
-    if l.bare(variant) then return v
+    if l.bare(t, variant) then return v
     return this.put(Op.Load, l.borrowedTy(variant), x: v, n: memoryAt(Memory.Block, disp: Fields))
 
 { The only field of the record `v`, of type `t`, borrowed from it. }
@@ -3751,7 +3751,7 @@ function wrapped(this: ref Lowering, v: Integer, have, want: Type): Integer
         if l.fieldCount(have) <> 0 then return v
         this.drop(v, l.dropFlags(have))
         return this.nothing()
-    if l.bare(have) then return v
+    if l.bare(want, have) then return v
     return this.newBlock(l.variantDesc(want, l.env.variants(want).indexOf(have).value(), v: have), [v])
 
 { The owned value `v` of type `have` as one of the union `want`: a variant of it, a value of a
@@ -3775,7 +3775,8 @@ function inUnion(this: ref Lowering, v: Integer, have, want: Type, span: Span): 
     if this.at < 0 then return this.f.constant(0, l.ownedTy(want))
     let vs := l.env.variants(have)
     { A variant that is a block of its own is the same value in both. }
-    if not l.nullable(have) and not l.nullable(want) and not vs.any(variant => not l.bare(variant)) then return v
+    let bare := not vs.any(variant => not l.bare(have, variant) or not l.bare(want, variant))
+    if bare and not l.nullable(have) and not l.nullable(want) then return v
     let ty := l.ownedTy(want)
     let r := this.variable(-1, ty, flags: l.dropFlags(want))
     let fin := this.join()
@@ -5715,7 +5716,8 @@ function comparedBlocks(this: ref Lowering, x: Binary): Integer
     var b := if rt = t then this.read(x.right) else Reading(v: this.coerce(x.right, t), own: true)
     this.forgetHeld(count)
     let equal := x.op = "=" or x.op = "<>"
-    let ordered := l.heldOp(t, "compare", x.span)
+    { The `compare` of a union gives no `=` (SPEC §4.7). }
+    let ordered := (not equal or l.kind(t) <> "union") and l.heldOp(t, "compare", x.span)
     var v := 0
     if t = stringT() and not ordered then
         if equal then
