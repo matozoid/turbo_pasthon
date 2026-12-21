@@ -1967,6 +1967,14 @@ equal for the characters of 15.0 but for U+0295 and U+1171E. Scripts, blocks and
 point once. Some names in it are ANTLR's and stay in Lindeboom: `Control` for all of `C`, `EmojiPresentation=...`, `In` before a
 block. With this in std, Lindeboom drops its tables and the tool.
 
+**Decided with the user, 2026-12-21 (Claude's proposal; that useful things of Unicode should be available is the user's
+wish):** a unit `UnicodeProperties` in std. Its first part: for one `Char` `category()`, `script()`, `numericValue()`,
+`isIdentifierStart()` and `isIdentifierPart()`; for a text `foldCase()`; and `charactersWith("Script=Greek")`, the
+characters with a property as sorted ranges, `None` for an unknown name. A unit of its own, so that a program that doesn't
+use it doesn't carry its tables. The name is a text, so who calls `charactersWith` carries the tables of all properties
+(about 200 KB). The rest of the list above waits until a program needs it: words, sentences and lines, names of
+characters, look-alikes, the order for people, the writing direction.
+
 ### #404 Rethink: what a distinct type has without writing it, `=` and the hash
 
 language · question · low · filed 2026-12-20, asked by the user with #389
