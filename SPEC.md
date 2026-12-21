@@ -1994,7 +1994,10 @@ updateAll(var xs, (var n) => inc(var n))
 
 **Details**
 
-- The body is one expression and never a block. Where the lambda is the whole right side of `:=`
+- The body is one expression and never a block. For a function type it gives the result, so a
+  call of a procedure there, also as a branch, is `E0306`, which says so: a routine of its own
+  can do the call and give the value, and where no value is needed a procedure type is asked.
+  Where the lambda is the whole right side of `:=`
   (also of `var` and `let`) or of `return`, it can be a `case` expression:
   ```pascal
   let area: function(Shape): Real := s => case s of

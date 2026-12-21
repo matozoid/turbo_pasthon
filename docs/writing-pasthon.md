@@ -507,6 +507,8 @@ Not a `let` for each step only to make lines short.
   `Result[Done, String]`, which can be kept first: `let saved := c.save()`, later `try saved`.
   A function that gives `Result[Done, E]` is `W0811`. Where `try` leaves something, such as an
   `Integer`, ignoring that is `E0502`, as for a call: `_ := try f()`.
+- A lambda for a function is one expression, its value: one that also does something, as writing
+  a line, is a routine of its own, given by its name.
 - A lambda for a procedure is one call, or an `if` or `case` with a call in each branch:
   `visit(xs, x => if x > 0 then writeln(x) else writeln(-x))`. Always write the `else`. Where a
   `procedure(T): Err[E]` is expected, the calls may be of procedures that can fail and of ones
