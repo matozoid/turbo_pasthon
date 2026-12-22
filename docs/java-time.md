@@ -1,6 +1,6 @@
 # Dates and times after `java.time`: the names (#452)
 
-What each public method of the JDK's `java.time` is called in Pasthon. **Proposed 2026-12-22 by Claude, not yet agreed.** It is
+What each public method of the JDK's `java.time` is called in Pasthon. Proposed by Claude and agreed with the user, 2026-12-22. It is
 the plan for #452; when that is built, SPEC §14 describes the result and this file can go.
 
 The rule is the user's: it functions the same as in the JDK, in Pasthon's style, and no functionality is lost. The methods are
@@ -12,6 +12,7 @@ those that `javap` gives for Java 21.
 |---|---|
 | `Time` | the values, their arithmetic, and reading and writing them as ISO 8601. It asks nothing of the system. |
 | `TimeFormat` | `DateTimeFormatter`, its builder, and `format` and `parse` with one |
+| `Calendars` | the Japanese, Minguo, Thai Buddhist and Hijrah calendars, with the table of the last |
 | `Clock` | clocks, `now`, and the zones of the system by name |
 
 Units can't use each other in a circle (`E0107`), so `TimeFormat` uses `Time` and `Clock`, and `Clock` uses `Time`.
@@ -159,11 +160,21 @@ Tried in Java 21 and in Pasthon on 2026-12-22:
 | `LocalDate.parse("1-3-2026", "dd-MM-yyyy")` | an error | 1 March 2026 |
 | `LocalDate.parse("31-02-2026", "dd-MM-yyyy")` | 28 February | an error |
 
-## To decide
+## The other calendars
 
-- **Fields and units of a program's own.** With a union nobody can add one, as a class that implements `TemporalField` can in Java. Proposed:
-  leave that out, the one thing that is lost. A record of functions instead of the union would keep it, but then a field
-  can't be a label in a `case`.
-- **Languages.** The JDK carries the names and formats of all languages. Proposed: English in `TimeFormat`, and any other
-  as a `DateNames`, which a new routine in `lib/icu` fills for each locale (it has none yet). Then a program that needs only English carries no
-  tables. The names can differ from the JDK's by the version of the data: ICU's and Java's both come from CLDR.
+`JapaneseDate`, `MinguoDate`, `ThaiBuddhistDate` and `HijrahDate`, each with its era, made from a `LocalDate` and turned into one. The first
+three are the ISO date with another year. They come last, but `TimeFormat` allows for a calendar (`withChronology`) from the start.
+
+For `HijrahDate` ThreeTen-Backport is no source: it calculates by an older method, and the JDK has the Umm al-Qura calendar of
+the years 1300 to 1600. Java 21 refused all 13 dates tried from the backport's tests. So the lengths of the months are asked of
+Java, and its answers are the tests.
+
+## Decided
+
+- **Order**: the basic types, the zones, the formatter, the calendars. #452 closes when all four are done. It is built in a
+  worktree, and master gets it when it is complete.
+- **Languages**: English in `TimeFormat`. Any other is a `DateNames`, which a new routine in `lib/icu` fills for each
+  locale, so that a program that needs only English carries no tables. The names can differ from the JDK's by the version of the
+  data: ICU's and Java's both come from CLDR.
+- **No fields and units of a program's own**, which Java allows by implementing `TemporalField`. They are unions here, so that
+  they can be labels in a `case`. It is the one thing that is lost, and the user agreed to it.

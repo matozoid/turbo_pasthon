@@ -2624,7 +2624,7 @@ Known to differ, tried in Java 21 with the pattern `dd-MM-yyyy`: `1-3-2026` and 
 
 **Decided with the user, 2026-12-22** (Claude's proposals, but for the rule in 2):
 
-1. The main types of `java.time` and the formatter; the Japanese, Minguo, Thai and Hijrah calendars later.
+1. The main types of `java.time` and the formatter, and as the last stage the Japanese, Minguo, Thai and Hijrah calendars.
 2. The JDK's names for the types (`ZonedDateTime`, `DayOfWeek`), and Pasthon's style for the routines (SPEC §2.5):
    `localDate(y, m, d)` for `LocalDate.of`. The user: the style is Pasthon's, but **no functionality is lost**. So each public
    method of a JDK type gets its counterpart, or a line here that says which routine or operator does the same.
@@ -2645,7 +2645,7 @@ downloaded, on 2026-12-22:
 
 Proposed: port the tests of ThreeTen-Backport, with its notice, and its source is the one to read. It is in `~/dev/threetenbp` since
 2026-12-22, outside this repository. Of 35 types, it lacks some 15 public methods of Java 21, and `InstantSource`. The name of
-each method in Pasthon is proposed in docs/java-time.md, to be agreed before any is written. Where the JDK has
+each method in Pasthon is in docs/java-time.md, agreed the same day. Where the JDK has
 gone on since, the installed Java 21 is asked, and its answers are kept as the expected ones, so that our tests don't need Java.
 
 It changes std's types, so programs that use them change: did, telegram_downloader, deflower and our own examples and libs. The
