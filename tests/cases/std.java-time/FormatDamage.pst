@@ -1,0 +1,106 @@
+program FormatDamage
+
+uses Env, IO, JavaClock, JavaFormat, JavaTime, Strings
+
+{ Texts that a user types, and patterns too, may be anything (#452): none makes the formatter panic, and a date that was read is written
+  and read again as the same one. The argument is where the random numbers begin. }
+
+type
+    Run = record
+        seed: Integer
+        read: Integer := 0
+        wrong: Integer := 0
+
+function pick(var this: Run, n: Integer): Integer
+    this.seed := (this.seed * 1_103_515_245 + 12_345) mod 2_147_483_648
+    return this.seed div 65_536 mod n
+
+{ Reads `text` and makes of it all that there is. }
+procedure use(var this: Run, f: DateTimeFormatter, text: String)
+    case f.parse(text) of
+        Err(_): pass
+        Ok(p):
+            inc(var this.read)
+            _ := "{p}"
+            _ := p.toLocalDate()
+            _ := p.toLocalDateTime()
+            _ := p.toLocalTime()
+            _ := p.toInstant()
+            _ := p.toOffsetDateTime()
+            _ := p.toOffsetTime()
+            _ := p.toYear()
+            _ := p.toYearMonth()
+            _ := p.toMonthDay()
+            _ := p.toMonth()
+            _ := p.toDayOfWeek()
+            _ := p.toZoneOffset()
+            if p.toZonedDateTime() is Ok(z) and ZonedDateTime.parse(
+                isoZonedDateTime().format(z),
+                formatter: isoZonedDateTime(),
+            ) <> Ok(z) then
+                inc(var this.wrong)
+                writeln("{f} {text}: {z}")
+            if p.toLocalDate() is Ok(d) and LocalDate.parse(
+                isoLocalDate().format(d),
+                formatter: isoLocalDate(),
+            ) <> Ok(d) then
+                inc(var this.wrong)
+                writeln("{f} {text}: {d}")
+
+let letters := [
+    "u", "uu", "uuuu", "y", "yy", "yyyy", "G", "GGGG", "M", "MM", "MMM", "MMMM", "MMMMM", "d", "dd", "D", "DDD", "Q",
+    "QQQ", "E", "EEEE", "e", "c", "w", "ww", "W", "F", "Y", "YY", "YYYY", "a", "B", "BBBB", "H", "HH", "h", "k", "K",
+    "m", "mm", "s", "ss", "S", "SSS", "A", "n", "N", "g", "VV", "z", "zzzz", "v", "O", "OOOO", "X", "XXX", "XXXXX", "x",
+    "xx", "Z", "ZZZZ", "[", "]", "''", "'T'", "-", ":", " ", "ppp", "/", "é",
+]
+let parts := [
+    "2026", "12", "31", "0", "00", "24", "60", "99", "-", "+", ":", " ", "AM", "PM", "noon", "midnight", "at night",
+    "in the afternoon", "Mar", "March", "M", "Thu", "Thursday", "AD", "BC", "Q1", "1st quarter", "+01:00", "-18:00",
+    "+19", "Z", "GMT", "GMT+1", "UTC-3", "CET", "Europe/Amsterdam", "T", ".5", "9223372036854775807",
+    "-9223372036854775808", "99999999999999999999", "999999999", "1000000000", "é", "'", "/", "1", "2", "7", "366",
+    "53",
+]
+var run := Run(seed: Integer.parse(args()[0]).getOr(1))
+let at := localDate(2026, month: 10, day: 25).atTime(2, minute: 30, second: 5, nanosecond: 7).atZone(zoneId("Europe/Amsterdam").value())
+for i := 1 to 60_000 do
+    let pattern := (for j := 0 to run.pick(5) do letters[run.pick(letters.length())]).join()
+    if readPattern(pattern) is Ok(made) then
+        let f := made.withResolverStyle(ResolverStyle(run.pick(3)))
+        { its own text with a part of it changed, or parts that fit nothing }
+        var text := (for j := 0 to run.pick(5) do parts[run.pick(parts.length())]).join()
+        if run.pick(4) > 0 and pattern.find("p") is None then
+            let own := f.format(at)
+            let cut := run.pick(own.charCount() + 1)
+            let chars := for c in own do "{c}"
+            let start := chars.slice(0, stop: cut).join()
+            let step := if cut < chars.length() then run.pick(2) else 0
+            let end := chars.slice(cut + step, stop: chars.length()).join()
+            text := "{start}{if run.pick(3) = 0 then "" else parts[run.pick(parts.length())]}{end}"
+        run.use(f, text: text)
+{ numbers of any size for any fields, from which a date and a time are made }
+let numbers := [
+    "0", "1", "-1", "2", "7", "12", "13", "31", "59", "60", "366", "2026", "-2026", "999999999", "1000000000",
+    "-999999999", "86399", "86400", "365241780471", "31556889864403199", "-31557014167219200", "999999999999999999",
+    "9223372036854775807", "-9223372036854775808",
+]
+let week := sundayStart()
+var fields: List[TemporalField] := [
+    week.dayOfWeek(),
+    week.weekOfMonth(),
+    week.weekOfYear(),
+    week.weekOfWeekBasedYear(),
+    week.weekBasedYear(),
+]
+for f in ChronoField do fields.add(f)
+for f in IsoField do fields.add(f)
+for f in JulianField do fields.add(f)
+for i := 1 to 60_000 do
+    var b := dateTimeFormatterBuilder()
+    var texts: List[String] := []
+    for j := 0 to run.pick(5) do
+        b.appendValue(fields[run.pick(fields.length())])
+        b.appendLiteral(' ')
+        texts.add("{numbers[run.pick(if run.pick(2) = 0 then 13 else numbers.length())]} ")
+    let zone := [None, Some(utc()), Some(zoneId("Europe/Amsterdam").value())][run.pick(3)]
+    run.use(b.toFormatter().withResolverStyle(ResolverStyle(run.pick(3))).withZone(zone), text: texts.join())
+writeln("{run.read} read, {run.wrong} wrong")

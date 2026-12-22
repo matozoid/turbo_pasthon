@@ -1,0 +1,392 @@
+unit JdkParsers
+
+{ The tests of ThreeTen-Backport for its inner classes, whose routines aren't public here: the pieces of a formatter, by a builder and
+  `parseUnresolved`. The procedures are written by hand in port/parsers.pst, and Rows.java adds the rows. The licence is in LICENSE.txt. }
+
+uses JavaClock, JavaFormat, JavaTime, Strings
+
+type
+    { Where reading ended, or -1 - the place where it failed, and what it gave. }
+    Outcome = record
+        place: Integer
+        parsed: Option[Parsed]
+
+function reading(piece: DateTimeFormatterBuilder, text: String, pos: Integer := 0, isStrict: Boolean := true, isSensitive: Boolean := true): Outcome
+    var b := dateTimeFormatterBuilder()
+    if not isStrict then
+        b.parseLenient()
+    if not isSensitive then
+        b.parseCaseInsensitive()
+    b.append(piece.toFormatter())
+    var place := pos
+    case b.toFormatter().parseUnresolved(text, var place) of
+        Ok(p): return Outcome(place: place, parsed: Some(p))
+        Err(e):
+            let start := e.find("at index ").getOr(0) + 9
+            let failed := Integer.parse(e.slice(start, stop: e.byteLength())).value()
+            return Outcome(place: -1 - failed, parsed: None)
+
+function value(this: Outcome, field: TemporalField): Option[Integer]
+    return if this.parsed is Some(p) and p.isSupported(field) then Some(p.get(field)) else None
+
+{ A value that has only these fields, and maybe a zone. }
+function mock(fields: Map[ChronoField, Integer], offset, zone: String := ""): Parsed
+    var b := dateTimeFormatterBuilder()
+    for field, value in fields do b.parseDefaulting(field, value: value)
+    if offset <> "" then
+        b.parseDefaulting(ChronoField.OffsetSeconds, value: ZoneOffset.parse(offset).value().totalSeconds())
+    if zone <> "" then
+        b.appendZoneId()
+    var place := 0
+    return b.toFormatter().parseUnresolved(zone, var place).value()
+
+function literal(text: String): DateTimeFormatterBuilder
+    var b := dateTimeFormatterBuilder()
+    b.appendLiteral(text)
+    return b
+
+function reduced(field: ChronoField, width, maxWidth, base: Integer): DateTimeFormatterBuilder
+    var b := dateTimeFormatterBuilder()
+    b.appendValueReduced(field, width: width, maxWidth: maxWidth, baseValue: base)
+    return b
+
+function fraction(field: ChronoField, least, most: Integer, hasPoint: Boolean): DateTimeFormatterBuilder
+    var b := dateTimeFormatterBuilder()
+    b.appendFraction(field, minWidth: least, maxWidth: most, decimalPoint: hasPoint)
+    return b
+
+function number(field: ChronoField, least, most: Integer, sign: SignStyle): DateTimeFormatterBuilder
+    var b := dateTimeFormatterBuilder()
+    b.appendValue(field, minWidth: least, maxWidth: most, signStyle: sign)
+    return b
+
+function named(field: ChronoField, style: TextStyle): DateTimeFormatterBuilder
+    var b := dateTimeFormatterBuilder()
+    b.appendText(field, style: style)
+    return b
+
+function offsetOf(pattern, zero: String): DateTimeFormatterBuilder
+    var b := dateTimeFormatterBuilder()
+    b.appendOffset(pattern, noOffsetText: zero)
+    return b
+
+function zoneIds(): DateTimeFormatterBuilder
+    var b := dateTimeFormatterBuilder()
+    b.appendZoneId()
+    return b
+
+function written(b: DateTimeFormatterBuilder, field: ChronoField, value: Integer): String
+    return b.toFormatter().format(mock([field: value], offset: ""))
+
+procedure tryCharLiteralParserParseSuccess(b: DateTimeFormatterBuilder, isSensitive: Boolean, text: String, pos: Integer, expected: Integer)
+    assert reading(b, text: text, pos: pos, isSensitive: isSensitive).place = expected
+
+procedure tryStringLiteralParserParseSuccess(b: DateTimeFormatterBuilder, isSensitive: Boolean, text: String, pos: Integer, expected: Integer)
+    assert reading(b, text: text, pos: pos, isSensitive: isSensitive).place = expected
+
+function withoutPoint(text: String): String
+    return if text.startsWith(prefix: ".") then text.slice(1, stop: text.byteLength()) else text
+
+procedure tryFractionPrinterParserPrintNanos(least: Integer, most: Integer, value: Integer, text: String)
+    assert fraction(ChronoField.NanosecondOfSecond, least: least, most: most, hasPoint: true).written(ChronoField.NanosecondOfSecond, value: value) = text
+
+procedure tryFractionPrinterParserPrintNanosNoDecimalPoint(least: Integer, most: Integer, value: Integer, text: String)
+    let b := fraction(ChronoField.NanosecondOfSecond, least: least, most: most, hasPoint: false)
+    assert b.written(ChronoField.NanosecondOfSecond, value: value) = withoutPoint(text)
+
+procedure tryFractionPrinterParserPrintSeconds(least: Integer, most: Integer, value: Integer, text: String)
+    assert fraction(ChronoField.SecondOfMinute, least: least, most: most, hasPoint: true).written(ChronoField.SecondOfMinute, value: value) = text
+
+procedure tryFractionPrinterParserPrintSecondsNoDecimalPoint(least: Integer, most: Integer, value: Integer, text: String)
+    let b := fraction(ChronoField.SecondOfMinute, least: least, most: most, hasPoint: false)
+    assert b.written(ChronoField.SecondOfMinute, value: value) = withoutPoint(text)
+
+{ A nanosecond with only the digits that fit. }
+function cut(value, most: Integer): Integer
+    var unit := 1_000_000_000
+    for i := 1 to most do
+        unit := unit div 10
+    return value div unit * unit
+
+procedure readFraction(least, most, value: Integer, before, text, behind: String, hasPoint: Boolean)
+    let b := fraction(ChronoField.NanosecondOfSecond, least: least, most: most, hasPoint: hasPoint)
+    let r := reading(b, text: "{before}{text}{behind}", pos: before.byteLength())
+    assert r.place = before.byteLength() + text.byteLength()
+    let expected: Option[Integer] := if value = 0 and least = 0 then None else Some(cut(value, most: most))
+    assert r.value(ChronoField.NanosecondOfSecond) = expected
+
+procedure tryFractionPrinterParserReverseParse(least: Integer, most: Integer, value: Integer, text: String)
+    readFraction(least, most: most, value: value, before: "", text: text, behind: "", hasPoint: true)
+
+procedure tryFractionPrinterParserReverseParseNoDecimalPoint(least: Integer, most: Integer, value: Integer, text: String)
+    let point := if text.startsWith(prefix: ".") then "." else ""
+    readFraction(least, most: most, value: value, before: point, text: withoutPoint(text), behind: "", hasPoint: false)
+
+procedure tryFractionPrinterParserReverseParseFollowedByNonDigit(least: Integer, most: Integer, value: Integer, text: String)
+    readFraction(least, most: most, value: value, before: "", text: text, behind: " ", hasPoint: true)
+
+procedure tryFractionPrinterParserReverseParsePreceededByNonDigit(least: Integer, most: Integer, value: Integer, text: String)
+    readFraction(least, most: most, value: value, before: " ", text: text, behind: "", hasPoint: true)
+
+procedure tryFractionPrinterParserReverseParseSeconds(least: Integer, most: Integer, value: Integer, text: String)
+    let r := reading(fraction(ChronoField.SecondOfMinute, least: least, most: most, hasPoint: true), text: text)
+    let expected: Option[Integer] := if value = 0 and least = 0 then None else Some(value)
+    assert r.place = text.byteLength() and r.value(ChronoField.SecondOfMinute) = expected
+
+procedure tryFractionPrinterParserParseNothing(b: DateTimeFormatterBuilder, text: String, pos: Integer, expected: Integer)
+    let r := reading(b, text: text, pos: pos)
+    assert r.place = expected and r.value(ChronoField.NanosecondOfSecond) is None
+
+{ A number that leaves digits for the next one is tested by the builder's tests: here it can't be asked for without that next one. }
+procedure readNumber(field: ChronoField, least, most: Integer, sign: SignStyle, subsequent: Integer, text: String, pos, expected, value: Integer)
+    if subsequent > 0 then return
+    let r := reading(number(field, least: least, most: most, sign: sign), text: text, pos: pos)
+    assert r.place = expected
+    if expected > 0 then
+        assert r.value(field) = Some(value)
+
+procedure tryNumberParserParseFresh(
+    least: Integer, most: Integer, sign: SignStyle, subsequent: Integer, text: String, pos: Integer, expected: Integer, value: Integer)
+    readNumber(
+        ChronoField.DayOfMonth, least: least, most: most, sign: sign, subsequent: subsequent, text: text, pos: pos, expected: expected, value: value,
+    )
+
+procedure tryNumberParserParseTextField(
+    least: Integer, most: Integer, sign: SignStyle, subsequent: Integer, text: String, pos: Integer, expected: Integer, value: Integer)
+    readNumber(
+        ChronoField.DayOfWeek, least: least, most: most, sign: sign, subsequent: subsequent, text: text, pos: pos, expected: expected, value: value,
+    )
+
+procedure tryNumberParserParseSignsStrict(text: String, least: Integer, most: Integer, sign: SignStyle, expected: Integer, value: Option[Integer])
+    let r := reading(number(ChronoField.DayOfMonth, least: least, most: most, sign: sign), text: text)
+    assert r.place = expected and r.value(ChronoField.DayOfMonth) = value
+
+procedure tryNumberParserParseSignsLenient(text: String, least: Integer, most: Integer, sign: SignStyle, expected: Integer, value: Option[Integer])
+    let r := reading(number(ChronoField.DayOfMonth, least: least, most: most, sign: sign), text: text, isStrict: false)
+    assert r.place = expected and r.value(ChronoField.DayOfMonth) = value
+
+{ One that is too long is a panic, and isn't tried. }
+procedure pad(least, most, value: Integer, text: Option[String], sign: SignStyle)
+    if text is Some(t) and not (value < 0 and sign = SignStyle.NotNegative) then
+        let mark := case sign of
+            Never, NotNegative: ""
+            Normal: if value < 0 then "-" else ""
+            Always: if value < 0 then "-" else "+"
+            ExceedsPad: if value < 0 then "-" else if t.byteLength() > least then "+" else ""
+        assert number(ChronoField.DayOfMonth, least: least, most: most, sign: sign).written(ChronoField.DayOfMonth, value: value) = "{mark}{t}"
+
+procedure tryNumberPrinterPadNOTNEGATIVE(least: Integer, most: Integer, value: Integer, text: Option[String])
+    pad(least, most: most, value: value, text: text, sign: SignStyle.NotNegative)
+
+procedure tryNumberPrinterPadNEVER(least: Integer, most: Integer, value: Integer, text: Option[String])
+    pad(least, most: most, value: value, text: text, sign: SignStyle.Never)
+
+procedure tryNumberPrinterPadNORMAL(least: Integer, most: Integer, value: Integer, text: Option[String])
+    pad(least, most: most, value: value, text: text, sign: SignStyle.Normal)
+
+procedure tryNumberPrinterPadALWAYS(least: Integer, most: Integer, value: Integer, text: Option[String])
+    pad(least, most: most, value: value, text: text, sign: SignStyle.Always)
+
+procedure tryNumberPrinterPadEXCEEDSPAD(least: Integer, most: Integer, value: Integer, text: Option[String])
+    pad(least, most: most, value: value, text: text, sign: SignStyle.ExceedsPad)
+
+procedure tryReducedParserParse(b: DateTimeFormatterBuilder, text: String, pos: Integer, expected: Integer, value: Option[Integer])
+    let r := reading(b, text: text, pos: pos)
+    assert r.place = expected and r.value(ChronoField.Year) = value
+
+procedure tryReducedParserParseLenient(b: DateTimeFormatterBuilder, text: String, pos: Integer, expected: Integer, value: Option[Integer])
+    let r := reading(b, text: text, pos: pos, isStrict: false)
+    assert r.place = expected and r.value(ChronoField.Year) = value
+
+procedure tryReducedPrinterPivot(width: Integer, base: Integer, value: Integer, text: Option[String])
+    if text is Some(t) then
+        assert reduced(ChronoField.Year, width: width, maxWidth: width, base: base).written(ChronoField.Year, value: value) = t
+
+procedure readText(field: ChronoField, style: TextStyle, value: Integer, text: String, isSensitive: Boolean)
+    let r := reading(named(field, style: style), text: text, isSensitive: isSensitive)
+    assert r.place = text.byteLength() and r.value(field) = Some(value)
+
+procedure tryTextParserParseText(field: ChronoField, style: TextStyle, value: Integer, text: String)
+    readText(field, style: style, value: value, text: text, isSensitive: true)
+
+procedure tryTextParserParseNumber(field: ChronoField, style: TextStyle, value: Integer, text: String)
+    readText(field, style: style, value: value, text: text, isSensitive: true)
+
+procedure tryTextParserParseStrictCaseSensitiveParseUpper(field: ChronoField, style: TextStyle, value: Integer, text: String)
+    assert reading(named(field, style: style), text: text.toUpperCase()).place = -1, "{value}"
+
+procedure tryTextParserParseStrictCaseInsensitiveParseUpper(field: ChronoField, style: TextStyle, value: Integer, text: String)
+    readText(field, style: style, value: value, text: text.toUpperCase(), isSensitive: false)
+
+procedure tryTextParserParseStrictCaseSensitiveParseLower(field: ChronoField, style: TextStyle, value: Integer, text: String)
+    assert reading(named(field, style: style), text: text.toLowerCase()).place = -1, "{value}"
+
+procedure tryTextParserParseStrictCaseInsensitiveParseLower(field: ChronoField, style: TextStyle, value: Integer, text: String)
+    readText(field, style: style, value: value, text: text.toLowerCase(), isSensitive: false)
+
+procedure tryTextPrinterPrint(field: ChronoField, style: TextStyle, value: Integer, text: String)
+    assert named(field, style: style).written(field, value: value) = text
+
+procedure trySimpleDateTimeTextProviderGetText(field: ChronoField, value: Integer, style: TextStyle, names: DateNames, text: String)
+    assert named(field, style: style).toFormatter(names).format(mock([field: value], offset: "")).toLowerCase() = text.toLowerCase()
+
+procedure tryZoneIdParserParseExactMatch(text: String, zone: ZoneId)
+    let r := reading(zoneIds(), text: text)
+    assert r.place = text.byteLength()
+    if r.parsed is Some(p) then
+        assert p.zone() = Some(zone)
+
+procedure tryZoneIdParserParseFixed(text: String, zone: String)
+    tryZoneIdParserParseExactMatch(text, zone: zoneId(zone).value())
+
+procedure tryZoneIdParserParseFixedByFormatterWithPrefix(text: String, zone: String)
+    assert ofPattern("MMzzz").parse("12{text}").value().toZoneId() = zoneId(zone)
+
+procedure tryZoneIdParserParseFixedByFormatterWithSuffixZ(text: String, zone: String)
+    assert ofPattern("MMzzz'Z'").parse("12{text}Z").value().toZoneId() = zoneId(zone)
+
+procedure tryZoneIdParserParseFixedByFormatterWithSuffix0(text: String, zone: String)
+    assert ofPattern("MMzzz'0'").parse("12{text}0").value().toZoneId() = zoneId(zone)
+
+procedure readOffset(pattern, zero, before, text, behind: String, expected: ZoneId)
+    let r := reading(offsetOf(pattern, zero: zero), text: "{before}{text}{behind}", pos: before.byteLength())
+    assert r.place = before.byteLength() + text.byteLength()
+    if expected is ZoneOffset(o) then
+        assert r.value(ChronoField.OffsetSeconds) = Some(o.totalSeconds())
+
+procedure tryZoneOffsetParserParseExactMatch(pattern: String, text: String, expected: ZoneId)
+    readOffset(pattern, zero: "Z", before: "", text: text, behind: "", expected: expected)
+
+procedure tryZoneOffsetParserParseStartStringMatch(pattern: String, text: String, expected: ZoneId)
+    readOffset(pattern, zero: "Z", before: "", text: text, behind: ":OTHER", expected: expected)
+
+procedure tryZoneOffsetParserParseMidStringMatch(pattern: String, text: String, expected: ZoneId)
+    readOffset(pattern, zero: "Z", before: "OTHER", text: text, behind: ":OTHER", expected: expected)
+
+procedure tryZoneOffsetParserParseEndStringMatch(pattern: String, text: String, expected: ZoneId)
+    readOffset(pattern, zero: "Z", before: "OTHER", text: text, behind: "", expected: expected)
+
+procedure tryZoneOffsetParserParseExactMatchEmptyUTC(pattern: String, text: String, expected: ZoneId)
+    readOffset(pattern, zero: "", before: "", text: text, behind: "", expected: expected)
+
+procedure tryZoneOffsetParserParseStartStringMatchEmptyUTC(pattern: String, text: String, expected: ZoneId)
+    readOffset(pattern, zero: "", before: "", text: text, behind: ":OTHER", expected: expected)
+
+procedure tryZoneOffsetParserParseMidStringMatchEmptyUTC(pattern: String, text: String, expected: ZoneId)
+    readOffset(pattern, zero: "", before: "OTHER", text: text, behind: ":OTHER", expected: expected)
+
+procedure tryZoneOffsetParserParseEndStringMatchEmptyUTC(pattern: String, text: String, expected: ZoneId)
+    readOffset(pattern, zero: "", before: "OTHER", text: text, behind: "", expected: expected)
+
+procedure tryZoneOffsetParserParseBigOffsets(pattern: String, text: String, seconds: Integer)
+    let r := reading(offsetOf(pattern, zero: "Z"), text: text)
+    assert r.place = text.byteLength() and r.value(ChronoField.OffsetSeconds) = Some(seconds)
+
+procedure tryZoneOffsetParserParseInvalid(pattern: String, text: String, expected: Integer)
+    assert reading(offsetOf(pattern, zero: "Z"), text: text).place = expected
+
+procedure tryZoneOffsetPrinterPrint(pattern: String, text: String, offset: ZoneId)
+    if offset is ZoneOffset(o) then
+        assert offsetOf(pattern, zero: "NO-OFFSET").toFormatter().format(o) = text
+
+procedure tryZoneOffsetPrinterToString(pattern: String, text: String, offset: ZoneId)
+    assert "{offsetOf(pattern, zero: "NO-OFFSET").toFormatter()}" = "Offset({pattern},'NO-OFFSET')", "{text} {offset}"
+
+procedure tryIsoPrint(f: DateTimeFormatter, fields: Map[ChronoField, Integer], offset: String, zone: String, text: String)
+    assert f.format(mock(fields, offset: offset, zone: zone)) = text
+
+{ The fields that the text has; it needn't have the offset and the zone. }
+procedure tryIsoParse(f: DateTimeFormatter, fields: Map[ChronoField, Integer], offset: String, zone: String, text: String)
+    var place := 0
+    let p := f.parseUnresolved(text, var place).value()
+    assert place = text.byteLength()
+    for field, value in fields do
+        assert p.isSupported(field) and p.get(field) = value
+    if p.isSupported(ChronoField.OffsetSeconds) then
+        assert p.get(ChronoField.OffsetSeconds) = ZoneOffset.parse(offset).value().totalSeconds()
+    assert (p.zone() is Some(_)) = (text.find("[") is Some(_))
+    if p.zone() is Some(z) then
+        assert z.id() = zone
+
+procedure tryDateTimeFormattersPrintRfc1123(x: LocalDateTime, offset: String, text: String)
+    assert rfc1123DateTime().format(x.atOffset(ZoneOffset.parse(offset).value())) = text
+
+{ The fields of a value that is made of what a text gave. }
+function resolved(fields: List[Option[ChronoField]], values: List[Option[Integer]]): Parsed
+    var b := dateTimeFormatterBuilder()
+    for i := 0 to fields.length() - 1 do
+        if fields[i] is Some(f) and values[i] is Some(v) then
+            b.parseDefaulting(f, value: v)
+    return b.toFormatter().parse("").value()
+
+procedure tryDateTimeBuilderCombinationsNormalized(
+    f1: Option[ChronoField], v1: Option[Integer], f2: Option[ChronoField], v2: Option[Integer], f3: Option[ChronoField], v3: Option[Integer],
+    query: ChronoField, expected: Option[Integer])
+    let p := resolved([f1, f2, f3], values: [v1, v2, v3])
+    assert p.isSupported(query) = (expected is Some(_))
+    if expected is Some(n) then
+        assert p.get(query) = n
+
+test "TextParser"
+    let day := ChronoField.DayOfWeek
+    let month := ChronoField.MonthOfYear
+    assert reading(named(day, style: TextStyle.Full), text: "XxxMondayXxx", pos: 3).place = 9
+    assert reading(named(day, style: TextStyle.Short), text: "Wednesday").place = 3
+    assert reading(named(day, style: TextStyle.Full), text: "Munday").place = -1
+    assert reading(named(day, style: TextStyle.Full), text: "Monday", pos: 3).place = -4
+    assert reading(named(day, style: TextStyle.Full), text: "Monday", pos: 6).place = -7
+    for style, expected in [TextStyle.Full: [7, -1, -1], TextStyle.Short: [3, 3, -1]] do
+        assert (for t in ["January", "Janua", "1"] do reading(named(month, style: style), text: t).place) = expected
+        assert (for t in ["January", "Janua", "1"] do reading(named(month, style: style), text: t, isStrict: false).place) = [7, 3, 1]
+
+test "PadParserDecorator"
+    var b := dateTimeFormatterBuilder()
+    b.padNext(3, c: '-')
+    b.appendValue(ChronoField.MonthOfYear, minWidth: 1, maxWidth: 3, signStyle: SignStyle.Never)
+    assert reading(b, text: "--2").place = 3 and reading(b, text: "--2").value(ChronoField.MonthOfYear) = Some(2)
+    assert reading(b, text: "--22", pos: 0).place = 3 and reading(b, text: "-1").place = -1
+
+test "messages of DateTimeFormatter"
+    var b := dateTimeFormatterBuilder()
+    b.appendLiteral("ONE")
+    b.appendPattern("uuuu MM dd")
+    let f := b.toFormatter()
+    assert f.parse("ONE2012 07 27").value().toLocalDate() = Ok(localDate(2012, month: 7, day: 27))
+    assert f.parse("ONE2012 07 XX") = Err("Text 'ONE2012 07 XX' could not be parsed at index 11")
+    let long := "ONEXXX67890123456789012345678901234567890123456789012345678901234567890123456789"
+    let start := "ONEXXX6789012345678901234567890123456789012345678901234567890123"
+    assert f.parse(long) = Err("Text '{start}...' could not be parsed at index 3")
+    assert f.parse("ONE2012 07 27SomethingElse") = Err("Text 'ONE2012 07 27SomethingElse' could not be parsed, unparsed text found at index 13")
+
+test "DateTimeBuilderCombinations derive"
+    let year := Some(ChronoField.Year)
+    let june := localDate(2012, month: 6, day: 3)
+    assert resolved([year, Some(ChronoField.MonthOfYear), Some(ChronoField.DayOfMonth)], values: [Some(2012), Some(6), Some(3)]).toLocalDate() = Ok(june)
+    assert resolved([Some(ChronoField.ProlepticMonth), Some(ChronoField.DayOfMonth)], values: [Some(2012 * 12 + 5), Some(3)]).toLocalDate() = Ok(june)
+    assert resolved([year, Some(ChronoField.AlignedWeekOfYear), Some(ChronoField.DayOfWeek)], values: [Some(2012), Some(6), Some(3)]).toLocalDate() = Ok(localDate(2012, month: 2, day: 8))
+    assert resolved([year, Some(ChronoField.DayOfYear)], values: [Some(2012), Some(155)]).toLocalDate() = Ok(june)
+    assert resolved([Some(ChronoField.EpochDay)], values: [Some(12)]).toLocalDate() = Ok(localDate(1970, month: 1, day: 13))
+
+test "DateTimeTextPrinting appendTextMap"
+    let texts: Map[Integer, String] := [1: "JNY", 2: "FBY", 12: "DBR"]
+    var b := dateTimeFormatterBuilder()
+    b.appendText(ChronoField.MonthOfYear, texts: texts)
+    let f := b.toFormatter()
+    assert (for m in [1, 2, 3, 12] do f.format(localDate(2010, month: m, day: 1))) = ["JNY", "FBY", "3", "DBR"]
+    assert f.parse("DBR").value().toMonth() = Ok(Month.December)
+
+test "DateTimeFormatter parseBest"
+    let f := ofPattern("uuuu-MM[-dd]")
+    assert f.parse("2011-06-30").value().toLocalDate() = Ok(localDate(2011, month: 6, day: 30))
+    assert f.parse("2011-06").value().toLocalDate() is Err(_) and f.parse("2011-06").value().toYearMonth() = Ok(yearMonth(2011, month: 6))
+    assert f.parse("2011-XX-30") = Err("Text '2011-XX-30' could not be parsed at index 5")
+
+test "DateTimeFormatters isoOrdinalDate fields"
+    assert isoOrdinalDate().format(mock([ChronoField.Year: 2008, ChronoField.DayOfYear: 231], offset: "")) = "2008-231"
+
+test "DateTimeFormatter parse allZones"
+    let ids := availableZoneIds()
+    for i := 0 to ids.length() - 1 do
+        if i mod 10 = 0 then
+            let base := localDate(2014, month: 12, day: 31).atTime(12, minute: 0).atZone(zoneId(ids[i]).value())
+            assert ZonedDateTime.parse(isoZonedDateTime().format(base), formatter: isoZonedDateTime()) = Ok(base)

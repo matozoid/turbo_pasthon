@@ -66,5 +66,8 @@ class Zoned {
             say(("" + r).replace("MARCH", "March").replace("SUNDAY", "Sunday").replace("THURSDAY", "Thursday").replace("UTC", "Utc").replace("WALL", "Wall").replace("STANDARD", "Standard"), r.isMidnightEndOfDay(), r.createTransition(2024), r.createTransition(2026));
         }
         System.out.print(out);
+        // the ends of the instants, where the rules have no year any more
+        for (ZoneId z : zones) for (Instant i : new Instant[] {Instant.MAX, Instant.MAX.minusSeconds(86400L * 366), Instant.MAX.minusSeconds(86400L * 560), Instant.MIN})
+            System.out.println(z + " " + i + " " + z.getRules().getOffset(i) + " " + z.getRules().nextTransition(i) + " " + z.getRules().previousTransition(i));
     }
 }

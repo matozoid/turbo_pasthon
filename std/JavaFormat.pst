@@ -1,0 +1,2953 @@
+unit JavaFormat
+
+{ Dates and times as text by a pattern, and back, after `java.time.format` (#452): this becomes `TimeFormat`. `x.format("d MMMM uuuu")` writes, and
+  `LocalDate.parse(text, "d MMMM uuuu")` reads. A `DateTimeFormatter` made once by `ofPattern` can be used many times, and a
+  `DateTimeFormatterBuilder` makes one that a pattern can't say. The names are English; `DateNames` has those of another language. }
+
+uses JavaClock, JavaTime, Strings
+
+const
+    { The offsets that `appendOffset` knows: `H` without a zero before it, a small `mm` or `ss` only if it isn't zero. }
+    OffsetPatterns = [
+        "+HH", "+HHmm", "+HH:mm", "+HHMM", "+HH:MM", "+HHMMss", "+HH:MM:ss", "+HHMMSS", "+HH:MM:SS", "+HHmmss",
+        "+HH:mm:ss", "+H", "+Hmm", "+H:mm", "+HMM", "+H:MM", "+HMMss", "+H:MM:ss", "+HMMSS", "+H:MM:SS", "+Hmmss",
+        "+H:mm:ss",
+    ]
+    SecondsPer10000Years = 315_569_520_000
+    SecondsTo1970 = 62_167_219_200
+
+type
+    { How long a text is: `March`, `Mar` or `M`. In some languages a name that stands alone, as above a calendar, isn't that in a date. }
+    export TextStyle = (Full, FullStandalone, Short, ShortStandalone, Narrow, NarrowStandalone)
+
+    { How long a date or a time of a language is, from `Thursday, March 5, 2026` to `3/5/26`. }
+    export FormatStyle = (Full, Long, Medium, Short)
+
+    { What is done with values that are read. `Strict` takes only what is right, and `yyyy` only with an era. `Smart` has the last day of
+      the month for a day up to 31, and 24:00. `Lenient` counts on: month 13 is January of the next year. }
+    export ResolverStyle = (Strict, Smart, Lenient)
+
+    { When a number has a sign: `Normal` only if it is negative, `ExceedsPad` also a `+` if it has more digits than the least width.
+      `Never` leaves it out, and `NotNegative` allows no negative number. }
+    export SignStyle = (Normal, Always, Never, NotNegative, ExceedsPad)
+
+    { The characters of numbers. }
+    export DecimalStyle = record
+        zero: Char
+        positive: Char
+        negative: Char
+        separator: Char
+
+    { A part of the day such as `in the morning`: the minutes of the day from `start` up to `stop`, which is before `start` for the night;
+      if they are the same it is one moment, such as noon. }
+    export DayPeriod = record
+        export start: Integer
+        export stop: Integer
+        export full: String
+        export short: String
+        export narrow: String
+
+    { The names of dates and times in a language, and how it writes them. `english()` has the English ones. }
+    export DateNames = record
+        { The language, such as `en-US`. }
+        export language: String
+        { The texts of a field by style; of `Month` the first is January, and of `DayOfWeek` it is Monday. A style that is left out has numbers. }
+        export months: Map[TextStyle, List[String]]
+        export daysOfWeek: Map[TextStyle, List[String]]
+        { Before and after noon, and before the year 1 and from it on. }
+        export halfDays: Map[TextStyle, List[String]]
+        export eras: Map[TextStyle, List[String]]
+        export quarters: Map[TextStyle, List[String]]
+        export dayPeriods: List[DayPeriod]
+        { The day that a week begins on, for `w`, `W`, `Y`, `e` and `c`. }
+        export weeks: WeekFields
+        { The patterns from `FormatStyle.Full` to `Short`; in the third list `{0}` is the time and `{1}` the date, by the style of the date. }
+        export datePatterns: List[String]
+        export timePatterns: List[String]
+        export joins: List[String]
+        { The pattern for a template such as `yMMMd`, which says what is wanted and not in which order. }
+        export template: function(String): Option[String]
+        { The name of a zone: in standard time, in daylight saving time, or for both. }
+        export zoneText: function(ZoneId, TextStyle, ZoneNameKind): Option[String]
+        { Names that a zone can have in a text, such as `EDT`, with the zone that is meant. }
+        export zoneNames: Map[String, String]
+        export decimals: DecimalStyle
+
+    export ZoneNameKind = (Standard, Daylight, Generic)
+
+    { What a formatter can write. }
+    export Temporal = (
+        LocalDate | LocalTime | LocalDateTime | Instant | OffsetDateTime | OffsetTime | ZonedDateTime | Year | YearMonth
+        | MonthDay | Month | DayOfWeek | ZoneOffset | Parsed
+    )
+
+    { Writes dates and times as text, and reads them. }
+    export DateTimeFormatter = record
+        pieces: List[Piece]
+        dateNames: DateNames
+        decimals: DecimalStyle
+        resolver: ResolverStyle
+        fields: Option[List[TemporalField]]
+        override: Option[ZoneId]
+
+    { Makes a `DateTimeFormatter` piece by piece. }
+    export DateTimeFormatterBuilder = record
+        { The last one is added to; the others wait for their optional part to end. }
+        levels: List[Level]
+
+    Level = record
+        pieces: List[Piece]
+        padWidth: Integer := 0
+        padChar: Char := ' '
+        { Where the number is that digits right after it belong to, or -1. }
+        numberAt: Integer := -1
+
+    { What a text gave: fields, a zone, and the date and the time if there is enough for them. `toLocalDate` and the like make a value of it. }
+    export Parsed = record
+        fields: List[FieldValue] := []
+        tz: Option[ZoneId] := None
+        date: Option[LocalDate] := None
+        time: Option[LocalTime] := None
+        excess: Integer := 0
+        leap: Boolean := false
+        period: Option[DayPeriod] := None
+        { The name of the zone in the text, and whether that is one of daylight saving time. }
+        zoneName: String := ""
+        isDaylight: Option[Boolean] := None
+
+    FieldValue = record
+        field: TemporalField
+        value: Integer
+
+    { A field that is `count` times another one, with the rest in it. }
+    Split = record
+        from: ChronoField
+        to: ChronoField
+        count: Integer
+
+    Piece = (
+        NumberPiece | FractionPiece | TextPiece | InstantPiece | OffsetPiece | LocalizedOffsetPiece | ZoneIdPiece
+        | ZoneTextPiece | LocalizedPiece | TemplatePiece | DayPeriodPiece | WeekPiece | LiteralPiece | GroupPiece
+        | PadPiece | CasePiece | StrictPiece | DefaultPiece
+    )
+
+    NumberPiece = record
+        field: TemporalField
+        least: Integer
+        most: Integer
+        sign: SignStyle
+        { How many digits after this one belong to numbers of a fixed width; -1 if this is one of those. }
+        subsequent: Integer := 0
+        { For the last digits of a year: the first year that they can mean. }
+        base: Option[ReducedBase] := None
+
+    ReducedBase = Integer | LocalDate
+
+    FractionPiece = record
+        field: TemporalField
+        least: Integer
+        most: Integer
+        hasPoint: Boolean
+        isFixed: Boolean := false
+
+    TextPiece = record
+        field: TemporalField
+        style: TextStyle
+        own: Option[List[ValueText]]
+
+    ValueText = record
+        value: Integer
+        text: String
+
+    InstantPiece = record
+        digits: Integer
+
+    OffsetPiece = record
+        pattern: String
+        zero: String
+
+    LocalizedOffsetPiece = record
+        style: TextStyle
+
+    ZoneIdPiece = record
+        what: ZoneIdKind
+
+    ZoneIdKind = (Id, RegionId, OrOffsetId)
+
+    ZoneTextPiece = record
+        style: TextStyle
+        isGeneric: Boolean
+
+    LocalizedPiece = record
+        date: Option[FormatStyle]
+        time: Option[FormatStyle]
+
+    TemplatePiece = record
+        template: String
+
+    DayPeriodPiece = record
+        style: TextStyle
+
+    WeekPiece = record
+        letter: Char
+        count: Integer
+
+    LiteralPiece = record
+        text: String
+
+    GroupPiece = record
+        pieces: List[Piece]
+        isOptional: Boolean
+
+    PadPiece = record
+        { One piece. }
+        pieces: List[Piece]
+        width: Integer
+        c: Char
+
+    CasePiece = record
+        isSensitive: Boolean
+
+    StrictPiece = record
+        isStrict: Boolean
+
+    DefaultPiece = record
+        field: TemporalField
+        value: Integer
+
+    { What is written, and how. }
+    Writer = record
+        x: Temporal
+        zone: Option[ZoneId]
+        names: DateNames
+        decimals: DecimalStyle
+        { In an optional part, one that isn't there is no mistake. }
+        optionals: Integer := 0
+
+    { A text that is read. Places in it are in characters; one that failed is negative: -1 - place. }
+    Reader = record
+        text: String
+        chars: List[Char]
+        names: DateNames
+        decimals: DecimalStyle
+        isSensitive: Boolean := true
+        isStrict: Boolean := true
+        parsed: Parsed
+        { What is wrong with a value that was read, and ends all. }
+        fault: String := ""
+
+{ --------------------------------------------------------------------------- styles }
+
+export function isStandalone(this: TextStyle): Boolean
+    return this in [TextStyle.FullStandalone, TextStyle.ShortStandalone, TextStyle.NarrowStandalone]
+
+{ The style of the same length for a name that stands alone. }
+export function toStandalone(this: TextStyle): TextStyle
+    return TextStyle(Integer(this) div 2 * 2 + 1)
+
+{ The style of the same length for a name in a date. }
+export function toNormal(this: TextStyle): TextStyle
+    return TextStyle(Integer(this) div 2 * 2)
+
+{ The characters of numbers, those of English if they are left out: `decimalStyle(separator: ',')`. }
+export function decimalStyle(
+    zeroDigit: Char := '0',
+    positiveSign: Char := '+',
+    negativeSign: Char := '-',
+    decimalSeparator: Char := '.',
+): DecimalStyle
+    return DecimalStyle(zero: zeroDigit, positive: positiveSign, negative: negativeSign, separator: decimalSeparator)
+
+{ The characters of numbers in the language of `names`. }
+export function ofNames(names: DateNames): DecimalStyle
+    return names.decimals
+
+export function zeroDigit(this: DecimalStyle): Char
+    return this.zero
+
+export function positiveSign(this: DecimalStyle): Char
+    return this.positive
+
+export function negativeSign(this: DecimalStyle): Char
+    return this.negative
+
+export function decimalSeparator(this: DecimalStyle): Char
+    return this.separator
+
+export function withZeroDigit(this: DecimalStyle, c: Char): DecimalStyle
+    this.zero := c
+    return this
+
+export function withPositiveSign(this: DecimalStyle, c: Char): DecimalStyle
+    this.positive := c
+    return this
+
+export function withNegativeSign(this: DecimalStyle, c: Char): DecimalStyle
+    this.negative := c
+    return this
+
+export function withDecimalSeparator(this: DecimalStyle, c: Char): DecimalStyle
+    this.separator := c
+    return this
+
+{ Such as `DecimalStyle[0+-.]`. }
+export function toString(this: DecimalStyle): String
+    return "DecimalStyle[{this.zero}{this.positive}{this.negative}{this.separator}]"
+
+{ The value of `c` as a digit, or -1. }
+function digitOf(this: DecimalStyle, c: Char): Integer
+    let n := Integer(c) - Integer(this.zero)
+    return if n >= 0 and n <= 9 then n else -1
+
+{ `digits` in the digits of `this`. }
+function localized(this: DecimalStyle, digits: String): String
+    if this.zero = '0' then return digits
+    return (for c in digits do "{Char(Integer(c) - Integer('0') + Integer(this.zero))}").join()
+
+{ -------------------------------------------------------------------------- English }
+
+{ The names of English, as in the USA. }
+export function english(): DateNames
+    let months := [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+        "December",
+    ]
+    let days := ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    let shortMonths := for m in months do m.slice(0, stop: 3)
+    let shortDays := for d in days do d.slice(0, stop: 3)
+    let narrowMonths := for m in months do m.slice(0, stop: 1)
+    let narrowDays := for d in days do d.slice(0, stop: 1)
+    let quarters := ["1st quarter", "2nd quarter", "3rd quarter", "4th quarter"]
+    return DateNames(
+        language: "en-US",
+        months: bothStyles(months, short: shortMonths, narrow: narrowMonths),
+        daysOfWeek: bothStyles(days, short: shortDays, narrow: narrowDays),
+        halfDays: [TextStyle.Full: ["AM", "PM"], TextStyle.Short: ["AM", "PM"], TextStyle.Narrow: ["a", "p"]],
+        eras: [
+            TextStyle.Full: ["Before Christ", "Anno Domini"],
+            TextStyle.Short: ["BC", "AD"],
+            TextStyle.Narrow: ["B", "A"],
+        ],
+        quarters: bothStyles(quarters, short: ["Q1", "Q2", "Q3", "Q4"], narrow: ["1", "2", "3", "4"]),
+        dayPeriods: [
+            DayPeriod(start: 0, stop: 0, full: "midnight", short: "midnight", narrow: "mi"),
+            DayPeriod(start: 720, stop: 720, full: "noon", short: "noon", narrow: "n"),
+            DayPeriod(start: 360, stop: 720, full: "in the morning", short: "in the morning", narrow: "in the morning"),
+            DayPeriod(
+                start: 720,
+                stop: 1080,
+                full: "in the afternoon",
+                short: "in the afternoon",
+                narrow: "in the afternoon",
+            ),
+            DayPeriod(
+                start: 1080,
+                stop: 1260,
+                full: "in the evening",
+                short: "in the evening",
+                narrow: "in the evening",
+            ),
+            DayPeriod(start: 1260, stop: 360, full: "at night", short: "at night", narrow: "at night"),
+        ],
+        weeks: sundayStart(),
+        datePatterns: ["EEEE, MMMM d, y", "MMMM d, y", "MMM d, y", "M/d/yy"],
+        timePatterns: ["h:mm:ss\u{202F}a zzzz", "h:mm:ss\u{202F}a z", "h:mm:ss\u{202F}a", "h:mm\u{202F}a"],
+        joins: ["\{1}, \{0}", "\{1}, \{0}", "\{1}, \{0}", "\{1}, \{0}"],
+        template: (t) => englishTemplate(t),
+        zoneText: (z, s, k) => None,
+        zoneNames: [
+            "CET": "Europe/Paris",
+            "EET": "Europe/Bucharest",
+            "WET": "Atlantic/Canary",
+            "EST": "America/New_York",
+            "MST": "America/Denver",
+            "HST": "Pacific/Honolulu",
+            "CEST": "Europe/Paris",
+            "EEST": "Europe/Bucharest",
+            "WEST": "Atlantic/Canary",
+            "BST": "Europe/London",
+            "MSK": "Europe/Moscow",
+            "EDT": "America/New_York",
+            "CST": "America/Chicago",
+            "CDT": "America/Chicago",
+            "MDT": "America/Denver",
+            "PST": "America/Los_Angeles",
+            "PDT": "America/Los_Angeles",
+            "AKST": "America/Juneau",
+            "AKDT": "America/Juneau",
+            "JST": "Asia/Tokyo",
+            "KST": "Asia/Seoul",
+            "IST": "Asia/Kolkata",
+            "AEST": "Australia/Sydney",
+            "AEDT": "Australia/Sydney",
+            "NZST": "Pacific/Auckland",
+            "NZDT": "Pacific/Auckland",
+        ],
+        decimals: decimalStyle(),
+    )
+
+{ Names that are the same in a date and alone. }
+function bothStyles(full, short, narrow: List[String]): Map[TextStyle, List[String]]
+    return [
+        TextStyle.Full: full,
+        TextStyle.FullStandalone: full,
+        TextStyle.Short: short,
+        TextStyle.ShortStandalone: short,
+        TextStyle.Narrow: narrow,
+        TextStyle.NarrowStandalone: narrow,
+    ]
+
+{ The English pattern for a template. }
+function englishTemplate(template: String): Option[String]
+    let known: Map[String, String] := [
+        "B": "B",
+        "Bh": "h B",
+        "Bhm": "h:mm B",
+        "Bhms": "h:mm:ss B",
+        "E": "ccc",
+        "EBhm": "E h:mm B",
+        "EBhms": "E h:mm:ss B",
+        "EHm": "E HH:mm",
+        "EHms": "E HH:mm:ss",
+        "Ed": "d E",
+        "Ehm": "E h:mm\u{202F}a",
+        "Ehms": "E h:mm:ss\u{202F}a",
+        "Gy": "y G",
+        "GyMMM": "MMM y G",
+        "GyMMMEd": "E, MMM d, y G",
+        "GyMMMd": "MMM d, y G",
+        "GyMd": "M/d/y G",
+        "H": "HH",
+        "Hm": "HH:mm",
+        "Hms": "HH:mm:ss",
+        "Hmsv": "HH:mm:ss v",
+        "Hmv": "HH:mm v",
+        "M": "L",
+        "MEd": "E, M/d",
+        "MMM": "LLL",
+        "MMMEd": "E, MMM d",
+        "MMMd": "MMM d",
+        "Md": "M/d",
+        "d": "d",
+        "h": "h\u{202F}a",
+        "hm": "h:mm\u{202F}a",
+        "hms": "h:mm:ss\u{202F}a",
+        "hmsv": "h:mm:ss\u{202F}a v",
+        "hmv": "h:mm\u{202F}a v",
+        "ms": "mm:ss",
+        "y": "y",
+        "yM": "M/y",
+        "yMEd": "E, M/d/y",
+        "yMMM": "MMM y",
+        "yMMMEd": "E, MMM d, y",
+        "yMMMd": "MMM d, y",
+        "yMd": "M/d/y",
+        "yQQQ": "QQQ y",
+        "yQQQQ": "QQQQ y",
+        "MMMMW": "'week' W 'of' MMMM",
+        "yw": "'week' w 'of' Y",
+    ]
+    return matchTemplate(template, known: known, hourLetter: 'h')
+
+{ The pattern for a template from those of a language: `known` by template, and `hourLetter` for `j`, the letter of the hour. A pattern
+  for the same parts of other lengths is made to fit: `yMMMMd` from that for `yMMMd`. }
+export function matchTemplate(template: String, known: Map[String, String], hourLetter: Char): Option[String]
+    let wanted := template.replace("j", replacement: "{hourLetter}")
+    if known.get(wanted) is Some(p) then return Some(p)
+    var best := ""
+    var least := 1_000
+    for key in known.keys() do
+        let d := distance(key, wanted: wanted)
+        if d < least or d = least and key < best then
+            least := d
+            best := key
+    if least >= 1_000 then return None
+    return Some(withLengths(known.get(best).getOr(""), known: best, wanted: wanted))
+
+{ How often each letter comes in a template, in its order. }
+function runs(template: String): List[ValueText]
+    var r: List[ValueText] := []
+    for c in template do
+        let n := r.length()
+        if n > 0 and r[n - 1].text = "{c}" then
+            inc(var r[n - 1].value)
+        else
+            r.add(ValueText(value: 1, text: "{c}"))
+    return r
+
+{ How far the template `known` is from `wanted`: 1000 if it has other parts, or numbers for names. }
+function distance(known, wanted: String): Integer
+    let a := runs(known)
+    let b := runs(wanted)
+    if a.length() <> b.length() then return 1_000
+    var d := 0
+    for i := 0 to a.length() - 1 do
+        if a[i].text <> b[i].text or a[i].text in ["M", "Q"] and (a[i].value > 2) <> (b[i].value > 2) then return 1_000
+        d := d + abs(a[i].value - b[i].value)
+    return d
+
+{ `pattern` for `known`, with the letters as long as in `wanted`. }
+function withLengths(pattern, known, wanted: String): String
+    let a := runs(known)
+    let b := runs(wanted)
+    var r := ""
+    var isQuoted := false
+    for run in runs(pattern) do
+        var count := run.value
+        if run.text = "'" and count mod 2 = 1 then
+            isQuoted := not isQuoted
+        if not isQuoted then
+            for i := 0 to a.length() - 1 do
+                let isSame := run.text = a[i].text or run.text = "L" and a[i].text = "M" or run.text = "c" and a[i].text = "E"
+                if isSame and a[i].value <> b[i].value then
+                    count := b[i].value
+        r := "{r}{run.text.repeated(count)}"
+    return r
+
+{ Whether `template` has only letters that a template can have, in their order. }
+function isTemplate(template: String): Boolean
+    let letters := ["G", "y", "Q", "M", "w", "E", "d", "B", "h", "H", "j", "m", "s", "v", "z"]
+    let most := [5, 100, 5, 5, 100, 5, 2, 5, 2, 2, 2, 2, 2, 4, 4]
+    var at := 0
+    for run in runs(template) do
+        while at < letters.length() and letters[at] <> run.text do inc(var at)
+        if at >= letters.length() or run.value > most[at] then return false
+        if run.text = "h" or run.text = "H" then
+            at := 10
+        if run.text = "v" then
+            at := 14
+        inc(var at)
+    return true
+
+{ -------------------------------------------------------------- the texts of a field }
+
+{ The texts of `field` in `style`, or none if it has only numbers. }
+function textsOf(this: DateNames, field: TemporalField, style: TextStyle): List[ValueText]
+    let first := if field = ChronoField.AmPmOfDay or field = ChronoField.Era then 0 else 1
+    let texts := case field of
+        ChronoField(f):
+            case f of
+                MonthOfYear: this.months.get(style).getOr([])
+                DayOfWeek: this.daysOfWeek.get(style).getOr([])
+                AmPmOfDay: this.halfDays.get(style).getOr([])
+                Era: this.eras.get(style).getOr([])
+                else: []
+        IsoField(f): if f = IsoField.QuarterOfYear then this.quarters.get(style).getOr([]) else []
+        JulianField(_): []
+        WeekField(_): []
+    return for i := 0 to texts.length() - 1 do ValueText(value: first + i, text: texts[i])
+
+{ The name of a month in `style`: `March`, `Mar`, `M`. }
+export function displayName(this: Month, style: TextStyle, names: DateNames := english()): String
+    return dateTimeFormatterBuilder().withText(ChronoField.MonthOfYear, style: style).toFormatter(names).format(this)
+
+{ The name of a day of the week in `style`: `Thursday`, `Thu`, `T`. }
+export function displayName(this: DayOfWeek, style: TextStyle, names: DateNames := english()): String
+    return dateTimeFormatterBuilder().withText(ChronoField.DayOfWeek, style: style).toFormatter(names).format(this)
+
+{ The name of a zone in `style`, for all of the year: `CET` or a longer one if `names` has it, or else its `id`. }
+export function displayName(this: ZoneId, style: TextStyle, names: DateNames := english()): String
+    let text := names.zoneText
+    return text(this, style, ZoneNameKind.Generic).getOr(this.id())
+
+function withText(this: DateTimeFormatterBuilder, field: TemporalField, style: TextStyle): DateTimeFormatterBuilder
+    this.appendText(field, style: style)
+    return this
+
+{ ------------------------------------------------------------------------- building }
+
+{ An empty builder. Pieces are added one after the other; `toFormatter` makes the formatter. }
+export function dateTimeFormatterBuilder(): DateTimeFormatterBuilder
+    return DateTimeFormatterBuilder(levels: [Level(pieces: [])])
+
+{ Adds `piece`, padded if `padNext` was called, and gives its place. }
+function push(var this: DateTimeFormatterBuilder, piece: Piece): Integer
+    let last := this.levels.length() - 1
+    let width := this.levels[last].padWidth
+    if width > 0 then
+        this.levels[last].pieces.add(PadPiece(pieces: [piece], width: width, c: this.levels[last].padChar))
+        this.levels[last].padWidth := 0
+    else
+        this.levels[last].pieces.add(piece)
+    this.levels[last].numberAt := -1
+    return this.levels[last].pieces.length() - 1
+
+{ From here on capitals count, as they do at the start. }
+export procedure parseCaseSensitive(var this: DateTimeFormatterBuilder)
+    _ := this.push(CasePiece(isSensitive: true))
+
+{ From here on a text may have capitals or not. }
+export procedure parseCaseInsensitive(var this: DateTimeFormatterBuilder)
+    _ := this.push(CasePiece(isSensitive: false))
+
+{ From here on numbers have the width that is asked and texts the style, as they do at the start. }
+export procedure parseStrict(var this: DateTimeFormatterBuilder)
+    _ := this.push(StrictPiece(isStrict: true))
+
+{ From here on numbers may be shorter or longer, and texts of any style. }
+export procedure parseLenient(var this: DateTimeFormatterBuilder)
+    _ := this.push(StrictPiece(isStrict: false))
+
+{ Gives `field` a value if the text before this had none for it. }
+export procedure parseDefaulting(var this: DateTimeFormatterBuilder, field: TemporalField, value: Integer)
+    _ := this.push(DefaultPiece(field: field, value: value))
+
+{ The value of a field, as many digits as it has. }
+export procedure appendValue(var this: DateTimeFormatterBuilder, field: TemporalField)
+    this.addNumber(NumberPiece(field: field, least: 1, most: 19, sign: SignStyle.Normal))
+
+{ The value of a field in exactly `width` digits. Such values can follow each other without anything between them: also the number before
+  them leaves them their digits. }
+export procedure appendValue(var this: DateTimeFormatterBuilder, field: TemporalField, width: Integer)
+    assert width >= 1 and width <= 19, "The width must be from 1 to 19 inclusive but was {width}"
+    this.addNumber(NumberPiece(field: field, least: width, most: width, sign: SignStyle.NotNegative))
+
+{ The value of a field in `minWidth` to `maxWidth` digits. }
+export procedure appendValue(
+    var this: DateTimeFormatterBuilder,
+    field: TemporalField,
+    minWidth,
+    maxWidth: Integer,
+    signStyle: SignStyle,
+)
+    assert minWidth >= 1 and minWidth <= 19, "The minimum width must be from 1 to 19 inclusive but was {minWidth}"
+    assert maxWidth >= 1 and maxWidth <= 19, "The maximum width must be from 1 to 19 inclusive but was {maxWidth}"
+    assert maxWidth >= minWidth, "The maximum width must exceed or equal the minimum width but {maxWidth} < {minWidth}"
+    this.addNumber(NumberPiece(field: field, least: minWidth, most: maxWidth, sign: signStyle))
+
+{ The last digits of a value, such as 26 for the year 2026: `width` digits are the first value from `baseValue` on that ends so. }
+export procedure appendValueReduced(
+    var this: DateTimeFormatterBuilder,
+    field: TemporalField,
+    width,
+    maxWidth,
+    baseValue: Integer,
+)
+    checkReduced(width, maxWidth: maxWidth)
+    assert baseValue in field.range(), "The base value must be within the range of the field"
+    assert baseValue + power(width) <= 2_147_483_647, "Unable to add printer-parser as the range exceeds the capacity of an int"
+    this.addNumber(NumberPiece(
+        field: field,
+        least: width,
+        most: maxWidth,
+        sign: SignStyle.NotNegative,
+        base: Some(baseValue),
+    ))
+
+{ `appendValueReduced`, from the value of `baseDate` on. }
+export procedure appendValueReduced(
+    var this: DateTimeFormatterBuilder,
+    field: TemporalField,
+    width: Integer,
+    maxWidth: Integer,
+    baseDate: LocalDate,
+)
+    checkReduced(width, maxWidth: maxWidth)
+    this.addNumber(NumberPiece(
+        field: field,
+        least: width,
+        most: maxWidth,
+        sign: SignStyle.NotNegative,
+        base: Some(baseDate),
+    ))
+
+procedure checkReduced(width, maxWidth: Integer)
+    assert width >= 1 and width <= 10, "The width must be from 1 to 10 inclusive but was {width}"
+    assert maxWidth >= 1 and maxWidth <= 10, "The maxWidth must be from 1 to 10 inclusive but was {maxWidth}"
+    assert maxWidth >= width, "Maximum width must exceed or equal the minimum width but {maxWidth} < {width}"
+
+{ Adds a number. One of a fixed width right behind another number belongs to it. }
+procedure addNumber(var this: DateTimeFormatterBuilder, piece: NumberPiece)
+    let isFixed := piece.least = piece.most and piece.sign = SignStyle.NotNegative
+    var p := piece
+    if this.follows(isFixed, width: piece.most) then
+        p.subsequent := -1
+        let last := this.levels.length() - 1
+        let at := this.levels[last].numberAt
+        _ := this.push(p)
+        this.levels[last].numberAt := at
+    else
+        let at := this.push(p)
+        this.levels[this.levels.length() - 1].numberAt := at
+
+{ Whether there is a number just before what is added now; if that has a fixed `width`, its digits are left for it. }
+function follows(var this: DateTimeFormatterBuilder, isFixed: Boolean, width: Integer): Boolean
+    let last := this.levels.length() - 1
+    let at := this.levels[last].numberAt
+    if at < 0 then return false
+    if this.levels[last].pieces[at] is NumberPiece(before) then
+        var n := before
+        n.subsequent := if isFixed then n.subsequent + width else -1
+        this.levels[last].pieces[at] := n
+        return isFixed
+    return false
+
+{ A field as a fraction: a nanosecond of 500000000 is `.5` with `decimalPoint`. It has `minWidth` to `maxWidth` digits, 0 to 9. }
+export procedure appendFraction(
+    var this: DateTimeFormatterBuilder,
+    field: TemporalField,
+    minWidth: Integer,
+    maxWidth: Integer,
+    decimalPoint: Boolean,
+)
+    assert field.range().isFixed(), "Field must have a fixed set of values: {field}"
+    assert minWidth >= 0 and minWidth <= 9, "Minimum width must be from 0 to 9 inclusive but was {minWidth}"
+    assert maxWidth >= 1 and maxWidth <= 9, "Maximum width must be from 1 to 9 inclusive but was {maxWidth}"
+    assert maxWidth >= minWidth, "Maximum width must exceed or equal the minimum width but {maxWidth} < {minWidth}"
+    let isFixed := minWidth = maxWidth and not decimalPoint
+    let last := this.levels.length() - 1
+    let at := this.levels[last].numberAt
+    let belongs := isFixed and this.follows(true, width: maxWidth)
+    _ := this.push(FractionPiece(
+        field: field,
+        least: minWidth,
+        most: maxWidth,
+        hasPoint: decimalPoint,
+        isFixed: belongs,
+    ))
+    if belongs then
+        this.levels[last].numberAt := at
+
+{ The name of a field's value, such as `March`; a number if it has none. }
+export procedure appendText(
+    var this: DateTimeFormatterBuilder,
+    field: TemporalField,
+    style: TextStyle := TextStyle.Full,
+)
+    _ := this.push(TextPiece(field: field, style: style, own: None))
+
+{ The text in `texts` for a field's value; a number if it has none. }
+export procedure appendText(var this: DateTimeFormatterBuilder, field: TemporalField, texts: Map[Integer, String])
+    let own := for value, text in texts do ValueText(value: value, text: text)
+    _ := this.push(TextPiece(field: field, style: TextStyle.Full, own: Some(own)))
+
+{ An instant in UTC, such as `2026-03-05T13:07:09.012Z`, with 0, 3, 6 or 9 digits of the second, as many as it needs. }
+export procedure appendInstant(var this: DateTimeFormatterBuilder)
+    _ := this.push(InstantPiece(digits: -2))
+
+{ An instant in UTC with `fractionalDigits` digits of the second, 0 to 9, or as many as it has for -1. }
+export procedure appendInstant(var this: DateTimeFormatterBuilder, fractionalDigits: Integer)
+    assert fractionalDigits >= -1 and fractionalDigits <= 9, "The fractional digits must be from -1 to 9 inclusive but was {fractionalDigits}"
+    _ := this.push(InstantPiece(digits: fractionalDigits))
+
+{ The offset as `Z` or `+01:00`. }
+export procedure appendOffsetId(var this: DateTimeFormatterBuilder)
+    _ := this.push(OffsetPiece(pattern: "+HH:MM:ss", zero: "Z"))
+
+{ The offset by `pattern`, and `noOffsetText` for one of zero. `+HH:MM` is one with two digits each; a single `H` has no zero before it,
+  small letters are left out if they are zero, and seconds may follow: `+HHMMss`. }
+export procedure appendOffset(var this: DateTimeFormatterBuilder, pattern: String, noOffsetText: String)
+    assert pattern in OffsetPatterns, "Invalid zone offset pattern: {pattern}"
+    _ := this.push(OffsetPiece(pattern: pattern, zero: noOffsetText))
+
+{ The offset as `GMT+1` for `Short`, and `GMT+01:00` for `Full`. }
+export procedure appendLocalizedOffset(var this: DateTimeFormatterBuilder, style: TextStyle)
+    assert style = TextStyle.Full or style = TextStyle.Short, "Style must be either full or short"
+    _ := this.push(LocalizedOffsetPiece(style: style))
+
+{ The zone's `id`: `Europe/Amsterdam`, `+01:00`. }
+export procedure appendZoneId(var this: DateTimeFormatterBuilder)
+    _ := this.push(ZoneIdPiece(what: ZoneIdKind.Id))
+
+{ The zone's `id` if it is a region, and not only an offset. }
+export procedure appendZoneRegionId(var this: DateTimeFormatterBuilder)
+    _ := this.push(ZoneIdPiece(what: ZoneIdKind.RegionId))
+
+{ The zone's `id`, or the offset if there is only that. }
+export procedure appendZoneOrOffsetId(var this: DateTimeFormatterBuilder)
+    _ := this.push(ZoneIdPiece(what: ZoneIdKind.OrOffsetId))
+
+{ The zone's name, `CET` or `CEST`, or a longer one for `Full` if the names have it; `GMT+01:00` if they haven't. }
+export procedure appendZoneText(var this: DateTimeFormatterBuilder, style: TextStyle)
+    _ := this.push(ZoneTextPiece(style: style, isGeneric: false))
+
+{ The zone's name for all of the year, such as `Central European Time`. }
+export procedure appendGenericZoneText(var this: DateTimeFormatterBuilder, style: TextStyle)
+    _ := this.push(ZoneTextPiece(style: style, isGeneric: true))
+
+{ The date, the time, or both as the language writes them. }
+export procedure appendLocalized(var this: DateTimeFormatterBuilder, date, time: Option[FormatStyle])
+    assert date is Some(_) or time is Some(_), "Either the date or time style must be non-null"
+    _ := this.push(LocalizedPiece(date: date, time: time))
+
+{ The parts that `template` asks, as the language writes them: `yMMMd` is `Mar 5, 2026` or `5 mrt 2026`. Its letters are those of a
+  pattern, in this order: `G`, `y`, `Q`, `M`, `w`, `E`, `d`, `B`, then `h`, `H` or `j`, the hour that the language uses, `m`, `s`, and `v` or `z`. }
+export procedure appendLocalized(var this: DateTimeFormatterBuilder, template: String)
+    assert isTemplate(template), "Requested template is invalid: {template}"
+    _ := this.push(TemplatePiece(template: template))
+
+{ The text as it is. }
+export procedure appendLiteral(var this: DateTimeFormatterBuilder, literal: String)
+    if literal <> "" then
+        _ := this.push(LiteralPiece(text: literal))
+
+export procedure appendLiteral(var this: DateTimeFormatterBuilder, literal: Char)
+    _ := this.push(LiteralPiece(text: "{literal}"))
+
+{ The part of the day, such as `in the morning`. }
+export procedure appendDayPeriodText(var this: DateTimeFormatterBuilder, style: TextStyle)
+    _ := this.push(DayPeriodPiece(style: style.toNormal()))
+
+{ All that `formatter` has. }
+export procedure append(var this: DateTimeFormatterBuilder, formatter: DateTimeFormatter)
+    _ := this.push(GroupPiece(pieces: formatter.pieces, isOptional: false))
+
+{ All that `formatter` has, if it is there. }
+export procedure appendOptional(var this: DateTimeFormatterBuilder, formatter: DateTimeFormatter)
+    _ := this.push(GroupPiece(pieces: formatter.pieces, isOptional: true))
+
+{ What comes next is `width` characters, with `c` before it if it is shorter. }
+export procedure padNext(var this: DateTimeFormatterBuilder, width: Integer, c: Char := ' ')
+    assert width >= 1, "The pad width must be at least one but was {width}"
+    let last := this.levels.length() - 1
+    this.levels[last].padWidth := width
+    this.levels[last].padChar := c
+    this.levels[last].numberAt := -1
+
+{ Begins a part that is written only if there is a value for all of it, and that a text may lack. }
+export procedure optionalStart(var this: DateTimeFormatterBuilder)
+    this.levels[this.levels.length() - 1].numberAt := -1
+    this.levels.add(Level(pieces: []))
+
+export procedure optionalEnd(var this: DateTimeFormatterBuilder)
+    let n := this.levels.length()
+    assert n > 1, "Cannot call optionalEnd() as there was no previous call to optionalStart()"
+    let pieces := this.levels[n - 1].pieces
+    this.levels := this.levels.slice(0, stop: n - 1)
+    if pieces.length() > 0 then
+        _ := this.push(GroupPiece(pieces: pieces, isOptional: true))
+
+{ The formatter with all that was added; optional parts that are open end here. }
+export function toFormatter(this: DateTimeFormatterBuilder, names: DateNames := english()): DateTimeFormatter
+    while this.levels.length() > 1 do this.optionalEnd()
+    return DateTimeFormatter(
+        pieces: this.levels[0].pieces,
+        dateNames: names,
+        decimals: decimalStyle(),
+        resolver: ResolverStyle.Smart,
+        fields: None,
+        override: None,
+    )
+
+{ ------------------------------------------------------------------------- patterns }
+
+{ The pieces of `pattern`, as `ofPattern` has them. }
+export procedure appendPattern(var this: DateTimeFormatterBuilder, pattern: String)
+    if this.addPattern(pattern) is Err(e) then
+        assert false, e
+
+{ Adds the pieces of a pattern, or says what is wrong in it. }
+procedure addPattern(var this: DateTimeFormatterBuilder, pattern: String): Err[String]
+    let cs := for c in pattern do c
+    let stop := cs.length()
+    var at := 0
+    while at < stop do
+        let c := cs[at]
+        if c.isAsciiLetter() then
+            var letter := c
+            var count := runAt(cs, at: at)
+            at := at + count
+            if letter = 'p' then
+                if at >= stop or not cs[at].isAsciiLetter() then
+                    return Err("Pad letter 'p' must be followed by valid pad pattern: {pattern}")
+                this.padNext(count)
+                letter := cs[at]
+                count := runAt(cs, at: at)
+                at := at + count
+            try this.addLetter(letter, count: count)
+        else if c = '\'' then
+            var text := ""
+            var isOpen := true
+            inc(var at)
+            while at < stop and isOpen do
+                if cs[at] <> '\'' then
+                    text := "{text}{cs[at]}"
+                    inc(var at)
+                else if at + 1 < stop and cs[at + 1] = '\'' then
+                    text := "{text}'"
+                    at := at + 2
+                else
+                    isOpen := false
+                    inc(var at)
+            if isOpen then return Err("Pattern ends with an incomplete string literal: {pattern}")
+            this.appendLiteral(if text = "" then "'" else text)
+        else
+            inc(var at)
+            if c = '[' then
+                this.optionalStart()
+            else if c = ']' then
+                if this.levels.length() = 1 then return Err("Pattern invalid as it contains ] without previous [")
+                this.optionalEnd()
+            else if c in ['\{', '}', '#'] then
+                return Err("Pattern includes reserved character: '{c}'")
+            else
+                this.appendLiteral(c)
+
+{ How often the character at `at` comes there. }
+function runAt(cs: List[Char], at: Integer): Integer
+    var last := at
+    while last < cs.length() and cs[last] = cs[at] do inc(var last)
+    return last - at
+
+{ The style of a name in 3, 4 or 5 letters. }
+function styleOf(count: Integer): TextStyle
+    return if count = 4 then TextStyle.Full else if count = 5 then TextStyle.Narrow else TextStyle.Short
+
+{ Adds what a letter of a pattern stands for. }
+procedure addLetter(var this: DateTimeFormatterBuilder, letter: Char, count: Integer): Err[String]
+    let tooMany := "Too many pattern letters: {letter}"
+    case letter of
+        'u', 'y':
+            let field := if letter = 'u' then ChronoField.Year else ChronoField.YearOfEra
+            if count = 2 then
+                this.appendValueReduced(field, width: 2, maxWidth: 2, baseDate: localDate(2000, month: 1, day: 1))
+            else
+                this.appendValue(
+                    field,
+                    minWidth: min(count, 19),
+                    maxWidth: 19,
+                    signStyle: if count < 4 then SignStyle.Normal else SignStyle.ExceedsPad,
+                )
+        'M', 'L': try this.addNamed(ChronoField.MonthOfYear, count: count, isStandalone: letter = 'L', fault: tooMany)
+        'Q', 'q': try this.addNamed(IsoField.QuarterOfYear, count: count, isStandalone: letter = 'q', fault: tooMany)
+        'E', 'e', 'c':
+            if count > 5 then return Err(tooMany)
+            if letter = 'c' and count = 2 then return Err("Invalid pattern \"cc\"")
+            let style := styleOf(count)
+            if letter <> 'E' and count < 3 then
+                _ := this.push(WeekPiece(letter: letter, count: count))
+            else
+                this.appendText(ChronoField.DayOfWeek, style: if letter = 'c' then style.toStandalone() else style)
+        'G':
+            if count > 5 then return Err(tooMany)
+            this.appendText(ChronoField.Era, style: styleOf(count))
+        'a':
+            if count > 1 then return Err(tooMany)
+            this.appendText(ChronoField.AmPmOfDay, style: TextStyle.Short)
+        'B':
+            if not (count in [1, 4, 5]) then return Err("Wrong number of pattern letters: B")
+            this.appendDayPeriodText(styleOf(count))
+        'S':
+            if count > 9 then return Err("Minimum width must be from 0 to 9 inclusive but was {count}")
+            this.appendFraction(ChronoField.NanosecondOfSecond, minWidth: count, maxWidth: count, decimalPoint: false)
+        'd', 'h', 'H', 'k', 'K', 'm', 's':
+            let field := case letter of
+                'd': ChronoField.DayOfMonth
+                'h': ChronoField.ClockHourOfAmPm
+                'H': ChronoField.HourOfDay
+                'k': ChronoField.ClockHourOfDay
+                'K': ChronoField.HourOfAmPm
+                'm': ChronoField.MinuteOfHour
+                else: ChronoField.SecondOfMinute
+            if count > 2 then return Err(tooMany)
+            if count = 1 then
+                this.appendValue(field)
+            else
+                this.appendValue(field, width: 2)
+        'D':
+            if count > 3 then return Err(tooMany)
+            if count = 1 then
+                this.appendValue(ChronoField.DayOfYear)
+            else
+                this.appendValue(ChronoField.DayOfYear, minWidth: count, maxWidth: 3, signStyle: SignStyle.NotNegative)
+        'F':
+            if count > 1 then return Err(tooMany)
+            this.appendValue(ChronoField.AlignedWeekOfMonth)
+        'A', 'n', 'N':
+            let field := if letter = 'A' then ChronoField.MillisecondOfDay
+            else if letter = 'n' then ChronoField.NanosecondOfSecond
+            else ChronoField.NanosecondOfDay
+            this.appendValue(field, minWidth: min(count, 19), maxWidth: 19, signStyle: SignStyle.NotNegative)
+        'g': this.appendValue(
+            JulianField.ModifiedJulianDay,
+            minWidth: min(count, 19),
+            maxWidth: 19,
+            signStyle: SignStyle.Normal,
+        )
+        'W', 'w', 'Y':
+            if letter = 'W' and count > 1 or letter = 'w' and count > 2 then return Err(tooMany)
+            _ := this.push(WeekPiece(letter: letter, count: count))
+        'z':
+            if count > 4 then return Err(tooMany)
+            this.appendZoneText(styleOf(count))
+        'v':
+            if count <> 1 and count <> 4 then return Err("Wrong number of pattern letters: v")
+            this.appendGenericZoneText(styleOf(count))
+        'V':
+            if count <> 2 then return Err("Pattern letter count must be 2: V")
+            this.appendZoneId()
+        'O':
+            if count <> 1 and count <> 4 then return Err("Pattern letter count must be 1 or 4: O")
+            this.appendLocalizedOffset(styleOf(count))
+        'Z':
+            if count > 5 then return Err(tooMany)
+            if count = 4 then
+                this.appendLocalizedOffset(TextStyle.Full)
+            else if count = 5 then
+                this.appendOffsetId()
+            else
+                this.appendOffset("+HHMM", noOffsetText: "+0000")
+        'X', 'x':
+            if count > 5 then return Err(tooMany)
+            let zero := (
+                if letter = 'X' then "Z"
+                else if count = 1 then "+00"
+                else if count mod 2 = 0 then "+0000"
+                else "+00:00"
+            )
+            this.appendOffset(["+HHmm", "+HHMM", "+HH:MM", "+HHMMss", "+HH:MM:ss"][count - 1], noOffsetText: zero)
+        else: return Err("Unknown pattern letter: {letter}")
+
+{ Adds a month or a quarter: a number for one or two letters, or else its name. }
+procedure addNamed(
+    var this: DateTimeFormatterBuilder,
+    field: TemporalField,
+    count: Integer,
+    isStandalone: Boolean,
+    fault: String,
+): Err[String]
+    if count > 5 then return Err(fault)
+    if count = 1 then
+        this.appendValue(field)
+    else if count = 2 then
+        this.appendValue(field, width: 2)
+    else
+        let style := styleOf(count)
+        this.appendText(field, style: if isStandalone then style.toStandalone() else style)
+
+{ ----------------------------------------------------------------------- formatters }
+
+{ The formatter for a pattern. A letter stands for a part, and how often it comes says how: `M` is 3, `MM` 03, `MMM` Mar, `MMMM` March.
+
+  | Letter | Part |
+  |---|---|
+  | `u`, `y`, `G` | year, year of the era, era; `yy` is 26 |
+  | `Q`, `M`, `d`, `D` | quarter, month, day of the month, day of the year; `L` and `q` are `M` and `Q` for a name that stands alone |
+  | `E`, `e`, `c` | day of the week: its name, its number, alone |
+  | `Y`, `w`, `W`, `F` | year and week of the language's weeks, week of the month, week counted from the 1st |
+  | `a`, `B` | AM or PM, part of the day |
+  | `H`, `k`, `K`, `h` | hour 0 to 23, 1 to 24, 0 to 11, 1 to 12 |
+  | `m`, `s`, `S` | minute, second, as many digits of its fraction |
+  | `A`, `n`, `N`, `g` | millisecond of the day, nanosecond, nanosecond of the day, modified Julian day |
+  | `VV`, `z`, `v` | zone's id, its name, its name for all of the year |
+  | `O`, `X`, `x`, `Z` | offset: `GMT+1`, `+01` with `Z` for zero, `+01`, `+0100` |
+  | `p` | pads what follows to as many characters |
+
+  Text goes between `'`, and `''` is one; `[` and `]` are around what may be absent. A year is best `uuuu`: with `yyyy`, `Strict` wants an era. A
+  wrong pattern is a mistake of the program; `readPattern` takes one that a user typed. }
+export function ofPattern(pattern: String, names: DateNames := english()): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.appendPattern(pattern)
+    return b.toFormatter(names)
+
+{ `ofPattern` for a pattern that may be wrong, as one that a user typed. }
+export function readPattern(pattern: String, names: DateNames := english()): Result[DateTimeFormatter, String]
+    var b := dateTimeFormatterBuilder()
+    try b.addPattern(pattern)
+    return Ok(b.toFormatter(names))
+
+{ A date as the language writes it: `Mar 5, 2026` for `Medium`. }
+export function localizedDate(style: FormatStyle, names: DateNames := english()): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.appendLocalized(Some(style), time: None)
+    return b.toFormatter(names)
+
+{ A time as the language writes it: `2:07 PM` for `Short`. `Long` and `Full` need a zone. }
+export function localizedTime(style: FormatStyle, names: DateNames := english()): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.appendLocalized(None, time: Some(style))
+    return b.toFormatter(names)
+
+{ A date and a time as the language writes them. }
+export function localizedDateTime(date, time: FormatStyle, names: DateNames := english()): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.appendLocalized(Some(date), time: Some(time))
+    return b.toFormatter(names)
+
+{ The parts that `template` asks, as the language writes them: `yMMMd` is `Mar 5, 2026` (`appendLocalized`). }
+export function ofLocalizedPattern(template: String, names: DateNames := english()): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.appendLocalized(template)
+    return b.toFormatter(names)
+
+{ The pattern of a date, a time or both in a language. }
+export function localizedDateTimePattern(date, time: Option[FormatStyle], names: DateNames := english()): String
+    if date is Some(d) then
+        if time is Some(t) then
+            let join := names.joins[Integer(d)]
+            return join.replace("\{1}", replacement: names.datePatterns[Integer(d)]).replace(
+                "\{0}",
+                replacement: names.timePatterns[Integer(t)],
+            )
+        return names.datePatterns[Integer(d)]
+    if time is Some(t) then return names.timePatterns[Integer(t)]
+    assert false, "Either dateStyle or timeStyle must be non-null"
+    return ""
+
+{ The pattern for a template in a language. }
+export function localizedDateTimePattern(template: String, names: DateNames := english()): String
+    assert isTemplate(template), "Requested template is invalid: {template}"
+    let find := names.template
+    let found := find(template)
+    assert found is Some(_), "Requested template \"{template}\" cannot be resolved in the locale \"{names.language}\""
+    return found.getOr("")
+
+{ ------------------------------------------------------- the formatters of standards }
+
+{ A builder with `formatter` in it, whose letters may be capitals or not. }
+function startingWith(formatter: DateTimeFormatter): DateTimeFormatterBuilder
+    var b := dateTimeFormatterBuilder()
+    b.parseCaseInsensitive()
+    b.append(formatter)
+    return b
+
+function toStrict(this: DateTimeFormatterBuilder): DateTimeFormatter
+    return this.toFormatter().withResolverStyle(ResolverStyle.Strict)
+
+{ A year as ISO 8601 has it: four digits, or more behind a sign. }
+procedure appendIsoYear(var this: DateTimeFormatterBuilder, field: TemporalField)
+    this.appendValue(field, minWidth: 4, maxWidth: 10, signStyle: SignStyle.ExceedsPad)
+
+procedure appendOptionalOffset(var this: DateTimeFormatterBuilder)
+    this.optionalStart()
+    this.appendOffsetId()
+
+{ `2026-03-05` }
+export function isoLocalDate(): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.appendIsoYear(ChronoField.Year)
+    b.appendLiteral('-')
+    b.appendValue(ChronoField.MonthOfYear, width: 2)
+    b.appendLiteral('-')
+    b.appendValue(ChronoField.DayOfMonth, width: 2)
+    return b.toStrict()
+
+{ `2026-03-05+01:00` }
+export function isoOffsetDate(): DateTimeFormatter
+    var b := startingWith(isoLocalDate())
+    b.appendOffsetId()
+    return b.toStrict()
+
+{ `2026-03-05`, or `2026-03-05+01:00` }
+export function isoDate(): DateTimeFormatter
+    var b := startingWith(isoLocalDate())
+    b.appendOptionalOffset()
+    return b.toStrict()
+
+{ `14:07`, `14:07:09` or `14:07:09.012` }
+export function isoLocalTime(): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.appendValue(ChronoField.HourOfDay, width: 2)
+    b.appendLiteral(':')
+    b.appendValue(ChronoField.MinuteOfHour, width: 2)
+    b.optionalStart()
+    b.appendLiteral(':')
+    b.appendValue(ChronoField.SecondOfMinute, width: 2)
+    b.optionalStart()
+    b.appendFraction(ChronoField.NanosecondOfSecond, minWidth: 0, maxWidth: 9, decimalPoint: true)
+    return b.toStrict()
+
+{ `14:07:09+01:00` }
+export function isoOffsetTime(): DateTimeFormatter
+    var b := startingWith(isoLocalTime())
+    b.appendOffsetId()
+    return b.toStrict()
+
+{ `14:07:09`, or `14:07:09+01:00` }
+export function isoTime(): DateTimeFormatter
+    var b := startingWith(isoLocalTime())
+    b.appendOptionalOffset()
+    return b.toStrict()
+
+{ `2026-03-05T14:07:09` }
+export function isoLocalDateTime(): DateTimeFormatter
+    var b := startingWith(isoLocalDate())
+    b.appendLiteral('T')
+    b.append(isoLocalTime())
+    return b.toStrict()
+
+{ `2026-03-05T14:07:09+01:00` }
+export function isoOffsetDateTime(): DateTimeFormatter
+    var b := startingWith(isoLocalDateTime())
+    b.parseLenient()
+    b.appendOffsetId()
+    b.parseStrict()
+    return b.toStrict()
+
+{ `2026-03-05T14:07:09+01:00[Europe/Amsterdam]`, where the zone may be absent. }
+export function isoZonedDateTime(): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.append(isoOffsetDateTime())
+    b.appendOptionalZone()
+    return b.toStrict()
+
+{ A region between brackets, if there is one. }
+procedure appendOptionalZone(var this: DateTimeFormatterBuilder)
+    this.optionalStart()
+    this.appendLiteral('[')
+    this.parseCaseSensitive()
+    this.appendZoneRegionId()
+    this.appendLiteral(']')
+
+{ `2026-03-05T14:07:09`, with an offset and a zone if they are there. }
+export function isoDateTime(): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.append(isoLocalDateTime())
+    b.appendOptionalOffset()
+    b.appendOptionalZone()
+    return b.toStrict()
+
+{ The year and the day of it: `2026-064` }
+export function isoOrdinalDate(): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.parseCaseInsensitive()
+    b.appendIsoYear(ChronoField.Year)
+    b.appendLiteral('-')
+    b.appendValue(ChronoField.DayOfYear, width: 3)
+    b.appendOptionalOffset()
+    return b.toStrict()
+
+{ The week and the day of it: `2026-W10-4` }
+export function isoWeekDate(): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.parseCaseInsensitive()
+    b.appendIsoYear(IsoField.WeekBasedYear)
+    b.appendLiteral("-W")
+    b.appendValue(IsoField.WeekOfWeekBasedYear, width: 2)
+    b.appendLiteral('-')
+    b.appendValue(ChronoField.DayOfWeek, width: 1)
+    b.appendOptionalOffset()
+    return b.toStrict()
+
+{ An instant in UTC: `2026-03-05T13:07:09Z` }
+export function isoInstant(): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.parseCaseInsensitive()
+    b.appendInstant()
+    return b.toStrict()
+
+{ `20260305`, or `20260305+0100` }
+export function basicIsoDate(): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    b.parseCaseInsensitive()
+    b.appendValue(ChronoField.Year, width: 4)
+    b.appendValue(ChronoField.MonthOfYear, width: 2)
+    b.appendValue(ChronoField.DayOfMonth, width: 2)
+    b.optionalStart()
+    b.parseLenient()
+    b.appendOffset("+HHMMss", noOffsetText: "Z")
+    b.parseStrict()
+    return b.toStrict()
+
+{ The date of an e-mail or of HTTP: `Thu, 5 Mar 2026 14:07:09 +0100`. It is English in every language. }
+export function rfc1123DateTime(): DateTimeFormatter
+    let days: Map[Integer, String] := [1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun"]
+    let months: Map[Integer, String] := [
+        1: "Jan",
+        2: "Feb",
+        3: "Mar",
+        4: "Apr",
+        5: "May",
+        6: "Jun",
+        7: "Jul",
+        8: "Aug",
+        9: "Sep",
+        10: "Oct",
+        11: "Nov",
+        12: "Dec",
+    ]
+    var b := dateTimeFormatterBuilder()
+    b.parseCaseInsensitive()
+    b.parseLenient()
+    b.optionalStart()
+    b.appendText(ChronoField.DayOfWeek, texts: days)
+    b.appendLiteral(", ")
+    b.optionalEnd()
+    b.appendValue(ChronoField.DayOfMonth, minWidth: 1, maxWidth: 2, signStyle: SignStyle.NotNegative)
+    b.appendLiteral(' ')
+    b.appendText(ChronoField.MonthOfYear, texts: months)
+    b.appendLiteral(' ')
+    b.appendValue(ChronoField.Year, width: 4)
+    b.appendLiteral(' ')
+    b.appendValue(ChronoField.HourOfDay, width: 2)
+    b.appendLiteral(':')
+    b.appendValue(ChronoField.MinuteOfHour, width: 2)
+    b.optionalStart()
+    b.appendLiteral(':')
+    b.appendValue(ChronoField.SecondOfMinute, width: 2)
+    b.optionalEnd()
+    b.appendLiteral(' ')
+    b.appendOffset("+HHMM", noOffsetText: "GMT")
+    return b.toFormatter()
+
+{ ------------------------------------------------------------ parts of a formatter }
+
+export function names(this: DateTimeFormatter): DateNames
+    return this.dateNames
+
+{ `this` in another language. }
+export function withNames(this: DateTimeFormatter, names: DateNames): DateTimeFormatter
+    this.dateNames := names
+    return this
+
+{ `this` in another language, with its digits too. }
+export function localizedBy(this: DateTimeFormatter, names: DateNames): DateTimeFormatter
+    return this.withNames(names).withDecimalStyle(names.decimals)
+
+export function decimalStyle(this: DateTimeFormatter): DecimalStyle
+    return this.decimals
+
+export function withDecimalStyle(this: DateTimeFormatter, style: DecimalStyle): DateTimeFormatter
+    this.decimals := style
+    return this
+
+export function zone(this: DateTimeFormatter): Option[ZoneId]
+    return this.override
+
+{ Writes an instant in `zone`, and reads a text without a zone as one in it. }
+export function withZone(this: DateTimeFormatter, zone: Option[ZoneId]): DateTimeFormatter
+    this.override := zone
+    return this
+
+export function withZone(this: DateTimeFormatter, zone: ZoneId): DateTimeFormatter
+    return this.withZone(Some(zone))
+
+export function resolverStyle(this: DateTimeFormatter): ResolverStyle
+    return this.resolver
+
+export function withResolverStyle(this: DateTimeFormatter, style: ResolverStyle): DateTimeFormatter
+    this.resolver := style
+    return this
+
+export function resolverFields(this: DateTimeFormatter): Option[List[TemporalField]]
+    return this.fields
+
+{ Uses only these fields of what is read, for a text that says one thing twice and not the same. `None` is all of them. }
+export function withResolverFields(this: DateTimeFormatter, fields: Option[List[TemporalField]]): DateTimeFormatter
+    this.fields := fields
+    return this
+
+export function withResolverFields(this: DateTimeFormatter, fields: List[TemporalField]): DateTimeFormatter
+    return this.withResolverFields(Some(fields))
+
+{ The pieces of the formatter, such as `Value(MonthOfYear,2)'-'Value(DayOfMonth,2)`. }
+export function toString(this: DateTimeFormatter): String
+    return this.pieces.described()
+
+function described(this: List[Piece]): String
+    return (for p in this do p.described()).join()
+
+function quoted(text: String): String
+    return if text = "'" then "''" else "'{text.replace("'", replacement: "''")}'"
+
+function described(this: Piece): String
+    return case this of
+        NumberPiece(p):
+            if p.base is Some(b) then
+                let start := case b of
+                    Integer(n): "{n}"
+                    LocalDate(d): "{d}"
+                "ReducedValue({p.field},{p.least},{p.most},{start})"
+            else if p.least = 1 and p.most = 19 and p.sign = SignStyle.Normal then "Value({p.field})"
+            else if p.least = p.most and p.sign = SignStyle.NotNegative then "Value({p.field},{p.least})"
+            else "Value({p.field},{p.least},{p.most},{p.sign})"
+        FractionPiece(p): "Fraction({p.field},{p.least},{p.most}{if p.hasPoint then ",DecimalPoint" else ""})"
+        TextPiece(p): if p.style = TextStyle.Full then "Text({p.field})" else "Text({p.field},{p.style})"
+        InstantPiece(_): "Instant()"
+        OffsetPiece(p): "Offset({p.pattern},'{p.zero.replace("'", replacement: "''")}')"
+        LocalizedOffsetPiece(p): "LocalizedOffset({p.style})"
+        ZoneIdPiece(p):
+            case p.what of
+                Id: "ZoneId()"
+                RegionId: "ZoneRegionId()"
+                OrOffsetId: "ZoneOrOffsetId()"
+        ZoneTextPiece(p): "ZoneText({p.style})"
+        LocalizedPiece(p):
+            let date := if p.date is Some(s) then "{s}" else ""
+            let time := if p.time is Some(s) then "{s}" else ""
+            "Localized({date},{time})"
+        TemplatePiece(p): "Localized({p.template})"
+        DayPeriodPiece(p): "DayPeriod({p.style})"
+        WeekPiece(p):
+            if p.letter = 'Y' then
+                if p.count = 1 then "Localized(WeekBasedYear)"
+                else if p.count = 2 then "Localized(ReducedValue(WeekBasedYear,2,2,2000-01-01))"
+                else
+                    "Localized(WeekBasedYear,{p.count},19,{if p.count < 4 then SignStyle.Normal else SignStyle.ExceedsPad})"
+            else
+                "Localized({if p.letter = 'W' then "WeekOfMonth" else if p.letter = 'w' then "WeekOfWeekBasedYear" else "DayOfWeek"},{p.count})"
+        LiteralPiece(p): quoted(p.text)
+        GroupPiece(p): if p.isOptional then "[{p.pieces.described()}]" else "({p.pieces.described()})"
+        PadPiece(p): "Pad({p.pieces.described()},{p.width}{if p.c = ' ' then "" else ",'{p.c}'"})"
+        CasePiece(p): "ParseCaseSensitive({p.isSensitive})"
+        StrictPiece(p): "ParseStrict({p.isStrict})"
+        DefaultPiece(p): "Default({p.field},{p.value})"
+
+{ ------------------------------------------------------------------------- writing }
+
+{ `x` as text. A formatter that asks for a part that `x` hasn't, such as the hour of a date, is a mistake of the program. }
+export function format(this: DateTimeFormatter, x: Temporal): String
+    var w := this.writer(x)
+    var out := ""
+    _ := w.write(this.pieces, var out)
+    return out
+
+{ Adds `x` as text to `into`. }
+export procedure formatTo(this: DateTimeFormatter, x: Temporal, var into: String)
+    into := "{into}{this.format(x)}"
+
+export function format(this: Temporal, formatter: DateTimeFormatter): String
+    return formatter.format(this)
+
+{ `this` by a pattern, such as `"d MMMM uuuu"` (`ofPattern`). }
+export function format(this: Temporal, pattern: String, names: DateNames := english()): String
+    return ofPattern(pattern, names: names).format(this)
+
+{ What `x` is written as, in the zone of the formatter if that has one. }
+function writer(this: DateTimeFormatter, x: Temporal): Writer
+    var w := Writer(x: x, zone: x.zoneOf(), names: this.dateNames, decimals: this.decimals)
+    if this.override is Some(z) and w.zone <> Some(z) then
+        if x.has(ChronoField.InstantSeconds) then
+            let at := Instant.ofEpochSecond(
+                x.valueOf(ChronoField.InstantSeconds),
+                nanoseconds: x.valueOf(ChronoField.NanosecondOfSecond),
+            )
+            w.x := at.atZone(z)
+        else if x.offsetOf() is Some(o) and z.normalize() is ZoneOffset(fixed) then
+            assert fixed = o, "Unable to apply override zone '{z}' because the temporal object being formatted has a different offset but does not represent an instant: {x.text()}"
+        w.zone := Some(z)
+    return w
+
+function text(this: Temporal): String
+    return case this of
+        LocalDate(x): "{x}"
+        LocalTime(x): "{x}"
+        LocalDateTime(x): "{x}"
+        Instant(x): "{x}"
+        OffsetDateTime(x): "{x}"
+        OffsetTime(x): "{x}"
+        ZonedDateTime(x): "{x}"
+        Year(x): "{x}"
+        YearMonth(x): "{x}"
+        MonthDay(x): "{x}"
+        Month(x): "{x}"
+        DayOfWeek(x): "{x}"
+        ZoneOffset(x): "{x}"
+        Parsed(x): "{x}"
+
+{ Whether `this` has a value for `field`. }
+function has(this: Temporal, field: TemporalField): Boolean
+    return case this of
+        LocalDate(x): x.isSupported(field)
+        LocalTime(x): x.isSupported(field)
+        LocalDateTime(x): x.isSupported(field)
+        Instant(x): x.isSupported(field)
+        OffsetDateTime(x): x.isSupported(field)
+        OffsetTime(x): x.isSupported(field)
+        ZonedDateTime(x): x.isSupported(field)
+        Year(x): x.isSupported(field)
+        YearMonth(x): x.isSupported(field)
+        MonthDay(x): x.isSupported(field)
+        Month(x): x.isSupported(field)
+        DayOfWeek(x): x.isSupported(field)
+        ZoneOffset(x): x.isSupported(field)
+        Parsed(x): x.isSupported(field)
+
+function valueOf(this: Temporal, field: TemporalField): Integer
+    return case this of
+        LocalDate(x): x.get(field)
+        LocalTime(x): x.get(field)
+        LocalDateTime(x): x.get(field)
+        Instant(x): x.get(field)
+        OffsetDateTime(x): x.get(field)
+        OffsetTime(x): x.get(field)
+        ZonedDateTime(x): x.get(field)
+        Year(x): x.get(field)
+        YearMonth(x): x.get(field)
+        MonthDay(x): x.get(field)
+        Month(x): x.get(field)
+        DayOfWeek(x): x.get(field)
+        ZoneOffset(x): x.get(field)
+        Parsed(x): x.get(field)
+
+{ The zone that `this` has, which isn't its offset. }
+function zoneOf(this: Temporal): Option[ZoneId]
+    return case this of
+        ZonedDateTime(x): Some(x.zone())
+        Parsed(x): x.tz
+        else: None
+
+function offsetOf(this: Temporal): Option[ZoneOffset]
+    return (
+        if this.has(ChronoField.OffsetSeconds) then Some(ofTotalSeconds(this.valueOf(ChronoField.OffsetSeconds)))
+        else None
+    )
+
+{ The value of a field, or nothing in an optional part if there is none. }
+function value(this: Writer, field: TemporalField): Option[Integer]
+    if not this.x.has(field) then
+        assert this.optionals > 0, "Unsupported field: {field}"
+        return None
+    return Some(this.x.valueOf(field))
+
+{ Writes the pieces; false if one had no value, in an optional part. }
+function write(var this: Writer, pieces: List[Piece], var out: String): Boolean
+    for p in pieces do
+        if not this.write(p, var out) then return false
+    return true
+
+function write(var this: Writer, piece: Piece, var out: String): Boolean
+    case piece of
+        NumberPiece(p): return this.writeNumber(p, var out)
+        FractionPiece(p): return this.writeFraction(p, var out)
+        TextPiece(p):
+            let value := this.value(p.field)
+            if value is Some(v) then
+                for t in p.own.getOr(this.names.textsOf(p.field, style: p.style)) do
+                    if t.value = v then
+                        out := "{out}{t.text}"
+                        return true
+                return this.writeNumber(numberFor(p), var out)
+            return false
+        InstantPiece(p): return this.writeInstant(p.digits, var out)
+        OffsetPiece(p):
+            if this.value(ChronoField.OffsetSeconds) is Some(v) then
+                out := "{out}{p.offsetText(v)}"
+                return true
+            return false
+        LocalizedOffsetPiece(p):
+            if this.value(ChronoField.OffsetSeconds) is Some(v) then
+                out := "{out}{localizedOffset(v, style: p.style)}"
+                return true
+            return false
+        ZoneIdPiece(p):
+            var zone := this.zone
+            if p.what = ZoneIdKind.RegionId and zone is Some(z) and z is ZoneOffset(_) then
+                zone := None
+            if p.what = ZoneIdKind.OrOffsetId and zone is None and this.x.offsetOf() is Some(o) then
+                zone := Some(ZoneId.parse(o.id(), find: (n) => zoneId(n)).getOr(utc()))
+            if zone is Some(z) then
+                out := "{out}{z.id()}"
+                return true
+            assert this.optionals > 0, "Unable to extract {idName(p.what)} from temporal {this.x.text()}"
+            return false
+        ZoneTextPiece(p):
+            if this.zone is Some(z) then
+                out := "{out}{this.zoneText(z, style: p.style, isGeneric: p.isGeneric)}"
+                return true
+            assert this.optionals > 0, "Unable to extract ZoneId from temporal {this.x.text()}"
+            return false
+        LocalizedPiece(p): return this.writePattern(
+            localizedDateTimePattern(p.date, time: p.time, names: this.names),
+            var out,
+        )
+        TemplatePiece(p): return this.writePattern(localizedDateTimePattern(p.template, names: this.names), var out)
+        DayPeriodPiece(p):
+            if this.value(ChronoField.HourOfDay) is Some(h) then
+                let m := if this.x.has(ChronoField.MinuteOfHour) then this.x.valueOf(ChronoField.MinuteOfHour) else 0
+                for d in this.names.dayPeriods do
+                    if d.includes(h * 60 + m) then
+                        out := "{out}{d.text(p.style)}"
+                        return true
+                let half := this.names.halfDays.get(TextStyle.Short).getOr(["AM", "PM"])
+                out := "{out}{half[h div 12]}"
+                return true
+            return false
+        WeekPiece(p): return this.writeNumber(p.number(this.names.weeks), var out)
+        LiteralPiece(p):
+            out := "{out}{p.text}"
+            return true
+        GroupPiece(p):
+            let before := out
+            if p.isOptional then inc(var this.optionals)
+            if not this.write(p.pieces, var out) then
+                out := before
+            if p.isOptional then dec(var this.optionals)
+            return true
+        PadPiece(p):
+            var inner := ""
+            if not this.write(p.pieces, var inner) then return false
+            let length := inner.charCount()
+            assert length <= p.width, "Cannot print as output of {length} characters exceeds pad width of {p.width}"
+            out := "{out}{"{p.c}".repeated(p.width - length)}{inner}"
+            return true
+        CasePiece(_), StrictPiece(_), DefaultPiece(_): return true
+
+function idName(what: ZoneIdKind): String
+    return (
+        if what = ZoneIdKind.OrOffsetId then "Zone"
+        else if what = ZoneIdKind.RegionId then "ZoneRegion"
+        else "ZoneId"
+    )
+
+{ A number for a text that there isn't. }
+function numberFor(p: TextPiece): NumberPiece
+    return NumberPiece(field: p.field, least: 1, most: 19, sign: SignStyle.Normal)
+
+function writePattern(var this: Writer, pattern: String, var out: String): Boolean
+    return this.write(ofPattern(pattern, names: this.names).pieces, var out)
+
+{ 10 to the power of `n`, 0 to 18. }
+function power(n: Integer): Integer
+    var r := 1
+    for i := 1 to n do
+        r := r * 10
+    return r
+
+function writeNumber(this: Writer, p: NumberPiece, var out: String): Boolean
+    if this.value(p.field) is Some(v) then
+        var value := v
+        if p.base is Some(b) then
+            let start := b.valueFor(p.field)
+            let digits := if v >= start and v < start + power(p.least) then p.least else p.most
+            value := abs(v mod power(digits))
+        let text := "{value}"
+        let digits := if value < 0 then text.slice(1, stop: text.byteLength()) else text
+        assert digits.byteLength() <= p.most, "Field {p.field} cannot be printed as the value {value} exceeds the maximum print width of {p.most}"
+        var sign := ""
+        if value >= 0 then
+            if p.sign = SignStyle.Always or p.sign = SignStyle.ExceedsPad and p.least < 19 and value >= power(p.least) then
+                sign := "{this.decimals.positive}"
+        else
+            assert p.sign <> SignStyle.NotNegative, "Field {p.field} cannot be printed as the value {value} cannot be negative according to the SignStyle"
+            if p.sign <> SignStyle.Never then
+                sign := "{this.decimals.negative}"
+        out := "{out}{sign}{this.decimals.localized("{"0".repeated(max(0, p.least - digits.byteLength()))}{digits}")}"
+        return true
+    return false
+
+{ The first value that the last digits of `field` can mean. }
+function valueFor(this: ReducedBase, field: TemporalField): Integer
+    return case this of
+        Integer(n): n
+        LocalDate(d): d.get(field)
+
+function writeFraction(this: Writer, p: FractionPiece, var out: String): Boolean
+    if this.value(p.field) is Some(v) then
+        let range := p.field.range()
+        let count := range.maximum() - range.minimum() + 1
+        assert v in range, "Invalid value for {p.field} (valid values {range}): {v}"
+        { the digits of value / count, one by one, rounded down }
+        var digits := ""
+        var last := 0
+        var rest := v - range.minimum()
+        for i := 1 to 9 do
+            let digit := rest * 10 div count
+            rest := rest * 10 mod count
+            digits := "{digits}{digit}"
+            if digit <> 0 then
+                last := i
+        let length := if last = 0 then p.least else min(max(last, p.least), p.most)
+        if length > 0 then
+            let point := if p.hasPoint then "{this.decimals.separator}" else ""
+            out := "{out}{point}{this.decimals.localized(digits.slice(0, stop: length))}"
+        return true
+    return false
+
+function writeInstant(this: Writer, digits: Integer, var out: String): Boolean
+    if this.value(ChronoField.InstantSeconds) is Some(seconds) then
+        let ns := (
+            if this.x.has(ChronoField.NanosecondOfSecond) then this.x.valueOf(ChronoField.NanosecondOfSecond)
+            else 0
+        )
+        { the year in blocks of 10,000, as it can be beyond those of a date }
+        let shifted := seconds + SecondsTo1970
+        var block := shifted div SecondsPer10000Years
+        var rest := shifted mod SecondsPer10000Years
+        if rest < 0 then
+            rest := rest + SecondsPer10000Years
+            dec(var block)
+        let there := LocalDateTime.ofEpochSecond(rest - SecondsTo1970, nanosecond: 0, offset: utc())
+        let year := block * 10_000 + there.year()
+        let yearText := if year > 9999 then "+{year}" else if year < 0 then "-{-year:04}" else "{year:04}"
+        let date := "{yearText}-{there.monthValue():02}-{there.dayOfMonth():02}"
+        let time := "{there.hour():02}:{there.minute():02}:{there.second():02}"
+        let all := "{ns:09}"
+        var length := digits
+        if digits < 0 then
+            length := 9
+            let step := if digits = -2 then 3 else 1
+            while length > 0 and ns mod power(9 - length + step) = 0 do
+                length := length - step
+        let fraction := if length > 0 then ".{all.slice(0, stop: length)}" else ""
+        out := "{out}{date}T{time}{fraction}Z"
+        return true
+    return false
+
+{ The offset of `seconds` by the pattern of `this`. }
+function offsetText(this: OffsetPiece, seconds: Integer): String
+    if seconds = 0 then return this.zero
+    let a := abs(seconds)
+    let hours := a div 3600
+    let minutes := a div 60 mod 60
+    let rest := a mod 60
+    let colon := if this.pattern.hasPart(":") then ":" else ""
+    let hasMinutes := this.pattern.toLowerCase().hasPart("mm")
+    let hasSeconds := this.pattern.toLowerCase().hasPart("ss")
+    let withSeconds := hasSeconds and (this.pattern.hasPart("SS") or rest > 0)
+    let withMinutes := hasMinutes and (this.pattern.hasPart("MM") or minutes > 0 or withSeconds)
+    if hours + (if withMinutes then minutes else 0) + (if withSeconds then rest else 0) = 0 then return this.zero
+    let sign := if seconds < 0 then "-" else "+"
+    let hourText := if this.pattern.startsWith(prefix: "+HH") then "{hours:02}" else "{hours}"
+    let minuteText := if withMinutes then "{colon}{minutes:02}" else ""
+    let secondText := if withSeconds then "{colon}{rest:02}" else ""
+    return "{sign}{hourText}{minuteText}{secondText}"
+
+function hasPart(this: String, part: String): Boolean
+    return this.find(part) is Some(_)
+
+function localizedOffset(seconds: Integer, style: TextStyle): String
+    let pattern := if style = TextStyle.Full then "+HH:MM:ss" else "+H:mm:ss"
+    return "GMT{OffsetPiece(pattern: pattern, zero: "").offsetText(seconds)}"
+
+{ The name of `zone` at the time that is written. }
+function zoneText(this: Writer, zone: ZoneId, style: TextStyle, isGeneric: Boolean): String
+    if zone.normalize() is ZoneOffset(_) and not (zone.id().hasPart("/")) then return zone.id()
+    if style = TextStyle.Narrow then return zone.id()
+    var kind := if isGeneric then ZoneNameKind.Generic else ZoneNameKind.Standard
+    var at := Instant.now()
+    if this.x.has(ChronoField.InstantSeconds) then
+        at := Instant.ofEpochSecond(this.x.valueOf(ChronoField.InstantSeconds))
+        if not isGeneric and zone.rules().isDaylightSavings(at) then
+            kind := ZoneNameKind.Daylight
+    let named := this.names.zoneText
+    if named(zone, style.toNormal(), kind) is Some(t) then return t
+    if style.toNormal() = TextStyle.Short or style = TextStyle.NarrowStandalone then
+        let short := if isGeneric then genericName(zone, at: at) else zone.abbreviation(at)
+        if short.byteLength() > 0 and short.slice(0, stop: 1) <> "-" and short.slice(0, stop: 1) <> "+" then
+            return short
+    let seconds := zone.rules().offset(at).totalSeconds()
+    return localizedOffset(seconds, style: TextStyle.Full)
+
+{ The abbreviation of standard time: the one of a zone for all of the year. }
+function genericName(zone: ZoneId, at: Instant): String
+    let rules := zone.rules()
+    if rules.isDaylightSavings(at) then
+        if rules.previousTransition(at) is Some(t) then return zone.abbreviation(t.instant().minusSeconds(1))
+    return zone.abbreviation(at)
+
+{ Whether the minute of the day `m` is in `this`. }
+function includes(this: DayPeriod, m: Integer): Boolean
+    if this.start = this.stop then return m = this.start
+    return if this.start < this.stop then m >= this.start and m < this.stop else m >= this.start or m < this.stop
+
+{ The minute in the middle of `this`. }
+function middle(this: DayPeriod): Integer
+    let stop := if this.stop < this.start then this.stop + 1440 else this.stop
+    return (this.start + stop) div 2 mod 1440
+
+function text(this: DayPeriod, style: TextStyle): String
+    return if style = TextStyle.Full then this.full else if style = TextStyle.Short then this.short else this.narrow
+
+{ The piece of `Y`: with two letters it is the last two digits of the year. }
+function weekYearPiece(this: WeekPiece, weeks: WeekFields): NumberPiece
+    if this.count = 2 then
+        let base := localDate(2000, month: 1, day: 1)
+        return NumberPiece(
+            field: weeks.weekBasedYear(),
+            least: 2,
+            most: 2,
+            sign: SignStyle.NotNegative,
+            base: Some(base),
+        )
+    return NumberPiece(
+        field: weeks.weekBasedYear(),
+        least: min(this.count, 19),
+        most: 19,
+        sign: if this.count < 4 then SignStyle.Normal else SignStyle.ExceedsPad,
+    )
+
+{ The number that a letter for a week stands for, by the weeks of a language. }
+function number(this: WeekPiece, weeks: WeekFields): NumberPiece
+    let two := SignStyle.NotNegative
+    return case this.letter of
+        'w': NumberPiece(field: weeks.weekOfWeekBasedYear(), least: this.count, most: 2, sign: two)
+        'W': NumberPiece(field: weeks.weekOfMonth(), least: this.count, most: 2, sign: two)
+        'Y': this.weekYearPiece(weeks)
+        else: NumberPiece(field: weeks.dayOfWeek(), least: this.count, most: 2, sign: two)
+
+{ ------------------------------------------------------------------------- reading }
+
+{ What `text` says by `this`: all of it must fit. `toLocalDate` and the like make a value of it, and if a pattern has optional parts, one
+  after the other shows what it is. The place in a message is in bytes, from 0, as for `slice`. }
+export function parse(this: DateTimeFormatter, text: String): Result[Parsed, String]
+    var r := this.reader(text)
+    let end := r.read(this.pieces, at: 0)
+    if r.fault <> "" then return Err(parseFault(text, reason: ": {r.fault}"))
+    if end < 0 then return Err(parseFault(text, reason: " at index {r.placeOf(-1 - end)}"))
+    if end < r.chars.length() then
+        return Err(parseFault(text, reason: ", unparsed text found at index {r.placeOf(end)}"))
+    var p := r.parsed
+    if p.tz is None then
+        p.tz := this.override
+    if this.fields is Some(kept) then
+        p.fields := p.fields.only(kept)
+    case p.resolve(this.resolver) of
+        Ok(_): return Ok(p)
+        Err(e): return Err(parseFault(text, reason: ": {e}"))
+
+{ Reads the start of `text` from the byte `position` on, and moves that behind it. The fields are as they are in the text: nothing is made
+  of them, and nothing is checked. If it doesn't fit, `position` stays and the message has the place. }
+export function parseUnresolved(this: DateTimeFormatter, text: String, var position: Integer): Result[Parsed, String]
+    assert position >= 0 and position <= text.byteLength(), "Invalid position: {position}"
+    var r := this.reader(text.slice(position, stop: text.byteLength()))
+    let end := r.read(this.pieces, at: 0)
+    if r.fault <> "" then return Err(parseFault(text, reason: ": {r.fault}"))
+    if end < 0 then return Err(parseFault(text, reason: " at index {position + r.placeOf(-1 - end)}"))
+    position := position + r.placeOf(end)
+    return Ok(r.parsed)
+
+function reader(this: DateTimeFormatter, text: String): Reader
+    return Reader(
+        text: text,
+        chars: for c in text do c,
+        names: this.dateNames,
+        decimals: this.decimals,
+        parsed: Parsed(),
+    )
+
+{ `reason` behind the text that couldn't be read, or the start of it. }
+function parseFault(text, reason: String): String
+    if text.charCount() <= 64 then return "Text '{text}' could not be parsed{reason}"
+    var start := ""
+    var n := 0
+    for c in text do
+        if n < 64 then
+            start := "{start}{c}"
+        inc(var n)
+    return "Text '{start}...' could not be parsed{reason}"
+
+{ The byte where the character `at` begins. }
+function placeOf(this: Reader, at: Integer): Integer
+    return (for i := 0 to at - 1 do "{this.chars[i]}").join().byteLength()
+
+function isSame(this: Reader, a, b: Char): Boolean
+    return a = b or not this.isSensitive and (a.toUpperCase() = b.toUpperCase() or a.toLowerCase() = b.toLowerCase())
+
+{ Whether `text` is at `at`: the place behind it, or -1. }
+function after(this: Reader, text: String, at: Integer): Integer
+    for c in text do
+        if at >= this.chars.length() or not this.isSame(this.chars[at], b: c) then return -1
+        inc(var at)
+    return at
+
+{ Sets a field and gives `stop`; if the text had another value for it, it fails at `start`. }
+function found(var this: Reader, field: TemporalField, value: Integer, start: Integer, stop: Integer): Integer
+    if this.parsed.fields.valueOf(field) is Some(old) then return if old = value then stop else -1 - start
+    this.parsed.fields.add(FieldValue(field: field, value: value))
+    return stop
+
+{ Reads the pieces from the character `at` on, and gives the place behind them, or a negative one if they aren't there. }
+function read(var this: Reader, pieces: List[Piece], at: Integer): Integer
+    for p in pieces do
+        at := this.read(p, at: at)
+        if at < 0 then return at
+    return at
+
+function read(var this: Reader, piece: Piece, at: Integer): Integer
+    let isAtEnd := at >= this.chars.length()
+    let failed := -1 - at
+    case piece of
+        NumberPiece(p): return if isAtEnd then failed else this.readNumber(p, at: at)
+        FractionPiece(p): return this.readFraction(p, at: at)
+        TextPiece(p):
+            let styles := if this.isStrict then [p.style] else [
+                TextStyle.Full,
+                TextStyle.FullStandalone,
+                TextStyle.Short,
+                TextStyle.ShortStandalone,
+                TextStyle.Narrow,
+                TextStyle.NarrowStandalone,
+            ]
+            var texts: List[ValueText] := []
+            if p.own is Some(own) then
+                texts := own
+            else
+                for s in styles do
+                    texts := concat(texts, this.names.textsOf(p.field, style: s))
+            if this.longest(texts, at: at) is Some(t) then
+                return this.found(p.field, value: t.value, start: at, stop: at + t.text.charCount())
+            if isAtEnd or this.isStrict and texts.length() > 0 then return failed
+            return this.readNumber(numberFor(p), at: at)
+        InstantPiece(p): return this.readInstant(p.digits, at: at)
+        OffsetPiece(p): return this.readOffset(p, at: at)
+        LocalizedOffsetPiece(p):
+            let start := this.after("GMT", at: at)
+            if start < 0 then return failed
+            if start = this.chars.length() or not (this.chars[start] in ['+', '-']) then
+                return this.found(ChronoField.OffsetSeconds, value: 0, start: at, stop: start)
+            let wasStrict := this.isStrict
+            this.isStrict := true
+            let pattern := if p.style = TextStyle.Full then "+HH:MM:ss" else "+H:mm:ss"
+            let end := this.readOffset(OffsetPiece(pattern: pattern, zero: "GMT"), at: start)
+            this.isStrict := wasStrict
+            return if end < 0 then failed else end
+        ZoneIdPiece(_): return if isAtEnd then failed else this.readZoneId(at)
+        ZoneTextPiece(_):
+            if isAtEnd then return failed
+            let known := for name in this.names.zoneNames.keys() do ValueText(value: 0, text: name)
+            let before := this
+            let end := this.readZoneId(at)
+            if this.longest(known, at: at) is Some(t) then
+                let stop := at + t.text.charCount()
+                if stop >= end then
+                    this := before
+                    case zoneId(this.names.zoneNames.get(t.text).getOr("")) of
+                        Ok(z):
+                            this.parsed.tz := Some(z)
+                            this.parsed.zoneName := t.text
+                            let text := this.names.zoneText
+                            for s in [TextStyle.Full, TextStyle.Short] do
+                                if text(z, s, ZoneNameKind.Daylight) = Some(t.text) then
+                                    this.parsed.isDaylight := Some(true)
+                                if text(z, s, ZoneNameKind.Standard) = Some(t.text) then
+                                    this.parsed.isDaylight := Some(false)
+                            return stop
+                        Err(_): return failed
+            return end
+        LocalizedPiece(p): return this.readPattern(
+            localizedDateTimePattern(p.date, time: p.time, names: this.names),
+            at: at,
+        )
+        TemplatePiece(p): return this.readPattern(localizedDateTimePattern(p.template, names: this.names), at: at)
+        DayPeriodPiece(p):
+            var texts: List[ValueText] := []
+            let periods := this.names.dayPeriods
+            for i := 0 to periods.length() - 1 do
+                for s in [TextStyle.Full, TextStyle.Short, TextStyle.Narrow] do
+                    if s = p.style or not this.isStrict then
+                        texts.add(ValueText(value: i, text: periods[i].text(s)))
+            if this.longest(texts, at: at) is Some(t) then
+                let period := periods[t.value]
+                if this.parsed.period is Some(old) and (old.start <> period.start or old.stop <> period.stop) then
+                    return failed
+                this.parsed.period := Some(period)
+                return at + t.text.charCount()
+            return failed
+        WeekPiece(p): return if isAtEnd then failed else this.readNumber(p.number(this.names.weeks), at: at)
+        LiteralPiece(p):
+            let end := this.after(p.text, at: at)
+            return if end < 0 then failed else end
+        GroupPiece(p):
+            let before := this.parsed
+            let end := this.read(p.pieces, at: at)
+            if end >= 0 or this.fault <> "" then return end
+            this.parsed := before
+            return if p.isOptional then at else end
+        PadPiece(p): return this.readPadded(p, at: at)
+        CasePiece(p):
+            this.isSensitive := p.isSensitive
+            return at
+        StrictPiece(p):
+            this.isStrict := p.isStrict
+            return at
+        DefaultPiece(p):
+            if this.parsed.fields.valueOf(p.field) is None then
+                this.parsed.fields.add(FieldValue(field: p.field, value: p.value))
+            return at
+
+{ The longest of `texts` that is at `at`, and the last one if there are more: `M` is May, as in the JDK. }
+function longest(this: Reader, texts: List[ValueText], at: Integer): Option[ValueText]
+    var best: Option[ValueText] := None
+    var last := at
+    for t in texts do
+        let end := this.after(t.text, at: at)
+        if end > at and end >= last then
+            last := end
+            best := Some(t)
+    return best
+
+function readPattern(var this: Reader, pattern: String, at: Integer): Integer
+    return this.read(ofPattern(pattern, names: this.names).pieces, at: at)
+
+function readPadded(var this: Reader, p: PadPiece, at: Integer): Integer
+    let isStrict := this.isStrict
+    let length := this.chars.length()
+    if at >= length or isStrict and at + p.width > length then return -1 - at
+    let stop := min(at + p.width, length)
+    while at < stop and this.isSame(this.chars[at], b: p.c) do inc(var at)
+    { what is read may not go beyond the width }
+    let all := this.chars
+    this.chars := all.slice(0, stop: stop)
+    let end := this.read(p.pieces, at: at)
+    this.chars := all
+    return if end >= 0 and end <> stop and isStrict then -1 - at else end
+
+{ Whether a number may have the sign that is there. }
+function allows(this: SignStyle, isPositive: Boolean, isStrict: Boolean, isFixed: Boolean): Boolean
+    return case this of
+        Normal: not isPositive or not isStrict
+        Always, ExceedsPad: true
+        Never, NotNegative: not isStrict and not isFixed
+
+function readNumber(var this: Reader, p: NumberPiece, at: Integer): Integer
+    let length := this.chars.length()
+    var start := at
+    let c := this.chars[at]
+    let isPositive := c = this.decimals.positive
+    let isNegative := not isPositive and c = this.decimals.negative
+    if isPositive or isNegative then
+        if not p.sign.allows(isPositive, isStrict: this.isStrict, isFixed: p.least = p.most) then return -1 - at
+        inc(var start)
+    else if p.sign = SignStyle.Always and this.isStrict then
+        return -1 - at
+    let isWhole := p.least = p.most and p.sign = SignStyle.NotNegative
+    let isFixed := (p.subsequent = -1 or p.subsequent > 0 and isWhole) and (p.base is None or this.isStrict)
+    let least := if this.isStrict or isFixed then p.least else 1
+    if start + least > length then return -1 - start
+    let most := (if this.isStrict or isFixed then p.most else 9) + max(p.subsequent, 0)
+    var stop := start
+    while stop < length and stop < start + most and this.decimals.digitOf(this.chars[stop]) >= 0 do inc(var stop)
+    if stop < start + least then return -1 - start
+    if p.subsequent > 0 then
+        { leave the digits that belong to the numbers behind it }
+        stop := min(stop, start + max(least, stop - start - p.subsequent))
+    { as many digits as fit in an Integer, counted below zero, where there is one more }
+    let least64 := -9_223_372_036_854_775_807 - (if isNegative then 1 else 0)
+    var value := 0
+    var i := start
+    while i < stop do
+        let digit := this.decimals.digitOf(this.chars[i])
+        if value < (least64 + digit) div 10 then
+            stop := i
+        else
+            value := value * 10 - digit
+            inc(var i)
+    if isNegative then
+        if value = 0 and this.isStrict then return -1 - at
+    else
+        value := -value
+    if not isNegative and p.sign = SignStyle.ExceedsPad and this.isStrict then
+        if isPositive and stop - start <= p.least then return -1 - at
+        if not isPositive and stop - start > p.least then return -1 - at
+    if p.base is Some(b) and stop - start = p.least and value >= 0 then
+        let base := b.valueFor(p.field)
+        let range := power(p.least)
+        let last := base mod range
+        value := if base > 0 then base - last + value else base - last - value
+        if value < base then
+            value := value + range
+    return this.found(p.field, value: value, start: start, stop: stop)
+
+function readFraction(var this: Reader, p: FractionPiece, at: Integer): Integer
+    let least := if this.isStrict or p.isFixed then p.least else 0
+    let most := if this.isStrict or p.isFixed then p.most else 9
+    let length := this.chars.length()
+    let absent := if least > 0 then -1 - at else at
+    if at >= length or p.hasPoint and this.chars[at] <> this.decimals.separator then return absent
+    let start := if p.hasPoint then at + 1 else at
+    var stop := start
+    var digits := 0
+    while stop < length and stop < start + most and this.decimals.digitOf(this.chars[stop]) >= 0 do
+        digits := digits * 10 + this.decimals.digitOf(this.chars[stop])
+        inc(var stop)
+    if stop < start + least then return -1 - start
+    let range := p.field.range()
+    let count := range.maximum() - range.minimum() + 1
+    { digits / 10^n of count, rounded down, without a product that doesn't fit }
+    let unit := power(stop - start)
+    let whole := count div unit * digits + count mod unit * digits div unit
+    return this.found(p.field, value: range.minimum() + whole, start: start, stop: stop)
+
+function readInstant(var this: Reader, digits: Integer, at: Integer): Integer
+    var b := dateTimeFormatterBuilder()
+    b.append(isoLocalDate())
+    b.appendLiteral('T')
+    b.appendValue(ChronoField.HourOfDay, width: 2)
+    b.appendLiteral(':')
+    b.appendValue(ChronoField.MinuteOfHour, width: 2)
+    b.appendLiteral(':')
+    b.appendValue(ChronoField.SecondOfMinute, width: 2)
+    if digits <> 0 then
+        b.appendFraction(
+            ChronoField.NanosecondOfSecond,
+            minWidth: max(digits, 0),
+            maxWidth: if digits < 0 then 9 else digits,
+            decimalPoint: true,
+        )
+    b.appendOffsetId()
+    var inner := this
+    inner.parsed := Parsed()
+    let end := inner.read(b.toFormatter().pieces, at: at)
+    if inner.fault <> "" then
+        this.fault := inner.fault
+    if end < 0 then return end
+    let f := inner.parsed.fields
+    let year := f.valueOf(ChronoField.Year).getOr(0)
+    let month := f.valueOf(ChronoField.MonthOfYear).getOr(0)
+    let day := f.valueOf(ChronoField.DayOfMonth).getOr(0)
+    var hour := f.valueOf(ChronoField.HourOfDay).getOr(0)
+    let minute := f.valueOf(ChronoField.MinuteOfHour).getOr(0)
+    var second := f.valueOf(ChronoField.SecondOfMinute).getOr(0)
+    let ns := f.valueOf(ChronoField.NanosecondOfSecond).getOr(0)
+    var days := 0
+    if hour = 24 and minute = 0 and second = 0 and ns = 0 then
+        hour := 0
+        days := 1
+    else if hour = 23 and minute = 59 and second = 60 then
+        this.parsed.leap := true
+        second := 59
+    { the year in blocks of 10,000, as it can be beyond those of a date }
+    let there := year mod 10_000
+    if not isValidDate(there, month: month, day: day) or not isValidTime(hour, minute: minute, second: second) then
+        return -1 - at
+    let local := localDate(there, month: month, day: day).toEpochDay() * 86_400 + hour * 3600 + minute * 60 + second
+    let seconds := local + days * 86_400 + year div 10_000 * SecondsPer10000Years - f.valueOf(ChronoField.OffsetSeconds).getOr(0)
+    let stop := this.found(ChronoField.InstantSeconds, value: seconds, start: at, stop: end)
+    return if stop < 0 then stop else this.found(ChronoField.NanosecondOfSecond, value: ns, start: at, stop: stop)
+
+{ The value of two digits at `at`, or -1 if they aren't there or are more than 59. }
+function twoDigits(this: Reader, at: Integer): Integer
+    if at + 1 >= this.chars.length() or not this.chars[at].isDigit() or not this.chars[at + 1].isDigit() then return -1
+    let n := (Integer(this.chars[at]) - 48) * 10 + Integer(this.chars[at + 1]) - 48
+    return if n <= 59 then n else -1
+
+{ How many digits there are at `at`, up to `most`. }
+function digitsAt(this: Reader, at, most: Integer): Integer
+    var n := 0
+    while n < most and at + n < this.chars.length() and this.chars[at + n].isDigit() do inc(var n)
+    return n
+
+{ No offset at `at`: that is zero if zero is written as nothing. }
+function noOffset(var this: Reader, p: OffsetPiece, at: Integer): Integer
+    return if p.zero = "" then this.found(ChronoField.OffsetSeconds, value: 0, start: at, stop: at) else -1 - at
+
+function readOffset(var this: Reader, p: OffsetPiece, at: Integer): Integer
+    let length := this.chars.length()
+    if at >= length then return this.noOffset(p, at: at)
+    if p.zero <> "" then
+        let end := this.after(p.zero, at: at)
+        if end >= 0 then return this.found(ChronoField.OffsetSeconds, value: 0, start: at, stop: end)
+    if not (this.chars[at] in ['+', '-']) then return this.noOffset(p, at: at)
+    let isLenient := not this.isStrict
+    let isTwo := p.pattern.startsWith(prefix: "+HH")
+    let count := if isTwo then 2 else this.digitsAt(at + 1, most: 2)
+    var hasColon := p.pattern.hasPart(":")
+    if isLenient and p.pattern in ["+HH", "+H"] then
+        hasColon := at + 1 + count < length and this.chars[at + 1 + count] = ':'
+    let allowsMinutes := isLenient or p.pattern.toLowerCase().hasPart("mm")
+    let allowsSeconds := isLenient or p.pattern.toLowerCase().hasPart("ss")
+    let needsMinutes := not isLenient and p.pattern.hasPart("MM")
+    let needsSeconds := not isLenient and p.pattern.hasPart("SS")
+    var hour := 0
+    var minute := -1
+    var second := -1
+    var i := at + 1
+    if not isTwo and not hasColon then
+        { the digits in pairs from the end; the first may be alone }
+        let digits := this.digitsAt(i, most: if allowsSeconds then 6 else if allowsMinutes then 4 else 2)
+        if digits = 0 then return this.noOffset(p, at: at)
+        let first := if digits mod 2 = 1 then 1 else 2
+        hour := this.digitsFrom(i, count: first)
+        minute := if digits > 2 then this.digitsFrom(i + first, count: 2) else -1
+        second := if digits > 4 then this.digitsFrom(i + first + 2, count: 2) else -1
+        i := i + digits
+    else
+        if isTwo then
+            hour := this.twoDigits(i)
+            if hour < 0 then return this.noOffset(p, at: at)
+        else
+            if count = 0 then return this.noOffset(p, at: at)
+            hour := this.digitsFrom(i, count: count)
+        i := i + count
+        let step := if hasColon then 1 else 0
+        if allowsMinutes and (not hasColon or i < length and this.chars[i] = ':') then
+            minute := this.twoDigits(i + step)
+            if minute >= 0 then
+                i := i + step + 2
+                if allowsSeconds and (not hasColon or i < length and this.chars[i] = ':') then
+                    second := this.twoDigits(i + step)
+                    if second >= 0 then
+                        i := i + step + 2
+    if needsMinutes and minute < 0 or needsSeconds and second < 0 then return this.noOffset(p, at: at)
+    if hour > 23 or minute > 59 or second > 59 then
+        this.fault := "Value out of range: Hour[0-23], Minute[0-59], Second[0-59]"
+        return -1 - at
+    let total := hour * 3600 + max(minute, 0) * 60 + max(second, 0)
+    return this.found(
+        ChronoField.OffsetSeconds,
+        value: if this.chars[at] = '-' then -total else total,
+        start: at,
+        stop: i,
+    )
+
+function digitsFrom(this: Reader, at, count: Integer): Integer
+    var n := 0
+    for i := at to at + count - 1 do
+        n := n * 10 + Integer(this.chars[i]) - 48
+    return n
+
+{ Reads a zone's `id`: an offset, one behind `UTC`, `UT` or `GMT`, or the longest name of a region. }
+function readZoneId(var this: Reader, at: Integer): Integer
+    let offset := OffsetPiece(pattern: "+HH:MM:ss", zero: "Z")
+    var inner := this
+    inner.isStrict := true
+    inner.parsed := Parsed()
+    if this.chars[at] in ['+', '-'] then
+        let end := inner.readOffset(offset, at: at)
+        this.fault := inner.fault
+        if end >= 0 then
+            case zoneId(ofFields(inner.parsed)) of
+                Ok(z): this.parsed.tz := Some(z)
+                Err(e): this.fault := e
+        return end
+    for prefix in ["UTC", "UT", "GMT"] do
+        let start := this.after(prefix, at: at)
+        if start >= 0 and not (prefix = "GMT" and this.after("0", at: start) >= 0) then
+            let hasOffset := start < this.chars.length() and this.chars[start] in ['+', '-']
+            let end := if hasOffset then inner.readOffset(offset, at: start) else -1
+            this.fault := inner.fault
+            if inner.fault <> "" then return -1 - at
+            case zoneId(if end >= 0 then "{prefix}{ofFields(inner.parsed)}" else prefix) of
+                Ok(z): this.parsed.tz := Some(z)
+                Err(e): this.fault := e
+            return if end >= 0 then end else start
+    { a region: the longest that there is }
+    var stop := at
+    while stop < this.chars.length() and stop < at + 64 and isZoneChar(this.chars[stop]) do inc(var stop)
+    let known: Map[String, String] := if this.isSensitive then [:] else regionsByLowerCase()
+    while stop > at + 1 do
+        let name := (for i := at to stop - 1 do "{this.chars[i]}").join()
+        let id := if this.isSensitive then name else known.get(name.toLowerCase()).getOr("")
+        if id <> "" and zoneId(id) is Ok(z) then
+            this.parsed.tz := Some(z)
+            return stop
+        dec(var stop)
+    if this.isSame(this.chars[at], b: 'Z') then
+        this.parsed.tz := Some(utc())
+        return at + 1
+    return -1 - at
+
+{ The offset that was read, as the end of a zone's `id`. }
+function ofFields(p: Parsed): String
+    let seconds := p.fields.valueOf(ChronoField.OffsetSeconds).getOr(0)
+    return OffsetPiece(pattern: "+HH:MM:ss", zero: "+00:00").offsetText(seconds)
+
+function isZoneChar(c: Char): Boolean
+    return c.isAsciiLetter() or c.isDigit() or c in ['/', '_', '-', '+', '.', '~']
+
+function regionsByLowerCase(): Map[String, String]
+    var r: Map[String, String] := [:]
+    for id in availableZoneIds() do
+        r[id.toLowerCase()] := id
+    return r
+
+{ ----------------------------------------------------------- from fields to a value }
+
+{ Those of `this` whose field is in `kept`. }
+function only(this: List[FieldValue], kept: List[TemporalField]): List[FieldValue]
+    return for f in this do if f.field in kept then f
+
+function valueOf(this: List[FieldValue], field: TemporalField): Option[Integer]
+    for f in this do
+        if f.field = field then return Some(f.value)
+    return None
+
+{ Takes the value of `field` out. }
+function take(var this: Parsed, field: TemporalField): Option[Integer]
+    let value := this.fields.valueOf(field)
+    if value is Some(_) then
+        this.fields := for f in this.fields do if f.field <> field then f
+    return value
+
+{ Sets a field that comes from `source`: if it has another value, the text says two things. }
+procedure merge(var this: Parsed, source: TemporalField, field: TemporalField, value: Integer): Err[String]
+    case this.fields.valueOf(field) of
+        Some(old): if old <> value then return Err(
+            "Conflict found: {field} {old} differs from {field} {value} while resolving {source}",
+        )
+        None: this.fields.add(FieldValue(field: field, value: value))
+
+{ Whether all of `fields` have a value. }
+function hasAll(this: Parsed, fields: List[TemporalField]): Boolean
+    for f in fields do
+        if this.fields.valueOf(f) is None then return false
+    return true
+
+{ `value`, or an `Err` if it isn't in `range`. }
+function checkedIn(value: Integer, range: ValueRange, field: TemporalField): Result[Integer, String]
+    return if value in range then Ok(value) else Err("Invalid value for {field} (valid values {range}): {value}")
+
+{ `value` if it can be counted with, which a number of 19 digits can't. }
+function countable(value: Integer): Result[Integer, String]
+    return (
+        if value >= -100_000_000_000_000_000 and value <= 100_000_000_000_000_000 then Ok(value)
+        else Err("long overflow")
+    )
+
+{ The date `days` after `start`. }
+function daysAfter(start: LocalDate, days: Integer): Result[LocalDate, String]
+    let day := start.toEpochDay() + try countable(days)
+    return Ok(ofEpochDay(try ChronoField.EpochDay.checkValidValue(day)))
+
+{ The date so many months, weeks and days after January 1 of `year`, each counted from 1. }
+function countedDate(year, month, week, day: Integer): Result[LocalDate, String]
+    let months := year * 12 + try countable(month) - 1
+    let y := floor(months, by: 12)
+    let start := localDate(try ChronoField.Year.checkValidValue(y), month: rest(months, by: 12) + 1, day: 1)
+    return daysAfter(start, days: (try countable(week) - 1) * 7 + try countable(day) - 1)
+
+{ `a / by`, rounded down. }
+function floor(a, by: Integer): Integer
+    return if a mod by < 0 then a div by - 1 else a div by
+
+{ What `floor` leaves of `a`, never negative. }
+function rest(a, by: Integer): Integer
+    return if a mod by < 0 then a mod by + by else a mod by
+
+{ Makes a date and a time of the fields, as far as they are enough for one, and checks that they agree. }
+procedure resolve(var this: Parsed, style: ResolverStyle): Err[String]
+    try this.resolveInstant()
+    try this.resolveDate(style)
+    try this.resolveTime(style)
+    var rounds := 0
+    while rounds < 100 and try this.resolveOther(style) do inc(var rounds)
+    if rounds > 0 then
+        try this.resolveDate(style)
+        try this.resolveTime(style)
+    try this.makeTime(style)
+    { what is left must be the same as what was found }
+    var left: List[FieldValue] := []
+    for f in this.fields do
+        var derived: Option[Integer] := None
+        var from := ""
+        if this.date is Some(d) and d.isSupported(f.field) then
+            derived := Some(d.get(f.field))
+            from := "{d}"
+        if this.time is Some(t) and t.isSupported(f.field) then
+            derived := Some(t.get(f.field))
+            from := "{t}"
+        case derived of
+            Some(n): if n <> f.value then return Err(
+                "Conflict found: Field {f.field} {n} differs from {f.field} {f.value} derived from {from}",
+            )
+            None: left.add(f)
+    this.fields := left
+    if this.time is Some(t) and this.period is Some(p) then
+        if style <> ResolverStyle.Lenient and not p.includes(t.toSecondOfDay() div 60) then
+            return Err("Conflict found: Resolved time {t} conflicts with DayPeriod({p.start.clockText()}{if p.start = p.stop then "" else "-{p.stop.clockText()}"})")
+        this.period := None
+    if this.excess <> 0 and this.time is Some(_) and this.date is Some(d) then
+        this.date := Some(try daysAfter(d, days: this.excess))
+        this.excess := 0
+    try this.makeInstant()
+
+function clockText(this: Integer): String
+    return "{this div 60:02}:{this mod 60:02}"
+
+{ An instant with a zone or an offset has a date and a time. }
+procedure resolveInstant(var this: Parsed): Err[String]
+    if this.fields.valueOf(ChronoField.InstantSeconds) is Some(seconds) then
+        var zone := this.tz
+        if zone is None and this.fields.valueOf(ChronoField.OffsetSeconds) is Some(o) then
+            zone := Some(try offsetZone(o))
+        if zone is Some(z) then
+            if seconds < Instant.min().epochSecond() or seconds > Instant.max().epochSecond() then
+                return Err("Instant exceeds minimum or maximum instant")
+            let at := Instant.ofEpochSecond(seconds)
+            let offset := z.rules().offset(at).totalSeconds()
+            let local := seconds + offset
+            let day := floor(local, by: 86_400)
+            this.date := Some(ofEpochDay(try ChronoField.EpochDay.checkValidValue(day)))
+            _ := this.take(ChronoField.InstantSeconds)
+            try this.merge(ChronoField.InstantSeconds, field: ChronoField.SecondOfDay, value: local - day * 86_400)
+            try this.merge(ChronoField.InstantSeconds, field: ChronoField.OffsetSeconds, value: offset)
+
+{ The offset of so many seconds as a zone. }
+function offsetZone(seconds: Integer): Result[ZoneId, String]
+    if seconds < -64_800 or seconds > 64_800 then return Err("Zone offset not in valid range: -18:00 to +18:00")
+    return Ok(ofTotalSeconds(seconds))
+
+{ Sets the date; if there is another one, the text says two things. }
+procedure setDate(var this: Parsed, d: LocalDate): Err[String]
+    if this.date is Some(old) and old <> d then
+        return Err("Conflict found: Fields resolved to two different dates: {old} {d}")
+    this.date := Some(d)
+
+{ Sets the year that an era and its year are. }
+procedure addYear(var this: Parsed, year: Integer): Err[String]
+    case this.fields.valueOf(ChronoField.Year) of
+        Some(old): if old <> year then return Err("Conflict found: Year {old} differs from Year {year}")
+        None: this.fields.add(FieldValue(field: ChronoField.Year, value: year))
+
+{ Makes a date of the fields of the ISO calendar. }
+procedure resolveDate(var this: Parsed, style: ResolverStyle): Err[String]
+    let isLenient := style = ResolverStyle.Lenient
+    if this.take(ChronoField.EpochDay) is Some(n) then
+        try this.setDate(ofEpochDay(try ChronoField.EpochDay.checkValidValue(n)))
+        return
+    if this.take(ChronoField.ProlepticMonth) is Some(n) then
+        if not isLenient then _ := try ChronoField.ProlepticMonth.checkValidValue(n)
+        let year := floor(n, by: 12)
+        try this.merge(ChronoField.ProlepticMonth, field: ChronoField.MonthOfYear, value: rest(n, by: 12) + 1)
+        try this.merge(ChronoField.ProlepticMonth, field: ChronoField.Year, value: year)
+    if this.take(ChronoField.YearOfEra) is Some(n) then
+        _ := if isLenient then try countable(n) else try ChronoField.YearOfEra.checkValidValue(n)
+        let year := this.fields.valueOf(ChronoField.Year)
+        let isBefore := year.getOr(1) <= 0
+        case this.take(ChronoField.Era) of
+            Some(era):
+                if era <> 0 and era <> 1 then return Err("Invalid value for era: {era}")
+                try this.addYear(if era = 1 then n else 1 - n)
+            None:
+                if style = ResolverStyle.Strict and year is None then
+                    this.fields.add(FieldValue(field: ChronoField.YearOfEra, value: n))
+                else
+                    try this.addYear(if isBefore then 1 - n else n)
+    else if this.fields.valueOf(ChronoField.Era) is Some(era) then
+        _ := try ChronoField.Era.checkValidValue(era)
+    { the parts that make a date with the year, in the order that they are tried }
+    let ways: List[List[ChronoField]] := [
+        [ChronoField.MonthOfYear, ChronoField.DayOfMonth],
+        [ChronoField.MonthOfYear, ChronoField.AlignedWeekOfMonth, ChronoField.AlignedDayOfWeekInMonth],
+        [ChronoField.MonthOfYear, ChronoField.AlignedWeekOfMonth, ChronoField.DayOfWeek],
+        [ChronoField.DayOfYear],
+        [ChronoField.AlignedWeekOfYear, ChronoField.AlignedDayOfWeekInYear],
+        [ChronoField.AlignedWeekOfYear, ChronoField.DayOfWeek],
+    ]
+    if this.fields.valueOf(ChronoField.Year) is Some(y) then
+        for i := 0 to ways.length() - 1 do
+            if this.hasAll(for f in ways[i] do f) then
+                let year := try ChronoField.Year.checkValidValue(y)
+                let values := for f in ways[i] do this.take(f).getOr(0)
+                _ := this.take(ChronoField.Year)
+                try this.setDate(try dateOf(i, year: year, parts: ways[i], values: values, style: style))
+                return
+
+{ The date of the parts of a year, which are month and day (0), month, week and day (1, 2), day (3), or week and day (4, 5); of 2 and 5 the
+  day is a day of the week. }
+function dateOf(
+    way: Integer,
+    year: Integer,
+    parts: List[ChronoField],
+    values: List[Integer],
+    style: ResolverStyle,
+): Result[LocalDate, String]
+    let last := values[values.length() - 1]
+    let hasMonth := way < 3
+    let month := if hasMonth then values[0] else 1
+    let week := if way = 0 or way = 3 then 1 else values[values.length() - 2]
+    if style = ResolverStyle.Lenient then
+        if way <> 2 and way <> 5 then return countedDate(year, month: month, week: week, day: last)
+        { as the JDK does it: the day before the weekday comes first, so a Tuesday gives a Monday }
+        let day := try countable(last) - 2
+        let start := try countedDate(year, month: month, week: try countable(week) + floor(day, by: 7), day: 1)
+        return daysAfter(start, days: (day - floor(day, by: 7) * 7 + 8 - start.dayOfWeek().value()) mod 7)
+    for i := 0 to parts.length() - 1 do
+        _ := try parts[i].checkValidValue(values[i])
+    if way = 0 then
+        let length := Month(month - 1).length(isLeapYear(year))
+        if last > length and style = ResolverStyle.Smart then return Ok(localDate(year, month: month, day: length))
+        if last > length then
+            if last = 29 then return Err("Invalid date 'February 29' as '{year}' is not a leap year")
+            return Err("Invalid date '{Month(month - 1)} {last}'")
+        return Ok(localDate(year, month: month, day: last))
+    if way = 3 then
+        if last = 366 and not isLeapYear(year) then
+            return Err("Invalid date 'DayOfYear 366' as '{year}' is not a leap year")
+        return Ok(ofYearDay(year, day: last))
+    var d := try countedDate(year, month: month, week: week, day: 1)
+    let days := if way = 2 or way = 5 then (last - d.dayOfWeek().value() + 7) mod 7 else last - 1
+    d := try daysAfter(d, days: days)
+    if style = ResolverStyle.Strict and (d.year() <> year or hasMonth and d.monthValue() <> month) then
+        return Err("Strict mode rejected resolved date as it is in a different {if hasMonth then "month" else "year"}")
+    return Ok(d)
+
+{ Makes a date of a field that isn't one of the ISO calendar's own; false if there is none that can. }
+function resolveOther(var this: Parsed, style: ResolverStyle): Result[Boolean, String]
+    for f in this.fields do
+        case f.field of
+            JulianField(j):
+                let day := j.epochDay(try countable(f.value))
+                _ := this.take(j)
+                if style <> ResolverStyle.Lenient then _ := try checkedIn(f.value, range: j.range(), field: j)
+                try this.setDate(ofEpochDay(try ChronoField.EpochDay.checkValidValue(day)))
+                return Ok(true)
+            IsoField(i):
+                if try this.resolveIso(i, value: f.value, style: style) then return Ok(true)
+            WeekField(w):
+                if try this.resolveWeek(w, value: f.value, style: style) then return Ok(true)
+            ChronoField(_): pass
+    return Ok(false)
+
+{ The day since 1970 of a day of `this`. }
+function epochDay(this: JulianField, day: Integer): Integer
+    let first := localDate(1970, month: 1, day: 1).get(this)
+    return day - first
+
+function resolveIso(var this: Parsed, field: IsoField, value: Integer, style: ResolverStyle): Result[Boolean, String]
+    let isLenient := style = ResolverStyle.Lenient
+    if field = IsoField.DayOfQuarter and this.hasAll([ChronoField.Year, IsoField.QuarterOfYear]) then
+        let year := try ChronoField.Year.checkValidValue(this.fields.valueOf(ChronoField.Year).getOr(0))
+        let quarter := this.fields.valueOf(IsoField.QuarterOfYear).getOr(0)
+        if not isLenient then
+            _ := try checkedIn(quarter, range: IsoField.QuarterOfYear.range(), field: IsoField.QuarterOfYear)
+            let range := (
+                if style = ResolverStyle.Strict then localDate(year, month: quarter * 3, day: 1).range(field)
+                else field.range()
+            )
+            _ := try checkedIn(value, range: range, field: field)
+        let month := (try countable(quarter) - 1) * 3 + 1
+        let d := try countedDate(year, month: try countable(month), week: 1, day: value)
+        for f in [ChronoField.Year] do _ := this.take(f)
+        for f in [IsoField.QuarterOfYear, IsoField.DayOfQuarter] do _ := this.take(f)
+        try this.setDate(d)
+        return Ok(true)
+    if field = IsoField.WeekOfWeekBasedYear and this.hasAll([IsoField.WeekBasedYear, ChronoField.DayOfWeek]) then
+        let years := IsoField.WeekBasedYear
+        let year := try checkedIn(this.fields.valueOf(years).getOr(0), range: years.range(), field: years)
+        let day := this.fields.valueOf(ChronoField.DayOfWeek).getOr(0)
+        { January 4 is always in the first week }
+        let fourth := localDate(year, month: 1, day: 4)
+        if not isLenient then
+            _ := try ChronoField.DayOfWeek.checkValidValue(day)
+            _ := try checkedIn(
+                value,
+                range: if style = ResolverStyle.Strict then fourth.range(field) else field.range(),
+                field: field,
+            )
+        let weeks := try countable(value) - 1
+        let d := try daysAfter(fourth, days: weeks * 7 + try countable(day) - fourth.dayOfWeek().value())
+        for f in [IsoField.WeekBasedYear, IsoField.WeekOfWeekBasedYear] do _ := this.take(f)
+        _ := this.take(ChronoField.DayOfWeek)
+        try this.setDate(d)
+        return Ok(true)
+    return Ok(false)
+
+function resolveWeek(var this: Parsed, field: WeekField, value: Integer, style: ResolverStyle): Result[Boolean, String]
+    let isLenient := style = ResolverStyle.Lenient
+    let weeks := field.weekFields()
+    let first := weeks.firstDayOfWeek().value()
+    if field = weeks.dayOfWeek() then
+        let day := try checkedIn(value, range: field.range(), field: field)
+        _ := this.take(field)
+        try this.merge(field, field: ChronoField.DayOfWeek, value: (first - 1 + day - 1) mod 7 + 1)
+        return Ok(true)
+    if this.fields.valueOf(ChronoField.DayOfWeek) is Some(isoDay) then
+        let day := (try ChronoField.DayOfWeek.checkValidValue(isoDay) - first + 7) mod 7
+        var used: List[TemporalField] := []
+        var start := localDate(2000, month: 1, day: 1)
+        var weekOf := field
+        var week := value
+        if field = weeks.weekBasedYear() and this.fields.valueOf(weeks.weekOfWeekBasedYear()) is Some(n) then
+            week := n
+            weekOf := weeks.weekOfWeekBasedYear()
+            used := [field, weekOf]
+            { this day is always in the first week }
+            start := localDate(
+                try checkedIn(value, range: field.range(), field: field),
+                month: 1,
+                day: weeks.minimalDaysInFirstWeek(),
+            )
+        else if this.fields.valueOf(ChronoField.Year) is Some(y) and (field = weeks.weekOfYear() or field = weeks.weekOfMonth()) then
+            let year := try ChronoField.Year.checkValidValue(y)
+            used := [field, ChronoField.Year]
+            start := localDate(year, month: 1, day: 1)
+            if field = weeks.weekOfMonth() then
+                if this.fields.valueOf(ChronoField.MonthOfYear) is Some(m) then
+                    let month := if isLenient then m else try ChronoField.MonthOfYear.checkValidValue(m)
+                    start := try countedDate(year, month: month, week: 1, day: 1)
+                    used.add(ChronoField.MonthOfYear)
+                else
+                    return Ok(false)
+        else
+            return Ok(false)
+        if not isLenient then
+            let range := if weekOf = weeks.weekOfWeekBasedYear() then start.range(weekOf) else weekOf.range()
+            _ := try checkedIn(week, range: range, field: weekOf)
+        let startDay := (start.dayOfWeek().value() - first + 7) mod 7
+        let d := try daysAfter(start, days: (try countable(week) - start.get(weekOf)) * 7 + day - startDay)
+        if style = ResolverStyle.Strict then
+            for f in used do
+                if f <> weekOf and Some(d.get(f)) <> this.fields.valueOf(f) then
+                    return Err("Strict mode rejected resolved date as it is in a different {if field = weeks.weekOfMonth() then "month" else "year"}")
+        for f in used do _ := this.take(f)
+        _ := this.take(ChronoField.DayOfWeek)
+        try this.setDate(d)
+        return Ok(true)
+    return Ok(false)
+
+{ Splits the fields of a time into hour, minute, second and nanosecond. }
+procedure resolveTime(var this: Parsed, style: ResolverStyle): Err[String]
+    let isLenient := style = ResolverStyle.Lenient
+    for clock in [ChronoField.ClockHourOfDay, ChronoField.ClockHourOfAmPm] do
+        let hour := if clock = ChronoField.ClockHourOfDay then ChronoField.HourOfDay else ChronoField.HourOfAmPm
+        if this.take(clock) is Some(h) then
+            if not isLenient and (h <> 0 or style = ResolverStyle.Strict) then _ := try clock.checkValidValue(h)
+            try this.merge(
+                clock,
+                field: hour,
+                value: if h = (if clock = ChronoField.ClockHourOfDay then 24 else 12) then 0 else h,
+            )
+    if this.hasAll([ChronoField.AmPmOfDay, ChronoField.HourOfAmPm]) then
+        let half := this.take(ChronoField.AmPmOfDay).getOr(0)
+        let hour := this.take(ChronoField.HourOfAmPm).getOr(0)
+        if not isLenient then
+            _ := try ChronoField.AmPmOfDay.checkValidValue(half)
+            _ := try ChronoField.HourOfAmPm.checkValidValue(hour)
+        try this.merge(
+            ChronoField.AmPmOfDay,
+            field: ChronoField.HourOfDay,
+            value: try countable(half) * 12 + try countable(hour),
+        )
+    if this.period is Some(p) and this.take(ChronoField.HourOfAmPm) is Some(h) then
+        let hour := if isLenient then try countable(h) else try ChronoField.HourOfAmPm.checkValidValue(h)
+        let minute := this.fields.valueOf(ChronoField.MinuteOfHour).getOr(0)
+        let isLater := p.includes((hour mod 24 + 12) * 60 + minute mod 60)
+        try this.merge(ChronoField.HourOfAmPm, field: ChronoField.HourOfDay, value: if isLater then hour + 12 else hour)
+        this.period := None
+    { the time of the day in one number, from fine to coarse }
+    for s in [
+        Split(from: ChronoField.NanosecondOfDay, to: ChronoField.NanosecondOfSecond, count: 1_000_000_000),
+        Split(from: ChronoField.MicrosecondOfDay, to: ChronoField.MicrosecondOfSecond, count: 1_000_000),
+        Split(from: ChronoField.MillisecondOfDay, to: ChronoField.MillisecondOfSecond, count: 1_000),
+    ] do
+        let day := s.from
+        if this.take(day) is Some(n) then
+            if not isLenient then _ := try day.checkValidValue(n)
+            let seconds := floor(n, by: s.count)
+            try this.merge(day, field: ChronoField.SecondOfDay, value: seconds)
+            try this.merge(day, field: s.to, value: rest(n, by: s.count))
+    if this.take(ChronoField.SecondOfDay) is Some(n) then
+        if not isLenient then _ := try ChronoField.SecondOfDay.checkValidValue(n)
+        let minutes := floor(n, by: 60)
+        try this.merge(ChronoField.SecondOfDay, field: ChronoField.HourOfDay, value: floor(minutes, by: 60))
+        try this.merge(
+            ChronoField.SecondOfDay,
+            field: ChronoField.MinuteOfHour,
+            value: rest(minutes, by: 60),
+        )
+        try this.merge(ChronoField.SecondOfDay, field: ChronoField.SecondOfMinute, value: rest(n, by: 60))
+    if this.take(ChronoField.MinuteOfDay) is Some(n) then
+        if not isLenient then _ := try ChronoField.MinuteOfDay.checkValidValue(n)
+        try this.merge(ChronoField.MinuteOfDay, field: ChronoField.HourOfDay, value: floor(n, by: 60))
+        try this.merge(ChronoField.MinuteOfDay, field: ChronoField.MinuteOfHour, value: rest(n, by: 60))
+    { milliseconds and microseconds are the first digits of the nanosecond }
+    for s in [
+        Split(from: ChronoField.MillisecondOfSecond, to: ChronoField.MicrosecondOfSecond, count: 1_000),
+        Split(from: ChronoField.MillisecondOfSecond, to: ChronoField.NanosecondOfSecond, count: 1_000_000),
+        Split(from: ChronoField.MicrosecondOfSecond, to: ChronoField.NanosecondOfSecond, count: 1_000),
+    ] do
+        let isLast := s.to = ChronoField.NanosecondOfSecond
+        if this.hasAll([s.from]) and (isLast or this.hasAll([s.to])) then
+            let n := this.take(s.from).getOr(0)
+            if n > 1_000_000_000_000 or n < -1_000_000_000_000 then return Err("long overflow")
+            let rest := this.fields.valueOf(s.to).getOr(0) mod s.count
+            try this.merge(s.from, field: s.to, value: n * s.count + rest)
+
+{ Makes a time of an hour with what is known of the rest. }
+procedure makeTime(var this: Parsed, style: ResolverStyle): Err[String]
+    let isLenient := style = ResolverStyle.Lenient
+    let minute := this.fields.valueOf(ChronoField.MinuteOfHour)
+    let second := this.fields.valueOf(ChronoField.SecondOfMinute)
+    let ns := this.fields.valueOf(ChronoField.NanosecondOfSecond)
+    if this.fields.valueOf(ChronoField.HourOfDay) is None and minute is None and second is None and ns is None and style <> ResolverStyle.Strict then
+        { only a part of the day: the middle of it }
+        if this.period is Some(p) then
+            this.time := Some(ofSecondOfDay(p.middle() * 60))
+            this.period := None
+        else if this.time is None and this.fields.valueOf(ChronoField.AmPmOfDay) is Some(half) then
+            if isLenient and (half < 0 or half > 1) then
+                return Err("Invalid value for AmPmOfDay (valid values 0 - 1): {half}")
+            _ := this.take(ChronoField.AmPmOfDay)
+            this.time := Some(localTime(try ChronoField.AmPmOfDay.checkValidValue(half) * 12 + 6, minute: 0))
+    if this.fields.valueOf(ChronoField.HourOfDay) is Some(h) then
+        let isEnough := (minute is Some(_) or second is None and ns is None) and (second is Some(_) or ns is None)
+        if isEnough then
+            let m := minute.getOr(0)
+            let s := second.getOr(0)
+            let n := ns.getOr(0)
+            let isMidnight := h = 24 and m = 0 and s = 0 and n = 0 and style = ResolverStyle.Smart
+            if not isLenient and not isMidnight then
+                _ := try ChronoField.MinuteOfHour.checkValidValue(m)
+                _ := try ChronoField.SecondOfMinute.checkValidValue(s)
+                _ := try ChronoField.NanosecondOfSecond.checkValidValue(n)
+                _ := try ChronoField.HourOfDay.checkValidValue(h)
+            { days and nanoseconds apart, so that nothing is too big }
+            let day := 86_400_000_000_000
+            var days := floor(h, by: 24) + floor(m, by: 1_440) + floor(s, by: 86_400) + floor(n, by: day)
+            let left := (
+                rest(h, by: 24) * 3_600_000_000_000 + rest(m, by: 1_440) * 60_000_000_000 + rest(s, by: 86_400) * 1_000_000_000 + rest(n, by: day)
+            )
+            days := days + left div day
+            this.time := Some(ofNanosecondOfDay(left mod day))
+            this.excess := days
+            for f in [
+                ChronoField.HourOfDay,
+                ChronoField.MinuteOfHour,
+                ChronoField.SecondOfMinute,
+                ChronoField.NanosecondOfSecond,
+            ] do
+                _ := this.take(f)
+    if not isLenient then
+        for f in this.fields do
+            if f.field is ChronoField(c) and c.isTimeBased() then _ := try c.checkValidValue(f.value)
+    if this.time is None and (
+        this.hasAll([ChronoField.InstantSeconds])
+        or this.hasAll([ChronoField.SecondOfMinute])
+    ) then
+        let n := ns.getOr(0)
+        for f in [ChronoField.NanosecondOfSecond, ChronoField.MicrosecondOfSecond, ChronoField.MillisecondOfSecond] do
+            _ := this.take(f)
+            let count := (
+                if f = ChronoField.NanosecondOfSecond then 1
+                else if f = ChronoField.MicrosecondOfSecond then 1_000
+                else 1_000_000
+            )
+            this.fields.add(FieldValue(field: f, value: n div count))
+
+{ A date and a time with an offset or a zone are an instant. }
+procedure makeInstant(var this: Parsed): Err[String]
+    if this.date is Some(d) and this.time is Some(t) then
+        let local := d.atTime(t)
+        var offset: Option[ZoneOffset] := None
+        if this.fields.valueOf(ChronoField.OffsetSeconds) is Some(o) then
+            _ := try offsetZone(o)
+            offset := Some(ofTotalSeconds(o))
+        else if this.tz is Some(z) then
+            var at := ZonedDateTime.ofLocal(local, zone: z, preferred: None)
+            if this.zoneName <> "" then
+                { an hour that comes twice: the name says which one }
+                let later := at.withLaterOffsetAtOverlap()
+                let isLater := case this.isDaylight of
+                    Some(b): not b
+                    None: z.abbreviation(later.toInstant()) = this.zoneName
+                if isLater then
+                    at := later
+            offset := Some(at.offset())
+            this.fields.add(FieldValue(field: ChronoField.InstantSeconds, value: at.toEpochSecond()))
+            return
+        if offset is Some(o) then
+            _ := this.take(ChronoField.InstantSeconds)
+            this.fields.add(FieldValue(field: ChronoField.InstantSeconds, value: local.toEpochSecond(o)))
+
+{ --------------------------------------------------------------- what a text gave }
+
+{ Whether the text gave a value for `field`, or a date or a time that has it. }
+export function isSupported(this: Parsed, field: TemporalField): Boolean
+    if this.fields.valueOf(field) is Some(_) then return true
+    if this.date is Some(d) and d.isSupported(field) then return true
+    return if this.time is Some(t) then t.isSupported(field) else false
+
+export function get(this: Parsed, field: TemporalField): Integer
+    if this.fields.valueOf(field) is Some(n) then return n
+    if this.date is Some(d) and d.isSupported(field) then return d.get(field)
+    if this.time is Some(t) and t.isSupported(field) then return t.get(field)
+    assert false, "Unsupported field: {field}"
+    return 0
+
+{ The zone in the text, or that of the formatter. }
+export function zone(this: Parsed): Option[ZoneId]
+    return this.tz
+
+{ The days that a time without a date was beyond its day: 24:00 is 00:00 and one day. }
+export function excessDays(this: Parsed): Period
+    return period(days: this.excess)
+
+{ Whether the text was an instant in a leap second, 23:59:60, which is read as 23:59:59. }
+export function leapSecond(this: Parsed): Boolean
+    return this.leap
+
+{ The fields, the zone, and the date and the time: `\{Year=2026, MonthOfYear=1},ISO`. }
+export function toString(this: Parsed): String
+    let fields := (for f in this.fields do "{f.field}={f.value}").join(", ")
+    let zone := if this.tz is Some(z) then ",{z}" else ""
+    let date := if this.date is Some(d) then "{d}" else ""
+    let time := if this.time is Some(t) then "{t}" else ""
+    let between := if date <> "" and time <> "" then "T" else ""
+    let resolved := if date = "" and time = "" then "" else " resolved to {date}{between}{time}"
+    return "\{{fields}},ISO{zone}{resolved}"
+
+function unobtainable(this: Parsed, what: String): String
+    return "Unable to obtain {what} from TemporalAccessor: {this}"
+
+{ A field that is right for what is made of it. }
+function checkedField(this: Parsed, field: ChronoField, what: String): Result[Integer, String]
+    if not this.isSupported(field) then return Err(this.unobtainable(what))
+    return field.checkValidValue(this.get(field))
+
+export function toLocalDate(this: Parsed): Result[LocalDate, String]
+    return if this.date is Some(d) then Ok(d) else Err(this.unobtainable("LocalDate"))
+
+export function toLocalTime(this: Parsed): Result[LocalTime, String]
+    return if this.time is Some(t) then Ok(t) else Err(this.unobtainable("LocalTime"))
+
+export function toLocalDateTime(this: Parsed): Result[LocalDateTime, String]
+    if this.date is Some(d) and this.time is Some(t) then return Ok(d.atTime(t))
+    return Err(this.unobtainable("LocalDateTime"))
+
+{ The offset in the text. }
+export function toZoneOffset(this: Parsed): Result[ZoneOffset, String]
+    if this.fields.valueOf(ChronoField.OffsetSeconds) is Some(o) then
+        _ := try offsetZone(o)
+        return Ok(ofTotalSeconds(o))
+    if this.tz is Some(z) and z is ZoneOffset(o) then return Ok(o)
+    return Err(this.unobtainable("ZoneOffset"))
+
+{ The zone in the text, or else the offset. }
+export function toZoneId(this: Parsed): Result[ZoneId, String]
+    if this.tz is Some(z) then return Ok(z)
+    if this.fields.valueOf(ChronoField.OffsetSeconds) is Some(o) then return offsetZone(o)
+    return Err(this.unobtainable("ZoneId"))
+
+export function toInstant(this: Parsed): Result[Instant, String]
+    if this.fields.valueOf(ChronoField.InstantSeconds) is Some(s) and this.isSupported(ChronoField.NanosecondOfSecond) then
+        let n := this.get(ChronoField.NanosecondOfSecond)
+        let whole := try countable(s) + floor(n, by: 1_000_000_000)
+        if whole < Instant.min().epochSecond() or whole > Instant.max().epochSecond() then
+            return Err("Instant exceeds minimum or maximum instant")
+        return Ok(Instant.ofEpochSecond(whole, nanoseconds: rest(n, by: 1_000_000_000)))
+    return Err(this.unobtainable("Instant"))
+
+{ Whether the date is in range at `offset`: an `Instant` reaches a year further than a date. }
+function hasDate(this: Instant, offset: ZoneOffset): Boolean
+    return floor(this.epochSecond() + offset.totalSeconds(), by: 86_400) in ChronoField.EpochDay.range()
+
+export function toOffsetDateTime(this: Parsed): Result[OffsetDateTime, String]
+    if this.toZoneOffset() is Ok(o) then
+        if this.date is Some(d) and this.time is Some(t) then return Ok(d.atTime(t).atOffset(o))
+        if this.toInstant() is Ok(i) and i.hasDate(o) then return Ok(i.atOffset(o))
+    return Err(this.unobtainable("OffsetDateTime"))
+
+export function toOffsetTime(this: Parsed): Result[OffsetTime, String]
+    if this.toZoneOffset() is Ok(o) and this.time is Some(t) then return Ok(t.atOffset(o))
+    return Err(this.unobtainable("OffsetTime"))
+
+export function toZonedDateTime(this: Parsed): Result[ZonedDateTime, String]
+    if this.toZoneId() is Ok(z) then
+        if this.toInstant() is Ok(i) then
+            return if i.hasDate(z.rules().offset(i)) then Ok(i.atZone(z)) else Err(this.unobtainable("ZonedDateTime"))
+        if this.date is Some(d) and this.time is Some(t) then return Ok(d.atTime(t).atZone(z))
+    return Err(this.unobtainable("ZonedDateTime"))
+
+export function toYear(this: Parsed): Result[Year, String]
+    return Ok(year(try this.checkedField(ChronoField.Year, what: "Year")))
+
+export function toYearMonth(this: Parsed): Result[YearMonth, String]
+    let y := try this.checkedField(ChronoField.Year, what: "YearMonth")
+    return Ok(yearMonth(y, month: try this.checkedField(ChronoField.MonthOfYear, what: "YearMonth")))
+
+export function toMonthDay(this: Parsed): Result[MonthDay, String]
+    let m := try this.checkedField(ChronoField.MonthOfYear, what: "MonthDay")
+    let d := try this.checkedField(ChronoField.DayOfMonth, what: "MonthDay")
+    if d > Month(m - 1).maxLength() then
+        return Err("Illegal value for DayOfMonth field, value {d} is not valid for month {Month(m - 1)}")
+    return Ok(monthDay(m, day: d))
+
+export function toMonth(this: Parsed): Result[Month, String]
+    return Ok(Month(try this.checkedField(ChronoField.MonthOfYear, what: "Month") - 1))
+
+export function toDayOfWeek(this: Parsed): Result[DayOfWeek, String]
+    return Ok(DayOfWeek(try this.checkedField(ChronoField.DayOfWeek, what: "DayOfWeek") - 1))
+
+{ --------------------------------------------------- a value of a text by a pattern }
+
+{ The `LocalDate` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[LocalDate, String]
+    return (try formatter.parse(text)).toLocalDate().inText(text)
+
+{ The `LocalDate` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[LocalDate, String]
+    return LocalDate.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `LocalTime` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[LocalTime, String]
+    return (try formatter.parse(text)).toLocalTime().inText(text)
+
+{ The `LocalTime` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[LocalTime, String]
+    return LocalTime.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `LocalDateTime` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[LocalDateTime, String]
+    return (try formatter.parse(text)).toLocalDateTime().inText(text)
+
+{ The `LocalDateTime` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[LocalDateTime, String]
+    return LocalDateTime.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `Instant` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[Instant, String]
+    return (try formatter.parse(text)).toInstant().inText(text)
+
+{ The `Instant` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[Instant, String]
+    return Instant.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `OffsetDateTime` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[OffsetDateTime, String]
+    return (try formatter.parse(text)).toOffsetDateTime().inText(text)
+
+{ The `OffsetDateTime` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[OffsetDateTime, String]
+    return OffsetDateTime.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `OffsetTime` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[OffsetTime, String]
+    return (try formatter.parse(text)).toOffsetTime().inText(text)
+
+{ The `OffsetTime` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[OffsetTime, String]
+    return OffsetTime.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `ZonedDateTime` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[ZonedDateTime, String]
+    return (try formatter.parse(text)).toZonedDateTime().inText(text)
+
+{ The `ZonedDateTime` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[ZonedDateTime, String]
+    return ZonedDateTime.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `Year` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[Year, String]
+    return (try formatter.parse(text)).toYear().inText(text)
+
+{ The `Year` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[Year, String]
+    return Year.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `YearMonth` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[YearMonth, String]
+    return (try formatter.parse(text)).toYearMonth().inText(text)
+
+{ The `YearMonth` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[YearMonth, String]
+    return YearMonth.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `MonthDay` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[MonthDay, String]
+    return (try formatter.parse(text)).toMonthDay().inText(text)
+
+{ The `MonthDay` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[MonthDay, String]
+    return MonthDay.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `Month` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[Month, String]
+    return (try formatter.parse(text)).toMonth().inText(text)
+
+{ The `Month` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[Month, String]
+    return Month.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `DayOfWeek` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[DayOfWeek, String]
+    return (try formatter.parse(text)).toDayOfWeek().inText(text)
+
+{ The `DayOfWeek` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[DayOfWeek, String]
+    return DayOfWeek.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ The `ZoneOffset` that `text` says by `formatter`, or what is wrong with it. }
+export function parse(text: String, formatter: DateTimeFormatter): Result[ZoneOffset, String]
+    return (try formatter.parse(text)).toZoneOffset().inText(text)
+
+{ The `ZoneOffset` that `text` says by `pattern` (`ofPattern`). }
+export function parse(text, pattern: String, names: DateNames := english()): Result[ZoneOffset, String]
+    return ZoneOffset.parse(text, formatter: ofPattern(pattern, names: names))
+
+{ `this` with the text in the message. }
+function inText[T](this: Result[T, String], text: String): Result[T, String]
+    return case this of
+        Ok(x): Ok(x)
+        Err(e): Err(parseFault(text, reason: ": {e}"))
