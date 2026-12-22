@@ -204,5 +204,6 @@ class Mistakes {
         t(() -> Duration.ofSeconds(9223372036854775807L).toNanos());
         t(() -> Duration.ofSeconds(1).dividedBy(0));
         t(() -> Duration.of(1, ChronoUnit.MONTHS));
+        t(() -> WeekFields.of(DayOfWeek.MONDAY, 8));
     }
 }

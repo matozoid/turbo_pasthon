@@ -2649,8 +2649,8 @@ each method in Pasthon is in docs/java-time.md, agreed the same day. Where the J
 gone on since, the installed Java 21 is asked, and its answers are kept as the expected ones, so that our tests don't need Java.
 
 **State**, on the branch `java-time`, as the unit `JavaTime` until it can take the place of `Time`: `Duration`, `Period`, `Month`,
-`DayOfWeek`, `ChronoUnit`, `ValueRange`, the fields, `LocalDate`, `LocalTime`, `LocalDateTime` and `Instant` (without `parse`). The case
-std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
+`DayOfWeek`, `ChronoUnit`, `ValueRange`, the fields, `WeekFields`, `LocalDate`, `LocalTime`, `LocalDateTime`, `Instant`, `Year`,
+`YearMonth`, `MonthDay`, `ZoneOffset`, `OffsetDateTime` and `OffsetTime`: all of stage 1 but the ported tests. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
 
 - The JDK of now isn't ThreeTen-Backport in all: `Duration.toMillis` and `Instant.until` round toward zero, quarters are added as years
   first, an `Instant` is read with an offset. Java 21 is followed.
@@ -2658,7 +2658,11 @@ std.java-time makes the same calls in Java and in Pasthon and compares the answe
   has it too. The user, 2026-12-22: ours is correct, so it adds 128.
 - `until` is a word of the language, so `until(end, unit)` is `unitsUntil`, and `until(date)` is `periodUntil`.
 - `Period.parse` of the JDK lets an `ArithmeticException` out for some numbers that are too large. Ours is an `Err`, as for each text.
-- The calls that panic, where Java throws, aren't in the comparison yet; nor are the tests of ThreeTen-Backport ported.
+- Two more faults of the JDK, which ours hasn't: `LocalDateTime.with` of a week-based year throws a `ClassCastException`, and `range` of a
+  week field throws for a date in the outermost weeks of the range.
+- `ofDays` and `ofHours` are of `Duration` alone. A `Period` of days is `period(days: n)`, an offset `zoneOffset(hours: 1, minutes: 30)`.
+- The calls that panic have the JDK's messages, with our names of the fields (`NanosecondOfSecond`).
+- The tests of ThreeTen-Backport aren't ported yet.
 
 It changes std's types, so programs that use them change: did, telegram_downloader, deflower and our own examples and libs. The
 release notes tell how.

@@ -76,7 +76,26 @@ type
     { A date as one number of days: from noon of 4713 BC, from 1858-11-17, and from the year 1. }
     export JulianField = (JulianDay, ModifiedJulianDay, RataDie)
 
-    export TemporalField = ChronoField | IsoField | JulianField
+    { How weeks are counted: the day that they begin on, and how many days of the first week of a month or a year must
+      be in it. Monday and 4 is ISO's way, Sunday and 1 that of the USA. }
+    export WeekFields = record
+        first: DayOfWeek
+        minimal: Integer
+
+    WeekPart = (DayOfWeek, WeekOfMonth, WeekOfYear, WeekOfWeekBasedYear, WeekBasedYear)
+
+    { A part of a date by the weeks of a `WeekFields`, whose routines give it: `sundayStart().weekOfYear()`. }
+    export WeekField = record
+        weeks: WeekFields
+        part: WeekPart
+
+    { A week-based year, a week of it, and how many it has. }
+    WeekYear = record
+        year: Integer
+        week: Integer
+        weeks: Integer
+
+    export TemporalField = ChronoField | IsoField | JulianField | WeekField
 
     { A date without a time or a time zone, such as 2026-11-10. }
     export LocalDate = record
@@ -833,6 +852,7 @@ export function toString(this: TemporalField): String
         ChronoField(f): "{f}"
         IsoField(f): "{f}"
         JulianField(f): "{f}"
+        WeekField(f): "{f.part}[{f.weeks}]"
 
 export function toString(this: TemporalUnit): String
     return case this of
@@ -887,6 +907,78 @@ function offset(this: JulianField): Integer
         JulianDay: 2_440_588
         ModifiedJulianDay: 40_587
         RataDie: 719_163
+
+export function range(this: WeekField): ValueRange
+    return case this.part of
+        DayOfWeek: valueRange(1, maximum: 7)
+        WeekOfMonth: valueRange(0, maximum: 6, largestMinimum: Some(1), smallestMaximum: Some(4))
+        WeekOfYear: valueRange(0, maximum: 54, largestMinimum: Some(1), smallestMaximum: Some(52))
+        WeekOfWeekBasedYear: valueRange(1, maximum: 53, smallestMaximum: Some(52))
+        WeekBasedYear: ChronoField.Year.range()
+
+{ The range of all values of `this`, for whatever date or time. }
+export function range(this: TemporalField): ValueRange
+    return case this of
+        ChronoField(f): f.range()
+        IsoField(f): f.range()
+        JulianField(f): f.range()
+        WeekField(f): f.range()
+
+{ The unit that `this` counts: `Hours` for `HourOfDay`. }
+export function baseUnit(this: TemporalField): TemporalUnit
+    return case this of
+        ChronoField(f): f.baseUnit()
+        IsoField(f): f.baseUnit()
+        JulianField(_): ChronoUnit.Days
+        WeekField(f): f.baseUnit()
+
+function baseUnit(this: IsoField): TemporalUnit
+    return case this of
+        DayOfQuarter: ChronoUnit.Days
+        QuarterOfYear: IsoUnit.QuarterYears
+        WeekOfWeekBasedYear: ChronoUnit.Weeks
+        WeekBasedYear: IsoUnit.WeekBasedYears
+
+function baseUnit(this: WeekField): TemporalUnit
+    return case this.part of
+        DayOfWeek: ChronoUnit.Days
+        WeekOfMonth, WeekOfYear, WeekOfWeekBasedYear: ChronoUnit.Weeks
+        WeekBasedYear: IsoUnit.WeekBasedYears
+
+{ The unit within which `this` counts: `Days` for `HourOfDay`. }
+export function rangeUnit(this: TemporalField): TemporalUnit
+    return case this of
+        ChronoField(f): f.rangeUnit()
+        IsoField(f): f.rangeUnit()
+        JulianField(_): ChronoUnit.Forever
+        WeekField(f): f.rangeUnit()
+
+function rangeUnit(this: IsoField): TemporalUnit
+    return case this of
+        DayOfQuarter: IsoUnit.QuarterYears
+        QuarterOfYear: ChronoUnit.Years
+        WeekOfWeekBasedYear: IsoUnit.WeekBasedYears
+        WeekBasedYear: ChronoUnit.Forever
+
+function rangeUnit(this: WeekField): TemporalUnit
+    return case this.part of
+        DayOfWeek: ChronoUnit.Weeks
+        WeekOfMonth: ChronoUnit.Months
+        WeekOfYear: ChronoUnit.Years
+        WeekOfWeekBasedYear: IsoUnit.WeekBasedYears
+        WeekBasedYear: ChronoUnit.Forever
+
+{ Whether `this` is a part of a date. }
+export function isDateBased(this: TemporalField): Boolean
+    return case this of
+        ChronoField(f): f.isDateBased()
+        else: true
+
+{ Whether `this` is a part of a time of day. }
+export function isTimeBased(this: TemporalField): Boolean
+    return case this of
+        ChronoField(f): f.isTimeBased()
+        else: false
 
 { The unit that `this` counts: `Hours` for `HourOfDay`. }
 export function baseUnit(this: ChronoField): ChronoUnit
@@ -1158,6 +1250,7 @@ export function get(this: LocalDate, field: TemporalField): Integer
         ChronoField(f): this.part(f)
         IsoField(f): this.part(f)
         JulianField(f): this.toEpochDay() + f.offset()
+        WeekField(f): this.weekPart(f)
 
 function part(this: LocalDate, field: ChronoField): Integer
     case field of
@@ -1201,6 +1294,7 @@ export function range(this: LocalDate, field: TemporalField): ValueRange
         ChronoField(f): this.partRange(f)
         IsoField(f): this.partRange(f)
         JulianField(f): f.range()
+        WeekField(f): this.weekRange(f)
 
 function partRange(this: LocalDate, field: ChronoField): ValueRange
     if not field.isDateBased() then unsupported(field)
@@ -1230,6 +1324,7 @@ export function with(this: LocalDate, field: TemporalField, value: Integer): Loc
             let r := f.range()
             assert value in r, "Invalid value: {f} {value}"
             ofEpochDay(value - f.offset())
+        WeekField(f): this.withWeekPart(f, value: value)
 
 function withPart(this: LocalDate, field: ChronoField, value: Integer): LocalDate
     let n := field.valid(value)
@@ -3074,3 +3169,117 @@ export function parse(text: String): Result[Instant, String]
     if seconds < MinSecond or seconds > MaxSecond then
         try checked(text, fault: Some("Instant exceeds minimum or maximum instant"))
     return Ok(Instant(secs: seconds, ns: p[6]))
+
+{ -------------------------------------------------------------- weeks of any kind }
+
+{ Weeks that begin on `first`, where a month or a year begins its first week if that has `minimalDays`, 1 to 7, in it. }
+export function weekFields(first: DayOfWeek, minimalDays: Integer): WeekFields
+    assert minimalDays >= 1 and minimalDays <= 7, "Minimal number of days is invalid"
+    return WeekFields(first: first, minimal: minimalDays)
+
+{ The weeks of ISO 8601: from Monday, the first one with at least 4 days. }
+export function isoWeeks(): WeekFields
+    return WeekFields(first: DayOfWeek.Monday, minimal: 4)
+
+{ Weeks from Sunday, the first one with any day, as in the USA. }
+export function sundayStart(): WeekFields
+    return WeekFields(first: DayOfWeek.Sunday, minimal: 1)
+
+export function firstDayOfWeek(this: WeekFields): DayOfWeek
+    return this.first
+
+export function minimalDaysInFirstWeek(this: WeekFields): Integer
+    return this.minimal
+
+{ The day of the week, 1 for the one that these weeks begin on. }
+export function dayOfWeek(this: WeekFields): WeekField
+    return WeekField(weeks: this, part: WeekPart.DayOfWeek)
+
+{ The week of the month, 0 for the days before the first one. }
+export function weekOfMonth(this: WeekFields): WeekField
+    return WeekField(weeks: this, part: WeekPart.WeekOfMonth)
+
+{ The week of the year, 0 for the days before the first one. }
+export function weekOfYear(this: WeekFields): WeekField
+    return WeekField(weeks: this, part: WeekPart.WeekOfYear)
+
+{ The week of the `weekBasedYear`, from 1. }
+export function weekOfWeekBasedYear(this: WeekFields): WeekField
+    return WeekField(weeks: this, part: WeekPart.WeekOfWeekBasedYear)
+
+{ The year that the whole week belongs to: the days before the first week are in the year before. }
+export function weekBasedYear(this: WeekFields): WeekField
+    return WeekField(weeks: this, part: WeekPart.WeekBasedYear)
+
+export function toString(this: WeekFields): String
+    return "WeekFields[{this.first},{this.minimal}]"
+
+{ The day of `date` in these weeks, 1 to 7. }
+function dayIn(this: WeekFields, date: LocalDate): Integer
+    return floorMod(date.dayOfWeek().value() - this.first.value(), b: 7) + 1
+
+{ How many days before the first of a month or a year its first week begins, negative if after it. `day` of it is day
+  `weekday` of a week. }
+function lead(this: WeekFields, day, weekday: Integer): Integer
+    let after := floorMod(day - weekday, b: 7)
+    return if after + 1 > this.minimal then 7 - after else -after
+
+{ The week of `day` of a month or a year, whose first week begins `lead` days before it. }
+function weekAt(lead, day: Integer): Integer
+    return (6 + lead + day) div 7
+
+{ The week-based year of `date` and the week in it, with the number of weeks of that year. }
+function weekYear(this: WeekFields, date: LocalDate): WeekYear
+    let lead := this.lead(date.dayOfYear(), weekday: this.dayIn(date))
+    let week := weekAt(lead, day: date.dayOfYear())
+    let next := weekAt(lead, day: date.lengthOfYear() + this.minimal)
+    if week > 0 and week < next then return WeekYear(year: date.yr, week: week, weeks: next - 1)
+    let other := if week = 0 then date.yr - 1 else date.yr + 1
+    let otherLead := this.leadOf(other)
+    let length := if isLeapYear(other) then 366 else 365
+    let weeks := weekAt(otherLead, day: length + this.minimal) - 1
+    return WeekYear(year: other, week: if week = 0 then weeks else week - next + 1, weeks: weeks)
+
+{ `lead` for `year`, which can be one beyond the range. }
+function leadOf(this: WeekFields, year: Integer): Integer
+    { the days of the week come back every 400 years }
+    let first := LocalDate(yr: year mod 400, mon: 1, dom: 1)
+    return this.lead(1, weekday: this.dayIn(first))
+
+function weekPart(this: LocalDate, field: WeekField): Integer
+    let weeks := field.weeks
+    let weekday := weeks.dayIn(this)
+    return case field.part of
+        DayOfWeek: weekday
+        WeekOfMonth: weekAt(weeks.lead(this.dom, weekday: weekday), day: this.dom)
+        WeekOfYear: weekAt(weeks.lead(this.dayOfYear(), weekday: weekday), day: this.dayOfYear())
+        WeekOfWeekBasedYear: weeks.weekYear(this).week
+        WeekBasedYear: weeks.weekYear(this).year
+
+{ The weeks that the month or the year of a date has, for its day `day` of `length`. }
+function weeksWithin(this: WeekFields, weekday, day, length: Integer): ValueRange
+    let lead := this.lead(day, weekday: weekday)
+    return valueRange(weekAt(lead, day: 1), maximum: weekAt(lead, day: length))
+
+function weekRange(this: LocalDate, field: WeekField): ValueRange
+    let weeks := field.weeks
+    let weekday := weeks.dayIn(this)
+    return case field.part of
+        WeekOfMonth: weeks.weeksWithin(weekday, day: this.dom, length: this.lengthOfMonth())
+        WeekOfYear: weeks.weeksWithin(weekday, day: this.dayOfYear(), length: this.lengthOfYear())
+        WeekOfWeekBasedYear: valueRange(1, maximum: weeks.weekYear(this).weeks)
+        else: field.range()
+
+{ Another week-based year keeps the week and the day of the week; week 53 becomes the last week of a year without it. }
+function withWeekPart(this: LocalDate, field: WeekField, value: Integer): LocalDate
+    let r := field.range()
+    assert value in r, invalid(field, range: r, value: value)
+    let now := this.weekPart(field)
+    if value = now then return this
+    if field.part = WeekPart.DayOfWeek then return this.plusDays(value - now)
+    if field.part <> WeekPart.WeekBasedYear then return this.plusWeeks(value - now)
+    let weeks := field.weeks
+    let lead := weeks.leadOf(value)
+    let last := weekAt(lead, day: (if isLeapYear(value) then 366 else 365) + weeks.minimal) - 1
+    let week := min(weeks.weekYear(this).week, last)
+    return ofYearDay(value, day: 1).plusDays(weeks.dayIn(this) - 1 + (week - 1) * 7 - lead)

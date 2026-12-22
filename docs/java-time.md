@@ -139,7 +139,7 @@ also `parseBest`. `parseUnresolved(text, var position)`. `Parsed` has `excessDay
 
 **`IsoFields`**, **`JulianFields`**: constants there, members of enums here. A field is `ChronoField | IsoField | JulianField | WeekField`, a union,
 and a unit `ChronoUnit | IsoUnit`, for `WeekBasedYears` and `QuarterYears`. The JDK lets a program add its own fields and units, which a union doesn't.
-**`WeekFields`**: `weekFields(firstDay, minimalDays: n)`, `ofNames(n)` for a locale; `firstDayOfWeek()`, `minimalDaysInFirstWeek()`, `dayOfWeek()`, `weekOfMonth()`,
+**`WeekFields`**: `isoWeeks()` for `ISO`, `sundayStart()`, `weekFields(firstDay, minimalDays: n)`, `ofNames(n)` for a locale; `firstDayOfWeek()`, `minimalDaysInFirstWeek()`, `dayOfWeek()`, `weekOfMonth()`,
 `weekOfYear()`, `weekOfWeekBasedYear()`, `weekBasedYear()`. **`ValueRange`**: `valueRange(...)`, `minimum()`, `largestMinimum()`, `smallestMaximum()`, `maximum()`,
 `isFixed()`, `isIntValue()`, `n in range` for `isValidValue` and, as we have one integer type, `isValidIntValue`; `checkValidValue`, `checkValidIntValue`.
 
