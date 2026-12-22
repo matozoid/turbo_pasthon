@@ -2651,6 +2651,26 @@ gone on since, the installed Java 21 is asked, and its answers are kept as the e
 It changes std's types, so programs that use them change: did, telegram_downloader, deflower and our own examples and libs. The
 release notes tell how.
 
+### #453 Investigate: the date and time features of the JDK that ThreeTen-Backport doesn't have
+
+library · request · filed 2026-12-22, by the user
+
+`java.time` came with Java 8, and the backport, whose source #452 reads, has the features of then. The JDK has gone on since. To
+investigate: what is new in `java.time` and its subpackages in the later versions, up to the newest JDK and not only the installed
+Java 21, and what of it ours should have.
+
+Known so far, from comparing the public methods of the backport with Java 21 for #452:
+
+- `Duration`: `isPositive`, `truncatedTo`. `LocalDate`: `datesUntil`, `ofInstant`, `toEpochSecond`. `LocalTime`: `ofInstant`,
+  `toEpochSecond`. `OffsetTime`: `toEpochSecond`. `Clock`: `tickMillis`. The interface `InstantSource`.
+- `DateTimeFormatter`: `localizedBy`, `ofLocalizedPattern`. `DateTimeFormatterBuilder`: `appendDayPeriodText`, `appendGenericZoneText`.
+- Behaviour that changed without a new method, such as the rounding of `Duration.toMillis` and an `Instant` read with an offset: see
+  the State of #452 on its branch.
+
+To do: go through the release notes and the `@since` tags of the API documentation for each version after 8, complete this list, also
+with changed behaviour, and say for each whether #452 has it already, should take it in, or leaves it out and why. What is newer than
+Java 21 can't be compared with the installed Java; that needs a newer JDK, to be asked for first.
+
 ## Closed
 
 ### #451 What the AI trial of 2026-12-22 found: no way to find a unit, `pst query` as one line of JSON, gaps in the guide
