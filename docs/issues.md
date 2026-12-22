@@ -2648,6 +2648,18 @@ Proposed: port the tests of ThreeTen-Backport, with its notice, and its source i
 each method in Pasthon is in docs/java-time.md, agreed the same day. Where the JDK has
 gone on since, the installed Java 21 is asked, and its answers are kept as the expected ones, so that our tests don't need Java.
 
+**State**, on the branch `java-time`, as the unit `JavaTime` until it can take the place of `Time`: `Duration`, `Period`, `Month`,
+`DayOfWeek`, `ChronoUnit`, `ValueRange`, the fields, `LocalDate`, `LocalTime`, `LocalDateTime` and `Instant` (without `parse`). The case
+std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
+
+- The JDK of now isn't ThreeTen-Backport in all: `Duration.toMillis` and `Instant.until` round toward zero, quarters are added as years
+  first, an `Instant` is read with an offset. Java 21 is followed.
+- **A fault of the JDK, to decide with the user**: `LocalDateTime.plus(256, HALF_DAYS)` adds 1 day, where 128 is right, as its `Instant`
+  does. Its newest source has it too. Ours adds 128.
+- `until` is a word of the language, so `until(end, unit)` is `unitsUntil`, and `until(date)` is `periodUntil`.
+- `Period.parse` of the JDK lets an `ArithmeticException` out for some numbers that are too large. Ours is an `Err`, as for each text.
+- The calls that panic, where Java throws, aren't in the comparison yet; nor are the tests of ThreeTen-Backport ported.
+
 It changes std's types, so programs that use them change: did, telegram_downloader, deflower and our own examples and libs. The
 release notes tell how.
 

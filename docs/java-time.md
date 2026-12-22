@@ -35,7 +35,7 @@ Units can't use each other in a circle (`E0107`), so `TimeFormat` uses `Time` an
 | `with(adjuster)` | `d.with(adjuster)`, which is a `function(LocalDate): LocalDate` | |
 | `get(field)`, `getLong(field)` | `x.get(field)`; both are an `Integer` | one integer type |
 | `with(field, n)`, `isSupported(field)`, `isSupported(unit)`, `range(field)` | the same | |
-| `until(end, unit)` | `a.until(b, unit: u)` | |
+| `until(end, unit)` | `a.unitsUntil(b, unit: u)` | `until` is a word of the language |
 | `truncatedTo(unit)` | the same | |
 | `compareTo`, `equals`, `hashCode` | `compare`, `=`, `hash`: `a < b`, and a key of a `Map` | §4.4 |
 | `isBefore`, `isAfter`, `isEqual` | `<`, `>`, `=`, but see `ZonedDateTime` | |
@@ -66,7 +66,7 @@ What the table above doesn't say already.
 It has no order, as in the JDK.
 
 **`LocalDate`**: `localDate(y, m, d)`, also with a `Month`; `ofYearDay(y, day: n)`, `ofEpochDay(n)`, `LocalDate.ofInstant`. `month()` is a `Month`,
-`monthValue()` the number; `dayOfMonth()`, `dayOfYear()`, `dayOfWeek()`; `isLeapYear()`, `lengthOfMonth()`, `lengthOfYear()`; `a.until(b)` is a
+`monthValue()` the number; `dayOfMonth()`, `dayOfYear()`, `dayOfWeek()`; `isLeapYear()`, `lengthOfMonth()`, `lengthOfYear()`; `a.periodUntil(b)` is a
 `Period`; `datesUntil(end, step: p)` an iterator; `atTime(t)`, `atTime(9, minute: 30)`, `atStartOfDay()`, `atStartOfDay(zone)`; `toEpochDay()`,
 `toEpochSecond(time, offset: o)`.
 
@@ -131,7 +131,7 @@ also `parseBest`. `parseUnresolved(text, var position)`. `Parsed` has `excessDay
 `positiveSign()`, `negativeSign()`, `decimalSeparator()`, each with its `withZeroDigit`, `withPositiveSign`, `withNegativeSign`, `withDecimalSeparator`.
 **`ResolverStyle`**, **`FormatStyle`**, **`TextStyle`**, **`SignStyle`**: enums, `TextStyle` with `isStandalone()`, `asStandalone()` as `toStandalone()`, `asNormal()` as `toNormal()`.
 
-**`ChronoUnit`**: an enum, `duration()`, `isDurationEstimated()`, `isDateBased()`, `isTimeBased()`; `u.between(a, b)` is `a.until(b, unit: u)`, `addTo` is `plusUnits`,
+**`ChronoUnit`**: an enum, `duration()`, `isDurationEstimated()`, `isDateBased()`, `isTimeBased()`; `u.between(a, b)` is `a.unitsUntil(b, unit: u)`, `addTo` is `plusUnits`,
 `isSupportedBy(x)` is `x.isSupported(u)`. **`ChronoField`**: an enum, `displayName(names)`, `baseUnit()`, `rangeUnit()`, `range()`, `isDateBased()`,
 `isTimeBased()`, `checkValidValue(n)` and `checkValidIntValue(n)` as one, a `Result`; `isSupportedBy`, `rangeRefinedBy`, `getFrom` and `adjustInto` are `isSupported`,
 `range`, `get` and `with` of the value.
