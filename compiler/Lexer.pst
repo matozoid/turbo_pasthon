@@ -15,6 +15,11 @@ unit Lexer
 uses Source, Tokens, Diagnostics, Strings
 
 const
+    { Words that go on after a value, and so don't start what a directive is for. }
+    WordsAfterValue = [
+        "and", "or", "div", "mod", "shl", "shr", "xor", "in", "is", "then", "do", "else", "to", "downto", "of", "if",
+        "for",
+    ]
     IndentWidth = 4
 
 type
@@ -898,6 +903,44 @@ procedure closeBracket(var this: State, c: Char)
             break
         i := i - 1
 
+{ Whether the `@` at `at` stands where a directive can: first on its line, or before one and what
+  it is for, `(@id key: Integer)`. Before a value it is another language's sign for an address or
+  an operator, `p := @n`. }
+function beforeDirective(this: State, at: Integer): Boolean
+    if not this.charAt(at + 1).isNamePart() then return false
+    var i := at + 1
+    while this.charAt(i).isNamePart() or this.charAt(i) = '.' or this.charAt(i) = ':' do i := i + 1
+    if this.charAt(i) = '(' then
+        var depth := 0
+        while this.charAt(i) <> '\n' and this.charAt(i) <> '\0' do
+            if this.charAt(i) = '(' then depth := depth + 1
+            if this.charAt(i) = ')' then depth := depth - 1
+            i := i + 1
+            if depth = 0 then break
+    while this.charAt(i) = ' ' do i := i + 1
+    if this.charAt(i) = ',' or this.charAt(i) = ')' then return false
+    var before := at - 1
+    while before >= 0 and this.charAt(before) = ' ' do before := before - 1
+    if before < 0 or this.charAt(before) = '\n' then return true
+    let left := this.charAt(before)
+    var first := before
+    while first > 0 and this.charAt(first - 1) <> '\n' do first := first - 1
+    while this.charAt(first) = ' ' do first := first + 1
+    if this.charAt(first) = '@' then return true
+    if not (left = '(' or left = ',' or left = ')' or left.isNamePart()) then return false
+    var next := ""
+    while this.charAt(i).isNamePart() do
+        next := "{next}{this.charAt(i)}"
+        i := i + 1
+    return this.charAt(i) = '@' or next <> "" and not (next in WordsAfterValue)
+
+{ The character at `i`, `\0` past the end. }
+function charAt(this: State, i: Integer): Char
+    return if i < this.n then this.at(i) else '\0'
+
+function isNamePart(this: Char): Boolean
+    return this.isLetterOrDigit() or this = '_'
+
 procedure operatorOrError(var this: State)
     for k := 0 to this.operators.length() - 1 do
         if this.hasCharsAt(this.opChars[k], this.pos) then
@@ -924,6 +967,8 @@ procedure operatorOrError(var this: State)
         hint := "; use 'mod'"
     else if c = ';' then
         hint := "; statements end at the end of the line"
+    else if c = '@' and not this.beforeDirective(start) then  { Pascal's address of a variable }
+        hint := "; the address of a variable is 'addr(var x)', in an unsafe routine"
     else if c = '@' then  { a directive as Java, Kotlin and Python write them (SPEC §5.3) }
         this.errorWith(
             "E0814",

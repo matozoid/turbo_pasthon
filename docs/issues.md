@@ -2594,6 +2594,20 @@ agree. After the fix, see whether those can become aliases (std is built by the 
 
 ## Closed
 
+### #450 `E0814` takes the `@` of an address for a directive
+
+compiler · diagnostics · filed 2026-12-22, found when the user asked to check `E0814`
+
+`let p := @n`, as Pascal takes an address, said "directives are written without '@'", with a fix that left `let p := n`:
+that compiles, and is the number instead of its address. And in a program, `@staticmethod` above a routine ended, after
+the fix, in `E0047`, "this expression is not a statement", where a unit has "unknown directive 'staticmethod'".
+
+**Done 2026-12-22:** an `@` is a directive's where it is the first on its line, or stands before a name and what that is for
+(`(@id key: Integer)`). Elsewhere it is `E0006`, as `^` and `&` are, and names `addr(var x)`, without a fix. A name alone
+on the line above a routine or test of a program that means nothing is still `E0047`, but says "unknown directive": as
+`E0100` it would be left out, since that is taken for a result of the syntax error, and the program would pass. The
+language server shows both as any error. Case check.directives.
+
 ### #449 Nothing is said of a routine that can only call itself
 
 compiler · request · filed 2026-12-21, found while building #350

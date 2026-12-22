@@ -2653,7 +2653,8 @@ Using one:
 - `E0826`: arguments that don't fit the parameters. `E0827`: a directive twice on one
   declaration. `E0816`: one on a declaration of a kind that it isn't for.
 - `@get("/x")` and `[Get("/x")]`, as other languages write it, are `E0814`, with a fix to
-  `get("/x")`.
+  `get("/x")`. An `@` before a value, `let p := @n`, is no directive but `E0006`, and the message
+  names `addr(var x)` (§10.4).
 
 Where it stands:
 
@@ -2668,7 +2669,8 @@ Where it stands:
   traits and `external` blocks.
 - A line above a `let` is a call, and so is one above a routine or test at the top level of a
   program (§3.3). So there the directives stay on the line of the declaration. A line with only directives there is
-  `E0815`, with a fix that joins the lines.
+  `E0815`, with a fix that joins the lines. A name alone there that means nothing is
+  `E0047`, which says that it is an unknown directive.
 - In brackets line ends don't count (§2.2), so a parameter or an enum member can have a line
   of its own with its directives.
 

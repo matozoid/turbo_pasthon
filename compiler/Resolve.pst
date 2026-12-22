@@ -1732,6 +1732,7 @@ function misplacedDirectives(this: Resolver, items: List[TopItem]): Set[Integer]
             spans.insert(0, x.span)
             line := x.span.line
             k := k - 1
+        if k >= 0 and this.unknownAbove(items[k], items[j], line) is Some(at) then skip.add(at)
         if spans.length() = 0 then continue
         var edits: List[Edit] := []
         for i := 0 to spans.length() - 1 do
@@ -1739,10 +1740,7 @@ function misplacedDirectives(this: Resolver, items: List[TopItem]): Set[Integer]
             edits.add(Edit(span: this.cur.src.span(spans[i].end, end: next), text: " "))
             skip.add(spans[i].start)
         { A bare name above was E0047 (not a statement) to the parser. }
-        this.c.diagnostics := (
-            for g in this.c.diagnostics
-            do if not (g.code = "E0047" and g.file = this.file and g.span.start in skip) then g
-        )
+        this.dropNotStatement((for s in spans do s.start).toSet())
         this.c.error(
             this.file,
             "E0815",
@@ -1754,6 +1752,25 @@ function misplacedDirectives(this: Resolver, items: List[TopItem]): Set[Integer]
             fixes: [Fix(description: "move them to the declaration's line", edits: edits)],
         )
     return skip
+
+{ Reports `item`, a name that means nothing on the line above `line`, where a routine or test, `decl`, or its
+  directives start: a directive that isn't declared, as in a unit. Gives where it starts. }
+function unknownAbove(this: Resolver, item, decl: TopItem, line: Integer): Option[Integer]
+    if decl is Stmt(_) or not (item is Stmt(ExprStmt(_))) then return None
+    if item is Stmt(ExprStmt(x)) and x.expr is Name(n) then
+        if n.span.endLine <> line - 1 or this.lookup(n.name).symbols.length() > 0 then return None
+        this.dropNotStatement([n.span.start])
+        { still E0047: in a file with a syntax error an E0100 is left out }
+        this.fail("E0047", n.span, message: "unknown directive '{n.name}'; a name alone is not a statement")
+        return Some(n.span.start)
+    return None
+
+{ Drops the `E0047` (not a statement) that the parser gave for the names that start at `starts`. }
+procedure dropNotStatement(this: Resolver, starts: Set[Integer])
+    this.c.diagnostics := (
+        for g in this.c.diagnostics
+        do if not (g.code = "E0047" and g.file = this.file and g.span.start in starts) then g
+    )
 
 { Whether `e`, a statement, is a directive to look at and to look up. }
 function namesDirective(this: Resolver, e: Expr): Boolean
