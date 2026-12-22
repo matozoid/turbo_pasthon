@@ -2652,7 +2652,10 @@ gone on since, the installed Java 21 is asked, and its answers are kept as the e
 `DayOfWeek`, `ChronoUnit`, `ValueRange`, the fields, `WeekFields`, `LocalDate`, `LocalTime`, `LocalDateTime`, `Instant`, `Year`,
 `YearMonth`, `MonthDay`, `ZoneOffset`, `OffsetDateTime` and `OffsetTime`: all of stage 1. Of stage 2 `ZoneId`, `ZoneRules`,
 `ZoneOffsetTransition`, `ZoneOffsetTransitionRule`, `ZonedDateTime` and `Interval`, and in the unit `JavaClock`, which becomes `Clock`,
-the `Clock`, `now` and the system's zones; its Windows form is still to be written. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
+the `Clock`, `now` and the system's zones; its Windows form is still to be written. Stage 3 is the unit `JavaFormat`, which becomes
+`TimeFormat`: the formatter, its builder, `Parsed`, `DecimalStyle` and `DateNames`, with English built in; `dateNames(locale)` of `lib/icu`
+gives other languages. `lib/icu` uses the new units already, so the example `ledger` doesn't compile on the branch until `Time` is
+replaced. Left: stage 4, the unit `Calendars`; then the new units take the place of `Time` and `Clock`. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
 
 - The JDK of now isn't ThreeTen-Backport in all: `Duration.toMillis` and `Instant.until` round toward zero, quarters are added as years
   first, an `Instant` is read with an offset. Java 21 is followed.
@@ -2664,11 +2667,21 @@ the `Clock`, `now` and the system's zones; its Windows form is still to be writt
   week field throws for a date in the outermost weeks of the range.
 - `ofDays` and `ofHours` are of `Duration` alone. A `Period` of days is `period(days: n)`, an offset `zoneOffset(hours: 1, minutes: 30)`.
 - The calls that panic have the JDK's messages, with our names of the fields (`NanosecondOfSecond`).
-- The tests of ThreeTen-Backport are translated by a program, `port/port.sh` in the case std.java-time-tests: 1108 tests, and 445 that
-  expect an exception, which make 714 calls (std.java-time-mistakes). 669 are left out, each with its reason in `port/skipped.txt`: most
-  give a `null`, are about Java's serialized form, or need the formatter, so it has to run again for stages 3 and 4. They found
+- The tests of ThreeTen-Backport are translated by a program, `port/port.sh` in the case std.java-time-tests: 1281 tests, and those that
+  expect an exception, which make 756 calls (std.java-time-mistakes). 1228 tests or rows are left out, each with its reason in
+  `port/skipped.txt`: most give a `null` or are about Java's serialized form. It has to run again for stage 4. They found
   two faults that the comparison hadn't: `Duration` plus an amount overflowed at the very edge where the result fits, and
-  `LocalTime.ofInstant` panicked for the first and the last instants.
+  `LocalTime.ofInstant` panicked for the first and the last instants. The tests of the formatter's inner classes are in
+  `port/parsers.pst`, written by hand through the public builder, and `Rows.java` adds the rows of the backport's own providers.
+- The formatter follows Java 21 where the backport is older: 12 patterns (`DD`, `F`, `A`, `n`, `N` and longer ones) and the offsets `+H` and
+  `+HMM`. `FormatDamage.pst` of the case std.java-time gives it patterns, texts and numbers at random. That found an instant whose
+  date in its zone is after the year 999999999, and numbers of 19 digits, which panicked; now they are an `Err`, as in Java.
+- Where the formatter differs from Java, on purpose: `z` reads `BST` as `Europe/London`, where Java makes it `Pacific/Bougainville`. The
+  long names of zones (`zzzz`, `Central European Time`) aren't built in: without `lib/icu` they are `GMT+01:00`. `ChronoField.DayOfMonth` has the
+  name `day`, where Java has forgotten it. Added, as a pattern can come from a user: `readPattern`, which is `ofPattern` with a `Result`.
+- The names of `lib/icu` are of a newer CLDR than Java 21's, so a text can differ (`n.Chr.` for `n. Chr.` in Dutch, `Monday 3 August` for
+  `Monday, 3 August` in British English); of 377 texts in 13 languages 31 do. For `ofLocalizedPattern` ICU gives the lengths that were asked
+  (`maandag 3 augustus` for `MMMMEEEEd`), where Java gives the nearest that it has (`ma 3 aug`).
 - Zones, compared for the 591 that Java 21 and the system both have, at tzdata 2026f. 477 have the same offsets at all times. The
   others differ almost only before 1970, where Java's data gives one zone the history of another (Amsterdam that of Brussels).
 - A TZif file has less than Java's own data, so three things can differ. The **standard offset** has to be derived from the flag for

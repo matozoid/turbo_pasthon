@@ -118,11 +118,12 @@ type with a `now`; that of an `Instant` is `Instant.now()`. `=` of two clocks is
 
 **`DateTimeFormatter`**: `ofPattern(p)`, with `names` for the `Locale`; `localizedDate(style)`, `localizedTime(style)` and `localizedDateTime(date, time: style)` for
 `ofLocalizedDate`, `ofLocalizedTime`, `ofLocalizedDateTime`, and `ofLocalizedPattern(skeleton)`; the 15 constants, `ISO_LOCAL_DATE` to `RFC_1123_DATE_TIME`, are `isoLocalDate()` to `rfc1123DateTime()`. `names()`, `withNames(n)`
-for `getLocale`, `withLocale` and `localizedBy`; `decimalStyle()`, `zone()`, `resolverStyle()`, `resolverFields()`, each with its `withDecimalStyle`, `withZone`,
+for `getLocale` and `withLocale`, and `localizedBy(n)`, which takes the digits of the language too; `decimalStyle()`, `zone()`, `resolverStyle()`, `resolverFields()`, each with its `withDecimalStyle`, `withZone`,
 `withResolverStyle`, `withResolverFields`; `withChronology` with the other calendars. `f.format(x)`, `f.formatTo(x, var into)`;
 `f.parse(text)` gives a `Parsed`, whose fields are read with `get` and which has `toLocalDate()` and the like, each a `Result`; that is
 also `parseBest`. `parseUnresolved(text, var position)`. `Parsed` has `excessDays()` and `leapSecond()` for `parsedExcessDays` and `parsedLeapSecond`.
-`toFormat` is for `java.text`, which we don't have.
+`toFormat` is for `java.text`, which we don't have. `readPattern(p)` isn't in the JDK: it is `ofPattern` with a `Result`, for a pattern that a user typed.
+`english()` is built in, and `dateNames("nl")` of `lib/icu` gives another language; with `readsZones: true` a text can have the names of zones in it.
 
 **`DateTimeFormatterBuilder`**: `dateTimeFormatterBuilder()`, and every method by its own name, with `var this`: `parseCaseSensitive`, `parseCaseInsensitive`,
 `parseStrict`, `parseLenient`, `parseDefaulting`, `appendValue`, `appendValueReduced`, `appendFraction`, `appendText`, `appendInstant`, `appendOffsetId`,

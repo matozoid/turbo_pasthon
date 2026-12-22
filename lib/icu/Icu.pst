@@ -6,13 +6,14 @@ unit Icu
   (`NumberFormat`), `pluralCategory` (`PluralRules`), `formatDate` (`DateTimeFormat`, from a
   skeleton such as `yMMMd`), `formatRelative` (`RelativeTimeFormat`), `languageName`
   (`DisplayNames`), `locale` (`Locale`, a tag's parts) and `maximize` (`Locale.maximize`,
-  CLDR's likely subtags). A locale ICU doesn't know is written as its nearest one, or as
+  CLDR's likely subtags), and for `DateTimeFormatter` the names of months, days and zones and the
+  order of a date (`dateNames`). A locale ICU doesn't know is written as its nearest one, or as
   the root locale's. ICU's C functions carry its version in their names (`unum_open_74`);
   this unit names the version the distribution has.
 
   Threads: any, as each call opens the formatter that it uses. }
 
-uses C, LibC, Strings, Time, Clock
+uses C, JavaClock, JavaFormat, JavaTime, LibC, Strings
 
 type
     { The unit of a relative time. }
@@ -120,6 +121,12 @@ external "libicuuc.so.74"
         length: Ptr[CInt],
         status: Ptr[CInt],
     ): Pointer
+    symbol("ures_getStringByIndex_74") function uresGetStringByIndex(
+        bundle: Pointer,
+        index: CInt,
+        length: Ptr[CInt],
+        status: Ptr[CInt],
+    ): Pointer
     symbol("ures_close_74") procedure uresClose(bundle: Pointer)
 
 external "libicui18n.so.74"
@@ -155,6 +162,13 @@ external "libicui18n.so.74"
         position: Ptr[CInt],
         status: Ptr[CInt],
     ): Real
+    symbol("unum_getSymbol_74") function unumGetSymbol(
+        format: Pointer,
+        symbol: CInt,
+        result: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt
     symbol("unum_close_74") procedure unumClose(format: Pointer)
     symbol("uplrules_open_74") function uplrulesOpen(locale: CString, status: Ptr[CInt]): Pointer
     symbol("uplrules_select_74") function uplrulesSelect(
@@ -171,6 +185,14 @@ external "libicui18n.so.74"
         skeleton: Pointer,
         length: CInt,
         pattern: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt
+    symbol("udatpg_getFieldDisplayName_74") function udatpgGetFieldDisplayName(
+        generator: Pointer,
+        field,
+        width: CInt,
+        result: Pointer,
         capacity: CInt,
         status: Ptr[CInt],
     ): CInt
@@ -193,7 +215,39 @@ external "libicui18n.so.74"
         position: Pointer,
         status: Ptr[CInt],
     ): CInt
+    symbol("udat_getSymbols_74") function udatGetSymbols(
+        format: Pointer,
+        kind,
+        index: CInt,
+        result: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt
+    symbol("udat_toPattern_74") function udatToPattern(
+        format: Pointer,
+        localized: Int8,
+        result: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt
     symbol("udat_close_74") procedure udatClose(format: Pointer)
+    symbol("ucal_open_74") function ucalOpen(
+        zone: Pointer,
+        zoneLength: CInt,
+        locale: CString,
+        kind: CInt,
+        status: Ptr[CInt],
+    ): Pointer
+    symbol("ucal_getAttribute_74") function ucalGetAttribute(calendar: Pointer, attribute: CInt): CInt
+    symbol("ucal_getTimeZoneDisplayName_74") function ucalGetTimeZoneDisplayName(
+        calendar: Pointer,
+        kind: CInt,
+        locale: CString,
+        result: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt
+    symbol("ucal_close_74") procedure ucalClose(calendar: Pointer)
     symbol("ureldatefmt_open_74") function ureldatefmtOpen(
         locale: CString,
         numberFormat: Pointer,
@@ -246,6 +300,32 @@ const
     MaxSignificantDigits = 18
     { UDateFormatStyle UDAT_PATTERN }
     PatternStyle = -2
+    { UDateFormatStyle UDAT_NONE }
+    NoStyle = -1
+    { UDateFormatSymbolType: the kinds that `dateNames` asks }
+    Eras = 0
+    Months = 1
+    ShortMonths = 2
+    Weekdays = 3
+    ShortWeekdays = 4
+    EraNames = 7
+    NarrowMonths = 8
+    NarrowWeekdays = 9
+    { these are followed by the short and the narrow ones }
+    StandaloneMonths = 10
+    StandaloneWeekdays = 13
+    { these by the short ones, then the standalone ones in full and short }
+    Quarters = 16
+    NarrowQuarters = 28
+    StandaloneNarrowQuarters = 29
+    { UCalendarAttribute }
+    FirstDayOfWeek = 1
+    MinimalDaysInFirstWeek = 2
+    { UNumberFormatSymbol }
+    DecimalSeparator = 0
+    ZeroDigit = 4
+    MinusSign = 6
+    PlusSign = 7
     { UDisplayContext UDISPCTX_CAPITALIZATION_NONE }
     NoCapitalization = $100
 
@@ -610,7 +690,7 @@ function icuId(tag: String): String
 export unsafe function formatDate(
     locale: String,
     instant: Instant,
-    zone: Zone,
+    zone: ZoneId,
     skeleton: String,
 ): String
     return formatMillis(
@@ -630,18 +710,221 @@ export unsafe function formatDate(locale: String, date: LocalDate, skeleton: Str
     )
 
 { ICU's ID of `this`: its name, or for a fixed offset `GMT` and the offset. }
-function icuZone(this: Zone): String
-    if this.name() <> "" then
-        return this.name()
-    let offset := this.toString()
-    return if offset = "Z" or offset.startsWith("+00:00") then "GMT" else "GMT{offset}"
+function icuZone(this: ZoneId): String
+    return (if this is ZoneOffset(o) then (if o.totalSeconds() = 0 then "GMT" else "GMT{o.id()}") else this.id())
 
 unsafe function formatMillis(locale: String, millis: Real, zone: String, skeleton: String): String
-    let id := icuId(locale).toCString()
+    let id := icuId(locale)
+    return formatPattern(id, pattern: bestPattern(id, skeleton: skeleton), ms: millis, zone: zone)
+
+{ The names of dates and times as `locale` has them, for a `DateTimeFormatter`: `ofPattern("d MMMM uuuu", names: dateNames("nl"))`. It
+  takes some 10 ms, and 100 with `readsZones`, so make it once. That way a text can have the zones' names in this language (`Midden-Europese
+  zomertijd`), for which all zones are asked; without it `z` reads the abbreviations that `english()` has. }
+export unsafe function dateNames(locale: String, readsZones: Boolean := false): DateNames
+    let id := gregorian(locale)
+    let f := openPattern(id, pattern: "y", zone: "UTC")
+    let months := styles(
+        f,
+        kinds: [Months, ShortMonths, NarrowMonths, StandaloneMonths, StandaloneMonths + 1, StandaloneMonths + 2],
+        first: 0,
+        count: 12,
+    )
+    { Sunday is the first there }
+    let fromSunday := styles(
+        f,
+        kinds: [
+            Weekdays,
+            ShortWeekdays,
+            NarrowWeekdays,
+            StandaloneWeekdays,
+            StandaloneWeekdays + 1,
+            StandaloneWeekdays + 2,
+        ],
+        first: 1,
+        count: 7,
+    )
+    let days := for l in fromSunday do concat(l.slice(1, stop: 7), [l[0]])
+    let quarters := styles(
+        f,
+        kinds: [Quarters, Quarters + 1, NarrowQuarters, Quarters + 2, Quarters + 3, StandaloneNarrowQuarters],
+        first: 0,
+        count: 4,
+    )
+    let eras := styles(f, kinds: [EraNames, Eras], first: 0, count: 2)
+    udatClose(f)
+    let narrowEras := for ms in [BeforeYear1, 0.0] do formatPattern(id, pattern: "GGGGG", ms: ms)
+    let halves := (
+        for p in ["a", "a", "aaaaa"]
+        do for h in [0.0, 12.0] do formatPattern(id, pattern: p, ms: h * 3600000.0)
+    )
+    var r := english()
+    r.language := locale
+    r.months := byStyle(months)
+    r.daysOfWeek := byStyle(days)
+    r.quarters := byStyle(quarters)
+    r.halfDays := byStyle(halves)
+    r.eras := byStyle([eras[0], eras[1], narrowEras])
+    r.dayPeriods := dayPeriods(id)
+    { UDateTimePatternField }
+    let fields := fieldNames(id, numbers: [0, 1, 3, 9, 6, 10, 11, 12, 13, 4])
+    if fields.length() = 10 then
+        let known := [
+            ChronoField.Era,
+            ChronoField.Year,
+            ChronoField.MonthOfYear,
+            ChronoField.DayOfMonth,
+            ChronoField.DayOfWeek,
+            ChronoField.AmPmOfDay,
+            ChronoField.HourOfDay,
+            ChronoField.MinuteOfHour,
+            ChronoField.SecondOfMinute,
+        ]
+        for i := 0 to known.length() - 1 do r.fields[known[i]] := fields[i]
+        r.week := fields[9]
+    r.weeks := weeksOf(id)
+    r.datePatterns := for style := 0 to 3 do stylePattern(id, date: style, time: NoStyle)
+    r.timePatterns := for style := 0 to 3 do stylePattern(id, date: NoStyle, time: style)
+    r.joins := joinsOf(id)
+    r.decimals := decimalsOf(id)
+    r.template := (t) => Some(bestPattern(id, skeleton: t))
+    r.zoneText := (zone, style, kind) => zoneName(id, zone: zone, isFull: style = TextStyle.Full, kind: kind)
+    if readsZones then
+        r.zoneNames := zoneNamesOf(id, known: r.zoneNames)
+    return r
+
+const
+    { a moment before the year 1, in milliseconds }
+    BeforeYear1 = -63000000000000.0
+
+{ ICU's ID of `locale`, with the ISO calendar, whatever calendar its people use. }
+function gregorian(locale: String): String
+    let id := icuId(locale)
+    return if id.find("@") is Some(_) then "{id};calendar=gregorian" else "{id}@calendar=gregorian"
+
+{ The texts of each style, in the order Full, Short, Narrow, and then those that stand by themselves. }
+function byStyle(texts: List[List[String]]): Map[TextStyle, List[String]]
+    let styles := [
+        TextStyle.Full,
+        TextStyle.Short,
+        TextStyle.Narrow,
+        TextStyle.FullStandalone,
+        TextStyle.ShortStandalone,
+        TextStyle.NarrowStandalone,
+    ]
+    var r: Map[TextStyle, List[String]] := [:]
+    for i := 0 to styles.length() - 1 do r[styles[i]] := texts[i mod texts.length()]
+    return r
+
+{ `count` names of each of ICU's `kinds`, from number `first` on. }
+unsafe function styles(format: Pointer, kinds: List[Integer], first, count: Integer): List[List[String]]
+    return (for k in kinds do for i := first to first + count - 1 do utf16Result((buffer, capacity, st) => udatGetSymbols(
+        format,
+        CInt(k),
+        index: CInt(i),
+        result: buffer,
+        capacity: capacity,
+        status: st,
+    )))
+
+{ A formatter of ICU's for `pattern`; the caller closes it. }
+unsafe function openPattern(id, pattern, zone: String): Pointer
     var status: CInt := 0
-    let generator := udatpgOpen(id, addr(var status))
-    if Integer(status) > 0 then
-        return ""
+    let p := pattern.toUtf16()
+    let z := zone.toUtf16()
+    let format := udatOpen(
+        CInt(PatternStyle),
+        dateStyle: CInt(PatternStyle),
+        locale: id.toCString(),
+        zone: z.text,
+        zoneLength: CInt(z.length),
+        pattern: p.text,
+        patternLength: CInt(p.length),
+        status: addr(var status),
+    )
+    free(p.text)
+    free(z.text)
+    return if Integer(status) > 0 then NullPointer else format
+
+{ `ms` milliseconds after 1970 by a pattern in ICU's letters. }
+unsafe function formatPattern(id, pattern: String, ms: Real, zone: String := "UTC"): String
+    let format := openPattern(id, pattern: pattern, zone: zone)
+    if format = NullPointer then return ""
+    let text := utf16Result((buffer, capacity, st) => udatFormat(
+        format,
+        ms,
+        result: buffer,
+        capacity: capacity,
+        position: NullPointer,
+        status: st,
+    ))
+    udatClose(format)
+    return text
+
+{ The pattern of a style, 0 for full to 3 for short. }
+unsafe function stylePattern(id: String, date, time: Integer): String
+    var status: CInt := 0
+    let format := udatOpen(
+        CInt(time),
+        dateStyle: CInt(date),
+        locale: id.toCString(),
+        zone: NullPointer,
+        zoneLength: 0,
+        pattern: NullPointer,
+        patternLength: 0,
+        status: addr(var status),
+    )
+    if Integer(status) > 0 then return ""
+    let pattern := utf16Result((buffer, capacity, st) => udatToPattern(format, 0, result: buffer, capacity: capacity, status: st))
+    udatClose(format)
+    return pattern
+
+{ How a date and a time go together, for each style of the date. ICU's routine for this gives the words for a moment (`3 augustus om
+  15:04`), so the ones for any date and time come from its data, as Java has them. }
+unsafe function joinsOf(id: String): List[String]
+    { from the language with its script and region to the root }
+    var parts := id.split("@")[0].split("_")
+    while true do
+        let r := joinsIn(if parts.length() = 0 then "root" else parts.join("_"))
+        if r.length() = 4 then return r
+        if parts.length() = 0 then return english().joins
+        parts.removeLast()
+    return []
+
+{ Those of one bundle of ICU's, or none if they are in one that is more general. }
+unsafe function joinsIn(id: String): List[String]
+    var status: CInt := 0
+    var bundles := [uresOpenDirect(NullPointer, locale: id.toCString(), status: addr(var status))]
+    for key in ["calendar", "gregorian", "DateTimePatterns"] do
+        if Integer(status) <= 0 then
+            bundles.add(uresGetByKey(
+                bundles[bundles.length() - 1],
+                key.toCString(),
+                fillIn: NullPointer,
+                status: addr(var status),
+            ))
+    var r: List[String] := []
+    for style := 0 to 3 do
+        if Integer(status) <= 0 then
+            var length: CInt := 0
+            { eight patterns of times and dates, one that is older, and these }
+            let text := uresGetStringByIndex(
+                bundles[3],
+                CInt(9 + style),
+                length: addr(var length),
+                status: addr(var status),
+            )
+            if Integer(status) <= 0 then
+                r.add(fromUtf16(text, Integer(length)))
+    for b in bundles do
+        if b <> NullPointer then
+            uresClose(b)
+    return r
+
+{ The pattern of `locale` for a skeleton. }
+unsafe function bestPattern(id, skeleton: String): String
+    var status: CInt := 0
+    let generator := udatpgOpen(id.toCString(), addr(var status))
+    if Integer(status) > 0 then return ""
     let s := skeleton.toUtf16()
     let pattern := utf16Result((buffer, capacity, st) => udatpgGetBestPattern(
         generator,
@@ -653,32 +936,140 @@ unsafe function formatMillis(locale: String, millis: Real, zone: String, skeleto
     ))
     free(s.text)
     udatpgClose(generator)
-    let p := pattern.toUtf16()
-    let z := zone.toUtf16()
-    let format := udatOpen(
-        CInt(PatternStyle),
-        dateStyle: CInt(PatternStyle),
-        locale: id,
-        zone: z.text,
-        zoneLength: CInt(z.length),
-        pattern: p.text,
-        patternLength: CInt(p.length),
-        status: addr(var status),
-    )
-    free(p.text)
-    free(z.text)
-    if Integer(status) > 0 then
-        return ""
-    let text := utf16Result((buffer, capacity, st) => udatFormat(
-        format,
-        millis,
+    return pattern
+
+{ The words for fields such as `month`, by ICU's numbers for them. }
+unsafe function fieldNames(id: String, numbers: List[Integer]): List[String]
+    var status: CInt := 0
+    let generator := udatpgOpen(id.toCString(), addr(var status))
+    if Integer(status) > 0 then return []
+    let names := for n in numbers do utf16Result((buffer, capacity, st) => udatpgGetFieldDisplayName(
+        generator,
+        CInt(n),
+        width: 0,
         result: buffer,
         capacity: capacity,
-        position: NullPointer,
         status: st,
     ))
-    udatClose(format)
+    udatpgClose(generator)
+    return names
+
+{ The day that a week begins on, and how many days of the first week are in the year. }
+unsafe function weeksOf(id: String): WeekFields
+    var status: CInt := 0
+    let calendar := ucalOpen(NullPointer, 0, id.toCString(), kind: 0, status: addr(var status))
+    if Integer(status) > 0 then return isoWeeks()
+    let first := Integer(ucalGetAttribute(calendar, CInt(FirstDayOfWeek)))
+    let least := Integer(ucalGetAttribute(calendar, CInt(MinimalDaysInFirstWeek)))
+    ucalClose(calendar)
+    { Sunday is 1 there }
+    return weekFields(DayOfWeek((first + 5) mod 7), minimalDays: least)
+
+unsafe function decimalsOf(id: String): DecimalStyle
+    var status: CInt := 0
+    let format := unumOpen(
+        CInt(Decimal),
+        NullPointer,
+        patternLength: 0,
+        locale: id.toCString(),
+        parseError: NullPointer,
+        status: addr(var status),
+    )
+    if Integer(status) > 0 then return decimalStyle()
+    { the sign can have a mark for the direction of writing before it }
+    let signs := (for k in [ZeroDigit, PlusSign, MinusSign, DecimalSeparator] do (for c in utf16Result((buffer, capacity, st) => unumGetSymbol(
+        format,
+        CInt(k),
+        result: buffer,
+        capacity: capacity,
+        status: st,
+    )) do c))
+    unumClose(format)
+    return decimalStyle(
+        zeroDigit: signs[0][signs[0].length() - 1],
+        positiveSign: signs[1][signs[1].length() - 1],
+        negativeSign: signs[2][signs[2].length() - 1],
+        decimalSeparator: signs[3][signs[3].length() - 1],
+    )
+
+{ The parts of a day, which begin on the hour; noon and midnight are a moment. }
+unsafe function dayPeriods(id: String): List[DayPeriod]
+    var r: List[DayPeriod] := []
+    { minute 0 of the hour, and one that isn't noon or midnight }
+    let texts := for minute in [0, 30] do for h := 0 to 23 do for p in ["BBBB", "B", "BBBBB"] do (
+        formatPattern(id, pattern: "mm'|'{p}", ms: Real(h * 60 + minute) * 60000.0)
+            .split("|")[1]
+    )
+    for h in [0, 12] do
+        let t := texts[0][h]
+        if t <> texts[1][h] then r.add(DayPeriod(start: h * 60, stop: h * 60, full: t[0], short: t[1], narrow: t[2]))
+    { from the first hour that begins a part, around the day }
+    var first := 0
+    for h := 23 downto 0 do
+        if texts[1][h] <> texts[1][(h + 23) mod 24] then
+            first := h
+    for i := 0 to 23 do
+        let h := (first + i) mod 24
+        let t := texts[1][h]
+        if i > 0 and t = texts[1][(h + 23) mod 24] then
+            r[r.length() - 1].stop := (h + 1) mod 24 * 60
+        else
+            r.add(DayPeriod(start: h * 60, stop: (h + 1) mod 24 * 60, full: t[0], short: t[1], narrow: t[2]))
+    return r
+
+{ The name of a zone. A short one that is only an offset is none: the zone's own abbreviation, such as `CET`, says more. }
+unsafe function zoneName(id: String, zone: ZoneId, isFull: Boolean, kind: ZoneNameKind): Option[String]
+    let text := (
+        if kind = ZoneNameKind.Generic
+        then formatPattern(
+            id,
+            pattern: if isFull then "vvvv" else "v",
+            ms: Real(Instant.now().toEpochMillisecond()),
+            zone: zone.icuZone(),
+        )
+        else calendarZoneName(
+            id,
+            zone: zone,
+            kind: (if kind = ZoneNameKind.Daylight then 2 else 0) + (if isFull then 0 else 1),
+        )
+    )
+    if text = "" then return None
+    if not isFull then
+        { the digits may be those of the language }
+        for sign in ["+", "-", "\u{2212}"] do
+            if text.find(sign) is Some(_) then return None
+    return Some(text)
+
+{ A name of UCalendarDisplayNameType `kind`. }
+unsafe function calendarZoneName(id: String, zone: ZoneId, kind: Integer): String
+    var status: CInt := 0
+    let z := zone.icuZone().toUtf16()
+    let calendar := ucalOpen(z.text, CInt(z.length), id.toCString(), kind: 0, status: addr(var status))
+    free(z.text)
+    if Integer(status) > 0 then return ""
+    let text := utf16Result((buffer, capacity, st) => ucalGetTimeZoneDisplayName(
+        calendar,
+        CInt(kind),
+        id.toCString(),
+        result: buffer,
+        capacity: capacity,
+        status: st,
+    ))
+    ucalClose(calendar)
     return text
+
+{ The zones by their names in standard and in daylight saving time. Many zones have the same name: those of `known` come first, then
+  the first by its ID. }
+unsafe function zoneNamesOf(id: String, known: Map[String, String]): Map[String, String]
+    var r := known
+    for region in concat((for z in known.values() do z), availableZoneIds()) do
+        if zoneId(region) is Ok(zone) then
+            for kind := 0 to 3 do
+                let name := calendarZoneName(id, zone: zone, kind: kind)
+                let hasDigit := name.any(c => c.isDigit())
+                if name <> "" and not hasDigit and not (name in r) then
+                    r[name] := region
+    return r
 
 { A time `value` units from now (negative: before it) as `locale` says it: `in 3 days`,
   `3 days ago`, and with `numeric` false the locale's words where it has them
@@ -867,14 +1258,46 @@ test "locale tags' parts, canonical"
 
 test "dates and relative times"
     let i := try Instant.parse("2019-03-14T16:38:37Z")
-    let utc := try zone("UTC")
+    let utc := try zoneId("UTC")
     assert formatDate("en", i, zone: utc, skeleton: "yMMMd") = "Mar 14, 2019"
     assert formatDate("de", i, zone: utc, skeleton: "yMMMd") = "14. März 2019"
     assert formatDate("en", i, zone: utc, skeleton: "EEEE") = "Thursday"
-    assert formatDate("en", i, zone: fixedZone(19800), skeleton: "Hm") = "22:08"
-    assert formatDate("de", i, zone: zone("Europe/Berlin").value(), skeleton: "Hm") = "17:38"
+    assert formatDate("en", i, zone: zoneOffset(hours: 5, minutes: 30), skeleton: "Hm") = "22:08"
+    assert formatDate("de", i, zone: zoneId("Europe/Berlin").value(), skeleton: "Hm") = "17:38"
     assert formatDate("nl", localDate(2019, month: 3, day: 14), skeleton: "MMMM") = "maart"
     assert formatRelative("en", -3.0, TimeUnit.Day) = "3 days ago"
     assert formatRelative("en", -1.0, TimeUnit.Day) = "yesterday"
     assert formatRelative("en", -1.0, TimeUnit.Day, numeric: true) = "1 day ago"
     assert formatRelative("de", 2.0, TimeUnit.Hour) = "in 2 Stunden"
+
+test "names for a DateTimeFormatter"
+    let monday := localDate(2026, month: 8, day: 3)
+    let at := monday.atTime(15, minute: 4, second: 5).atZone(try zoneId("Europe/Amsterdam"))
+    let nl := dateNames("nl-NL")
+    assert monday.format("EEEE d MMMM uuuu", names: nl) = "maandag 3 augustus 2026"
+    assert LocalDate.parse("maandag 3 augustus 2026", pattern: "EEEE d MMMM uuuu", names: nl) = Ok(monday)
+    assert localizedDate(FormatStyle.Short, names: nl).format(monday) = "03-08-2026"
+    assert at.format("zzzz", names: nl) = "Midden-Europese zomertijd" and at.format("z", names: nl) = "CEST"
+    assert at.format("h BBBB", names: nl) = "3 ’s middags"
+    assert nl.weeks = isoWeeks() and dateNames("en-US").weeks = sundayStart()
+    assert ChronoField.MonthOfYear.displayName(nl) = "maand" and IsoField.WeekOfWeekBasedYear.displayName(nl) = "week"
+    { the words of the tests of ThreeTen-Backport in other languages }
+    let fr := dateNames("fr")
+    assert Month.January.displayName(TextStyle.Full, names: fr) = "janvier"
+    assert Month.January.displayName(TextStyle.Short, names: fr) = "janv."
+    assert DayOfWeek.Monday.displayName(TextStyle.Short, names: fr) = "lun."
+    assert rfc1123DateTime().withNames(fr).format(at) = "Mon, 3 Aug 2026 15:04:05 +0200"
+    assert dateNames("ja").eras.get(TextStyle.Full) = Some(["紀元前", "西暦"])
+    { a language whose people count years and write digits in another way }
+    assert localizedDate(FormatStyle.Long, names: dateNames("th")).format(monday) = "3 สิงหาคม ค.ศ. 2026"
+    let ar := dateNames("ar-EG")
+    assert ofPattern("d/M/uuuu", names: ar).withDecimalStyle(ofNames(ar)).format(monday) = "٣/٨/٢٠٢٦"
+
+test "zones by their names in a language"
+    let nl := dateNames("nl", readsZones: true)
+    let z := try ZonedDateTime.parse(
+        "2026-08-03 15:04 Midden-Europese zomertijd",
+        pattern: "uuuu-MM-dd HH:mm zzzz",
+        names: nl,
+    )
+    assert z.offset() = zoneOffset(hours: 2)
