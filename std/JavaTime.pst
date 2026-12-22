@@ -150,6 +150,88 @@ type
         mon: Integer
         dom: Integer
 
+    { A region whose offset can change, such as Europe/Amsterdam, or a fixed offset with a name, such as UTC+01:00. Two are
+      equal if their names are. }
+    export ZoneRegion = record
+        name: String
+        zoneRules: ZoneRules
+        { The seconds since 1970 from which each of `abbreviations` but the first is used, ascending. }
+        nameTimes: List[Integer]
+        abbreviations: List[String]
+        { The abbreviations of standard time and of daylight saving time where `lastRules` decide. }
+        lastNames: List[String] := []
+
+    { A time zone: an offset that is always the same, or a region with rules. An offset goes wherever a zone is asked:
+      `t.atZone(utc())`. }
+    export ZoneId = ZoneOffset | ZoneRegion
+
+    { What the offset of a zone is and was, and when it changes. }
+    export ZoneRules = record
+        { The seconds since 1970 of each change, ascending; `offsets` has the offset before the first, and after each. }
+        times: List[Integer]
+        offsets: List[ZoneOffset]
+        { The same for the standard offset. }
+        standardTimes: List[Integer]
+        standards: List[ZoneOffset]
+        { The changes of each year after the last of `times`, in the order of the year. }
+        lastRules: List[ZoneOffsetTransitionRule]
+
+    { A change of the offset at one instant: a gap in the local time if clocks go forward, an overlap if they go back. }
+    export ZoneOffsetTransition = record
+        at: LocalDateTime
+        before: ZoneOffset
+        after: ZoneOffset
+
+    { What the time in a `ZoneOffsetTransitionRule` is given in: UTC, the time on the clock before the change, or standard time. }
+    export TimeDefinition = (Utc, Wall, Standard)
+
+    { A change of the offset on a day of every year, such as the last Sunday of March. }
+    export ZoneOffsetTransitionRule = record
+        month: Month
+        { The day of the month, or one from its end if negative: -1 is the last. }
+        day: Integer
+        { The change is on this day of the week, on or after `day`, or on or before it if `day` is negative. }
+        weekday: Option[DayOfWeek]
+        time: LocalTime
+        { Days to add to the date: 1 for a time of 24:00. }
+        shift: Integer
+        definition: TimeDefinition
+        standard: ZoneOffset
+        before: ZoneOffset
+        after: ZoneOffset
+        { In place of the month and the day, the days after 1 January, for a POSIX rule that counts 29 February. }
+        yearDay: Option[Integer] := None
+
+    { A date and a time in a time zone, such as 2026-11-10T09:30+01:00[Europe/Amsterdam]. In order they go by their instant,
+      then by local time and zone; `=` is for the same time, offset and zone. }
+    export ZonedDateTime = record
+        dt: LocalDateTime
+        off: ZoneOffset
+        tz: ZoneId
+
+    { What a local time has: its offset, or the change whose gap or overlap it is in. }
+    LocalOffset = ZoneOffset | ZoneOffsetTransition
+
+    { A time in which a zone had one offset, as a TZif file tells it. }
+    ZonePeriod = record
+        start: Integer
+        offset: Integer
+        isDst: Boolean
+        name: String
+
+    { A day of the year in a POSIX TZ rule: a month with a week and a day of the week, or the number of a day. }
+    PosixDay = record
+        kind: Char
+        n: Integer
+        week: Integer := 0
+        weekday: Integer := 0
+        seconds: Integer := 7200
+
+    { The instants from a start up to, not including, an end. }
+    export Interval = record
+        lo: Instant
+        hi: Instant
+
     { The dates that `datesUntil` gives. }
     export Dates = record
         start: LocalDate
@@ -3408,3 +3490,1218 @@ export function get(this: ZoneOffset, field: TemporalField): Integer
 export function range(this: ZoneOffset, field: TemporalField): ValueRange
     if not this.isSupported(field) then unsupported(field)
     return field.range()
+
+{ -------------------------------------------------------- changes of an offset }
+
+{ The change at `at`, the local time before it, from one offset to another. }
+export function zoneOffsetTransition(at: LocalDateTime, offsetBefore, offsetAfter: ZoneOffset): ZoneOffsetTransition
+    assert offsetBefore <> offsetAfter, "Offsets must not be equal"
+    assert at.lt.ns = 0, "Nano-of-second must be zero"
+    return ZoneOffsetTransition(at: at, before: offsetBefore, after: offsetAfter)
+
+{ The change at `seconds` since 1970. }
+function transitionAt(seconds: Integer, before, after: ZoneOffset): ZoneOffsetTransition
+    let local := LocalDateTime.ofEpochSecond(seconds, nanosecond: 0, offset: before)
+    return ZoneOffsetTransition(at: local, before: before, after: after)
+
+export function instant(this: ZoneOffsetTransition): Instant
+    return this.at.toInstant(this.before)
+
+{ The seconds since 1970-01-01T00:00:00Z of the change. }
+export function toEpochSecond(this: ZoneOffsetTransition): Integer
+    return this.at.toEpochSecond(this.before)
+
+{ What a clock showed at the change, before it was set. }
+export function dateTimeBefore(this: ZoneOffsetTransition): LocalDateTime
+    return this.at
+
+{ What a clock shows at the change, once it is set. }
+export function dateTimeAfter(this: ZoneOffsetTransition): LocalDateTime
+    return this.at.plusSeconds(this.after.secs - this.before.secs)
+
+export function offsetBefore(this: ZoneOffsetTransition): ZoneOffset
+    return this.before
+
+export function offsetAfter(this: ZoneOffsetTransition): ZoneOffset
+    return this.after
+
+{ How far clocks go forward, negative if they go back. }
+export function duration(this: ZoneOffsetTransition): Duration
+    return ofSeconds(this.after.secs - this.before.secs)
+
+{ Whether clocks go forward, so that some local times don't exist. }
+export function isGap(this: ZoneOffsetTransition): Boolean
+    return this.after.secs > this.before.secs
+
+{ Whether clocks go back, so that some local times come twice. }
+export function isOverlap(this: ZoneOffsetTransition): Boolean
+    return this.after.secs < this.before.secs
+
+{ Whether the local times that come twice can have `offset`; in a gap none can. }
+export function isValidOffset(this: ZoneOffsetTransition, offset: ZoneOffset): Boolean
+    return this.isOverlap() and (offset = this.before or offset = this.after)
+
+export function compare(a, b: ZoneOffsetTransition): Order
+    return compare(a.toEpochSecond(), b.toEpochSecond())
+
+export function equals(a, b: ZoneOffsetTransition): Boolean
+    return a.at = b.at and a.before = b.before and a.after = b.after
+
+{ `Transition[Gap at 2026-03-29T02:00+01:00 to +02:00]`. }
+export function toString(this: ZoneOffsetTransition): String
+    return "Transition[{if this.isGap() then "Gap" else "Overlap"} at {this.at}{this.before} to {this.after}]"
+
+{ A change in `month` of every year, on `dayOfMonthIndicator`: 1 to 31, or -1 to -28 for the last day and those before it. With
+  a `dayOfWeek` it is on the first such day on or after that day, or on or before it if that is negative. With
+  `midnightEndOfDay` a `time` of midnight is the one at the end of the day. }
+export function zoneOffsetTransitionRule(
+    month: Month,
+    dayOfMonthIndicator: Integer,
+    dayOfWeek: Option[DayOfWeek],
+    time: LocalTime,
+    midnightEndOfDay: Boolean,
+    timeDefinition: TimeDefinition,
+    standardOffset: ZoneOffset,
+    offsetBefore: ZoneOffset,
+    offsetAfter: ZoneOffset,
+): ZoneOffsetTransitionRule
+    let day := dayOfMonthIndicator
+    assert day >= -28 and day <= 31 and day <> 0, "Day of month indicator must be between -28 and 31 inclusive excluding zero"
+    assert not midnightEndOfDay or time = midnight(), "Time must be midnight when end of day flag is true"
+    assert time.ns = 0, "Time's nano-of-second must be zero"
+    return ZoneOffsetTransitionRule(
+        month: month,
+        day: day,
+        weekday: dayOfWeek,
+        time: time,
+        shift: if midnightEndOfDay then 1 else 0,
+        definition: timeDefinition,
+        standard: standardOffset,
+        before: offsetBefore,
+        after: offsetAfter,
+    )
+
+export function month(this: ZoneOffsetTransitionRule): Month
+    return this.month
+
+{ The day of the month, or one from its end if negative: -1 is the last. }
+export function dayOfMonthIndicator(this: ZoneOffsetTransitionRule): Integer
+    return this.day
+
+export function dayOfWeek(this: ZoneOffsetTransitionRule): Option[DayOfWeek]
+    return this.weekday
+
+export function localTime(this: ZoneOffsetTransitionRule): LocalTime
+    return this.time
+
+{ Whether the time is midnight at the end of the day. }
+export function isMidnightEndOfDay(this: ZoneOffsetTransitionRule): Boolean
+    return this.shift = 1 and this.time = midnight()
+
+export function timeDefinition(this: ZoneOffsetTransitionRule): TimeDefinition
+    return this.definition
+
+export function standardOffset(this: ZoneOffsetTransitionRule): ZoneOffset
+    return this.standard
+
+export function offsetBefore(this: ZoneOffsetTransitionRule): ZoneOffset
+    return this.before
+
+export function offsetAfter(this: ZoneOffsetTransitionRule): ZoneOffset
+    return this.after
+
+{ The change in `year`. }
+export function createTransition(this: ZoneOffsetTransitionRule, year: Integer): ZoneOffsetTransition
+    return transitionAt(this.secondsIn(year), before: this.before, after: this.after)
+
+{ The day of the change in `year`, in days since 1970. }
+function dayIn(this: ZoneOffsetTransitionRule, year: Integer): Integer
+    if this.yearDay is Some(n) then return ofYearDay(year, day: 1).toEpochDay() + n + this.shift
+    let month := yearMonth(year, month: this.month)
+    let day := if this.day > 0 then this.day else month.lengthOfMonth() + 1 + this.day
+    let date := month.atDay(day)
+    if this.weekday is Some(wd) then
+        let near := if this.day > 0 then nextOrSameDayOfWeek(wd) else previousOrSameDayOfWeek(wd)
+        return near(date).toEpochDay() + this.shift
+    return date.toEpochDay() + this.shift
+
+{ The change in `year`, in seconds since 1970. }
+function secondsIn(this: ZoneOffsetTransitionRule, year: Integer): Integer
+    let local := this.dayIn(year) * SecondsPerDay + this.time.toSecondOfDay()
+    return case this.definition of
+        Utc: local
+        Wall: local - this.before.secs
+        Standard: local - this.standard.secs
+
+{ Such as `TransitionRule[Gap +01:00 to +02:00, Sunday on or after March 25 at 01:00 Utc, standard offset +01:00]`. }
+export function toString(this: ZoneOffsetTransitionRule): String
+    let kind := if this.after.secs > this.before.secs then "Gap" else "Overlap"
+    let day := case this.weekday of
+        None: "{this.month} {this.day}"
+        Some(wd):
+            if this.day = -1 then "{wd} on or before last day of {this.month}"
+            else if this.day < 0 then "{wd} on or before last day minus {-this.day - 1} of {this.month}"
+            else "{wd} on or after {this.month} {this.day}"
+    let time := if this.shift = 0 then "{this.time}" else "{this.shift * 24 + this.time.hr:02}:{this.time.mins:02}"
+    return "TransitionRule[{kind} {this.before} to {this.after}, {day} at {time} {this.definition}, standard offset {this.standard}]"
+
+{ ----------------------------------------------------------------- rules of a zone }
+
+{ The rules of an offset that is always the same. }
+export function zoneRules(offset: ZoneOffset): ZoneRules
+    return ZoneRules(times: [], offsets: [offset], standardTimes: [], standards: [offset], lastRules: [])
+
+{ Rules that begin with the two offsets: `standardTransitions` are the changes of the standard offset, `transitions` those of
+  the offset itself, both in order of time, and `lastRules`, at most 16, those of every year after the last of `transitions`. }
+export function zoneRules(
+    standardOffset: ZoneOffset,
+    offset: ZoneOffset,
+    standardTransitions: List[ZoneOffsetTransition],
+    transitions: List[ZoneOffsetTransition],
+    lastRules: List[ZoneOffsetTransitionRule],
+): ZoneRules
+    assert lastRules.length() <= 16, "Too many transition rules"
+    return ZoneRules(
+        times: for t in transitions do t.toEpochSecond(),
+        offsets: concat([offset], for t in transitions do t.after),
+        standardTimes: for t in standardTransitions do t.toEpochSecond(),
+        standards: concat([standardOffset], for t in standardTransitions do t.after),
+        lastRules: lastRules,
+    )
+
+{ Whether the offset never changes. }
+export function isFixedOffset(this: ZoneRules): Boolean
+    return this.times.length() = 0 and this.standardTimes.length() = 0 and this.lastRules.length() = 0 and this.standards[0] = this.offsets[0]
+
+{ How many of `times` are at or before `seconds`. }
+function countUntil(times: List[Integer], seconds: Integer): Integer
+    var low := 0
+    var high := times.length()
+    while low < high do
+        let mid := (low + high) div 2
+        if times[mid] <= seconds then
+            low := mid + 1
+        else
+            high := mid
+    return low
+
+{ The year at `seconds` since 1970 for a clock at `offset`. }
+function yearAt(seconds: Integer, offset: ZoneOffset): Integer
+    return civil(floorDiv(seconds + offset.secs, b: SecondsPerDay)).yr
+
+function lastOffset(this: ZoneRules): ZoneOffset
+    return this.offsets[this.offsets.length() - 1]
+
+{ Whether `lastRules` decide at `seconds`. }
+function isAfterHistory(this: ZoneRules, seconds: Integer): Boolean
+    let n := this.times.length()
+    return this.lastRules.length() > 0 and (n = 0 or seconds > this.times[n - 1])
+
+{ The offset at `at`. }
+export function offset(this: ZoneRules, at: Instant): ZoneOffset
+    if not this.isAfterHistory(at.secs) then return this.offsets[countUntil(this.times, seconds: at.secs)]
+    let year := yearAt(at.secs, offset: this.lastOffset())
+    var last := this.lastOffset()
+    for rule in this.lastRules do
+        if at.secs < rule.secondsIn(year) then return rule.before
+        last := rule.after
+    return last
+
+{ Where the local time `at` is in the changes. }
+function localOffset(this: ZoneRules, at: LocalDateTime): LocalOffset
+    let local := at.secondsAtUtc()
+    { the last change that has begun, whose gap or overlap begins at the lesser of the two local times }
+    var low := 0
+    var high := this.times.length()
+    while low < high do
+        let mid := (low + high) div 2
+        if this.times[mid] + min(this.offsets[mid].secs, this.offsets[mid + 1].secs) <= local then
+            low := mid + 1
+        else
+            high := mid
+    if low = 0 and not (this.times.length() = 0 and this.lastRules.length() > 0) then return this.offsets[0]
+    if low > 0 then
+        let before := this.offsets[low - 1]
+        let after := this.offsets[low]
+        if local < this.times[low - 1] + max(before.secs, after.secs) then
+            return transitionAt(this.times[low - 1], before: before, after: after)
+        if low < this.times.length() or this.lastRules.length() = 0 then return after
+    var last := this.lastOffset()
+    for rule in this.lastRules do
+        let seconds := rule.secondsIn(at.ld.yr)
+        if local < seconds + min(rule.before.secs, rule.after.secs) then return rule.before
+        if local < seconds + max(rule.before.secs, rule.after.secs) then
+            return transitionAt(seconds, before: rule.before, after: rule.after)
+        last := rule.after
+    return last
+
+{ The offset at the local time `at`; in a gap or an overlap the one before the change. }
+export function offset(this: ZoneRules, at: LocalDateTime): ZoneOffset
+    return case this.localOffset(at) of
+        ZoneOffset(o): o
+        ZoneOffsetTransition(t): t.before
+
+{ The offsets that the local time `at` can have: one, none in a gap, or two in an overlap, the earlier first. }
+export function validOffsets(this: ZoneRules, at: LocalDateTime): List[ZoneOffset]
+    return case this.localOffset(at) of
+        ZoneOffset(o): [o]
+        ZoneOffsetTransition(t): if t.isGap() then [] else [t.before, t.after]
+
+export function isValidOffset(this: ZoneRules, at: LocalDateTime, offset: ZoneOffset): Boolean
+    return case this.localOffset(at) of
+        ZoneOffset(o): o = offset
+        ZoneOffsetTransition(t): t.isValidOffset(offset)
+
+{ The change whose gap or overlap the local time `at` is in. }
+export function transition(this: ZoneRules, at: LocalDateTime): Option[ZoneOffsetTransition]
+    return case this.localOffset(at) of
+        ZoneOffset(_): None
+        ZoneOffsetTransition(t): Some(t)
+
+{ The offset at `at` without daylight saving time. }
+export function standardOffset(this: ZoneRules, at: Instant): ZoneOffset
+    return this.standards[countUntil(this.standardTimes, seconds: at.secs)]
+
+{ How far clocks are ahead of standard time at `at`. }
+export function daylightSavings(this: ZoneRules, at: Instant): Duration
+    return ofSeconds(this.offset(at).secs - this.standardOffset(at).secs)
+
+{ Whether the offset at `at` isn't the standard one. }
+export function isDaylightSavings(this: ZoneRules, at: Instant): Boolean
+    return this.offset(at) <> this.standardOffset(at)
+
+{ The first change after `at`. }
+export function nextTransition(this: ZoneRules, at: Instant): Option[ZoneOffsetTransition]
+    let k := countUntil(this.times, seconds: at.secs)
+    if k < this.times.length() then
+        return Some(transitionAt(this.times[k], before: this.offsets[k], after: this.offsets[k + 1]))
+    if this.lastRules.length() = 0 then return None
+    let year := yearAt(at.secs, offset: this.lastOffset())
+    for rule in this.lastRules do
+        if at.secs < rule.secondsIn(year) then return Some(rule.createTransition(year))
+    if year >= MaxYear then return None
+    return Some(this.lastRules[0].createTransition(year + 1))
+
+{ The last change before `at`. }
+export function previousTransition(this: ZoneRules, at: Instant): Option[ZoneOffsetTransition]
+    let seconds := if at.ns > 0 then at.secs + 1 else at.secs
+    if this.isAfterHistory(seconds) then
+        let year := yearAt(seconds, offset: this.lastOffset())
+        for y in [year, year - 1] do
+            { the changes in the year of the last of `times` are all in `times` }
+            if y >= MinYear and (
+                this.times.length() = 0
+                or y > yearAt(this.times[this.times.length() - 1], offset: this.lastOffset())
+            ) then
+                for i := this.lastRules.length() - 1 downto 0 do
+                    if this.lastRules[i].secondsIn(y) < seconds then return Some(this.lastRules[i].createTransition(y))
+    let k := countUntil(this.times, seconds: seconds - 1)
+    if k = 0 then return None
+    return Some(transitionAt(this.times[k - 1], before: this.offsets[k - 1], after: this.offsets[k]))
+
+{ The changes until `transitionRules` go on. }
+export function transitions(this: ZoneRules): List[ZoneOffsetTransition]
+    return for i := 0 to this.times.length() - 1 do transitionAt(
+        this.times[i],
+        before: this.offsets[i],
+        after: this.offsets[i + 1],
+    )
+
+{ The changes of each year after the last of `transitions`, usually two or none. }
+export function transitionRules(this: ZoneRules): List[ZoneOffsetTransitionRule]
+    return this.lastRules
+
+export function toString(this: ZoneRules): String
+    return "ZoneRules[currentStandardOffset={this.standards[this.standards.length() - 1]}]"
+
+{ -------------------------------------------------------------------------- zones }
+
+{ Whether both have the same name. }
+export function equals(a, b: ZoneRegion): Boolean
+    return a.name = b.name
+
+export procedure hash(var h: Hasher, x: ZoneRegion)
+    h.combine(x.name)
+
+{ The name of a region, such as `Europe/Amsterdam`, or an offset such as `+01:00`. }
+export function id(this: ZoneId): String
+    return case this of
+        ZoneOffset(o): o.toString()
+        ZoneRegion(r): r.name
+
+export function toString(this: ZoneId): String
+    return this.id()
+
+export function rules(this: ZoneId): ZoneRules
+    return case this of
+        ZoneOffset(o): zoneRules(o)
+        ZoneRegion(r): r.zoneRules
+
+{ The offset alone if it never changes, or else `this`. }
+export function normalize(this: ZoneId): ZoneId
+    if this is ZoneRegion(r) then
+        if r.zoneRules.isFixedOffset() then return r.zoneRules.offsets[0]
+    return this
+
+{ The abbreviation that `this` uses at `at`, such as `CET` or `-03`; for a fixed offset its `id`. }
+export function abbreviation(this: ZoneId, at: Instant): String
+    if this is ZoneRegion(r) then
+        let k := countUntil(r.nameTimes, seconds: at.secs)
+        if k = r.nameTimes.length() and r.lastNames.length() > 0 then
+            let isStandard := r.zoneRules.offset(at) = r.zoneRules.lastRules[0].standard
+            return r.lastNames[if isStandard then 0 else 1]
+        return r.abbreviations[k]
+    return this.id()
+
+{ A region that always has `offset`. }
+function fixedRegion(name: String, offset: ZoneOffset): ZoneRegion
+    return ZoneRegion(name: name, zoneRules: zoneRules(offset), nameTimes: [], abbreviations: [name])
+
+{ The zone of `offset` with `prefix` before it, `GMT`, `UTC`, `UT` or none: `UTC+01:00`. }
+export function ofOffset(prefix: String, offset: ZoneOffset): ZoneId
+    if prefix = "" then return offset
+    assert prefix in ["GMT", "UTC", "UT"], "Invalid prefix, must be GMT, UTC or UT: {prefix}"
+    return fixedRegion(if offset.secs = 0 then prefix else "{prefix}{offset}", offset: offset)
+
+{ Reads an offset (`Z`, `+01:00`), one with a prefix (`UTC`, `GMT+1`), or the name of a region, which `find` gives. }
+export function parse(text: String, find: function(String): Result[ZoneId, String]): Result[ZoneId, String]
+    if text.byteLength() <= 1 or text.startsWith(prefix: "+") or text.startsWith(prefix: "-") then
+        return Ok(try ZoneOffset.parse(text))
+    for prefix in ["UTC", "GMT", "UT"] do
+        if text = prefix then return Ok(ofOffset(prefix, offset: utc()))
+        if text.startsWith(prefix: "{prefix}+") or text.startsWith(prefix: "{prefix}-") then
+            case ZoneOffset.parse(text.slice(prefix.byteLength(), stop: text.byteLength())) of
+                Ok(o): return Ok(ofOffset(prefix, offset: o))
+                Err(_): return Err("Invalid ID for offset-based ZoneId: {text}")
+    if not isRegionName(text) then return Err("Invalid ID for region-based ZoneId, invalid format: {text}")
+    return find(text)
+
+{ Whether `text` has only what the names of regions have, after a letter. }
+export function isRegionName(text: String): Boolean
+    var isFirst := true
+    for b in text.toBytes() do
+        let c := Char(Integer(b))
+        let isLetter := c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z'
+        if not isLetter and (isFirst or not (c.isDigit() or c in ['~', '/', '.', '_', '+', '-'])) then return false
+        isFirst := false
+    return text.byteLength() >= 2
+
+{ -------------------------------------------------- zones from tzdata and from POSIX }
+
+{ The zone `name` from the TZif data `data` (RFC 8536, versions 1 to 4; leap seconds are ignored), such as a file of the tzdata
+  database. }
+export function tzif(name: String, data: List[Byte]): Result[ZoneId, String]
+    let notWhole := "truncated TZif file"
+    if data.length() < 44 or data.textAt(0, stop: 4) <> "TZif" then return Err("not a TZif file")
+    var at := 0
+    var size := 4
+    if data[4] >= $32 then
+        { past the data of version 1, which has times of 32 bits }
+        at := 44 + data.blockSize(0, size: 4)
+        size := 8
+        if at < 44 or data.length() < at + 44 or data.textAt(at, stop: at + 4) <> "TZif" then return Err(notWhole)
+    let timeCount := data.bigEndian(at + 32, size: 4)
+    let typeCount := data.bigEndian(at + 36, size: 4)
+    let charCount := data.bigEndian(at + 40, size: 4)
+    let base := at + 44
+    let stop := base + data.blockSize(at, size: size)
+    if timeCount < 0 or typeCount <= 0 or charCount < 0 or stop < base or data.length() < stop then return Err(notWhole)
+    let types := base + timeCount * (size + 1)
+    let chars := types + typeCount * 6
+    let periods := (for k := 0 to typeCount - 1 do try data.periodAt(types + k * 6, chars: chars, stop: chars + charCount))
+    var history := [periods[0]]
+    for k := 0 to timeCount - 1 do
+        let kind := Integer(data[base + timeCount * size + k])
+        if kind >= typeCount then return Err("bad time type index")
+        var p := periods[kind]
+        p.start := data.bigEndian(base + k * size, size: size)
+        if p.start > MaxSecond then return Err("a time after the last year in a TZif file")
+        { some files begin with a time as early as can be, for what is so from the start }
+        let isStart := p.start < MinSecond
+        if isStart then
+            p.start := MinSecond
+        if k > 0 and p.start < history[history.length() - 1].start then
+            return Err("the times of a TZif file aren't in order")
+        if isStart then
+            history := [p]
+        else
+            history.add(p)
+    var rules: List[ZoneOffsetTransitionRule] := []
+    var names: List[String] := []
+    if size = 8 and stop < data.length() and data[stop] = 10 then
+        var k := stop + 1
+        while k < data.length() and data[k] <> 10 do inc(var k)
+        let footer := data.textAt(stop + 1, stop: k)
+        if footer <> "" then
+            let last := try posix(footer)
+            rules := last.zoneRules.lastRules
+            names := last.lastNames
+    return Ok(ofHistory(name, history: history, lastRules: rules, lastNames: names))
+
+{ The zone of a POSIX TZ rule, such as `CET-1CEST,M3.5.0,M10.5.0/3` or `<-03>3`: standard time, and daylight saving time between
+  two days of each year. Its name is the rule. }
+export function posixZone(rule: String): Result[ZoneId, String]
+    return Ok(try posix(rule))
+
+{ The signed big-endian number in the `size` bytes at `at`. }
+function bigEndian(this: List[Byte], at, size: Integer): Integer
+    var n := Integer(this[at])
+    if n >= 128 then
+        n := n - 256
+    for k := 1 to size - 1 do
+        n := n * 256 + Integer(this[at + k])
+    return n
+
+{ The bytes from `at` up to a NUL or `stop`, as text. }
+function textAt(this: List[Byte], at, stop: Integer): String
+    var last := at
+    while last < stop and this[last] <> 0 do inc(var last)
+    return if at < last then ofBytes(this.slice(at, stop: last)) else ""
+
+{ The kind of time in the 6 bytes at `at`, with its name from `chars` on; it has no start yet. }
+function periodAt(this: List[Byte], at, chars, stop: Integer): Result[ZonePeriod, String]
+    let offset := this.bigEndian(at, size: 4)
+    if not isOffset(offset) then return Err("an offset of {offset} seconds in a TZif file")
+    let name := this.textAt(chars + Integer(this[at + 5]), stop: stop)
+    return Ok(ZonePeriod(start: 0, offset: offset, isDst: this[at + 4] <> 0, name: name))
+
+{ The size of the data after the header at `at`, with times of `size` bytes. }
+function blockSize(this: List[Byte], at, size: Integer): Integer
+    let utCount := this.bigEndian(at + 20, size: 4)
+    let standardCount := this.bigEndian(at + 24, size: 4)
+    let leapCount := this.bigEndian(at + 28, size: 4)
+    let timeCount := this.bigEndian(at + 32, size: 4)
+    let typeCount := this.bigEndian(at + 36, size: 4)
+    let charCount := this.bigEndian(at + 40, size: 4)
+    return timeCount * (size + 1) + typeCount * 6 + charCount + leapCount * (size + 4) + standardCount + utCount
+
+{ The zone with the periods of `history`, the first of which has no start, and then `lastRules`. }
+function ofHistory(
+    name: String,
+    history: List[ZonePeriod],
+    lastRules: List[ZoneOffsetTransitionRule],
+    lastNames: List[String],
+): ZoneRegion
+    let standards := standardsOf(history)
+    var r := zoneRules(ZoneOffset(secs: history[0].offset))
+    r.standards := [ZoneOffset(secs: standards[0])]
+    var nameTimes: List[Integer] := []
+    var names := [history[0].name]
+    for i := 1 to history.length() - 1 do
+        let p := history[i]
+        if p.offset <> r.lastOffset().secs then
+            r.times.add(p.start)
+            r.offsets.add(ZoneOffset(secs: p.offset))
+        if standards[i] <> r.standards[r.standards.length() - 1].secs then
+            r.standardTimes.add(p.start)
+            r.standards.add(ZoneOffset(secs: standards[i]))
+        if p.name <> names[names.length() - 1] then
+            nameTimes.add(p.start)
+            names.add(p.name)
+    r.lastRules := lastRules
+    if lastRules.length() > 0 then r.joinRules()
+    return ZoneRegion(name: name, zoneRules: r, nameTimes: nameTimes, abbreviations: names, lastNames: lastNames)
+
+{ The standard offset of each period, which a TZif file doesn't have: only whether daylight saving time is on. Then it is that
+  of the period before or after, if that is less, first if by an hour; or else an hour less, as when a zone changes its standard
+  time in summer. Where the time that is said to be daylight saving time is behind that before and after it, as tzdata has the
+  winters of Ireland, winter is standard time and summer is ahead of it, as in the JDK. }
+function standardsOf(history: List[ZonePeriod]): List[Integer]
+    var r := for p in history do p.offset
+    let count := history.length()
+    var i := 0
+    while i < count do
+        if history.isWinter(i) then
+            inc(var i)
+        else if history[i].isDst then
+            var last := i
+            while last + 1 < count and history[last + 1].isDst do inc(var last)
+            let before := if i > 0 then r[i - 1] else history[i].offset - 3600
+            let after := if last + 1 < count then history[last + 1].offset else before
+            for k := i to last do
+                r[k] := standardAt(history[k].offset, before: before, after: after)
+            i := last + 1
+        else
+            if i > 0 and history.isWinter(i - 1) and (i = count - 1 or history.isWinter(i + 1)) then
+                r[i] := history[i - 1].offset
+            inc(var i)
+    return r
+
+{ Whether period `i` is said to be daylight saving time, but is behind the periods next to it. }
+function isWinter(this: List[ZonePeriod], i: Integer): Boolean
+    let p := this[i]
+    if not p.isDst or i = 0 or this[i - 1].isDst or this[i - 1].offset <= p.offset then return false
+    return i = this.length() - 1 or not this[i + 1].isDst and this[i + 1].offset > p.offset
+
+{ The standard offset for daylight saving time at `offset`, between two standard offsets. }
+function standardAt(offset: Integer, before, after: Integer): Integer
+    if offset - before = 3600 then return before
+    if offset - after = 3600 then return after
+    if offset > before then return before
+    if offset > after then return after
+    return offset - 3600
+
+{ Has `times` go on to the end of the first year after the one from which `lastRules` hold, and no further. }
+procedure joinRules(var this: ZoneRules)
+    let changes := this.lastRules
+    if this.times.length() > 0 then
+        let last := this.times[this.times.length() - 1]
+        let year := yearAt(last, offset: this.lastOffset())
+        for y := year to year + 1 do
+            for rule in changes do
+                let seconds := rule.secondsIn(y)
+                if seconds > last and rule.before = this.lastOffset() then
+                    this.times.add(seconds)
+                    this.offsets.add(rule.after)
+        var n := this.times.length()
+        var first := yearAt(this.times[n - 1], offset: this.offsets[n])
+        var endOfNext := n
+        while this.endsWith(n, year: first) do
+            endOfNext := n
+            n := n - changes.length()
+            dec(var first)
+        let keep := min(this.times.length(), endOfNext + (if endOfNext = n then 0 else changes.length()))
+        this.times := this.times.slice(0, stop: keep)
+        this.offsets := this.offsets.slice(0, stop: keep + 1)
+
+{ Whether the last of the first `n` changes are those of `lastRules` in `year`, and all that this year has. }
+function endsWith(this: ZoneRules, n, year: Integer): Boolean
+    let count := this.lastRules.length()
+    if n < count then return false
+    for i := 0 to count - 1 do
+        let k := n - count + i
+        let rule := this.lastRules[i]
+        if this.times[k] <> rule.secondsIn(year) or this.offsets[k] <> rule.before or this.offsets[k + 1] <> rule.after then
+            return false
+    return n = count or yearAt(this.times[n - count - 1], offset: this.offsets[n - count]) < year
+
+{ Reads a POSIX TZ rule. }
+function posix(text: String): Result[ZoneRegion, String]
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    case s.takePosix() of
+        Ok(z): return Ok(z)
+        Err(what): return Err("{what} at index {s.pos} of the time zone rule '{text}'")
+
+function takePosix(var this: Scan): Result[ZoneRegion, String]
+    let standardName := try this.takeAbbreviation()
+    let standard := try this.takeWest()
+    if this.atEnd() then
+        var fixed := fixedRegion(this.text, offset: standard)
+        fixed.abbreviations := [standardName]
+        return Ok(fixed)
+    let summerName := try this.takeAbbreviation()
+    var summer := ZoneOffset(secs: min(standard.secs + 3600, 64_800))
+    if not this.atEnd() and this.at() <> ',' then
+        summer := try this.takeWest()
+    { without days, those of the USA, as other readers take it }
+    var begins := PosixDay(kind: 'M', n: 3, week: 2)
+    var ends := PosixDay(kind: 'M', n: 11, week: 1)
+    if not this.atEnd() then
+        try this.takeChar(',')
+        begins := try this.takePosixDay()
+        try this.takeChar(',')
+        ends := try this.takePosixDay()
+    if not this.atEnd() then return Err("unexpected text")
+    var r := zoneRules(standard)
+    if summer <> standard then
+        let least := ZoneOffset(secs: min(standard.secs, summer.secs))
+        let first := begins.toRule(least, before: standard, after: summer)
+        let second := ends.toRule(least, before: summer, after: standard)
+        r.standards := [least]
+        r.lastRules := if first.secondsIn(2001) <= second.secondsIn(2001) then [first, second] else [second, first]
+    let names := if summer.secs < standard.secs then [summerName, standardName] else [standardName, summerName]
+    return Ok(ZoneRegion(name: this.text, zoneRules: r, nameTimes: [], abbreviations: [standardName], lastNames: names))
+
+{ The byte at the place as it is, or 0 at the end. }
+function at(this: Scan): Char
+    return if this.atEnd() then Char(0) else Char(Integer(this.bytes[this.pos]))
+
+procedure takeChar(var this: Scan, c: Char): Err[String]
+    if this.at() <> c then return Err("'{c}' expected")
+    inc(var this.pos)
+
+{ Three letters or more, or what is between `<` and `>`. }
+function takeAbbreviation(var this: Scan): Result[String, String]
+    let start := this.pos
+    let isQuoted := this.at() = '<'
+    if isQuoted then inc(var this.pos)
+    let first := this.pos
+    while not this.atEnd() and (
+        if isQuoted then this.at() <> '>'
+        else this.at() >= 'a' and this.at() <= 'z' or this.at() >= 'A' and this.at() <= 'Z'
+    ) do
+        inc(var this.pos)
+    let last := this.pos
+    if last - first < 3 then
+        this.pos := start
+        return Err("no abbreviation")
+    if isQuoted then try this.takeChar('>')
+    return Ok(this.text.slice(first, stop: last))
+
+{ A number of at most 3 digits, up to `most`. }
+function takeCount(var this: Scan, most: Integer): Result[Integer, String]
+    let start := this.pos
+    var n := 0
+    while this.at().isDigit() and this.pos - start < 3 do
+        n := n * 10 + Integer(this.at()) - Integer('0')
+        inc(var this.pos)
+    if this.pos = start or n > most then
+        this.pos := start
+        return Err("a number up to {most} expected")
+    return Ok(n)
+
+{ `[+-]hh[:mm[:ss]]` in seconds, with hours up to `most`. }
+function takeClock(var this: Scan, most: Integer): Result[Integer, String]
+    let isNegative := this.at() = '-'
+    if isNegative or this.at() = '+' then inc(var this.pos)
+    var seconds := try this.takeCount(most) * 3600
+    if this.at() = ':' then
+        inc(var this.pos)
+        seconds := seconds + try this.takeCount(59) * 60
+        if this.at() = ':' then
+            inc(var this.pos)
+            seconds := seconds + try this.takeCount(59)
+    return Ok(if isNegative then -seconds else seconds)
+
+{ An offset, which POSIX counts to the west. }
+function takeWest(var this: Scan): Result[ZoneOffset, String]
+    let start := this.pos
+    let west := try this.takeClock(24)
+    if not isOffset(west) then
+        this.pos := start
+        return Err("an offset beyond 18 hours")
+    return Ok(ZoneOffset(secs: -west))
+
+{ `Jn`, `n` or `Mm.w.d`, and `/time` if it is there. }
+function takePosixDay(var this: Scan): Result[PosixDay, String]
+    var d := PosixDay(kind: this.at(), n: 0)
+    if d.kind = 'M' then
+        inc(var this.pos)
+        d.n := try this.takeCount(12)
+        try this.takeChar('.')
+        d.week := try this.takeCount(5)
+        try this.takeChar('.')
+        d.weekday := try this.takeCount(6)
+        if d.n = 0 or d.week = 0 then return Err("a month or a week from 1 expected")
+    else
+        if d.kind = 'J' then inc(var this.pos)
+        d.n := try this.takeCount(365)
+        if d.kind = 'J' and d.n = 0 then return Err("a day from 1 expected")
+    if this.at() = '/' then
+        inc(var this.pos)
+        d.seconds := try this.takeClock(167)
+    return Ok(d)
+
+{ The change on this day of every year. As in the JDK the last week of a month is the one from its seventh day from the end, and
+  a time beyond the day goes to another date, if one rule for all years can say that. }
+function toRule(this: PosixDay, standard, before, after: ZoneOffset): ZoneOffsetTransitionRule
+    var shift := floorDiv(this.seconds, b: SecondsPerDay)
+    let time := ofSecondOfDay(floorMod(this.seconds, b: SecondsPerDay))
+    var month := Month.January
+    var day := 1
+    var weekday: Option[DayOfWeek] := None
+    var yearDay: Option[Integer] := None
+    if this.kind = 'M' then
+        month := monthOf(this.n)
+        day := if this.week < 5 then this.week * 7 - 6 else if this.n = 2 then -1 else month.maxLength() - 6
+        let last := day + shift + 6
+        var wd := if this.weekday = 0 then DayOfWeek.Sunday else dayOfWeekOf(this.weekday)
+        if shift <> 0 and day > 0 and day + shift > 0 and last <= month.minLength() then
+            day := day + shift
+            wd := wd.plusDays(shift)
+            shift := 0
+        weekday := Some(wd)
+    else if this.kind = 'J' then
+        let date := ofYearDay(2001, day: this.n)
+        month := date.month()
+        day := date.dom
+    else
+        yearDay := Some(this.n)
+        month := ofYearDay(2001, day: min(this.n + 1, 365)).month()
+        day := ofYearDay(2001, day: min(this.n + 1, 365)).dom
+    return ZoneOffsetTransitionRule(
+        month: month,
+        day: day,
+        weekday: weekday,
+        time: time,
+        shift: shift,
+        definition: TimeDefinition.Wall,
+        standard: standard,
+        before: before,
+        after: after,
+        yearDay: yearDay,
+    )
+
+{ -------------------------------------------------------- dates and times in a zone }
+
+{ `this` in `zone`. In a gap, when clocks go forward, it moves forward by the length of the gap; in an overlap, when they go back,
+  it takes the earlier offset. }
+export function atZone(this: LocalDateTime, zone: ZoneId): ZonedDateTime
+    return ofLocal(this, zone: zone, preferred: None)
+
+{ The date and the time that a clock in `zone` shows at `this`. }
+export function atZone(this: Instant, zone: ZoneId): ZonedDateTime
+    let offset := case zone of
+        ZoneOffset(o): o
+        ZoneRegion(r): r.zoneRules.offset(this)
+    return ZonedDateTime(dt: this.atOffset(offset).dt, off: offset, tz: zone)
+
+{ `atZone`, with the offset `preferred` in an overlap that has it. }
+export function ofLocal(dateTime: LocalDateTime, zone: ZoneId, preferred: Option[ZoneOffset]): ZonedDateTime
+    if zone is ZoneOffset(o) then return ZonedDateTime(dt: dateTime, off: o, tz: zone)
+    return case zone.rules().localOffset(dateTime) of
+        ZoneOffset(o): ZonedDateTime(dt: dateTime, off: o, tz: zone)
+        ZoneOffsetTransition(t):
+            if t.isGap() then
+                ZonedDateTime(dt: dateTime.plusSeconds(t.after.secs - t.before.secs), off: t.after, tz: zone)
+            else ZonedDateTime(dt: dateTime, off: if preferred = Some(t.after) then t.after else t.before, tz: zone)
+
+{ `dateTime` with exactly this offset, which `zone` has to have then. }
+export function ofStrict(dateTime: LocalDateTime, offset: ZoneOffset, zone: ZoneId): Result[ZonedDateTime, String]
+    let rules := zone.rules()
+    if rules.isValidOffset(dateTime, offset: offset) then return Ok(ZonedDateTime(dt: dateTime, off: offset, tz: zone))
+    if rules.transition(dateTime) is Some(t) and t.isGap() then
+        return Err("LocalDateTime '{dateTime}' does not exist in zone '{zone}' due to a gap in the local time-line, typically caused by daylight savings")
+    return Err("ZoneOffset '{offset}' is not valid for LocalDateTime '{dateTime}' in zone '{zone}'")
+
+export function zonedDateTime(dateTime: LocalDateTime, zone: ZoneId): ZonedDateTime
+    return dateTime.atZone(zone)
+
+export function zonedDateTime(date: LocalDate, time: LocalTime, zone: ZoneId): ZonedDateTime
+    return date.atTime(time).atZone(zone)
+
+{ The date and the time that a clock in `zone` shows at `i`. }
+export function ofInstant(i: Instant, zone: ZoneId): ZonedDateTime
+    return i.atZone(zone)
+
+export function ofInstant(i: Instant, zone: ZoneId): OffsetDateTime
+    return i.atZone(zone).toOffsetDateTime()
+
+export function ofInstant(i: Instant, zone: ZoneId): OffsetTime
+    return i.atZone(zone).toOffsetDateTime().toOffsetTime()
+
+export function ofInstant(i: Instant, zone: ZoneId): LocalDateTime
+    return i.atZone(zone).dt
+
+export function ofInstant(i: Instant, zone: ZoneId): LocalDate
+    return i.atZone(zone).dt.ld
+
+export function ofInstant(i: Instant, zone: ZoneId): LocalTime
+    return i.atZone(zone).dt.lt
+
+{ The first moment of `this` in `zone`: midnight, or the end of a gap that midnight is in. }
+export function atStartOfDay(this: LocalDate, zone: ZoneId): ZonedDateTime
+    let midnight := this.atStartOfDay()
+    if zone is ZoneRegion(r) then
+        if r.zoneRules.transition(midnight) is Some(t) and t.isGap() then return t.dateTimeAfter().atZone(zone)
+    return midnight.atZone(zone)
+
+{ The same instant in `zone`. }
+export function atZoneSameInstant(this: OffsetDateTime, zone: ZoneId): ZonedDateTime
+    return this.toInstant().atZone(zone)
+
+{ The same local time in `zone`, with the offset of `this` in an overlap that has it. }
+export function atZoneSimilarLocal(this: OffsetDateTime, zone: ZoneId): ZonedDateTime
+    return ofLocal(this.dt, zone: zone, preferred: Some(this.off))
+
+{ `this` with its offset as its zone. }
+export function toZonedDateTime(this: OffsetDateTime): ZonedDateTime
+    return ZonedDateTime(dt: this.dt, off: this.off, tz: this.off)
+
+export function zone(this: ZonedDateTime): ZoneId
+    return this.tz
+
+export function offset(this: ZonedDateTime): ZoneOffset
+    return this.off
+
+export function toLocalDateTime(this: ZonedDateTime): LocalDateTime
+    return this.dt
+
+export function toLocalDate(this: ZonedDateTime): LocalDate
+    return this.dt.ld
+
+export function toLocalTime(this: ZonedDateTime): LocalTime
+    return this.dt.lt
+
+export function toOffsetDateTime(this: ZonedDateTime): OffsetDateTime
+    return this.dt.atOffset(this.off)
+
+export function toInstant(this: ZonedDateTime): Instant
+    return this.dt.toInstant(this.off)
+
+{ Seconds since 1970-01-01T00:00:00Z. }
+export function toEpochSecond(this: ZonedDateTime): Integer
+    return this.dt.toEpochSecond(this.off)
+
+{ Another local time in the zone of `this`, with the same offset where that can be. }
+function atLocal(this: ZonedDateTime, dateTime: LocalDateTime): ZonedDateTime
+    return ofLocal(dateTime, zone: this.tz, preferred: Some(this.off))
+
+{ The instant of `dateTime` at the offset of `this`, in the same zone. }
+function atInstant(this: ZonedDateTime, dateTime: LocalDateTime): ZonedDateTime
+    return dateTime.toInstant(this.off).atZone(this.tz)
+
+{ `this` with the earlier of the two offsets if its local time comes twice. }
+export function withEarlierOffsetAtOverlap(this: ZonedDateTime): ZonedDateTime
+    if this.tz.rules().transition(this.dt) is Some(t) and t.isOverlap() then
+        return ZonedDateTime(dt: this.dt, off: t.before, tz: this.tz)
+    return this
+
+{ `this` with the later of the two offsets if its local time comes twice. }
+export function withLaterOffsetAtOverlap(this: ZonedDateTime): ZonedDateTime
+    if this.tz.rules().transition(this.dt) is Some(t) then return ZonedDateTime(dt: this.dt, off: t.after, tz: this.tz)
+    return this
+
+{ The same local time in another zone, with the same offset where that can be. }
+export function withZoneSameLocal(this: ZonedDateTime, zone: ZoneId): ZonedDateTime
+    return if this.tz = zone then this else ofLocal(this.dt, zone: zone, preferred: Some(this.off))
+
+{ The same instant in another zone. }
+export function withZoneSameInstant(this: ZonedDateTime, zone: ZoneId): ZonedDateTime
+    return if this.tz = zone then this else this.toInstant().atZone(zone)
+
+{ `this` with its offset as its zone. }
+export function withFixedOffsetZone(this: ZonedDateTime): ZonedDateTime
+    return ZonedDateTime(dt: this.dt, off: this.off, tz: this.off)
+
+export function year(this: ZonedDateTime): Integer
+    return this.dt.year()
+
+export function month(this: ZonedDateTime): Month
+    return this.dt.month()
+
+export function monthValue(this: ZonedDateTime): Integer
+    return this.dt.monthValue()
+
+export function dayOfMonth(this: ZonedDateTime): Integer
+    return this.dt.dayOfMonth()
+
+export function dayOfYear(this: ZonedDateTime): Integer
+    return this.dt.dayOfYear()
+
+export function dayOfWeek(this: ZonedDateTime): DayOfWeek
+    return this.dt.dayOfWeek()
+
+export function hour(this: ZonedDateTime): Integer
+    return this.dt.hour()
+
+export function minute(this: ZonedDateTime): Integer
+    return this.dt.minute()
+
+export function second(this: ZonedDateTime): Integer
+    return this.dt.second()
+
+export function nanosecond(this: ZonedDateTime): Integer
+    return this.dt.nanosecond()
+
+export function withYear(this: ZonedDateTime, year: Integer): ZonedDateTime
+    return this.atLocal(this.dt.withYear(year))
+
+export function withMonth(this: ZonedDateTime, month: Integer): ZonedDateTime
+    return this.atLocal(this.dt.withMonth(month))
+
+export function withDayOfMonth(this: ZonedDateTime, day: Integer): ZonedDateTime
+    return this.atLocal(this.dt.withDayOfMonth(day))
+
+export function withDayOfYear(this: ZonedDateTime, day: Integer): ZonedDateTime
+    return this.atLocal(this.dt.withDayOfYear(day))
+
+export function withHour(this: ZonedDateTime, hour: Integer): ZonedDateTime
+    return this.atLocal(this.dt.withHour(hour))
+
+export function withMinute(this: ZonedDateTime, minute: Integer): ZonedDateTime
+    return this.atLocal(this.dt.withMinute(minute))
+
+export function withSecond(this: ZonedDateTime, second: Integer): ZonedDateTime
+    return this.atLocal(this.dt.withSecond(second))
+
+export function withNanosecond(this: ZonedDateTime, nanosecond: Integer): ZonedDateTime
+    return this.atLocal(this.dt.withNanosecond(nanosecond))
+
+export function plusYears(this: ZonedDateTime, years: Integer): ZonedDateTime
+    return this.atLocal(this.dt.plusYears(years))
+
+export function plusMonths(this: ZonedDateTime, months: Integer): ZonedDateTime
+    return this.atLocal(this.dt.plusMonths(months))
+
+export function plusWeeks(this: ZonedDateTime, weeks: Integer): ZonedDateTime
+    return this.atLocal(this.dt.plusWeeks(weeks))
+
+export function plusDays(this: ZonedDateTime, days: Integer): ZonedDateTime
+    return this.atLocal(this.dt.plusDays(days))
+
+export function plusHours(this: ZonedDateTime, hours: Integer): ZonedDateTime
+    return this.atInstant(this.dt.plusHours(hours))
+
+export function plusMinutes(this: ZonedDateTime, minutes: Integer): ZonedDateTime
+    return this.atInstant(this.dt.plusMinutes(minutes))
+
+export function plusSeconds(this: ZonedDateTime, seconds: Integer): ZonedDateTime
+    return this.atInstant(this.dt.plusSeconds(seconds))
+
+export function plusNanoseconds(this: ZonedDateTime, nanoseconds: Integer): ZonedDateTime
+    return this.atInstant(this.dt.plusNanoseconds(nanoseconds))
+
+export function minusYears(this: ZonedDateTime, years: Integer): ZonedDateTime
+    return this.atLocal(this.dt.minusYears(years))
+
+export function minusMonths(this: ZonedDateTime, months: Integer): ZonedDateTime
+    return this.atLocal(this.dt.minusMonths(months))
+
+export function minusWeeks(this: ZonedDateTime, weeks: Integer): ZonedDateTime
+    return this.atLocal(this.dt.minusWeeks(weeks))
+
+export function minusDays(this: ZonedDateTime, days: Integer): ZonedDateTime
+    return this.atLocal(this.dt.minusDays(days))
+
+export function minusHours(this: ZonedDateTime, hours: Integer): ZonedDateTime
+    return this.atInstant(this.dt.minusHours(hours))
+
+export function minusMinutes(this: ZonedDateTime, minutes: Integer): ZonedDateTime
+    return this.atInstant(this.dt.minusMinutes(minutes))
+
+export function minusSeconds(this: ZonedDateTime, seconds: Integer): ZonedDateTime
+    return this.atInstant(this.dt.minusSeconds(seconds))
+
+export function minusNanoseconds(this: ZonedDateTime, nanoseconds: Integer): ZonedDateTime
+    return this.atInstant(this.dt.minusNanoseconds(nanoseconds))
+
+{ `z` at the instant that is `d` later. }
+export function plus(z: ZonedDateTime, d: Duration): ZonedDateTime
+    return z.atInstant(z.dt + d)
+
+export function minus(z: ZonedDateTime, d: Duration): ZonedDateTime
+    return z.atInstant(z.dt - d)
+
+{ `z` at the same local time on another date, `p` later. }
+export function plus(z: ZonedDateTime, p: Period): ZonedDateTime
+    return z.atLocal(z.dt + p)
+
+export function minus(z: ZonedDateTime, p: Period): ZonedDateTime
+    return z.atLocal(z.dt - p)
+
+{ `this` moved by `amount` of `unit`: with one of dates the local time stays, with one of time the instant moves. }
+export function plusUnits(this: ZonedDateTime, amount: Integer, unit: TemporalUnit): ZonedDateTime
+    if unit = IsoUnit.QuarterYears then return this.plusYears(amount div 4).plusMonths(amount mod 4 * 3)
+    if unit is ChronoUnit(u) and not u.isDateBased() then return this.atInstant(this.dt.plusUnits(amount, unit: unit))
+    return this.atLocal(this.dt.plusUnits(amount, unit: unit))
+
+export function minusUnits(this: ZonedDateTime, amount: Integer, unit: TemporalUnit): ZonedDateTime
+    return this.plusUnits(opposite(amount), unit: unit)
+
+{ `this` with another date, at the same local time. }
+export function with(this: ZonedDateTime, date: LocalDate): ZonedDateTime
+    return this.atLocal(this.dt.with(date))
+
+export function with(this: ZonedDateTime, time: LocalTime): ZonedDateTime
+    return this.atLocal(this.dt.with(time))
+
+export function with(this: ZonedDateTime, dateTime: LocalDateTime): ZonedDateTime
+    return this.atLocal(dateTime)
+
+{ The local time of `dateTime` in the zone of `this`, with its offset where that can be. }
+export function with(this: ZonedDateTime, dateTime: OffsetDateTime): ZonedDateTime
+    return ofLocal(dateTime.dt, zone: this.tz, preferred: Some(dateTime.off))
+
+export function with(this: ZonedDateTime, instant: Instant): ZonedDateTime
+    return instant.atZone(this.tz)
+
+{ `this` with `offset`, if its local time can have that. }
+export function with(this: ZonedDateTime, offset: ZoneOffset): ZonedDateTime
+    if not this.tz.rules().isValidOffset(this.dt, offset: offset) then return this
+    return ZonedDateTime(dt: this.dt, off: offset, tz: this.tz)
+
+export function with(this: ZonedDateTime, month: Month): ZonedDateTime
+    return this.atLocal(this.dt.with(month))
+
+export function with(this: ZonedDateTime, year: Year): ZonedDateTime
+    return this.atLocal(this.dt.with(year))
+
+export function with(this: ZonedDateTime, month: YearMonth): ZonedDateTime
+    return this.atLocal(this.dt.with(month))
+
+export function with(this: ZonedDateTime, day: MonthDay): ZonedDateTime
+    return this.atLocal(this.dt.with(day))
+
+export function with(this: ZonedDateTime, day: DayOfWeek): ZonedDateTime
+    return this.atLocal(this.dt.with(day))
+
+{ `adjuster` applied to the date of `this`: `x.with(lastDayOfMonth())`. }
+export function with(this: ZonedDateTime, adjuster: function(LocalDate): LocalDate): ZonedDateTime
+    return this.atLocal(this.dt.with(adjuster))
+
+{ `this` with another value for `field`; an `OffsetSeconds` that its local time can't have changes nothing. }
+export function with(this: ZonedDateTime, field: TemporalField, value: Integer): ZonedDateTime
+    if field = ChronoField.InstantSeconds then
+        return Instant.ofEpochSecond(value, nanoseconds: this.dt.lt.ns).atZone(this.tz)
+    if field = ChronoField.OffsetSeconds then return this.with(ofTotalSeconds(ChronoField.OffsetSeconds.valid(value)))
+    return this.atLocal(this.dt.with(field, value: value))
+
+{ The value of `field`: every one has a value here. }
+export function get(this: ZonedDateTime, field: TemporalField): Integer
+    return this.toOffsetDateTime().get(field)
+
+export function range(this: ZonedDateTime, field: TemporalField): ValueRange
+    return this.toOffsetDateTime().range(field)
+
+export function isSupported(this: ZonedDateTime, field: TemporalField): Boolean
+    return true
+
+export function isSupported(this: ZonedDateTime, unit: TemporalUnit): Boolean
+    return unit <> ChronoUnit.Forever
+
+{ `this` without what is smaller than `unit`, `Days` or shorter. }
+export function truncatedTo(this: ZonedDateTime, unit: ChronoUnit): ZonedDateTime
+    return this.atLocal(this.dt.truncatedTo(unit))
+
+{ How many whole `unit`s go between `this` and `stop`: those of dates by the calendar in the zone of `this`, those of time by the
+  instants. }
+export function unitsUntil(this: ZonedDateTime, stop: ZonedDateTime, unit: TemporalUnit): Integer
+    if unit = IsoUnit.WeekBasedYears then return this.dt.unitsUntil(stop.dt, unit: unit)
+    let there := stop.withZoneSameInstant(this.tz)
+    if unit is ChronoUnit(u) and not u.isDateBased() then
+        return this.toOffsetDateTime().unitsUntil(there.toOffsetDateTime(), unit: unit)
+    return this.dt.unitsUntil(there.dt, unit: unit)
+
+{ The duration from `a` to `b`, negative if `b` is before `a`. }
+export function between(a, b: ZonedDateTime): Duration
+    return Duration.between(a.toInstant(), b: b.toInstant())
+
+{ Whether `this` is at an earlier instant than `other`. }
+export function isBefore(this: ZonedDateTime, other: ZonedDateTime): Boolean
+    return this.toInstant() < other.toInstant()
+
+{ Whether `this` is at a later instant than `other`. }
+export function isAfter(this: ZonedDateTime, other: ZonedDateTime): Boolean
+    return this.toInstant() > other.toInstant()
+
+{ Whether both are the same instant, whatever their zones. }
+export function isEqual(this: ZonedDateTime, other: ZonedDateTime): Boolean
+    return this.toInstant() = other.toInstant()
+
+export function compare(a, b: ZonedDateTime): Order
+    let c := compare(a.toInstant(), b: b.toInstant())
+    if c <> Order.Equal then return c
+    let d := compare(a.dt, b: b.dt)
+    return if d <> Order.Equal then d else compare(a.tz.id(), b.tz.id())
+
+{ ISO 8601 text with the zone behind it if it is a region: `2026-11-10T09:30+01:00[Europe/Amsterdam]`. }
+export function toString(this: ZonedDateTime): String
+    return case this.tz of
+        ZoneOffset(_): "{this.dt}{this.off}"
+        ZoneRegion(r): "{this.dt}{this.off}[{r.name}]"
+
+{ Reads ISO 8601 text with an offset, and a zone or not: `2026-11-10T09:30+01:00[Europe/Amsterdam]`. `find` gives the region with a
+  name. The text says an instant: if the zone has another offset then, the local time changes. }
+export function parse(text: String, find: function(String): Result[ZoneId, String]): Result[ZonedDateTime, String]
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    let p := case s.takeOffsetDateTime() of
+        Ok(parts): parts
+        Err(place): return Err(notAt(text, place: place))
+    let zone := s.takeZone(find)
+    try s.finish()
+    if not isOffset(p[7]) then try checked(text, fault: Some(RangeOfOffsets))
+    try checked(text, fault: dateFault(p[0], month: p[1], day: p[2]))
+    try checked(text, fault: timeFault(p[3], minute: p[4], second: p[5], nanosecond: p[6]))
+    let time := LocalTime(hr: p[3], mins: p[4], sec: p[5], ns: p[6])
+    let there := LocalDate(yr: p[0], mon: p[1], dom: p[2]).atTime(time).atOffset(ZoneOffset(secs: p[7]))
+    return Ok(there.atZoneSameInstant(zone.getOr(there.off)))
+
+{ A zone between brackets, if there is a whole one: an offset as `Z` or `+01:00`, one behind `UTC`, `GMT` or `UT`, or a region. }
+function takeZone(var this: Scan, find: function(String): Result[ZoneId, String]): Option[ZoneId]
+    if this.at() <> '[' then return None
+    let first := this.pos + 1
+    var last := first
+    while last < this.bytes.length() and this.bytes[last] <> Byte(Integer(']')) do inc(var last)
+    if last >= this.bytes.length() then return None
+    let name := this.text.slice(first, stop: last)
+    var prefix := ""
+    for p in ["UTC", "GMT", "UT"] do
+        if prefix = "" and name.startsWith(prefix: p) then
+            prefix := p
+    let rest := name.slice(prefix.byteLength(), stop: name.byteLength())
+    let isOffsetText := name = "Z" or rest.startsWith(prefix: "+") or rest.startsWith(prefix: "-")
+    { an offset is written here with its minutes }
+    if isOffsetText and rest.byteLength() <> 6 and rest.byteLength() <> 9 and name <> "Z" then return None
+    if ZoneId.parse(name, find: find) is Ok(z) then
+        this.pos := last + 1
+        return Some(z)
+    return None
+
+{ ----------------------------------------------------------------------- intervals }
+
+{ The instants from `start` up to, not including, `end`. }
+export function interval(start, end: Instant): Interval
+    assert not start > end, "The end instant must not be before the start"
+    return Interval(lo: start, hi: end)
+
+{ The interval of length `d` from `start`. }
+export function interval(start: Instant, d: Duration): Interval
+    return interval(start, end: start + d)
+
+export function start(this: Interval): Instant
+    return this.lo
+
+{ The first instant after the interval. }
+export function end(this: Interval): Instant
+    return this.hi
+
+export function duration(this: Interval): Duration
+    return Duration.between(this.lo, b: this.hi)
+
+{ Whether `i` is in `this`: at or after its start and before its end. }
+export function contains(this: Interval, i: Instant): Boolean
+    return not i < this.lo and i < this.hi
+
+{ Whether `a` and `b` share an instant. }
+export function overlaps(a, b: Interval): Boolean
+    return a.lo < b.hi and b.lo < a.hi
+
+{ Whether one ends where the other starts. }
+export function abuts(a, b: Interval): Boolean
+    return a.hi = b.lo or b.hi = a.lo
+
+{ The instants in both `a` and `b`, if they overlap. }
+export function overlap(a, b: Interval): Option[Interval]
+    if not overlaps(a, b) then return None
+    let lo := if a.lo > b.lo then a.lo else b.lo
+    let hi := if a.hi < b.hi then a.hi else b.hi
+    return Some(Interval(lo: lo, hi: hi))
+
+{ The instants between `a` and `b`, if they neither overlap nor abut. }
+export function gap(a, b: Interval): Option[Interval]
+    if a.hi < b.lo then return Some(Interval(lo: a.hi, hi: b.lo))
+    if b.hi < a.lo then return Some(Interval(lo: b.hi, hi: a.lo))
+    return None
+
+{ ISO 8601 text: the start and the end, such as `2026-11-10T09:00:00Z/2026-11-10T17:00:00Z`. }
+export function toString(this: Interval): String
+    return "{this.lo}/{this.hi}"
+
+{ Reads an ISO 8601 interval: `start/end`, `start/duration` or `duration/end`, with the instants and durations as their own
+  `parse` reads them. }
+export function parse(text: String): Result[Interval, String]
+    let parts := text.split("/")
+    if parts.length() <> 2 then return Err("Text cannot be parsed to an Interval: {text}")
+    let isFirstLength := parts[0].isLength()
+    let isSecondLength := parts[1].isLength()
+    if isFirstLength and isSecondLength then return Err("Text cannot be parsed to an Interval: {text}")
+    let start := (
+        if isFirstLength then try (try Instant.parse(parts[1])).moved(-(try Duration.parse(parts[0])))
+        else try Instant.parse(parts[0])
+    )
+    let end := if isSecondLength then try start.moved(try Duration.parse(parts[1])) else try Instant.parse(parts[1])
+    if start > end then return Err("The end instant must not be before the start")
+    return Ok(Interval(lo: start, hi: end))
+
+function isLength(this: String): Boolean
+    return this.startsWith(prefix: "P") or this.startsWith(prefix: "-P")
+
+{ `i + d`, if there is such an instant. }
+function moved(this: Instant, d: Duration): Result[Instant, String]
+    let ns := this.ns + d.ns
+    if d.secs > 2 * MinSecond and d.secs < 2 * MaxSecond then
+        let secs := this.secs + d.secs + (if ns >= 1_000_000_000 then 1 else 0)
+        if secs >= MinSecond and secs <= MaxSecond then
+            return Ok(Instant.ofEpochSecond(secs, nanoseconds: ns mod 1_000_000_000))
+    return Err("Instant exceeds minimum or maximum instant")

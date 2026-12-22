@@ -2,7 +2,7 @@ program Damage
 
 { Every `parse` gets damaged texts: none may panic, and what is read has to come back from its own text. }
 
-uses Env, IO, JavaTime, Strings
+uses Env, Files, IO, JavaTime, Paths, Strings
 
 type
     Run = record
@@ -38,16 +38,57 @@ procedure again[T: Printable + Equatable](
             inc(var this.wrong)
             writeln("{text} reads as {x}, which doesn't come back")
 
+{ A zone file with a few bytes changed, or cut short, and what is read from it used. }
+procedure useDamaged(var this: Run, var data: List[Byte])
+    for i := 1 to 1 + this.pick(4) do
+        data[this.pick(if this.pick(3) = 0 then 100 else data.length())] := Byte(this.pick(256))
+    if this.pick(8) = 0 then
+        data := data.slice(0, stop: this.pick(data.length()))
+    if tzif("Damaged/Zone", data: data) is Ok(z) then this.use(z)
+
+{ Asks a zone everything, around its changes and far from them. }
+procedure use(var this: Run, z: ZoneId)
+    inc(var this.read)
+    let r := z.rules()
+    var at := [
+        Instant.min().plusSeconds(100_000_000),
+        Instant.max().minusSeconds(100_000_000),
+        Instant.ofEpochSecond(this.pick(32_768) * 100_000),
+    ]
+    for t in [
+        r.nextTransition(at[2]),
+        r.previousTransition(at[2]),
+        r.nextTransition(at[0]),
+        r.previousTransition(at[1]),
+    ] do
+        if t is Some(x) then at.add(x.instant())
+    for i in at do
+        let x := i.atZone(z)
+        if x.toInstant() <> i or x.toLocalDateTime().atZone(z).isAfter(x.plusDays(1)) then
+            inc(var this.wrong)
+            writeln("{i} in {z} is {x}")
+        _ := "{r.standardOffset(i)}{z.abbreviation(i)}{r.validOffsets(x.toLocalDateTime()).length()}"
+    _ := r.transitions().length()
+
+function fixedZones(name: String): Result[ZoneId, String]
+    return (
+        if name = "Europe/Brussels" then posixZone("CET-1CEST,M3.5.0,M10.5.0/3")
+        else Err("Unknown time-zone ID: {name}")
+    )
+
 let seeds := [
     "2026-02-28", "+12026-12-31", "-0001-01-01", "09:30:15.123456789", "24:00", "2026-12-22T09:30:15",
     "2026-12-22T09:30+01:00", "2026-12-22T23:59:60Z", "+1000000000-12-31T23:59:59.999999999Z",
     "-1000000000-01-01T00:00:00Z", "09:30-18:00", "+18:00", "-01:30:15", "Z", "2026", "2026-12", "--02-29",
     "PT8H6M12.345S", "P2DT-3H4M", "-PT-9223372036854775808S", "PT9223372036854775807.999999999S", "P1Y2M3W4D",
-    "-P-2147483648Y", "999999999-12-31", "-999999999-01-01T00:00+18:00",
+    "-P-2147483648Y", "2026-07-15T12:00+02:00[Europe/Brussels]", "2026-07-15T12:00Z[UTC+01:00]", "GMT-3",
+    "Europe/Brussels", "2026-11-10T09:00:00Z/2026-11-10T17:00:00Z", "2026-11-10T09:00:00Z/PT8H",
+    "-PT1M/+1000000000-12-31T23:59:59Z", "CET-1CEST,M3.5.0,M10.5.0/3", "<-03>3<-02>,J60/-167,364/167:59:59",
+    "999999999-12-31", "-999999999-01-01T00:00+18:00",
 ]
 let bits := [
-    "", "-", "+", ".", ",", ":", "T", "Z", "P", "0", "9", "99999999999999999999", "9223372036854775808", " ", "é", "\0",
-    "٣", "x", "W", "S", "24", "60",
+    "", "-", "+", ".", ",", ":", "T", "Z", "P", "[", "]", "/", "0", "9", "99999999999999999999", "9223372036854775808",
+    " ", "é", "\0", "٣", "x", "W", "S", "24", "60",
 ]
 var run := Run(state: Integer.parse(args()[0]).value(), seeds: seeds, bits: bits)
 for i := 1 to 400_000 do
@@ -65,4 +106,22 @@ for i := 1 to 400_000 do
     run.again(s, a: MonthDay.parse(s), parse: t => MonthDay.parse(t))
     run.again(s, a: Duration.parse(s), parse: t => Duration.parse(t))
     run.again(s, a: Period.parse(s), parse: t => Period.parse(t))
+    _ := ZonedDateTime.parse(s, find: (name) => fixedZones(name))
+    run.again(
+        s,
+        a: ZoneId.parse(s, find: (name) => fixedZones(name)),
+        parse: t => (
+            if t = "CET-1CEST,M3.5.0,M10.5.0/3" then posixZone(t)
+            else ZoneId.parse(t, find: (name) => fixedZones(name))
+        ),
+    )
+    run.again(s, a: Interval.parse(s), parse: t => Interval.parse(t))
+    if posixZone(s) is Ok(z) then run.use(z)
+let files := (
+    for name in ["Europe_Brussels", "Asia_Gaza", "Etc_GMT-2", "Africa_Casablanca"]
+    do path("zones").resolve(name).readBytes().value()
+)
+for i := 1 to 40_000 do
+    var data := files[i mod 4]
+    run.useDamaged(var data)
 writeln("{run.read} read, {run.wrong} wrong")
