@@ -4,7 +4,7 @@ unit JavaFormat
   `LocalDate.parse(text, "d MMMM uuuu")` reads. A `DateTimeFormatter` made once by `ofPattern` can be used many times, and a
   `DateTimeFormatterBuilder` makes one that a pattern can't say. The names are English; `DateNames` has those of another language. }
 
-uses JavaClock, JavaTime, Strings
+uses JavaCalendars, JavaClock, JavaTime, Strings
 
 const
     { The offsets that `appendOffset` knows: `H` without a zero before it, a small `mm` or `ss` only if it isn't zero. }
@@ -75,13 +75,29 @@ type
         { Names that a zone can have in a text, such as `EDT`, with the zone that is meant. }
         export zoneNames: Map[String, String]
         export decimals: DecimalStyle
+        { The names of another calendar, which is asked only when a date of it is written or read. }
+        export calendars: function(Chronology): CalendarNames
+
+    { The names of a calendar that isn't the ISO one, in a language. }
+    export CalendarNames = record
+        { Its own name, such as `Japanese Calendar`. }
+        export name: String
+        { Its eras, in the order of `Chronology.eras`. }
+        export eras: Map[TextStyle, List[String]]
+        { Its months, or none if they are those of `DateNames`. }
+        export months: Map[TextStyle, List[String]]
+        { The patterns of a date, from `FormatStyle.Full` to `Short`. }
+        export datePatterns: List[String]
+        { The pattern for a template. }
+        export template: function(String): Option[String]
 
     export ZoneNameKind = (Standard, Daylight, Generic)
 
     { What a formatter can write. }
     export Temporal = (
         LocalDate | LocalTime | LocalDateTime | Instant | OffsetDateTime | OffsetTime | ZonedDateTime | Year | YearMonth
-        | MonthDay | Month | DayOfWeek | ZoneOffset | Parsed
+        | MonthDay | Month | DayOfWeek | ZoneOffset | Parsed | JapaneseDate | MinguoDate | ThaiBuddhistDate | HijrahDate
+        | ChronoLocalDateTime[ChronoLocalDate] | ChronoZonedDateTime[ChronoLocalDate]
     )
 
     { Writes dates and times as text, and reads them. }
@@ -92,6 +108,7 @@ type
         resolver: ResolverStyle
         fields: Option[List[TemporalField]]
         override: Option[ZoneId]
+        calendar: Option[Chronology] := None
 
     { Makes a `DateTimeFormatter` piece by piece. }
     export DateTimeFormatterBuilder = record
@@ -117,6 +134,13 @@ type
         { The name of the zone in the text, and whether that is one of daylight saving time. }
         zoneName: String := ""
         isDaylight: Option[Boolean] := None
+        { The calendar that the fields are of, and the last digits of years that were read before it was known. }
+        calendar: Option[Chronology] := None
+        reduced: List[ReducedValue] := []
+
+    ReducedValue = record
+        piece: NumberPiece
+        value: Integer
 
     FieldValue = record
         field: TemporalField
@@ -131,7 +155,7 @@ type
     Piece = (
         NumberPiece | FractionPiece | TextPiece | InstantPiece | OffsetPiece | LocalizedOffsetPiece | ZoneIdPiece
         | ZoneTextPiece | LocalizedPiece | TemplatePiece | DayPeriodPiece | WeekPiece | LiteralPiece | GroupPiece
-        | PadPiece | CasePiece | StrictPiece | DefaultPiece
+        | PadPiece | CasePiece | StrictPiece | DefaultPiece | ChronologyPiece
     )
 
     NumberPiece = record
@@ -144,7 +168,7 @@ type
         { For the last digits of a year: the first year that they can mean. }
         base: Option[ReducedBase] := None
 
-    ReducedBase = Integer | LocalDate
+    ReducedBase = Integer | ChronoLocalDate
 
     FractionPiece = record
         field: TemporalField
@@ -218,9 +242,17 @@ type
         field: TemporalField
         value: Integer
 
+    ChronologyPiece = record
+        { The style of its name, or none for its `id`. }
+        style: Option[TextStyle]
+
     { What is written, and how. }
     Writer = record
+        { What it is in the ISO calendar. }
         x: Temporal
+        { The date if it is written in another calendar, and the calendar if there is one. }
+        date: Option[ChronoLocalDate] := None
+        calendar: Option[Chronology] := None
         zone: Option[ZoneId]
         names: DateNames
         decimals: DecimalStyle
@@ -233,6 +265,8 @@ type
         chars: List[Char]
         names: DateNames
         decimals: DecimalStyle
+        { The calendar of the formatter; that of the text comes first. }
+        calendar: Chronology
         isSensitive: Boolean := true
         isStrict: Boolean := true
         parsed: Parsed
@@ -399,6 +433,41 @@ export function english(): DateNames
             "NZDT": "Pacific/Auckland",
         ],
         decimals: decimalStyle(),
+        calendars: (c) => englishCalendar(c),
+    )
+
+function englishCalendar(c: Chronology): CalendarNames
+    let months := [
+        "Muharram", "Safar", "Rabi\u{2BB} I", "Rabi\u{2BB} II", "Jumada I", "Jumada II", "Rajab", "Sha\u{2BB}ban",
+        "Ramadan", "Shawwal", "Dhu\u{2BB}l-Qi\u{2BB}dah", "Dhu\u{2BB}l-Hijjah",
+    ]
+    let short := [
+        "Muh.", "Saf.", "Rab. I", "Rab. II", "Jum. I", "Jum. II", "Raj.", "Sha.", "Ram.", "Shaw.", "Dhu\u{2BB}l-Q.",
+        "Dhu\u{2BB}l-H.",
+    ]
+    let eras := case c of
+        Iso: ["BC", "AD"]
+        Japanese: ["Meiji", "Taish\u{14D}", "Sh\u{14D}wa", "Heisei", "Reiwa"]
+        Minguo: ["B.R.O.C.", "Minguo"]
+        ThaiBuddhist: ["BC", "BE"]
+        Hijrah: ["AH"]
+    let narrow := if c = Chronology.Japanese then ["M", "T", "S", "H", "R"] else eras
+    let name := case c of
+        Iso: "ISO"
+        Japanese: "Japanese Calendar"
+        Minguo: "Minguo Calendar"
+        ThaiBuddhist: "Buddhist Calendar"
+        Hijrah: "Islamic Calendar (Umm al-Qura)"
+    return CalendarNames(
+        name: name,
+        eras: bothStyles(eras, short: eras, narrow: narrow),
+        months: if c = Chronology.Hijrah then bothStyles(
+            months,
+            short: short,
+            narrow: for m := 1 to 12 do "{m}",
+        ) else [:],
+        datePatterns: ["EEEE, MMMM d, y G", "MMMM d, y G", "MMM d, y G", "M/d/y GGGGG"],
+        template: (t) => englishTemplate(t),
     )
 
 { Names that are the same in a date and alone. }
@@ -536,8 +605,20 @@ function isTemplate(template: String): Boolean
 
 { -------------------------------------------------------------- the texts of a field }
 
-{ The texts of `field` in `style`, or none if it has only numbers. }
-function textsOf(this: DateNames, field: TemporalField, style: TextStyle): List[ValueText]
+{ The texts of `field` in `style` for calendar `c`, or none if it has only numbers. }
+function textsOf(this: DateNames, field: TemporalField, style: TextStyle, c: Chronology): List[ValueText]
+    if c <> Chronology.Iso and (field = ChronoField.Era or field = ChronoField.MonthOfYear) then
+        let find := this.calendars
+        let names := find(c)
+        if field = ChronoField.Era then
+            let eras := c.eras()
+            let texts := names.eras.get(style).getOr([])
+            return (
+                for i := 0 to min(eras.length(), texts.length()) - 1
+                do ValueText(value: eras[i].value(), text: texts[i])
+            )
+        if names.months.get(style) is Some(months) then
+            return for i := 0 to months.length() - 1 do ValueText(value: i + 1, text: months[i])
     let first := if field = ChronoField.AmPmOfDay or field = ChronoField.Era then 0 else 1
     let texts := case field of
         ChronoField(f):
@@ -559,6 +640,26 @@ export function displayName(this: Month, style: TextStyle, names: DateNames := e
 { The name of a day of the week in `style`: `Thursday`, `Thu`, `T`. }
 export function displayName(this: DayOfWeek, style: TextStyle, names: DateNames := english()): String
     return dateTimeFormatterBuilder().withText(ChronoField.DayOfWeek, style: style).toFormatter(names).format(this)
+
+{ The name of an era in `style`: `Heisei`, `H`. }
+export function displayName(this: Era, style: TextStyle, names: DateNames := english()): String
+    let c := case this of
+        IsoEra(_): Chronology.Iso
+        JapaneseEra(_): Chronology.Japanese
+        MinguoEra(_): Chronology.Minguo
+        ThaiBuddhistEra(_): Chronology.ThaiBuddhist
+        HijrahEra(_): Chronology.Hijrah
+    for t in names.textsOf(ChronoField.Era, style: style, c: c) do
+        if t.value = this.value() then return t.text
+    return "{this.value()}"
+
+{ The name of a calendar, such as `Japanese Calendar`. }
+export function displayName(this: Chronology, names: DateNames := english()): String
+    return names.nameOf(this)
+
+function nameOf(this: DateNames, c: Chronology): String
+    let find := this.calendars
+    return find(c).name
 
 { The name of a field, such as `month`; one that the language has no word for gives the field's own name, `DayOfYear`. }
 export function displayName(this: TemporalField, names: DateNames := english()): String
@@ -660,13 +761,13 @@ export procedure appendValueReduced(
         base: Some(baseValue),
     ))
 
-{ `appendValueReduced`, from the value of `baseDate` on. }
+{ `appendValueReduced`, from the value of `baseDate` on, in the calendar of what is written or read. }
 export procedure appendValueReduced(
     var this: DateTimeFormatterBuilder,
     field: TemporalField,
     width: Integer,
     maxWidth: Integer,
-    baseDate: LocalDate,
+    baseDate: ChronoLocalDate,
 )
     checkReduced(width, maxWidth: maxWidth)
     this.addNumber(NumberPiece(
@@ -813,6 +914,14 @@ export procedure appendLiteral(var this: DateTimeFormatterBuilder, literal: Char
 { The part of the day, such as `in the morning`. }
 export procedure appendDayPeriodText(var this: DateTimeFormatterBuilder, style: TextStyle)
     _ := this.push(DayPeriodPiece(style: style.toNormal()))
+
+{ The `id` of the calendar, such as `ISO` or `Japanese`. A text with it is read as one of that calendar. }
+export procedure appendChronologyId(var this: DateTimeFormatterBuilder)
+    _ := this.push(ChronologyPiece(style: None))
+
+{ The name of the calendar, such as `Japanese Calendar`. }
+export procedure appendChronologyText(var this: DateTimeFormatterBuilder, style: TextStyle)
+    _ := this.push(ChronologyPiece(style: Some(style)))
 
 { All that `formatter` has. }
 export procedure append(var this: DateTimeFormatterBuilder, formatter: DateTimeFormatter)
@@ -1076,28 +1185,36 @@ export function readPattern(pattern: String, names: DateNames := english()): Res
 export function localizedDate(style: FormatStyle, names: DateNames := english()): DateTimeFormatter
     var b := dateTimeFormatterBuilder()
     b.appendLocalized(Some(style), time: None)
-    return b.toFormatter(names)
+    return b.toFormatter(names).withChronology(Chronology.Iso)
 
 { A time as the language writes it: `2:07 PM` for `Short`. `Long` and `Full` need a zone. }
 export function localizedTime(style: FormatStyle, names: DateNames := english()): DateTimeFormatter
     var b := dateTimeFormatterBuilder()
     b.appendLocalized(None, time: Some(style))
-    return b.toFormatter(names)
+    return b.toFormatter(names).withChronology(Chronology.Iso)
 
 { A date and a time as the language writes them. }
 export function localizedDateTime(date, time: FormatStyle, names: DateNames := english()): DateTimeFormatter
     var b := dateTimeFormatterBuilder()
     b.appendLocalized(Some(date), time: Some(time))
-    return b.toFormatter(names)
+    return b.toFormatter(names).withChronology(Chronology.Iso)
 
 { The parts that `template` asks, as the language writes them: `yMMMd` is `Mar 5, 2026` (`appendLocalized`). }
 export function ofLocalizedPattern(template: String, names: DateNames := english()): DateTimeFormatter
     var b := dateTimeFormatterBuilder()
     b.appendLocalized(template)
-    return b.toFormatter(names)
+    return b.toFormatter(names).withChronology(Chronology.Iso)
 
-{ The pattern of a date, a time or both in a language. }
-export function localizedDateTimePattern(date, time: Option[FormatStyle], names: DateNames := english()): String
+{ The pattern of a date, a time or both in a language, for a date of `chronology`. }
+export function localizedDateTimePattern(
+    date,
+    time: Option[FormatStyle],
+    names: DateNames := english(),
+    chronology: Chronology := Chronology.Iso,
+): String
+    if chronology <> Chronology.Iso then
+        let find := names.calendars
+        names.datePatterns := find(chronology).datePatterns
     if date is Some(d) then
         if time is Some(t) then
             let join := names.joins[Integer(d)]
@@ -1111,9 +1228,16 @@ export function localizedDateTimePattern(date, time: Option[FormatStyle], names:
     return ""
 
 { The pattern for a template in a language. }
-export function localizedDateTimePattern(template: String, names: DateNames := english()): String
+export function localizedDateTimePattern(
+    template: String,
+    names: DateNames := english(),
+    chronology: Chronology := Chronology.Iso,
+): String
     assert isTemplate(template), "Requested template is invalid: {template}"
-    let find := names.template
+    var find := names.template
+    if chronology <> Chronology.Iso then
+        let calendars := names.calendars
+        find := calendars(chronology).template
     let found := find(template)
     assert found is Some(_), "Requested template \"{template}\" cannot be resolved in the locale \"{names.language}\""
     return found.getOr("")
@@ -1128,7 +1252,7 @@ function startingWith(formatter: DateTimeFormatter): DateTimeFormatterBuilder
     return b
 
 function toStrict(this: DateTimeFormatterBuilder): DateTimeFormatter
-    return this.toFormatter().withResolverStyle(ResolverStyle.Strict)
+    return this.toFormatter().withResolverStyle(ResolverStyle.Strict).withChronology(Chronology.Iso)
 
 { A year as ISO 8601 has it: four digits, or more behind a sign. }
 procedure appendIsoYear(var this: DateTimeFormatterBuilder, field: TemporalField)
@@ -1171,7 +1295,7 @@ export function isoLocalTime(): DateTimeFormatter
     b.appendValue(ChronoField.SecondOfMinute, width: 2)
     b.optionalStart()
     b.appendFraction(ChronoField.NanosecondOfSecond, minWidth: 0, maxWidth: 9, decimalPoint: true)
-    return b.toStrict()
+    return b.toStrict().withChronology(None)
 
 { `14:07:09+01:00` }
 export function isoOffsetTime(): DateTimeFormatter
@@ -1304,7 +1428,7 @@ export function rfc1123DateTime(): DateTimeFormatter
     b.optionalEnd()
     b.appendLiteral(' ')
     b.appendOffset("+HHMM", noOffsetText: "GMT")
-    return b.toFormatter()
+    return b.toFormatter().withChronology(Chronology.Iso)
 
 { ------------------------------------------------------------ parts of a formatter }
 
@@ -1337,6 +1461,19 @@ export function withZone(this: DateTimeFormatter, zone: Option[ZoneId]): DateTim
 
 export function withZone(this: DateTimeFormatter, zone: ZoneId): DateTimeFormatter
     return this.withZone(Some(zone))
+
+{ The calendar that `withChronology` gave. }
+export function chronology(this: DateTimeFormatter): Option[Chronology]
+    return this.calendar
+
+{ Writes a date as one of this calendar, whatever it is itself, and reads a text as one of it. Without one a date is written in its own
+  calendar, and a text is read in the ISO one. The formatters of standards and the localized ones have the ISO calendar. }
+export function withChronology(this: DateTimeFormatter, chronology: Option[Chronology]): DateTimeFormatter
+    this.calendar := chronology
+    return this
+
+export function withChronology(this: DateTimeFormatter, chronology: Chronology): DateTimeFormatter
+    return this.withChronology(Some(chronology))
 
 export function resolverStyle(this: DateTimeFormatter): ResolverStyle
     return this.resolver
@@ -1372,7 +1509,7 @@ function described(this: Piece): String
             if p.base is Some(b) then
                 let start := case b of
                     Integer(n): "{n}"
-                    LocalDate(d): "{d}"
+                    ChronoLocalDate(d): "{d}"
                 "ReducedValue({p.field},{p.least},{p.most},{start})"
             else if p.least = 1 and p.most = 19 and p.sign = SignStyle.Normal then "Value({p.field})"
             else if p.least = p.most and p.sign = SignStyle.NotNegative then "Value({p.field},{p.least})"
@@ -1408,6 +1545,7 @@ function described(this: Piece): String
         CasePiece(p): "ParseCaseSensitive({p.isSensitive})"
         StrictPiece(p): "ParseStrict({p.isStrict})"
         DefaultPiece(p): "Default({p.field},{p.value})"
+        ChronologyPiece(p): if p.style is Some(s) then "ChronologyText({s})" else "ChronologyId()"
 
 { ------------------------------------------------------------------------- writing }
 
@@ -1425,24 +1563,81 @@ export procedure formatTo(this: DateTimeFormatter, x: Temporal, var into: String
 export function format(this: Temporal, formatter: DateTimeFormatter): String
     return formatter.format(this)
 
+export function format[D: ChronoDate](this: ChronoLocalDateTime[D], formatter: DateTimeFormatter): String
+    return formatter.format(this.chronology().localDateTime(this.toLocalDateTime()))
+
+export function format[D: ChronoDate](this: ChronoZonedDateTime[D], formatter: DateTimeFormatter): String
+    return formatter.format(this.chronology().zonedDateTime(this.toZonedDateTime()))
+
+export function format[D: ChronoDate](
+    this: ChronoLocalDateTime[D],
+    pattern: String,
+    names: DateNames := english(),
+): String
+    return this.format(ofPattern(pattern, names: names))
+
+export function format[D: ChronoDate](
+    this: ChronoZonedDateTime[D],
+    pattern: String,
+    names: DateNames := english(),
+): String
+    return this.format(ofPattern(pattern, names: names))
+
 { `this` by a pattern, such as `"d MMMM uuuu"` (`ofPattern`). }
 export function format(this: Temporal, pattern: String, names: DateNames := english()): String
     return ofPattern(pattern, names: names).format(this)
 
-{ What `x` is written as, in the zone of the formatter if that has one. }
+{ What `x` is written as, in the zone and the calendar of the formatter if that has them. }
 function writer(this: DateTimeFormatter, x: Temporal): Writer
-    var w := Writer(x: x, zone: x.zoneOf(), names: this.dateNames, decimals: this.decimals)
+    let iso := x.inIso()
+    let own := x.calendarOf()
+    var w := Writer(x: iso, calendar: own, zone: iso.zoneOf(), names: this.dateNames, decimals: this.decimals)
     if this.override is Some(z) and w.zone <> Some(z) then
-        if x.has(ChronoField.InstantSeconds) then
+        if iso.has(ChronoField.InstantSeconds) then
             let at := Instant.ofEpochSecond(
-                x.valueOf(ChronoField.InstantSeconds),
-                nanoseconds: x.valueOf(ChronoField.NanosecondOfSecond),
+                iso.valueOf(ChronoField.InstantSeconds),
+                nanoseconds: iso.valueOf(ChronoField.NanosecondOfSecond),
             )
             w.x := at.atZone(z)
-        else if x.offsetOf() is Some(o) and z.normalize() is ZoneOffset(fixed) then
+            if own is None then
+                w.calendar := Some(Chronology.Iso)
+        else if iso.offsetOf() is Some(o) and z.normalize() is ZoneOffset(fixed) then
             assert fixed = o, "Unable to apply override zone '{z}' because the temporal object being formatted has a different offset but does not represent an instant: {x.text()}"
         w.zone := Some(z)
+    if this.calendar is Some(c) then
+        if own <> Some(c) and not w.x.has(ChronoField.EpochDay) and not (own is None and c = Chronology.Iso) then
+            for f in ChronoField do
+                assert not (f.isDateBased() and iso.has(f)), "Unable to apply override chronology '{c.id()}' because the temporal object being formatted contains date fields but does not represent a whole date: {x.text()}"
+        w.calendar := Some(c)
+    if w.calendar is Some(c) and w.x.has(ChronoField.EpochDay) then
+        let isParsed := w.x is Parsed(_)
+        if c <> Chronology.Iso or isParsed then
+            w.date := Some(c.dateEpochDay(w.x.valueOf(ChronoField.EpochDay)))
     return w
+
+{ `this` in the ISO calendar. }
+function inIso(this: Temporal): Temporal
+    return case this of
+        JapaneseDate(d): d.toLocalDate()
+        MinguoDate(d): d.toLocalDate()
+        ThaiBuddhistDate(d): d.toLocalDate()
+        HijrahDate(d): d.toLocalDate()
+        ChronoLocalDateTime(dt): dt.toLocalDateTime()
+        ChronoZonedDateTime(z): z.toZonedDateTime()
+        else: this
+
+{ The calendar that `this` is of; a time or an instant has none. }
+function calendarOf(this: Temporal): Option[Chronology]
+    return case this of
+        JapaneseDate(_): Some(Chronology.Japanese)
+        MinguoDate(_): Some(Chronology.Minguo)
+        ThaiBuddhistDate(_): Some(Chronology.ThaiBuddhist)
+        HijrahDate(_): Some(Chronology.Hijrah)
+        ChronoLocalDateTime(dt): Some(dt.chronology())
+        ChronoZonedDateTime(z): Some(z.chronology())
+        Parsed(p): Some(p.chronology())
+        LocalTime(_), OffsetTime(_), Instant(_), ZoneOffset(_): None
+        else: Some(Chronology.Iso)
 
 function text(this: Temporal): String
     return case this of
@@ -1460,6 +1655,12 @@ function text(this: Temporal): String
         DayOfWeek(x): "{x}"
         ZoneOffset(x): "{x}"
         Parsed(x): "{x}"
+        JapaneseDate(x): "{x}"
+        MinguoDate(x): "{x}"
+        ThaiBuddhistDate(x): "{x}"
+        HijrahDate(x): "{x}"
+        ChronoLocalDateTime(x): "{x}"
+        ChronoZonedDateTime(x): "{x}"
 
 { Whether `this` has a value for `field`. }
 function has(this: Temporal, field: TemporalField): Boolean
@@ -1478,6 +1679,7 @@ function has(this: Temporal, field: TemporalField): Boolean
         DayOfWeek(x): x.isSupported(field)
         ZoneOffset(x): x.isSupported(field)
         Parsed(x): x.isSupported(field)
+        else: this.inIso().has(field)
 
 function valueOf(this: Temporal, field: TemporalField): Integer
     return case this of
@@ -1495,6 +1697,7 @@ function valueOf(this: Temporal, field: TemporalField): Integer
         DayOfWeek(x): x.get(field)
         ZoneOffset(x): x.get(field)
         Parsed(x): x.get(field)
+        else: this.inIso().valueOf(field)
 
 { The zone that `this` has, which isn't its offset. }
 function zoneOf(this: Temporal): Option[ZoneId]
@@ -1511,6 +1714,10 @@ function offsetOf(this: Temporal): Option[ZoneOffset]
 
 { The value of a field, or nothing in an optional part if there is none. }
 function value(this: Writer, field: TemporalField): Option[Integer]
+    if this.date is Some(d) and field.isDateBased() then
+        if d.isSupported(field) then return Some(d.get(field))
+        assert this.optionals > 0, "Unsupported field: {field}"
+        return None
     if not this.x.has(field) then
         assert this.optionals > 0, "Unsupported field: {field}"
         return None
@@ -1529,7 +1736,11 @@ function write(var this: Writer, piece: Piece, var out: String): Boolean
         TextPiece(p):
             let value := this.value(p.field)
             if value is Some(v) then
-                for t in p.own.getOr(this.names.textsOf(p.field, style: p.style)) do
+                for t in p.own.getOr(this.names.textsOf(
+                    p.field,
+                    style: p.style,
+                    c: this.calendar.getOr(Chronology.Iso),
+                )) do
                     if t.value = v then
                         out := "{out}{t.text}"
                         return true
@@ -1563,11 +1774,21 @@ function write(var this: Writer, piece: Piece, var out: String): Boolean
                 return true
             assert this.optionals > 0, "Unable to extract ZoneId from temporal {this.x.text()}"
             return false
-        LocalizedPiece(p): return this.writePattern(
-            localizedDateTimePattern(p.date, time: p.time, names: this.names),
-            var out,
-        )
-        TemplatePiece(p): return this.writePattern(localizedDateTimePattern(p.template, names: this.names), var out)
+        LocalizedPiece(p):
+            let c := this.calendar.getOr(Chronology.Iso)
+            return this.writePattern(
+                localizedDateTimePattern(p.date, time: p.time, names: this.names, chronology: c),
+                var out,
+            )
+        TemplatePiece(p):
+            let c := this.calendar.getOr(Chronology.Iso)
+            return this.writePattern(localizedDateTimePattern(p.template, names: this.names, chronology: c), var out)
+        ChronologyPiece(p):
+            if this.calendar is Some(c) then
+                out := "{out}{if p.style is Some(_) then this.names.nameOf(c) else c.id()}"
+                return true
+            assert this.optionals > 0, "Unable to extract Chronology from temporal {this.x.text()}"
+            return false
         DayPeriodPiece(p):
             if this.value(ChronoField.HourOfDay) is Some(h) then
                 let m := if this.x.has(ChronoField.MinuteOfHour) then this.x.valueOf(ChronoField.MinuteOfHour) else 0
@@ -1624,7 +1845,7 @@ function writeNumber(this: Writer, p: NumberPiece, var out: String): Boolean
     if this.value(p.field) is Some(v) then
         var value := v
         if p.base is Some(b) then
-            let start := b.valueFor(p.field)
+            let start := b.valueFor(p.field, c: this.calendar.getOr(Chronology.Iso))
             let digits := if v >= start and v < start + power(p.least) then p.least else p.most
             value := abs(v mod power(digits))
         let text := "{value}"
@@ -1642,11 +1863,11 @@ function writeNumber(this: Writer, p: NumberPiece, var out: String): Boolean
         return true
     return false
 
-{ The first value that the last digits of `field` can mean. }
-function valueFor(this: ReducedBase, field: TemporalField): Integer
+{ The first value that the last digits of `field` can mean, in calendar `c`. }
+function valueFor(this: ReducedBase, field: TemporalField, c: Chronology): Integer
     return case this of
         Integer(n): n
-        LocalDate(d): d.get(field)
+        ChronoLocalDate(d): c.date(d).get(field)
 
 function writeFraction(this: Writer, p: FractionPiece, var out: String): Boolean
     if this.value(p.field) is Some(v) then
@@ -1804,6 +2025,7 @@ export function parse(this: DateTimeFormatter, text: String): Result[Parsed, Str
     if end < r.chars.length() then
         return Err(parseFault(text, reason: ", unparsed text found at index {r.placeOf(end)}"))
     var p := r.parsed
+    p.calendar := Some(r.chronology())
     if p.tz is None then
         p.tz := this.override
     if this.fields is Some(kept) then
@@ -1821,6 +2043,7 @@ export function parseUnresolved(this: DateTimeFormatter, text: String, var posit
     if r.fault <> "" then return Err(parseFault(text, reason: ": {r.fault}"))
     if end < 0 then return Err(parseFault(text, reason: " at index {position + r.placeOf(-1 - end)}"))
     position := position + r.placeOf(end)
+    r.parsed.calendar := Some(r.chronology())
     return Ok(r.parsed)
 
 function reader(this: DateTimeFormatter, text: String): Reader
@@ -1829,8 +2052,13 @@ function reader(this: DateTimeFormatter, text: String): Reader
         chars: for c in text do c,
         names: this.dateNames,
         decimals: this.decimals,
+        calendar: this.calendar.getOr(Chronology.Iso),
         parsed: Parsed(),
     )
+
+{ The calendar in the text, or else that of the formatter. }
+function chronology(this: Reader): Chronology
+    return this.parsed.calendar.getOr(this.calendar)
 
 { `reason` behind the text that couldn't be read, or the start of it. }
 function parseFault(text, reason: String): String
@@ -1890,7 +2118,7 @@ function read(var this: Reader, piece: Piece, at: Integer): Integer
                 texts := own
             else
                 for s in styles do
-                    texts := concat(texts, this.names.textsOf(p.field, style: s))
+                    texts := concat(texts, this.names.textsOf(p.field, style: s, c: this.chronology()))
             if this.longest(texts, at: at) is Some(t) then
                 return this.found(p.field, value: t.value, start: at, stop: at + t.text.charCount())
             if isAtEnd or this.isStrict and texts.length() > 0 then return failed
@@ -1932,10 +2160,28 @@ function read(var this: Reader, piece: Piece, at: Integer): Integer
                         Err(_): return failed
             return end
         LocalizedPiece(p): return this.readPattern(
-            localizedDateTimePattern(p.date, time: p.time, names: this.names),
+            localizedDateTimePattern(p.date, time: p.time, names: this.names, chronology: this.chronology()),
             at: at,
         )
-        TemplatePiece(p): return this.readPattern(localizedDateTimePattern(p.template, names: this.names), at: at)
+        TemplatePiece(p): return this.readPattern(
+            localizedDateTimePattern(p.template, names: this.names, chronology: this.chronology()),
+            at: at,
+        )
+        ChronologyPiece(p):
+            let all := for c in Chronology do c
+            let texts := for i := 0 to all.length() - 1 do ValueText(
+                value: i,
+                text: if p.style is Some(_) then this.names.nameOf(all[i]) else all[i].id(),
+            )
+            if this.longest(texts, at: at) is Some(t) then
+                this.parsed.calendar := Some(all[t.value])
+                { the last digits of a year mean another one now }
+                for e in this.parsed.reduced do
+                    let field := e.piece.field
+                    let value := e.piece.whole(e.value, c: all[t.value])
+                    this.parsed.fields := for f in this.parsed.fields do if f.field = field then FieldValue(field: field, value: value) else f
+                return at + t.text.charCount()
+            return failed
         DayPeriodPiece(p):
             var texts: List[ValueText] := []
             let periods := this.names.dayPeriods
@@ -2006,6 +2252,16 @@ function allows(this: SignStyle, isPositive: Boolean, isStrict: Boolean, isFixed
         Always, ExceedsPad: true
         Never, NotNegative: not isStrict and not isFixed
 
+{ The value that `last`, its last digits, mean in calendar `c`. }
+function whole(this: NumberPiece, last: Integer, c: Chronology): Integer
+    if this.base is Some(b) then
+        let base := b.valueFor(this.field, c: c)
+        let range := power(this.least)
+        let start := base - base mod range
+        let value := if base > 0 then start + last else start - last
+        return if value < base then value + range else value
+    return last
+
 function readNumber(var this: Reader, p: NumberPiece, at: Integer): Integer
     let length := this.chars.length()
     var start := at
@@ -2047,12 +2303,9 @@ function readNumber(var this: Reader, p: NumberPiece, at: Integer): Integer
         if isPositive and stop - start <= p.least then return -1 - at
         if not isPositive and stop - start > p.least then return -1 - at
     if p.base is Some(b) and stop - start = p.least and value >= 0 then
-        let base := b.valueFor(p.field)
-        let range := power(p.least)
-        let last := base mod range
-        value := if base > 0 then base - last + value else base - last - value
-        if value < base then
-            value := value + range
+        if b is ChronoLocalDate(_) then
+            this.parsed.reduced.add(ReducedValue(piece: p, value: value))
+        value := p.whole(value, c: this.chronology())
     return this.found(p.field, value: value, start: start, stop: stop)
 
 function readFraction(var this: Reader, p: FractionPiece, at: Integer): Integer
@@ -2301,17 +2554,17 @@ function countable(value: Integer): Result[Integer, String]
         else Err("long overflow")
     )
 
-{ The date `days` after `start`. }
-function daysAfter(start: LocalDate, days: Integer): Result[LocalDate, String]
+{ The date `days` after `start`, if calendar `c` has it. }
+function daysAfter(start: LocalDate, days: Integer, c: Chronology): Result[LocalDate, String]
     let day := start.toEpochDay() + try countable(days)
-    return Ok(ofEpochDay(try ChronoField.EpochDay.checkValidValue(day)))
+    return c.known(ofEpochDay(try ChronoField.EpochDay.checkValidValue(day)))
 
-{ The date so many months, weeks and days after January 1 of `year`, each counted from 1. }
-function countedDate(year, month, week, day: Integer): Result[LocalDate, String]
-    let months := year * 12 + try countable(month) - 1
+{ The date so many months, weeks and days after the first day of `year` in calendar `c`, each counted from 1. }
+function countedDate(year, month, week, day: Integer, c: Chronology): Result[LocalDate, String]
+    let months := try countable(year) * 12 + try countable(month) - 1
     let y := floor(months, by: 12)
-    let start := localDate(try ChronoField.Year.checkValidValue(y), month: rest(months, by: 12) + 1, day: 1)
-    return daysAfter(start, days: (try countable(week) - 1) * 7 + try countable(day) - 1)
+    let start := c.dayIn(try c.knownYear(y), month: rest(months, by: 12) + 1, day: 1)
+    return daysAfter(start, days: (try countable(week) - 1) * 7 + try countable(day) - 1, c: c)
 
 { `a / by`, rounded down. }
 function floor(a, by: Integer): Integer
@@ -2332,12 +2585,13 @@ procedure resolve(var this: Parsed, style: ResolverStyle): Err[String]
         try this.resolveDate(style)
         try this.resolveTime(style)
     try this.makeTime(style)
+    let day := if this.date is Some(d) then Some(this.chronology().date(d)) else None
     { what is left must be the same as what was found }
     var left: List[FieldValue] := []
     for f in this.fields do
         var derived: Option[Integer] := None
         var from := ""
-        if this.date is Some(d) and d.isSupported(f.field) then
+        if day is Some(d) and d.isSupported(f.field) then
             derived := Some(d.get(f.field))
             from := "{d}"
         if this.time is Some(t) and t.isSupported(f.field) then
@@ -2354,7 +2608,7 @@ procedure resolve(var this: Parsed, style: ResolverStyle): Err[String]
             return Err("Conflict found: Resolved time {t} conflicts with DayPeriod({p.start.clockText()}{if p.start = p.stop then "" else "-{p.stop.clockText()}"})")
         this.period := None
     if this.excess <> 0 and this.time is Some(_) and this.date is Some(d) then
-        this.date := Some(try daysAfter(d, days: this.excess))
+        this.date := Some(try daysAfter(d, days: this.excess, c: this.chronology()))
         this.excess := 0
     try this.makeInstant()
 
@@ -2374,7 +2628,7 @@ procedure resolveInstant(var this: Parsed): Err[String]
             let offset := z.rules().offset(at).totalSeconds()
             let local := seconds + offset
             let day := floor(local, by: 86_400)
-            this.date := Some(ofEpochDay(try ChronoField.EpochDay.checkValidValue(day)))
+            this.date := Some(try this.chronology().known(ofEpochDay(try ChronoField.EpochDay.checkValidValue(day))))
             _ := this.take(ChronoField.InstantSeconds)
             try this.merge(ChronoField.InstantSeconds, field: ChronoField.SecondOfDay, value: local - day * 86_400)
             try this.merge(ChronoField.InstantSeconds, field: ChronoField.OffsetSeconds, value: offset)
@@ -2386,9 +2640,26 @@ function offsetZone(seconds: Integer): Result[ZoneId, String]
 
 { Sets the date; if there is another one, the text says two things. }
 procedure setDate(var this: Parsed, d: LocalDate): Err[String]
+    let c := this.chronology()
+    let day := try c.known(d)
     if this.date is Some(old) and old <> d then
-        return Err("Conflict found: Fields resolved to two different dates: {old} {d}")
-    this.date := Some(d)
+        return Err("Conflict found: Fields resolved to two different dates: {c.date(old)} {c.date(d)}")
+    this.date := Some(day)
+
+{ `day` if the calendar has it. }
+function known(this: Chronology, day: LocalDate): Result[LocalDate, String]
+    if this.isValidDate(day) then return Ok(day)
+    return Err(
+        if this = Chronology.Hijrah then "Hijrah date out of range" else "JapaneseDate before Meiji 6 is not supported",
+    )
+
+{ `year` if the calendar has it. }
+function knownYear(this: Chronology, year: Integer): Result[Integer, String]
+    return checkedIn(year, range: this.range(ChronoField.Year), field: ChronoField.Year)
+
+{ The date of a month of the calendar, by its day. }
+function dayIn(this: Chronology, year, month, day: Integer): LocalDate
+    return this.date(year, month: month, day: day).toLocalDate()
 
 { Sets the year that an era and its year are. }
 procedure addYear(var this: Parsed, year: Integer): Err[String]
@@ -2396,24 +2667,18 @@ procedure addYear(var this: Parsed, year: Integer): Err[String]
         Some(old): if old <> year then return Err("Conflict found: Year {old} differs from Year {year}")
         None: this.fields.add(FieldValue(field: ChronoField.Year, value: year))
 
-{ Makes a date of the fields of the ISO calendar. }
-procedure resolveDate(var this: Parsed, style: ResolverStyle): Err[String]
+{ Makes a year of an era and its year. }
+procedure resolveEra(var this: Parsed, style: ResolverStyle): Err[String]
+    let c := this.chronology()
     let isLenient := style = ResolverStyle.Lenient
-    if this.take(ChronoField.EpochDay) is Some(n) then
-        try this.setDate(ofEpochDay(try ChronoField.EpochDay.checkValidValue(n)))
-        return
-    if this.take(ChronoField.ProlepticMonth) is Some(n) then
-        if not isLenient then _ := try ChronoField.ProlepticMonth.checkValidValue(n)
-        let year := floor(n, by: 12)
-        try this.merge(ChronoField.ProlepticMonth, field: ChronoField.MonthOfYear, value: rest(n, by: 12) + 1)
-        try this.merge(ChronoField.ProlepticMonth, field: ChronoField.Year, value: year)
     if this.take(ChronoField.YearOfEra) is Some(n) then
-        _ := if isLenient then try countable(n) else try ChronoField.YearOfEra.checkValidValue(n)
+        let range := c.range(ChronoField.YearOfEra)
+        _ := if isLenient then try countable(n) else try checkedIn(n, range: range, field: ChronoField.YearOfEra)
         let year := this.fields.valueOf(ChronoField.Year)
-        let isBefore := year.getOr(1) <= 0
+        let isBefore := year.getOr(1) <= 0 and c <> Chronology.Hijrah
         case this.take(ChronoField.Era) of
             Some(era):
-                if era <> 0 and era <> 1 then return Err("Invalid value for era: {era}")
+                if not (era in c.range(ChronoField.Era)) then return Err("Invalid value for era: {era}")
                 try this.addYear(if era = 1 then n else 1 - n)
             None:
                 if style = ResolverStyle.Strict and year is None then
@@ -2421,7 +2686,69 @@ procedure resolveDate(var this: Parsed, style: ResolverStyle): Err[String]
                 else
                     try this.addYear(if isBefore then 1 - n else n)
     else if this.fields.valueOf(ChronoField.Era) is Some(era) then
-        _ := try ChronoField.Era.checkValidValue(era)
+        _ := try checkedIn(era, range: c.range(ChronoField.Era), field: ChronoField.Era)
+
+{ Makes a date of a year of a Japanese era, which can begin and end in the middle of a year; without a whole date the fields stay. }
+procedure resolveJapaneseEra(var this: Parsed, style: ResolverStyle): Err[String]
+    let c := Chronology.Japanese
+    if this.fields.valueOf(ChronoField.YearOfEra) is Some(n) then
+        _ := try checkedIn(n, range: c.range(ChronoField.YearOfEra), field: ChronoField.YearOfEra)
+    var era := JapaneseEra.Reiwa
+    if this.fields.valueOf(ChronoField.Era) is Some(n) then
+        era := JapaneseEra(try checkedIn(n, range: c.range(ChronoField.Era), field: ChronoField.Era) + 1)
+    else if style = ResolverStyle.Strict or this.fields.valueOf(ChronoField.Year) is Some(_) then
+        return
+    if this.fields.valueOf(ChronoField.YearOfEra) is Some(n) then
+        let year := era.firstYear() + n - 1
+        let hasMonth := this.hasAll([ChronoField.MonthOfYear, ChronoField.DayOfMonth])
+        if not hasMonth and not this.hasAll([ChronoField.DayOfYear]) then return
+        _ := this.take(ChronoField.Era)
+        _ := this.take(ChronoField.YearOfEra)
+        if hasMonth then
+            let month := this.take(ChronoField.MonthOfYear).getOr(0)
+            let day := this.take(ChronoField.DayOfMonth).getOr(0)
+            let parts := [ChronoField.MonthOfYear, ChronoField.DayOfMonth]
+            let known := try c.knownYear(year)
+            let d := try dateOf(0, year: known, parts: parts, values: [month, day], style: style, c: c)
+            try this.setDate(d)
+            let found := d.toJapaneseDate()
+            if found.era() <> era and style = ResolverStyle.Strict then
+                return Err("year, month, and day not valid for Era")
+            { `Smart` has the old era up to the end of the year, and the new one from its beginning }
+            if found.era() <> era and style = ResolverStyle.Smart and n <> 1 and found.get(ChronoField.YearOfEra) <> 1 then
+                return Err("Invalid YearOfEra for Era: {era} {n}")
+        else
+            let day := this.take(ChronoField.DayOfYear).getOr(0)
+            if style = ResolverStyle.Lenient then
+                try this.setDate(try countedDate(year, month: 1, week: 1, day: day, c: c))
+                return
+            _ := try checkedIn(day, range: c.range(ChronoField.DayOfYear), field: ChronoField.DayOfYear)
+            { the days of its first year begin with the era }
+            let start := if n = 1 then era.firstDay() else localDate(year, month: 1, day: 1)
+            let d := try daysAfter(start, days: day - 1, c: c)
+            if d.year() <> year or d.toJapaneseDate().era() <> era then return Err("Invalid parameters")
+            try this.setDate(d)
+
+{ The year in which an era began. }
+function firstYear(this: JapaneseEra): Integer
+    return this.firstDay().year()
+
+{ Makes a date of the fields of the calendar. }
+procedure resolveDate(var this: Parsed, style: ResolverStyle): Err[String]
+    let c := this.chronology()
+    if this.take(ChronoField.EpochDay) is Some(n) then
+        try this.setDate(ofEpochDay(try ChronoField.EpochDay.checkValidValue(n)))
+        return
+    if this.take(ChronoField.ProlepticMonth) is Some(n) then
+        if style <> ResolverStyle.Lenient then
+            _ := try checkedIn(n, range: c.range(ChronoField.ProlepticMonth), field: ChronoField.ProlepticMonth)
+        let year := floor(n, by: 12)
+        try this.merge(ChronoField.ProlepticMonth, field: ChronoField.MonthOfYear, value: rest(n, by: 12) + 1)
+        try this.merge(ChronoField.ProlepticMonth, field: ChronoField.Year, value: year)
+    if c = Chronology.Japanese then
+        try this.resolveJapaneseEra(style)
+    else
+        try this.resolveEra(style)
     { the parts that make a date with the year, in the order that they are tried }
     let ways: List[List[ChronoField]] := [
         [ChronoField.MonthOfYear, ChronoField.DayOfMonth],
@@ -2434,10 +2761,10 @@ procedure resolveDate(var this: Parsed, style: ResolverStyle): Err[String]
     if this.fields.valueOf(ChronoField.Year) is Some(y) then
         for i := 0 to ways.length() - 1 do
             if this.hasAll(for f in ways[i] do f) then
-                let year := try ChronoField.Year.checkValidValue(y)
+                let year := try c.knownYear(y)
                 let values := for f in ways[i] do this.take(f).getOr(0)
                 _ := this.take(ChronoField.Year)
-                try this.setDate(try dateOf(i, year: year, parts: ways[i], values: values, style: style))
+                try this.setDate(try dateOf(i, year: year, parts: ways[i], values: values, style: style, c: c))
                 return
 
 { The date of the parts of a year, which are month and day (0), month, week and day (1, 2), day (3), or week and day (4, 5); of 2 and 5 the
@@ -2448,36 +2775,63 @@ function dateOf(
     parts: List[ChronoField],
     values: List[Integer],
     style: ResolverStyle,
+    c: Chronology,
 ): Result[LocalDate, String]
     let last := values[values.length() - 1]
     let hasMonth := way < 3
     let month := if hasMonth then values[0] else 1
     let week := if way = 0 or way = 3 then 1 else values[values.length() - 2]
     if style = ResolverStyle.Lenient then
-        if way <> 2 and way <> 5 then return countedDate(year, month: month, week: week, day: last)
+        if way <> 2 and way <> 5 then return countedDate(year, month: month, week: week, day: last, c: c)
         { as the JDK does it: the day before the weekday comes first, so a Tuesday gives a Monday }
         let day := try countable(last) - 2
-        let start := try countedDate(year, month: month, week: try countable(week) + floor(day, by: 7), day: 1)
-        return daysAfter(start, days: (day - floor(day, by: 7) * 7 + 8 - start.dayOfWeek().value()) mod 7)
+        let start := try countedDate(year, month: month, week: try countable(week) + floor(day, by: 7), day: 1, c: c)
+        return daysAfter(start, days: (day - floor(day, by: 7) * 7 + 8 - start.dayOfWeek().value()) mod 7, c: c)
+    let isJapanese := c = Chronology.Japanese
     for i := 0 to parts.length() - 1 do
-        _ := try parts[i].checkValidValue(values[i])
+        let isAligned := isJapanese and i < parts.length() - 1 and i > 0 or isJapanese and way > 3 and i = 0
+        if isAligned then return Err("Unsupported field: {parts[i]}")
+        { a year of the Japanese calendar is one of the ISO calendar }
+        let range := if isJapanese then parts[i].range() else c.range(parts[i])
+        _ := try checkedIn(values[i], range: range, field: parts[i])
+    let isoYear := c.isoYearOf(year)
     if way = 0 then
-        let length := Month(month - 1).length(isLeapYear(year))
-        if last > length and style = ResolverStyle.Smart then return Ok(localDate(year, month: month, day: length))
+        let length := c.lengthOfMonth(year, month: month)
+        if last > length and style = ResolverStyle.Smart then return Ok(c.dayIn(year, month: month, day: length))
         if last > length then
-            if last = 29 then return Err("Invalid date 'February 29' as '{year}' is not a leap year")
+            if c = Chronology.Hijrah then return Err("Invalid Hijrah day of month: {last}")
+            if last = 29 then return Err("Invalid date 'February 29' as '{isoYear}' is not a leap year")
             return Err("Invalid date '{Month(month - 1)} {last}'")
-        return Ok(localDate(year, month: month, day: last))
+        return Ok(c.dayIn(year, month: month, day: last))
     if way = 3 then
-        if last = 366 and not isLeapYear(year) then
-            return Err("Invalid date 'DayOfYear 366' as '{year}' is not a leap year")
-        return Ok(ofYearDay(year, day: last))
-    var d := try countedDate(year, month: month, week: week, day: 1)
+        let length := c.dayIn(year, month: 1, day: 1).daysInYear(c)
+        if last > length then
+            return Err(
+                (
+                    if c = Chronology.Hijrah then "Invalid dayOfYear: {last}"
+                    else "Invalid date 'DayOfYear 366' as '{isoYear}' is not a leap year"
+                ),
+            )
+        return daysAfter(c.dayIn(year, month: 1, day: 1), days: last - 1, c: c)
+    var d := try countedDate(year, month: month, week: week, day: 1, c: c)
     let days := if way = 2 or way = 5 then (last - d.dayOfWeek().value() + 7) mod 7 else last - 1
-    d := try daysAfter(d, days: days)
-    if style = ResolverStyle.Strict and (d.year() <> year or hasMonth and d.monthValue() <> month) then
+    d := try daysAfter(d, days: days, c: c)
+    let found := c.date(d)
+    if style = ResolverStyle.Strict and (
+        found.get(ChronoField.Year) <> year
+        or hasMonth
+        and found.get(ChronoField.MonthOfYear) <> month
+    ) then
         return Err("Strict mode rejected resolved date as it is in a different {if hasMonth then "month" else "year"}")
     return Ok(d)
+
+{ The ISO year for a year of a calendar with the ISO months. }
+function isoYearOf(this: Chronology, year: Integer): Integer
+    return if this = Chronology.Hijrah then year else this.dayIn(year, month: 1, day: 1).year()
+
+{ How many days the calendar's year has that begins on `this`. }
+function daysInYear(this: LocalDate, c: Chronology): Integer
+    return if c = Chronology.Hijrah then this.toHijrahDate().lengthOfYear() else this.lengthOfYear()
 
 { Makes a date of a field that isn't one of the ISO calendar's own; false if there is none that can. }
 function resolveOther(var this: Parsed, style: ResolverStyle): Result[Boolean, String]
@@ -2503,6 +2857,11 @@ function epochDay(this: JulianField, day: Integer): Integer
 
 function resolveIso(var this: Parsed, field: IsoField, value: Integer, style: ResolverStyle): Result[Boolean, String]
     let isLenient := style = ResolverStyle.Lenient
+    let c := this.chronology()
+    let isDay := field = IsoField.DayOfQuarter and this.hasAll([ChronoField.Year, IsoField.QuarterOfYear])
+    let isWeek := field = IsoField.WeekOfWeekBasedYear and this.hasAll([IsoField.WeekBasedYear, ChronoField.DayOfWeek])
+    if c <> Chronology.Iso and (isDay or isWeek) then
+        return Err("ChronoLocalDate must use the effective parsed chronology: {c.id()}")
     if field = IsoField.DayOfQuarter and this.hasAll([ChronoField.Year, IsoField.QuarterOfYear]) then
         let year := try ChronoField.Year.checkValidValue(this.fields.valueOf(ChronoField.Year).getOr(0))
         let quarter := this.fields.valueOf(IsoField.QuarterOfYear).getOr(0)
@@ -2514,7 +2873,7 @@ function resolveIso(var this: Parsed, field: IsoField, value: Integer, style: Re
             )
             _ := try checkedIn(value, range: range, field: field)
         let month := (try countable(quarter) - 1) * 3 + 1
-        let d := try countedDate(year, month: try countable(month), week: 1, day: value)
+        let d := try countedDate(year, month: try countable(month), week: 1, day: value, c: c)
         for f in [ChronoField.Year] do _ := this.take(f)
         for f in [IsoField.QuarterOfYear, IsoField.DayOfQuarter] do _ := this.take(f)
         try this.setDate(d)
@@ -2533,7 +2892,7 @@ function resolveIso(var this: Parsed, field: IsoField, value: Integer, style: Re
                 field: field,
             )
         let weeks := try countable(value) - 1
-        let d := try daysAfter(fourth, days: weeks * 7 + try countable(day) - fourth.dayOfWeek().value())
+        let d := try daysAfter(fourth, days: weeks * 7 + try countable(day) - fourth.dayOfWeek().value(), c: c)
         for f in [IsoField.WeekBasedYear, IsoField.WeekOfWeekBasedYear] do _ := this.take(f)
         _ := this.take(ChronoField.DayOfWeek)
         try this.setDate(d)
@@ -2544,6 +2903,7 @@ function resolveWeek(var this: Parsed, field: WeekField, value: Integer, style: 
     let isLenient := style = ResolverStyle.Lenient
     let weeks := field.weekFields()
     let first := weeks.firstDayOfWeek().value()
+    let c := this.chronology()
     if field = weeks.dayOfWeek() then
         let day := try checkedIn(value, range: field.range(), field: field)
         _ := this.take(field)
@@ -2552,7 +2912,7 @@ function resolveWeek(var this: Parsed, field: WeekField, value: Integer, style: 
     if this.fields.valueOf(ChronoField.DayOfWeek) is Some(isoDay) then
         let day := (try ChronoField.DayOfWeek.checkValidValue(isoDay) - first + 7) mod 7
         var used: List[TemporalField] := []
-        var start := localDate(2000, month: 1, day: 1)
+        var from := localDate(2000, month: 1, day: 1)
         var weekOf := field
         var week := value
         if field = weeks.weekBasedYear() and this.fields.valueOf(weeks.weekOfWeekBasedYear()) is Some(n) then
@@ -2560,32 +2920,30 @@ function resolveWeek(var this: Parsed, field: WeekField, value: Integer, style: 
             weekOf := weeks.weekOfWeekBasedYear()
             used := [field, weekOf]
             { this day is always in the first week }
-            start := localDate(
-                try checkedIn(value, range: field.range(), field: field),
-                month: 1,
-                day: weeks.minimalDaysInFirstWeek(),
-            )
+            let year := try c.knownYear(try checkedIn(value, range: field.range(), field: field))
+            from := c.dayIn(year, month: 1, day: weeks.minimalDaysInFirstWeek())
         else if this.fields.valueOf(ChronoField.Year) is Some(y) and (field = weeks.weekOfYear() or field = weeks.weekOfMonth()) then
-            let year := try ChronoField.Year.checkValidValue(y)
+            let year := try c.knownYear(y)
             used := [field, ChronoField.Year]
-            start := localDate(year, month: 1, day: 1)
+            from := c.dayIn(year, month: 1, day: 1)
             if field = weeks.weekOfMonth() then
                 if this.fields.valueOf(ChronoField.MonthOfYear) is Some(m) then
                     let month := if isLenient then m else try ChronoField.MonthOfYear.checkValidValue(m)
-                    start := try countedDate(year, month: month, week: 1, day: 1)
+                    from := try countedDate(year, month: month, week: 1, day: 1, c: c)
                     used.add(ChronoField.MonthOfYear)
                 else
                     return Ok(false)
         else
             return Ok(false)
+        let start := c.date(from)
         if not isLenient then
             let range := if weekOf = weeks.weekOfWeekBasedYear() then start.range(weekOf) else weekOf.range()
             _ := try checkedIn(week, range: range, field: weekOf)
-        let startDay := (start.dayOfWeek().value() - first + 7) mod 7
-        let d := try daysAfter(start, days: (try countable(week) - start.get(weekOf)) * 7 + day - startDay)
+        let startDay := (from.dayOfWeek().value() - first + 7) mod 7
+        let d := try daysAfter(from, days: (try countable(week) - start.get(weekOf)) * 7 + day - startDay, c: c)
         if style = ResolverStyle.Strict then
             for f in used do
-                if f <> weekOf and Some(d.get(f)) <> this.fields.valueOf(f) then
+                if f <> weekOf and Some(c.date(d).get(f)) <> this.fields.valueOf(f) then
                     return Err("Strict mode rejected resolved date as it is in a different {if field = weeks.weekOfMonth() then "month" else "year"}")
         for f in used do _ := this.take(f)
         _ := this.take(ChronoField.DayOfWeek)
@@ -2752,15 +3110,21 @@ procedure makeInstant(var this: Parsed): Err[String]
 { Whether the text gave a value for `field`, or a date or a time that has it. }
 export function isSupported(this: Parsed, field: TemporalField): Boolean
     if this.fields.valueOf(field) is Some(_) then return true
-    if this.date is Some(d) and d.isSupported(field) then return true
+    if this.date is Some(d) and this.chronology().date(d).isSupported(field) then return true
     return if this.time is Some(t) then t.isSupported(field) else false
 
 export function get(this: Parsed, field: TemporalField): Integer
     if this.fields.valueOf(field) is Some(n) then return n
-    if this.date is Some(d) and d.isSupported(field) then return d.get(field)
+    if this.date is Some(day) then
+        let d := this.chronology().date(day)
+        if d.isSupported(field) then return d.get(field)
     if this.time is Some(t) and t.isSupported(field) then return t.get(field)
     assert false, "Unsupported field: {field}"
     return 0
+
+{ The calendar in the text, or that of the formatter. }
+export function chronology(this: Parsed): Chronology
+    return this.calendar.getOr(Chronology.Iso)
 
 { The zone in the text, or that of the formatter. }
 export function zone(this: Parsed): Option[ZoneId]
@@ -2778,22 +3142,41 @@ export function leapSecond(this: Parsed): Boolean
 export function toString(this: Parsed): String
     let fields := (for f in this.fields do "{f.field}={f.value}").join(", ")
     let zone := if this.tz is Some(z) then ",{z}" else ""
-    let date := if this.date is Some(d) then "{d}" else ""
+    let date := if this.date is Some(d) then "{this.chronology().date(d)}" else ""
     let time := if this.time is Some(t) then "{t}" else ""
     let between := if date <> "" and time <> "" then "T" else ""
     let resolved := if date = "" and time = "" then "" else " resolved to {date}{between}{time}"
-    return "\{{fields}},ISO{zone}{resolved}"
+    return "\{{fields}},{this.chronology().id()}{zone}{resolved}"
 
 function unobtainable(this: Parsed, what: String): String
     return "Unable to obtain {what} from TemporalAccessor: {this}"
 
-{ A field that is right for what is made of it. }
+{ A field that is right for what is made of it, in the ISO calendar. }
 function checkedField(this: Parsed, field: ChronoField, what: String): Result[Integer, String]
+    if this.chronology() <> Chronology.Iso and field <> ChronoField.DayOfWeek then
+        return if this.date is Some(d) then Ok(d.get(field)) else Err(this.unobtainable(what))
     if not this.isSupported(field) then return Err(this.unobtainable(what))
     return field.checkValidValue(this.get(field))
 
+{ The date in the ISO calendar, whatever calendar the text was of. }
 export function toLocalDate(this: Parsed): Result[LocalDate, String]
     return if this.date is Some(d) then Ok(d) else Err(this.unobtainable("LocalDate"))
+
+{ The date in the calendar of the text. }
+export function toChronoLocalDate(this: Parsed): Result[ChronoLocalDate, String]
+    return Ok(this.chronology().date(try this.toLocalDate()))
+
+export function toJapaneseDate(this: Parsed): Result[JapaneseDate, String]
+    return Ok((try Chronology.Japanese.known(try this.toLocalDate())).toJapaneseDate())
+
+export function toMinguoDate(this: Parsed): Result[MinguoDate, String]
+    return Ok((try this.toLocalDate()).toMinguoDate())
+
+export function toThaiBuddhistDate(this: Parsed): Result[ThaiBuddhistDate, String]
+    return Ok((try this.toLocalDate()).toThaiBuddhistDate())
+
+export function toHijrahDate(this: Parsed): Result[HijrahDate, String]
+    return Ok((try Chronology.Hijrah.known(try this.toLocalDate())).toHijrahDate())
 
 export function toLocalTime(this: Parsed): Result[LocalTime, String]
     return if this.time is Some(t) then Ok(t) else Err(this.unobtainable("LocalTime"))

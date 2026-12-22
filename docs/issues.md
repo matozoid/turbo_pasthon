@@ -2655,7 +2655,8 @@ gone on since, the installed Java 21 is asked, and its answers are kept as the e
 the `Clock`, `now` and the system's zones; its Windows form is still to be written. Stage 3 is the unit `JavaFormat`, which becomes
 `TimeFormat`: the formatter, its builder, `Parsed`, `DecimalStyle` and `DateNames`, with English built in; `dateNames(locale)` of `lib/icu`
 gives other languages. `lib/icu` uses the new units already, so the example `ledger` doesn't compile on the branch until `Time` is
-replaced. Left: stage 4, the unit `Calendars`; then the new units take the place of `Time` and `Clock`. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
+replaced. Stage 4 is the unit `JavaCalendars`, which becomes `Calendars`: the Japanese, Minguo, Thai Buddhist
+and Hijrah calendars, and the formatter and `lib/icu` know them. Left: the new units take the place of `Time` and `Clock`. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
 
 - The JDK of now isn't ThreeTen-Backport in all: `Duration.toMillis` and `Instant.until` round toward zero, quarters are added as years
   first, an `Instant` is read with an offset. Java 21 is followed.
@@ -2669,7 +2670,8 @@ replaced. Left: stage 4, the unit `Calendars`; then the new units take the place
 - The calls that panic have the JDK's messages, with our names of the fields (`NanosecondOfSecond`).
 - The tests of ThreeTen-Backport are translated by a program, `port/port.sh` in the case std.java-time-tests: 1281 tests, and those that
   expect an exception, which make 756 calls (std.java-time-mistakes). 1228 tests or rows are left out, each with its reason in
-  `port/skipped.txt`: most give a `null` or are about Java's serialized form. It has to run again for stage 4. They found
+  `port/skipped.txt`: most give a `null` or are about Java's serialized form. The tests of the calendars are translated by hand, 26 of
+  them (`Calendars.pst`); the backport's tables of Hijrah dates are of another method than the JDK's, so they aren't. They found
   two faults that the comparison hadn't: `Duration` plus an amount overflowed at the very edge where the result fits, and
   `LocalTime.ofInstant` panicked for the first and the last instants. The tests of the formatter's inner classes are in
   `port/parsers.pst`, written by hand through the public builder, and `Rows.java` adds the rows of the backport's own providers.
@@ -2682,6 +2684,9 @@ replaced. Left: stage 4, the unit `Calendars`; then the new units take the place
 - The names of `lib/icu` are of a newer CLDR than Java 21's, so a text can differ (`n.Chr.` for `n. Chr.` in Dutch, `Monday 3 August` for
   `Monday, 3 August` in British English); of 377 texts in 13 languages 31 do. For `ofLocalizedPattern` ICU gives the lengths that were asked
   (`maandag 3 augustus` for `MMMMEEEEd`), where Java gives the nearest that it has (`ma 3 aug`).
+- The calendars, compared with Java 21: dates, date-times and fields (`Calendars.java`), calls that panic (`CalendarMistakes.java`), and 3152 texts written
+  and read (`CalendarText.java`). What differs are faults of Java's, listed in docs/java-time.md; the comparison leaves them out. With `lib/icu`, 924 texts in 11
+  languages: 12 differ, by the newer CLDR (`Hijri Calendar` for `Islamic Calendar`, and the spelling of a month in Persian).
 - Zones, compared for the 591 that Java 21 and the system both have, at tzdata 2026f. 477 have the same offsets at all times. The
   others differ almost only before 1970, where Java's data gives one zone the history of another (Amsterdam that of Brussels).
 - A TZif file has less than Java's own data, so three things can differ. The **standard offset** has to be derived from the flag for

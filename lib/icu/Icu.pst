@@ -13,7 +13,7 @@ unit Icu
 
   Threads: any, as each call opens the formatter that it uses. }
 
-uses C, JavaClock, JavaFormat, JavaTime, LibC, Strings
+uses C, JavaCalendars, JavaClock, JavaFormat, JavaTime, LibC, Strings
 
 type
     { The unit of a relative time. }
@@ -101,6 +101,14 @@ external "libicuuc.so.74"
     symbol("uloc_getVariant_74") function ulocGetVariant(
         id: CString,
         variant: Pointer,
+        capacity: CInt,
+        status: Ptr[CInt],
+    ): CInt
+    symbol("uloc_getDisplayKeywordValue_74") function ulocGetDisplayKeywordValue(
+        id: CString,
+        keyword: CString,
+        displayLocale: CString,
+        name: Pointer,
         capacity: CInt,
         status: Ptr[CInt],
     ): CInt
@@ -788,6 +796,7 @@ export unsafe function dateNames(locale: String, readsZones: Boolean := false): 
     r.decimals := decimalsOf(id)
     r.template := (t) => Some(bestPattern(id, skeleton: t))
     r.zoneText := (zone, style, kind) => zoneName(id, zone: zone, isFull: style = TextStyle.Full, kind: kind)
+    r.calendars := (c) => calendarNames(locale, c: c)
     if readsZones then
         r.zoneNames := zoneNamesOf(id, known: r.zoneNames)
     return r
@@ -798,8 +807,57 @@ const
 
 { ICU's ID of `locale`, with the ISO calendar, whatever calendar its people use. }
 function gregorian(locale: String): String
+    return withCalendar(locale, calendar: "gregorian")
+
+function withCalendar(locale, calendar: String): String
     let id := icuId(locale)
-    return if id.find("@") is Some(_) then "{id};calendar=gregorian" else "{id}@calendar=gregorian"
+    return if id.find("@") is Some(_) then "{id};calendar={calendar}" else "{id}@calendar={calendar}"
+
+{ What the calendar in `id` is called in `locale`. }
+unsafe function calendarName(locale, id: String): String
+    let language := icuId(locale)
+    return utf16Result((buffer, capacity, st) => ulocGetDisplayKeywordValue(
+        id.toCString(),
+        keyword: "calendar".toCString(),
+        displayLocale: language.toCString(),
+        name: buffer,
+        capacity: capacity,
+        status: st,
+    ))
+
+{ The names of a calendar that isn't the ISO one. }
+unsafe function calendarNames(locale: String, c: Chronology): CalendarNames
+    let id := withCalendar(locale, calendar: c.calendarType())
+    let f := openPattern(id, pattern: "y", zone: "UTC")
+    { a day of each era that ICU has a name for; the narrow name comes only with a date }
+    let days: List[LocalDate] := case c of
+        Iso, Hijrah: [localDate(2000, month: 1, day: 1)]
+        Japanese: for e in JapaneseEra do e.firstDay().plusYears(5)
+        Minguo: [localDate(1900, month: 1, day: 1), localDate(2000, month: 1, day: 1)]
+        ThaiBuddhist: [localDate(2000, month: 1, day: 1)]
+    { ICU has all the eras of Japan's history, and Meiji is number 232 }
+    let first := if c = Chronology.Japanese then 232 else 0
+    let eras := styles(f, kinds: [EraNames, Eras], first: first, count: days.length())
+    let narrowEras := for d in days do formatPattern(id, pattern: "GGGGG", ms: Real(d.toEpochDay()) * 86400000.0)
+    let months := if c = Chronology.Hijrah then styles(
+        f,
+        kinds: [Months, ShortMonths, NarrowMonths, StandaloneMonths, StandaloneMonths + 1, StandaloneMonths + 2],
+        first: 0,
+        count: 12,
+    ) else []
+    udatClose(f)
+    var names := [eras[0], eras[1], narrowEras]
+    if c = Chronology.ThaiBuddhist then
+        { the years before it have the name of those before the year 1, as in Java }
+        let before := formatPattern(gregorian(locale), pattern: "G", ms: BeforeYear1)
+        names := for n in names do concat([before], n)
+    return CalendarNames(
+        name: if c = Chronology.Iso then c.id() else calendarName(locale, id: id),
+        eras: byStyle(names),
+        months: if months.length() > 0 then byStyle(months) else [:],
+        datePatterns: for style := 0 to 3 do stylePattern(id, date: style, time: NoStyle),
+        template: (t) => Some(bestPattern(id, skeleton: t)),
+    )
 
 { The texts of each style, in the order Full, Short, Narrow, and then those that stand by themselves. }
 function byStyle(texts: List[List[String]]): Map[TextStyle, List[String]]
@@ -1287,7 +1345,13 @@ test "names for a DateTimeFormatter"
     assert Month.January.displayName(TextStyle.Short, names: fr) = "janv."
     assert DayOfWeek.Monday.displayName(TextStyle.Short, names: fr) = "lun."
     assert rfc1123DateTime().withNames(fr).format(at) = "Mon, 3 Aug 2026 15:04:05 +0200"
-    assert dateNames("ja").eras.get(TextStyle.Full) = Some(["紀元前", "西暦"])
+    let ja := dateNames("ja")
+    assert ja.eras.get(TextStyle.Full) = Some(["紀元前", "西暦"])
+    let long := localizedDate(FormatStyle.Long, names: ja).withChronology(Chronology.Japanese)
+    assert long.format(monday) = "令和8年8月3日"
+    assert long.parse("令和8年8月3日").value().toLocalDate() = Ok(monday)
+    let thai := localizedDate(FormatStyle.Long, names: dateNames("th")).withChronology(Chronology.ThaiBuddhist)
+    assert thai.format(monday) = "3 สิงหาคม 2569"
     { a language whose people count years and write digits in another way }
     assert localizedDate(FormatStyle.Long, names: dateNames("th")).format(monday) = "3 สิงหาคม ค.ศ. 2026"
     let ar := dateNames("ar-EG")

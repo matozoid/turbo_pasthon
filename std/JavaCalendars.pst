@@ -72,7 +72,7 @@ const
     HijrahStart = -31_826
     HijrahStop = 74_839
     { For each year from 1300 four hexadecimal digits: on which day it starts, as 8 more than the difference from years of 10631 / 30 days,
-      and which months have 30 days, January the lowest bit. These are the Umm al-Qura calendar's, as Java 21 answers them. }
+      and which months have 30 days, Muharram the lowest bit. These are the Umm al-Qura calendar's, as Java 21 answers them. }
     HijrahYears = [
         "855582ab893782b68576936c8b559aaa9956849e895d82ba85b593aa8b4b9a96952e82ad856d9b5a97529f259e8a9d169a56",
         "8ab596b49da99b929b25864b8a9b935a86d995d49da59d4a9a959536897592f486e996d496a98535825d84bd89ba93b49b69",
@@ -142,6 +142,23 @@ export function date(this: Chronology, d: ChronoLocalDate): ChronoLocalDate
         ThaiBuddhist: d.toThaiBuddhistDate()
         Hijrah: d.toHijrahDate()
 
+{ Whether the calendar has this date, which `date` wants. }
+export function isValidDate(this: Chronology, year, month, day: Integer): Boolean
+    if month < 1 or month > 12 or day < 1 or not (year in this.range(ChronoField.Year)) then return false
+    return day <= this.lengthOfMonth(year, month: month)
+
+{ Whether the calendar has the day `day`: the Japanese one begins in 1873, and the Hijrah one has the years 1300 to 1600. }
+export function isValidDate(this: Chronology, day: LocalDate): Boolean
+    return case this of
+        Japanese: day >= firstJapaneseDay()
+        Hijrah: day.toEpochDay() >= HijrahStart and day.toEpochDay() < HijrahStop
+        Iso, Minguo, ThaiBuddhist: true
+
+{ How many days a month of a year has. }
+export function lengthOfMonth(this: Chronology, year, month: Integer): Integer
+    if this = Chronology.Hijrah then return this.isoDate(year, month: month, day: 1).toHijrahDate().lengthOfMonth()
+    return this.isoDate(year, month: month, day: 1).lengthOfMonth()
+
 export function dateYearDay(this: Chronology, year, day: Integer): ChronoLocalDate
     return this.date(this.isoYearDay(year, day: day))
 
@@ -193,7 +210,7 @@ export function prolepticYear(this: Chronology, era: Era, year: Integer): Intege
         JapaneseEra(e): japaneseYear(e, year: year)
 
 function japaneseYear(era: JapaneseEra, year: Integer): Integer
-    let r := era.start().year() + year - 1
+    let r := era.firstDay().year() + year - 1
     assert year >= 1 and r <= era.stop().year(), "Invalid yearOfEra value"
     return r
 
@@ -249,7 +266,7 @@ export function range(this: Chronology, field: ChronoField): ValueRange
         if field = ChronoField.YearOfEra then
             return valueRange(
                 1,
-                maximum: r.minimum() + LocalDate.max().year() - JapaneseEra.Reiwa.start().year(),
+                maximum: r.minimum() + LocalDate.max().year() - JapaneseEra.Reiwa.firstDay().year(),
                 smallestMaximum: Some(15),
             )
     return r
@@ -282,7 +299,8 @@ function isAligned(field: ChronoField): Boolean
 function firstJapaneseDay(): LocalDate
     return localDate(1873, month: 1, day: 1)
 
-function start(this: JapaneseEra): LocalDate
+{ The first day of an era. }
+export function firstDay(this: JapaneseEra): LocalDate
     return case this of
         Meiji: localDate(1868, month: 1, day: 1)
         Taisho: localDate(1912, month: 7, day: 30)
@@ -293,23 +311,18 @@ function start(this: JapaneseEra): LocalDate
 { The last day of an era. }
 function stop(this: JapaneseEra): LocalDate
     if this = JapaneseEra.Reiwa then return LocalDate.max()
-    return JapaneseEra(Integer(this) + 1).start().minusDays(1)
+    return JapaneseEra(Integer(this) + 1).firstDay().minusDays(1)
 
 function japaneseEra(day: LocalDate): JapaneseEra
     var r := JapaneseEra.Meiji
     for e in JapaneseEra do
-        if day >= e.start() then
+        if day >= e.firstDay() then
             r := e
     return r
 
 { `day`, which has to be one of this calendar. }
 function checked(this: Chronology, day: LocalDate): LocalDate
-    case this of
-        Japanese: assert day >= firstJapaneseDay(), "JapaneseDate before Meiji 6 is not supported"
-        Hijrah:
-            let n := day.toEpochDay()
-            assert n >= HijrahStart and n < HijrahStop, "Hijrah date out of range"
-        Iso, Minguo, ThaiBuddhist: pass
+    assert this.isValidDate(day), if this = Chronology.Hijrah then "Hijrah date out of range" else "JapaneseDate before Meiji 6 is not supported"
     return day
 
 { The ISO year for a year of a calendar that has the ISO months. }
@@ -325,7 +338,7 @@ function isoDate(this: Chronology, year, month, day: Integer): LocalDate
 
 function isoDate(this: Chronology, era: Era, year, month, day: Integer): LocalDate
     if era is JapaneseEra(e) then
-        let y := e.start().year() + year - 1
+        let y := e.firstDay().year() + year - 1
         let isIn := year >= 1 and isValidDate(y, month: month, day: day) and japaneseEra(localDate(y, month: month, day: day)) = e
         assert isIn, "year, month, and day not valid for Era"
     return this.isoDate(this.prolepticYear(era, year: year), month: month, day: day)
@@ -342,7 +355,7 @@ function isoYearDay(this: Chronology, era: Era, year, day: Integer): LocalDate
         assert year >= 1, "Invalid parameters"
     let y := this.prolepticYear(era, year: year)
     if era is JapaneseEra(e) then
-        let n := if year = 1 then day + e.start().dayOfYear() - 1 else day
+        let n := if year = 1 then day + e.firstDay().dayOfYear() - 1 else day
         assert day >= 1 and n <= (if isLeapYear(y) then 366 else 365), "Invalid parameters"
         let d := this.isoYearDay(y, day: n)
         assert japaneseEra(d) = e, "Invalid parameters"
@@ -406,7 +419,7 @@ function day(this: Chronology, day: LocalDate): CalendarDay
         Iso, Japanese, Hijrah: day.year()
     var ofYear := day.dayOfYear()
     if this = Chronology.Japanese then
-        let first := japaneseEra(day).start()
+        let first := japaneseEra(day).firstDay()
         if first.year() = year then
             ofYear := ofYear - first.dayOfYear() + 1
     return CalendarDay(year: year, month: day.monthValue(), day: day.dayOfMonth(), dayOfYear: ofYear)
@@ -475,7 +488,7 @@ function eraValue(c: Chronology, iso: LocalDate): Integer
 
 function yearOfEra(c: Chronology, iso: LocalDate): Integer
     let year := c.day(iso).year
-    if c = Chronology.Japanese then return year - japaneseEra(iso).start().year() + 1
+    if c = Chronology.Japanese then return year - japaneseEra(iso).firstDay().year() + 1
     return if year >= 1 then year else 1 - year
 
 export function isLeapYear[D: ChronoDate](this: D): Boolean
@@ -495,7 +508,7 @@ export function lengthOfYear[D: ChronoDate](this: D): Integer
     if c = Chronology.Hijrah then return hijrahYearLength(c.day(iso).year)
     if c = Chronology.Japanese then
         let e := japaneseEra(iso)
-        let first := max(e.start(), localDate(iso.year(), month: 1, day: 1))
+        let first := max(e.firstDay(), localDate(iso.year(), month: 1, day: 1))
         let last := min(e.stop(), localDate(iso.year(), month: 12, day: 31))
         return last.dayOfYear() - first.dayOfYear() + 1
     return iso.lengthOfYear()
@@ -564,7 +577,7 @@ function yearsOfEra(c: Chronology, iso: LocalDate): ValueRange
         let e := japaneseEra(iso)
         let last := e.stop()
         let isPast := iso.toMonthDay() > last.toMonthDay()
-        return valueRange(1, maximum: last.year() - e.start().year() + 1 - (if isPast then 1 else 0))
+        return valueRange(1, maximum: last.year() - e.firstDay().year() + 1 - (if isPast then 1 else 0))
     let years := c.range(ChronoField.Year)
     return valueRange(1, maximum: if c.day(iso).year >= 1 then years.maximum() else 1 - years.minimum())
 

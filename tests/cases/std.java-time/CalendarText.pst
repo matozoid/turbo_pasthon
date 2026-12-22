@@ -1,0 +1,72 @@
+program CalendarText
+
+{ Writes and reads dates of other calendars: a row of calendartext.txt, of CalendarText.java, says what, and the outcome here goes behind it. }
+
+uses IO, JavaCalendars, JavaClock, JavaFormat, JavaTime, Strings
+
+{ `p` with its fields in the order of their names, as the program in Java has them. }
+function text(p: Result[Parsed, String]): String
+    case p of
+        Ok(r):
+            let parts := "{r}".slice(1, stop: "{r}".byteLength()).split("}")
+            var fields := parts[0].split(", ")
+            fields.sort()
+            return "\{{fields.join(", ")}}{parts[1]}"
+        Err(_): return "refused"
+
+function writes(d: ChronoLocalDate, f: DateTimeFormatter): String
+    return case d of
+        LocalDate(x): f.format(x)
+        JapaneseDate(x): f.format(x)
+        MinguoDate(x): f.format(x)
+        ThaiBuddhistDate(x): f.format(x)
+        HijrahDate(x): f.format(x)
+
+function style(name: String): FormatStyle
+    for s in FormatStyle do
+        if "{s}" = name then return s
+    return FormatStyle.Short
+
+{ With the calendar's `id`, or its name. }
+function named(isId: Boolean, before: String := ""): DateTimeFormatter
+    var b := dateTimeFormatterBuilder()
+    if before <> "" then b.appendPattern(before)
+    if isId then
+        b.appendChronologyId()
+    else
+        b.appendChronologyText(TextStyle.Full)
+    return b.toFormatter()
+
+{ Java can't write the week of a month of a Japanese date, nor the quarter of a Hijrah one; here that panics. }
+function canWrite(c: Chronology, pattern: String): Boolean
+    return not (
+        c = Chronology.Japanese
+        and pattern = "F"
+        or c = Chronology.Hijrah
+        and pattern.toLowerCase().startsWith("q")
+    )
+
+function outcome(c: Chronology, kind, how, what: String): String
+    if kind = "readId" or kind = "readName" then return text(named(kind = "readId").withChronology(c).parse(what))
+    if kind = "readWithId" then return text(named(true, before: how).withChronology(c).parse(what))
+    if kind = "zoned" then
+        let z := ZonedDateTime.parse(what, find: (id) => zoneId(id)).value()
+        return ofPattern(how).withChronology(c).withZone(zoneId("Asia/Tokyo").value()).format(z)
+    for s in ResolverStyle do
+        if "{s}" = kind then return text(ofPattern(how).withChronology(c).withResolverStyle(s).parse(what))
+    let d := LocalDate.parse(what).value()
+    if (kind = "write" or kind = "own") and not canWrite(c, pattern: how) then return "refused"
+    return case kind of
+        "write": ofPattern(how).withChronology(c).format(d)
+        "own": writes(c.date(d), f: ofPattern(how))
+        "localized": localizedDate(style(how)).withChronology(c).format(d)
+        "localizedIso": writes(c.date(d), f: localizedDate(style(how)))
+        "template": ofLocalizedPattern(how).withChronology(c).format(d)
+        "id": writes(c.date(d), f: named(true))
+        "name": writes(c.date(d), f: named(false))
+        "iso": "{isoLocalDate().withChronology(c).format(d)} {writes(c.date(d), f: isoLocalDate())}"
+        else: "?"
+
+while readln().value() is Some(line) do
+    let p := line.split("|")
+    writeln("{p[0]}|{p[1]}|{p[2]}|{p[3]}|{outcome(chronology(p[0]).value(), kind: p[1], how: p[2], what: p[3])}")

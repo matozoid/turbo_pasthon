@@ -1,6 +1,6 @@
 program FormatDamage
 
-uses Env, IO, JavaClock, JavaFormat, JavaTime, Strings
+uses Env, IO, JavaCalendars, JavaClock, JavaFormat, JavaTime, Strings
 
 { Texts that a user types, and patterns too, may be anything (#452): none makes the formatter panic, and a date that was read is written
   and read again as the same one. The argument is where the random numbers begin. }
@@ -34,6 +34,13 @@ procedure use(var this: Run, f: DateTimeFormatter, text: String)
             _ := p.toMonth()
             _ := p.toDayOfWeek()
             _ := p.toZoneOffset()
+            _ := p.toJapaneseDate()
+            _ := p.toHijrahDate()
+            if p.toMinguoDate() is Ok(d) then _ := "{d}{d.toThaiBuddhistDate()}"
+            let g := ofPattern("uuuu-MM-dd").withChronology(p.chronology())
+            if p.toChronoLocalDate() is Ok(d) and g.parse(g.format(d.toLocalDate())).value().toChronoLocalDate() <> Ok(d) then
+                inc(var this.wrong)
+                writeln("{f} {text}: {d}")
             if p.toZonedDateTime() is Ok(z) and ZonedDateTime.parse(
                 isoZonedDateTime().format(z),
                 formatter: isoZonedDateTime(),
@@ -47,6 +54,15 @@ procedure use(var this: Run, f: DateTimeFormatter, text: String)
                 inc(var this.wrong)
                 writeln("{f} {text}: {d}")
 
+{ Whether the calendar has the fields of `pattern`. }
+function isWritable(c: Chronology, pattern: String): Boolean
+    return not (
+        c = Chronology.Japanese
+        and pattern.find("F") is Some(_)
+        or c = Chronology.Hijrah
+        and pattern.find("Q") is Some(_)
+    )
+
 let letters := [
     "u", "uu", "uuuu", "y", "yy", "yyyy", "G", "GGGG", "M", "MM", "MMM", "MMMM", "MMMMM", "d", "dd", "D", "DDD", "Q",
     "QQQ", "E", "EEEE", "e", "c", "w", "ww", "W", "F", "Y", "YY", "YYYY", "a", "B", "BBBB", "H", "HH", "h", "k", "K",
@@ -58,17 +74,18 @@ let parts := [
     "in the afternoon", "Mar", "March", "M", "Thu", "Thursday", "AD", "BC", "Q1", "1st quarter", "+01:00", "-18:00",
     "+19", "Z", "GMT", "GMT+1", "UTC-3", "CET", "Europe/Amsterdam", "T", ".5", "9223372036854775807",
     "-9223372036854775808", "99999999999999999999", "999999999", "1000000000", "é", "'", "/", "1", "2", "7", "366",
-    "53",
+    "53", "Reiwa", "Heisei", "Sh\u{14D}wa", "Minguo", "BE", "AH", "Rajab", "1445", "113", "2567", "64", "1300", "1600",
 ]
 var run := Run(seed: Integer.parse(args()[0]).getOr(1))
 let at := localDate(2026, month: 10, day: 25).atTime(2, minute: 30, second: 5, nanosecond: 7).atZone(zoneId("Europe/Amsterdam").value())
 for i := 1 to 60_000 do
     let pattern := (for j := 0 to run.pick(5) do letters[run.pick(letters.length())]).join()
     if readPattern(pattern) is Ok(made) then
-        let f := made.withResolverStyle(ResolverStyle(run.pick(3)))
+        let calendar := Chronology(run.pick(5))
+        let f := made.withResolverStyle(ResolverStyle(run.pick(3))).withChronology(calendar)
         { its own text with a part of it changed, or parts that fit nothing }
         var text := (for j := 0 to run.pick(5) do parts[run.pick(parts.length())]).join()
-        if run.pick(4) > 0 and pattern.find("p") is None then
+        if run.pick(4) > 0 and pattern.find("p") is None and isWritable(calendar, pattern: pattern) then
             let own := f.format(at)
             let cut := run.pick(own.charCount() + 1)
             let chars := for c in own do "{c}"
@@ -81,7 +98,7 @@ for i := 1 to 60_000 do
 let numbers := [
     "0", "1", "-1", "2", "7", "12", "13", "31", "59", "60", "366", "2026", "-2026", "999999999", "1000000000",
     "-999999999", "86399", "86400", "365241780471", "31556889864403199", "-31557014167219200", "999999999999999999",
-    "9223372036854775807", "-9223372036854775808",
+    "9223372036854775807", "-9223372036854775808", "1300", "1445", "1600", "17345", "1872", "1873",
 ]
 let week := sundayStart()
 var fields: List[TemporalField] := [
@@ -102,5 +119,8 @@ for i := 1 to 60_000 do
         b.appendLiteral(' ')
         texts.add("{numbers[run.pick(if run.pick(2) = 0 then 13 else numbers.length())]} ")
     let zone := [None, Some(utc()), Some(zoneId("Europe/Amsterdam").value())][run.pick(3)]
-    run.use(b.toFormatter().withResolverStyle(ResolverStyle(run.pick(3))).withZone(zone), text: texts.join())
+    run.use(
+        b.toFormatter().withResolverStyle(ResolverStyle(run.pick(3))).withZone(zone).withChronology(Chronology(run.pick(5))),
+        text: texts.join(),
+    )
 writeln("{run.read} read, {run.wrong} wrong")

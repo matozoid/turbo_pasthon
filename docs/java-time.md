@@ -15,7 +15,7 @@ those that `javap` gives for Java 21.
 | `Calendars` | the Japanese, Minguo, Thai Buddhist and Hijrah calendars, with the table of the last |
 | `Clock` | clocks, `now`, and the zones of the system by name |
 
-Units can't use each other in a circle (`E0107`), so `TimeFormat` uses `Time` and `Clock`, and `Clock` uses `Time`.
+Units can't use each other in a circle (`E0107`), so `Clock` uses `Time`, `Calendars` uses both, and `TimeFormat` uses all three.
 
 ## What goes for every type
 
@@ -42,7 +42,7 @@ Units can't use each other in a circle (`E0107`), so `TimeFormat` uses `Time` an
 | `toString` | `toString`, `"{x}"`, with the JDK's text | |
 | `from(temporal)` | `toX()`: `dt.toLocalDate()` | §2.5; what can't be converted doesn't compile |
 | `query(q)`, `adjustInto(t)`, `addTo(t)`, `subtractFrom(t)` | none: they are how the JDK's interfaces call each other. `x.toX()`, `t.with(...)`, also with a `Month`, a `Year` and the like, `t + amount` and `t - amount` do it | |
-| `getChronology()`, `getEra()` | `get(ChronoField.Era)`; the rest with the other calendars, later | |
+| `getChronology()`, `getEra()` | `get(ChronoField.Era)`; `chronology()` and `era()` of a `ChronoLocalDate`, in `Calendars` | |
 | `values()`, `valueOf(name)` | what each enum has (§4.6) | |
 
 A value out of range, or a field that a type doesn't have, is a panic, with the JDK's message. `isValidDate(y, month: m, day: d)`
@@ -119,7 +119,7 @@ type with a `now`; that of an `Instant` is `Instant.now()`. `=` of two clocks is
 **`DateTimeFormatter`**: `ofPattern(p)`, with `names` for the `Locale`; `localizedDate(style)`, `localizedTime(style)` and `localizedDateTime(date, time: style)` for
 `ofLocalizedDate`, `ofLocalizedTime`, `ofLocalizedDateTime`, and `ofLocalizedPattern(skeleton)`; the 15 constants, `ISO_LOCAL_DATE` to `RFC_1123_DATE_TIME`, are `isoLocalDate()` to `rfc1123DateTime()`. `names()`, `withNames(n)`
 for `getLocale` and `withLocale`, and `localizedBy(n)`, which takes the digits of the language too; `decimalStyle()`, `zone()`, `resolverStyle()`, `resolverFields()`, each with its `withDecimalStyle`, `withZone`,
-`withResolverStyle`, `withResolverFields`; `withChronology` with the other calendars. `f.format(x)`, `f.formatTo(x, var into)`;
+`withResolverStyle`, `withResolverFields`; `chronology()`, `withChronology(c)`. `f.format(x)`, `f.formatTo(x, var into)`;
 `f.parse(text)` gives a `Parsed`, whose fields are read with `get` and which has `toLocalDate()` and the like, each a `Result`; that is
 also `parseBest`. `parseUnresolved(text, var position)`. `Parsed` has `excessDays()` and `leapSecond()` for `parsedExcessDays` and `parsedLeapSecond`.
 `toFormat` is for `java.text`, which we don't have. `readPattern(p)` isn't in the JDK: it is `ofPattern` with a `Result`, for a pattern that a user typed.
@@ -129,7 +129,7 @@ also `parseBest`. `parseUnresolved(text, var position)`. `Parsed` has `excessDay
 `parseStrict`, `parseLenient`, `parseDefaulting`, `appendValue`, `appendValueReduced`, `appendFraction`, `appendText`, `appendInstant`, `appendOffsetId`,
 `appendOffset`, `appendLocalizedOffset`, `appendZoneId`, `appendZoneRegionId`, `appendZoneOrOffsetId`, `appendZoneText`, `appendGenericZoneText`,
 `appendLocalized`, `appendLiteral`, `appendDayPeriodText`, `append`, `appendOptional`, `appendPattern`, `padNext`, `optionalStart`, `optionalEnd`,
-`toFormatter`. `appendChronologyId` and `appendChronologyText` with the other calendars. `localizedDateTimePattern(...)` for `getLocalizedDateTimePattern`.
+`appendChronologyId`, `appendChronologyText`, `toFormatter`. `localizedDateTimePattern(...)` for `getLocalizedDateTimePattern`.
 
 **`DecimalStyle`**: `decimalStyle(zeroDigit: '0', ...)`, and `ofNames(n)` for `of(Locale)`, `ofDefaultLocale`, `getAvailableLocales`; `zeroDigit()`,
 `positiveSign()`, `negativeSign()`, `decimalSeparator()`, each with its `withZeroDigit`, `withPositiveSign`, `withNegativeSign`, `withDecimalSeparator`.
@@ -166,12 +166,43 @@ Tried in Java 21 and in Pasthon on 2026-12-22:
 
 ## The other calendars
 
-`JapaneseDate`, `MinguoDate`, `ThaiBuddhistDate` and `HijrahDate`, each with its era, made from a `LocalDate` and turned into one. The first
-three are the ISO date with another year. They come last, but `TimeFormat` allows for a calendar (`withChronology`) from the start.
+`Calendars` has `JapaneseDate`, `MinguoDate`, `ThaiBuddhistDate` and `HijrahDate`, each with its era. The first three are the ISO date with
+another year. `ChronoLocalDate` is a union of these four and `LocalDate`.
+
+| JDK | Pasthon |
+|---|---|
+| `JapaneseDate.of(y, m, d)`, `of(era, y, m, d)`, `ofYearDay(...)`, `now(...)` | `japaneseDate(y, month: m, day: d)`, with the era first, or with `dayOfYear`; `JapaneseDate.now(...)`; the same for each |
+| `JapaneseDate.from(date)`, `LocalDate.from(date)` | `date.toJapaneseDate()`, `date.toLocalDate()` |
+| `getEra()`, `getChronology()`, `lengthOfMonth()`, `isLeapYear()`, `get`, `with`, `plus`, `until` | `era()`, `chronology()`, and the names that a `LocalDate` has |
+| `JapaneseChronology.INSTANCE` and the other four | `Chronology.Japanese`, `Minguo`, `ThaiBuddhist`, `Hijrah`, `Iso`: an enum |
+| `Chronology.of(id)`, `ofLocale(l)`, `getAvailableChronologies()` | `chronology(id)`, a `Result`; `chronologyOfLocale(tag)`, a `Result`; a `for` over the enum |
+| `date`, `dateYearDay`, `dateEpochDay`, `dateNow`, `localDateTime`, `zonedDateTime`, `period`, `isLeapYear`, `prolepticYear`, `eraOf`, `eras`, `range`, `epochSecond` of a `Chronology` | the same names |
+| `getDisplayName(style, locale)` of a `Chronology` or an era | `displayName`, in `TimeFormat` |
+| `ChronoLocalDateTime<D>`, `ChronoZonedDateTime<D>`, `ChronoPeriod` | the same names, `ChronoLocalDateTime[D]` |
+| `IsoEra.CE`, `JapaneseEra.REIWA`, ... | `IsoEra.Ce`, `JapaneseEra.Reiwa`; `value()` |
+| `TemporalAdjusters.lastDayOfMonth()` on such a date | `lastDayOfMonth[HijrahDate]()`: the type of the date has to be named |
+
+`withChronology(c)` of a formatter writes and reads dates of a calendar. A `Parsed` has `chronology()`, `toChronoLocalDate()` and
+`toJapaneseDate()` and the like. `dateNames(locale)` of `lib/icu` has the names of the calendars too.
+
+Not in the JDK: `isValidDate` and `lengthOfMonth(year, month: m)` of a `Chronology`, to ask first about numbers from outside, and `firstDay()` of a
+`JapaneseEra`. Left out: a calendar of a program's own (`AbstractChronology`), which the enum doesn't allow, and an era of Japan that is given to Java as a
+property of the system.
 
 For `HijrahDate` ThreeTen-Backport is no source: it calculates by an older method, and the JDK has the Umm al-Qura calendar of
-the years 1300 to 1600. Java 21 refused all 13 dates tried from the backport's tests. So the lengths of the months are asked of
+the years 1300 to 1600. Java 21 refused all 13 dates tried from the backport's tests. So the lengths of the months were asked of
 Java, and its answers are the tests.
+
+**Where Java 21 has it wrong**, and ours differs:
+
+- A text with the time 24:00 and a date of another calendar is refused, with "Chronology mismatch". Ours is the next day, as with an ISO date.
+- `unitsUntil` in hours of a `ChronoLocalDateTime` counts one too many when the time of day of the end is the earlier one.
+- `IsoFields.DAY_OF_QUARTER` of a Minguo, Thai or Japanese date asks whether the calendar's own year is a leap year, so it is a day off in some
+  years, and negative in the first year of a Japanese era.
+- `HijrahChronology.dateYearDay(1445, 0)` is a day of 1444, and the year 1601 gives an `ArrayIndexOutOfBoundsException`. Ours refuses both.
+- `MinguoDate.with(ERA, n)` takes any `n`. Ours takes 0 and 1.
+- The week of a week-based year can't be set in the last year of a Japanese era.
+- The last years of the range of a `JapaneseDate` come from an overflow in `java.util.Calendar`.
 
 ## Decided
 
