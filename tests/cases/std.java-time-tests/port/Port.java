@@ -238,7 +238,6 @@ class Port {
         if (!(m.getMethodSelect() instanceof MemberSelectTree s)) throw new No("call of " + name);
         ExpressionTree on = s.getExpression();
         String self = simple(ty(on)), o = paren(on);
-        if (name.equals("equals") && self.equals("Clock")) { if (!simple(ty(a.get(0))).equals("Clock")) throw new No("equals of another type"); return "(" + o + ".toString() = " + paren(a.get(0)) + ".toString())"; }
         if (name.equals("equals")) { if (!simple(ty(a.get(0))).equals(self)) throw new No("equals of another type"); return o + " = " + paren(a.get(0)); }
         if (name.equals("toString")) return o + ".toString()";
         if (name.equals("compareTo")) throw new No(simple(ty(a.get(0))).equals(self) ? "compareTo other than with 0" : "compareTo of another type");
@@ -320,7 +319,6 @@ class Port {
                         case "assertNull" -> line(d, "assert " + asOption(a.get(0)) + " is None");
                         case "assertEquals", "assertSame" -> {
                             ExpressionTree p = a.get(0), q = a.get(1);
-                            if (simple(ty(p)).equals("Clock") && simple(ty(q)).equals("Clock")) { line(d, "assert " + paren(p) + ".toString() = " + paren(q) + ".toString()"); return; } // clocks have no `=`
                             if (q instanceof LiteralTree nl && nl.getValue() == null) { line(d, "assert " + asOption(p) + " is None"); return; }
                             if (isTrue(q, "true")) line(d, "assert " + tr(p)); else if (isTrue(q, "false")) line(d, "assert not " + (p instanceof MethodInvocationTree pm && !Set.of("equals", "isAfter", "isBefore", "isValidValue", "isValidIntValue").contains(el(pm).getSimpleName().toString()) ? tr(p) : "(" + tr(p) + ")"));
                             else if (p instanceof MethodInvocationTree pm && el(pm).getSimpleName().contentEquals("compareTo")) { String o = switch (tr(q)) { case "-1" -> "Less"; case "0" -> "Equal"; case "1" -> "Greater"; default -> throw new No("compareTo as a number"); }; line(d, "assert compare(" + tr(((MemberSelectTree) pm.getMethodSelect()).getExpression()) + ", b: " + tr(pm.getArguments().get(0)) + ") = Order." + o); }

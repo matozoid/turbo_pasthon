@@ -114,7 +114,7 @@ and `abbreviation(at)`, such as `CET`. `ZonedDateTime.parse(text, find: f)` and 
 `system`, `systemUTC`, `systemDefaultZone`; `fixedClock(i, zone: z)` for `fixed`, `offsetClock(c, by: d)` for `offset`, `tickClock(c, every: d)` for `tick`,
 `tickMillis`, `tickSeconds` and `tickMinutes`; `clock(read, zone: z)` for one of your own; `instant()`, `toEpochMillisecond()` for `millis`,
 `zone()`, `withZone(z)`. The zone may be left out, which is an `InstantSource`. `LocalDate.now()`, `LocalDate.now(zone)` and `LocalDate.now(clock)`, for each
-type with a `now`; that of an `Instant` is `Instant.now()`. Clocks have no `=`, as they hold a function.
+type with a `now`; that of an `Instant` is `Instant.now()`. `=` of two clocks is `equals`.
 
 **`DateTimeFormatter`**: `ofPattern(p)`, with `names` for the `Locale`; `localizedDate(style)`, `localizedTime(style)` and `localizedDateTime(date, time: style)` for
 `ofLocalizedDate`, `ofLocalizedTime`, `ofLocalizedDateTime`, and `ofLocalizedPattern(skeleton)`; the 15 constants, `ISO_LOCAL_DATE` to `RFC_1123_DATE_TIME`, are `isoLocalDate()` to `rfc1123DateTime()`. `names()`, `withNames(n)`

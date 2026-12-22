@@ -17,6 +17,12 @@ type
         timeZone: ZoneId
         { The clock's text with that zone. }
         describe: function(ZoneId): String
+        { What tells a clock of one's own from every other one. }
+        own: Option[ref Mark] := None
+
+    { Made anew for each clock of one's own. }
+    Mark = record
+        n: Integer
 
 { -------------------------------------------------------------------------- zones }
 
@@ -109,6 +115,7 @@ export function offsetClock(clock: Clock, by: Duration): Clock
         read: () => clock.instant() + by,
         timeZone: clock.timeZone,
         describe: (z) => "OffsetClock[{clock.withZone(z)},{by}]",
+        own: clock.own,
     )
 
 { `clock` in whole steps of `every`: `tickClock(c, every: ofMinutes(1))` tells the minute. A step is a number of whole milliseconds, or
@@ -122,6 +129,7 @@ export function tickClock(clock: Clock, every: Duration): Clock
         read: () => clock.instant().steppedBy(step),
         timeZone: clock.timeZone,
         describe: (z) => "TickClock[{clock.withZone(z)},{every}]",
+        own: clock.own,
     )
 
 { `this`, without what is left of the last step of `step` nanoseconds. }
@@ -133,7 +141,7 @@ function steppedBy(this: Instant, step: Integer): Instant
 
 { A clock of your own: `read` gives the time. }
 export function clock(read: function(): Instant, zone: ZoneId := utc()): Clock
-    return Clock(read: read, timeZone: zone, describe: (z) => "Clock[{z}]")
+    return Clock(read: read, timeZone: zone, describe: (z) => "Clock[{z}]", own: Some(new(Mark(n: 0))))
 
 { The time now. }
 export function instant(this: Clock): Instant
@@ -149,7 +157,14 @@ export function zone(this: Clock): ZoneId
 
 { The same clock, in another zone. }
 export function withZone(this: Clock, zone: ZoneId): Clock
-    return Clock(read: this.read, timeZone: zone, describe: this.describe)
+    return Clock(read: this.read, timeZone: zone, describe: this.describe, own: this.own)
+
+{ Whether both are the same kind of clock, with the same instant or step, in the same zone. One made by `clock` equals only itself. }
+export function equals(a, b: Clock): Boolean
+    return a.own = b.own and a.toString() = b.toString()
+
+export procedure hash(var h: Hasher, x: Clock)
+    h.combine(x.toString())
 
 export function toString(this: Clock): String
     let describe := this.describe
@@ -272,3 +287,15 @@ test "zones from the tzdata files"
     let names := availableZoneIds()
     assert "Europe/Amsterdam" in names and "UTC" in names and names.length() > 400
     assert not ("posix/UTC" in names)
+
+test "clocks that are equal"
+    let i := Instant.ofEpochSecond(100)
+    assert fixedClock(i) = fixedClock(i) and fixedClock(i) <> fixedClock(i.plusSeconds(1))
+    assert systemClock() = systemClock() and systemClock() <> systemClock(zoneOffset(hours: 1))
+    assert tickClock(systemClock(), every: ofSeconds(1)) = tickClock(systemClock(), every: ofSeconds(1))
+    assert offsetClock(fixedClock(i), by: ofSeconds(1)) <> offsetClock(fixedClock(i), by: ofSeconds(2))
+    let mine := clock(() => i)
+    let other := clock(() => i)
+    assert mine = mine and mine.withZone(utc()) = mine and mine <> other
+    assert offsetClock(mine, by: ofSeconds(1)) = offsetClock(mine, by: ofSeconds(1))
+    assert offsetClock(mine, by: ofSeconds(1)) <> offsetClock(other, by: ofSeconds(1))

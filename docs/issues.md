@@ -2675,7 +2675,7 @@ the `Clock`, `now` and the system's zones; its Windows form is still to be writt
   daylight saving time; it isn't Java's in Paris in 1945, in Montevideo in 1923 and 1942, in Rarotonga in 1978, in Dublin from
   1968 to 1971, and in Windhoek since 2017. The time in a rule is always the one on the clock (`Wall`), where Java's may be in UTC. And
   `transitions` goes on for a year more in 25 zones before the rules take over. The offsets are the same in each case.
-- A `Clock` has no `=`, as it holds a function; its text tells what it is. `tick` of the JDK divides by zero in `millis` for a step under a
+- Two `Clock`s are equal as in the JDK: the same kind, instant or step, and zone. One made from a function of your own equals only itself. `tick` of the JDK divides by zero in `millis` for a step under a
   millisecond, which ours doesn't.
 - Input of a user: every `parse` gives an `Err`, whatever the text. Numbers that are out of range (`localDate(2026, month: 2, day: 30)`,
   `date.plusDays(999_999_999_999)`) panic, where a Java program can catch the exception; `isValidDate` and `isValidTime` ask first.
