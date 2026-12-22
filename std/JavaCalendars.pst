@@ -1,0 +1,1295 @@
+unit JavaCalendars
+
+{ Dates of other calendars than the ISO one, after `java.time.chrono` of the JDK: the Japanese, Minguo, Thai Buddhist and Hijrah calendars.
+  A `LocalDate` gives the same day in each, `today.toJapaneseDate()`, and `toLocalDate()` goes back. `Chronology` is the calendar itself.
+  A program that isn't about one of these calendars needs only `LocalDate`: this is for what a user reads and types. }
+
+uses JavaClock, JavaTime, Strings
+
+type
+    { A calendar system. }
+    export Chronology = (Iso, Japanese, Minguo, ThaiBuddhist, Hijrah)
+
+    export IsoEra = (Bce, Ce)
+    export JapaneseEra = (Meiji, Taisho, Showa, Heisei, Reiwa)
+    export MinguoEra = (BeforeRoc, Roc)
+    export ThaiBuddhistEra = (BeforeBe, Be)
+    export HijrahEra = (Ah)
+    export Era = IsoEra | JapaneseEra | MinguoEra | ThaiBuddhistEra | HijrahEra
+
+    export JapaneseDate = record
+        iso: LocalDate
+
+    export MinguoDate = record
+        iso: LocalDate
+
+    export ThaiBuddhistDate = record
+        iso: LocalDate
+
+    export HijrahDate = record
+        iso: LocalDate
+
+    { A date of any calendar. }
+    export ChronoLocalDate = LocalDate | JapaneseDate | MinguoDate | ThaiBuddhistDate | HijrahDate
+
+    { What a date of each calendar has; the other routines are made of these. }
+    export ChronoDate = trait
+        function chronology(this): Chronology
+        function toLocalDate(this): LocalDate
+        function withDay(this, day: LocalDate): This
+
+    { A date of another calendar with a time: `japanese.atTime(noon())`. }
+    export ChronoLocalDateTime[D] = record
+        date: D
+        time: LocalTime
+
+    { A date of another calendar with a time in a zone. }
+    export ChronoZonedDateTime[D] = record
+        date: D
+        at: ZonedDateTime
+
+    { Years, months and days of a calendar: a month of one isn't a month of another. }
+    export ChronoPeriod = record
+        calendar: Chronology
+        ys: Integer
+        ms: Integer
+        ds: Integer
+
+    { A day by a calendar; `year` counts through the eras. }
+    CalendarDay = record
+        year: Integer
+        month: Integer
+        day: Integer
+        dayOfYear: Integer
+
+const
+    { What the ISO year is more than that of the Minguo calendar, and that of the Thai one is more than the ISO year. }
+    MinguoShift = 1_911
+    ThaiShift = 543
+    FirstHijrahYear = 1_300
+    LastHijrahYear = 1_600
+    { the epoch day of the first day of 1300, and of the one after 1600 }
+    HijrahStart = -31_826
+    HijrahStop = 74_839
+    { For each year from 1300 four hexadecimal digits: on which day it starts, as 8 more than the difference from years of 10631 / 30 days,
+      and which months have 30 days, January the lowest bit. These are the Umm al-Qura calendar's, as Java 21 answers them. }
+    HijrahYears = [
+        "855582ab893782b68576936c8b559aaa9956849e895d82ba85b593aa8b4b9a96952e82ad856d9b5a97529f259e8a9d169a56",
+        "8ab596b49da99b929b25864b8a9b935a86d995d49da59d4a9a959536897592f486e996d496a98535825d84bd89ba93b49b69",
+        "9b2a9a5584ad8a5d92da86d99eaaae949d2a9c5684ae8a6d956a8d559d4a9a93852b8a5b953a86b59ea99d529d299a5584ad",
+        "856d9aea96e49ed1ada29aaa995a82da85b99bb2976496c9955582ab84db8aba95b49da99d529aa5992d826d88ed92da8ad5",
+        "9aa58a4b8497893782b689759d699d529c95992b825b84db89d595d29da59d4a9a95954d8aad93aa8bd29bc49b898a95852d",
+        "85ad8b6a96d49dc99d929aa6895682ae856d836a8b559aaa894d849d895d82ba85b585aa8d559a9a892e826e855d8ada96d4",
+        "86a58b279a4d84ad856d9b5a97549f49ae929d269a56835686b59baa9b929b25968b8a9b955a9ada95b49da99b529a9a9536",
+        "827685759af296d496a9855582ad84bd89ba95749b699b529a95952d8a5d94da8ad996b29e959e2a9c96992e8aad956a9d65",
+        "9d4a9d15862b8c5b953a86b59db2ad649d299a5584ad896d9aea96e89ed1ada49d4a9a6a92da85b99b729b6896d1965584ab",
+        "895b92ba85b59da9ad529ca6994e846e895d94da8ad59aaa9a4d849b893784b689759d6a9d529aa5994b82ab855b9ad995d2",
+        "9dc59d929b2595558ab595b49ba997a2974595938aab94d689d695d29ba59b4a9a9594ad815d82dd89da95b495a9852d825b",
+        "88b78176856d9b6a9aca9a96852b815b82bb85b69daaab949d469a8d952d8a9d955a875597499f139e4a9a96955686b59baa",
+        "9b94",
+    ]
+
+{ ---------------------------------------------------------------------------- the calendars }
+
+{ The name of the calendar: `ISO`, `Japanese`, `Minguo`, `ThaiBuddhist`, `Hijrah-umalqura`. }
+export function id(this: Chronology): String
+    return case this of
+        Iso: "ISO"
+        Hijrah: "Hijrah-umalqura"
+        Japanese, Minguo, ThaiBuddhist: "{this}"
+
+{ Its name in Unicode's locale data. }
+export function calendarType(this: Chronology): String
+    return case this of
+        Iso: "iso8601"
+        Japanese: "japanese"
+        Minguo: "roc"
+        ThaiBuddhist: "buddhist"
+        Hijrah: "islamic-umalqura"
+
+{ The calendar with this `id` or `calendarType`. }
+export function chronology(id: String): Result[Chronology, String]
+    for c in Chronology do
+        if c.id() = id or c.calendarType() = id then return Ok(c)
+    return if id = "Hijrah" or id = "islamic" then Ok(Chronology.Hijrah) else Err("Unknown chronology: {id}")
+
+{ The calendar that a language tag asks for, as `th-TH-u-ca-buddhist` does; without `ca` it is ISO. }
+export function chronologyOfLocale(tag: String): Result[Chronology, String]
+    let parts := tag.toLowerCase().split("-u-")
+    if parts.length() < 2 then return Ok(Chronology.Iso)
+    let asked := "-{parts[1]}-".split("-ca-")
+    if asked.length() < 2 then return Ok(Chronology.Iso)
+    for c in Chronology do
+        if "{asked[1]}-".startsWith("{c.calendarType()}-") then return Ok(c)
+    return (
+        if asked[1].startsWith("islamic-") or asked[1] = "islamic" then Ok(Chronology.Hijrah)
+        else Err("Unknown calendar system: {asked[1]}")
+    )
+
+{ A date by the calendar's year, month and day. }
+export function date(this: Chronology, year, month, day: Integer): ChronoLocalDate
+    return this.date(this.isoDate(year, month: month, day: day))
+
+export function date(this: Chronology, era: Era, year, month, day: Integer): ChronoLocalDate
+    return this.date(this.isoDate(era, year: year, month: month, day: day))
+
+{ The day of `d` in this calendar. }
+export function date(this: Chronology, d: ChronoLocalDate): ChronoLocalDate
+    return case this of
+        Iso: d.toLocalDate()
+        Japanese: d.toJapaneseDate()
+        Minguo: d.toMinguoDate()
+        ThaiBuddhist: d.toThaiBuddhistDate()
+        Hijrah: d.toHijrahDate()
+
+export function dateYearDay(this: Chronology, year, day: Integer): ChronoLocalDate
+    return this.date(this.isoYearDay(year, day: day))
+
+export function dateYearDay(this: Chronology, era: Era, year, day: Integer): ChronoLocalDate
+    return this.date(this.isoYearDay(era, year: year, day: day))
+
+export function dateEpochDay(this: Chronology, day: Integer): ChronoLocalDate
+    return this.date(LocalDate.ofEpochDay(day))
+
+export function dateNow(this: Chronology): ChronoLocalDate
+    return this.date(LocalDate.now())
+
+export function dateNow(this: Chronology, zone: ZoneId): ChronoLocalDate
+    return this.date(LocalDate.now(zone))
+
+export function dateNow(this: Chronology, clock: Clock): ChronoLocalDate
+    return this.date(LocalDate.now(clock))
+
+export function localDateTime(this: Chronology, dt: LocalDateTime): ChronoLocalDateTime[ChronoLocalDate]
+    return this.date(dt.toLocalDate()).atTime(dt.toLocalTime())
+
+export function zonedDateTime(this: Chronology, z: ZonedDateTime): ChronoZonedDateTime[ChronoLocalDate]
+    return ChronoZonedDateTime(date: this.date(z.toLocalDate()), at: z)
+
+export function zonedDateTime(this: Chronology, i: Instant, zone: ZoneId): ChronoZonedDateTime[ChronoLocalDate]
+    return this.zonedDateTime(i.atZone(zone))
+
+{ An amount of this calendar's years, months and days. }
+export function period(this: Chronology, years, months, days: Integer := 0): ChronoPeriod
+    return ChronoPeriod(calendar: this, ys: years, ms: months, ds: days)
+
+{ Whether the calendar's year has a day more; of a year that the calendar hasn't it is false. }
+export function isLeapYear(this: Chronology, year: Integer): Boolean
+    return case this of
+        Iso, Japanese: isLeapYear(year)
+        Minguo: isLeapYear(year + MinguoShift)
+        ThaiBuddhist: isLeapYear(year - ThaiShift)
+        Hijrah: year >= FirstHijrahYear and year <= LastHijrahYear and hijrahYearLength(year) > 354
+
+{ The year that counts through the eras, for a year of one. }
+export function prolepticYear(this: Chronology, era: Era, year: Integer): Integer
+    let name := if this = Chronology.ThaiBuddhist then "Buddhist" else "{this}"
+    assert era in this.eras(), "Era must be {name}Era"
+    return case era of
+        IsoEra(e): if e = IsoEra.Ce then year else 1 - year
+        MinguoEra(e): if e = MinguoEra.Roc then year else 1 - year
+        ThaiBuddhistEra(e): if e = ThaiBuddhistEra.Be then year else 1 - year
+        HijrahEra(_): year
+        JapaneseEra(e): japaneseYear(e, year: year)
+
+function japaneseYear(era: JapaneseEra, year: Integer): Integer
+    let r := era.start().year() + year - 1
+    assert year >= 1 and r <= era.stop().year(), "Invalid yearOfEra value"
+    return r
+
+{ The era with this number, which `get(ChronoField.Era)` gives. }
+export function eraOf(this: Chronology, value: Integer): Era
+    for e in this.eras() do
+        if e.value() = value then return e
+    assert false, if this = Chronology.Hijrah then "invalid Hijrah era" else "Invalid era: {value}"
+    return IsoEra.Ce
+
+export function eras(this: Chronology): List[Era]
+    return case this of
+        Iso: for e in IsoEra do e
+        Japanese: for e in JapaneseEra do e
+        Minguo: for e in MinguoEra do e
+        ThaiBuddhist: for e in ThaiBuddhistEra do e
+        Hijrah: for e in HijrahEra do e
+
+{ The number of an era: 1 is the present one, or for `JapaneseEra` that of Showa. }
+export function value(this: Era): Integer
+    return case this of
+        IsoEra(e): Integer(e)
+        JapaneseEra(e): Integer(e) - 1
+        MinguoEra(e): Integer(e)
+        ThaiBuddhistEra(e): Integer(e)
+        HijrahEra(e): Integer(e) + 1
+
+{ The values that `field` can have in this calendar. }
+export function range(this: Chronology, field: ChronoField): ValueRange
+    let r := field.range()
+    let shift := if this = Chronology.Minguo then -MinguoShift else ThaiShift
+    if this = Chronology.Minguo or this = Chronology.ThaiBuddhist then
+        if field = ChronoField.ProlepticMonth then
+            return valueRange(r.minimum() + shift * 12, maximum: r.maximum() + shift * 12)
+        if field = ChronoField.Year then return valueRange(r.minimum() + shift, maximum: r.maximum() + shift)
+        if field = ChronoField.YearOfEra then
+            let years := ChronoField.Year.range()
+            let after := years.maximum() + shift
+            let before := 1 - (years.minimum() + shift)
+            return valueRange(1, maximum: max(after, before), smallestMaximum: Some(min(after, before)))
+    if this = Chronology.Hijrah then
+        if field = ChronoField.Year or field = ChronoField.YearOfEra then
+            return valueRange(FirstHijrahYear, maximum: LastHijrahYear)
+        if field = ChronoField.Era then return valueRange(1, maximum: 1)
+        if field = ChronoField.DayOfYear then return valueRange(1, maximum: 355)
+        if field = ChronoField.DayOfMonth then return valueRange(1, maximum: 30, smallestMaximum: Some(29))
+        if field = ChronoField.AlignedWeekOfMonth then return valueRange(1, maximum: 5)
+    if this = Chronology.Japanese then
+        assert not isAligned(field), "Unsupported field: {field}"
+        if field = ChronoField.Year then return valueRange(firstJapaneseDay().year(), maximum: r.maximum())
+        if field = ChronoField.Era then return valueRange(-1, maximum: 3)
+        if field = ChronoField.DayOfYear then return valueRange(1, maximum: 366, smallestMaximum: Some(7))
+        if field = ChronoField.YearOfEra then
+            return valueRange(
+                1,
+                maximum: r.minimum() + LocalDate.max().year() - JapaneseEra.Reiwa.start().year(),
+                smallestMaximum: Some(15),
+            )
+    return r
+
+{ The seconds since 1970 of a date and time of this calendar. }
+export function epochSecond(
+    this: Chronology,
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    second: Integer,
+    offset: ZoneOffset,
+): Integer
+    return this.isoDate(year, month: month, day: day).toEpochSecond(localTime(hour, minute: minute, second: second), offset: offset)
+
+{ `aligned` weeks begin with the month or the year; Japanese eras begin in the middle of both. }
+function isAligned(field: ChronoField): Boolean
+    return field in [
+        ChronoField.AlignedDayOfWeekInMonth,
+        ChronoField.AlignedDayOfWeekInYear,
+        ChronoField.AlignedWeekOfMonth,
+        ChronoField.AlignedWeekOfYear,
+    ]
+
+{ ------------------------------------------------------------------------- to and from ISO }
+
+{ The first day that Japan had the ISO calendar's months, in Meiji 6. }
+function firstJapaneseDay(): LocalDate
+    return localDate(1873, month: 1, day: 1)
+
+function start(this: JapaneseEra): LocalDate
+    return case this of
+        Meiji: localDate(1868, month: 1, day: 1)
+        Taisho: localDate(1912, month: 7, day: 30)
+        Showa: localDate(1926, month: 12, day: 25)
+        Heisei: localDate(1989, month: 1, day: 8)
+        Reiwa: localDate(2019, month: 5, day: 1)
+
+{ The last day of an era. }
+function stop(this: JapaneseEra): LocalDate
+    if this = JapaneseEra.Reiwa then return LocalDate.max()
+    return JapaneseEra(Integer(this) + 1).start().minusDays(1)
+
+function japaneseEra(day: LocalDate): JapaneseEra
+    var r := JapaneseEra.Meiji
+    for e in JapaneseEra do
+        if day >= e.start() then
+            r := e
+    return r
+
+{ `day`, which has to be one of this calendar. }
+function checked(this: Chronology, day: LocalDate): LocalDate
+    case this of
+        Japanese: assert day >= firstJapaneseDay(), "JapaneseDate before Meiji 6 is not supported"
+        Hijrah:
+            let n := day.toEpochDay()
+            assert n >= HijrahStart and n < HijrahStop, "Hijrah date out of range"
+        Iso, Minguo, ThaiBuddhist: pass
+    return day
+
+{ The ISO year for a year of a calendar that has the ISO months. }
+function isoYear(this: Chronology, year: Integer): Integer
+    return case this of
+        Minguo: year + MinguoShift
+        ThaiBuddhist: year - ThaiShift
+        Iso, Japanese, Hijrah: year
+
+function isoDate(this: Chronology, year, month, day: Integer): LocalDate
+    if this = Chronology.Hijrah then return hijrahDay(year, month: month, day: day)
+    return this.checked(localDate(this.isoYear(year), month: month, day: day))
+
+function isoDate(this: Chronology, era: Era, year, month, day: Integer): LocalDate
+    if era is JapaneseEra(e) then
+        let y := e.start().year() + year - 1
+        let isIn := year >= 1 and isValidDate(y, month: month, day: day) and japaneseEra(localDate(y, month: month, day: day)) = e
+        assert isIn, "year, month, and day not valid for Era"
+    return this.isoDate(this.prolepticYear(era, year: year), month: month, day: day)
+
+function isoYearDay(this: Chronology, year, day: Integer): LocalDate
+    if this = Chronology.Hijrah then
+        assert day >= 1 and day <= hijrahYearLength(year), "Invalid dayOfYear: {day}"
+        return LocalDate.ofEpochDay(hijrahYearStart(year) + day - 1)
+    return this.checked(ofYearDay(this.isoYear(year), day: day))
+
+{ The first year of a Japanese era begins with the era. }
+function isoYearDay(this: Chronology, era: Era, year, day: Integer): LocalDate
+    if era is JapaneseEra(_) then
+        assert year >= 1, "Invalid parameters"
+    let y := this.prolepticYear(era, year: year)
+    if era is JapaneseEra(e) then
+        let n := if year = 1 then day + e.start().dayOfYear() - 1 else day
+        assert day >= 1 and n <= (if isLeapYear(y) then 366 else 365), "Invalid parameters"
+        let d := this.isoYearDay(y, day: n)
+        assert japaneseEra(d) = e, "Invalid parameters"
+        return d
+    return this.isoYearDay(y, day: day)
+
+{ The four digits of a Hijrah year. }
+function hijrahYear(year: Integer): Integer
+    { a line has 25 years }
+    let n := year - FirstHijrahYear
+    let at := n mod 25 * 4
+    return Integer.parse(HijrahYears[n div 25].slice(at, stop: at + 4), base: 16).value()
+
+function hijrahYearStart(year: Integer): Integer
+    return HijrahStart + (year - FirstHijrahYear) * 10_631 div 30 + hijrahYear(year) div 4_096 - 8
+
+function hijrahMonthLength(year, month: Integer): Integer
+    return 29 + (hijrahYear(year) shr (month - 1)) mod 2
+
+function hijrahYearLength(year: Integer): Integer
+    var r := 0
+    for m := 1 to 12 do
+        r := r + hijrahMonthLength(year, month: m)
+    return r
+
+function hijrahDay(year, month, day: Integer): LocalDate
+    assert month >= 1 and month <= 12, "Invalid Hijrah month: {month}"
+    assert year >= FirstHijrahYear and year <= LastHijrahYear, "Invalid Hijrah date, year: {year}, month: {month}"
+    let length := hijrahMonthLength(year, month: month)
+    assert day >= 1 and day <= length, "Invalid Hijrah day of month: {day}"
+    var n := hijrahYearStart(year) + day - 1
+    for m := 1 to month - 1 do
+        n := n + hijrahMonthLength(year, month: m)
+    return LocalDate.ofEpochDay(n)
+
+{ That day, or the last of its month if the month is shorter. }
+function hijrahDayWithin(year, month, day: Integer): LocalDate
+    let isKnown := year >= FirstHijrahYear and year <= LastHijrahYear
+    return hijrahDay(year, month: month, day: if isKnown then min(day, hijrahMonthLength(year, month: month)) else day)
+
+{ `day` by this calendar. }
+function day(this: Chronology, day: LocalDate): CalendarDay
+    if this = Chronology.Hijrah then
+        let n := day.toEpochDay()
+        { the years are about so long, and the guess can be one off }
+        var year := FirstHijrahYear + (n - HijrahStart) * 30 div 10_631
+        if year > LastHijrahYear or n < hijrahYearStart(year) then
+            dec(var year)
+        else if year < LastHijrahYear and n >= hijrahYearStart(year + 1) then
+            inc(var year)
+        let ofYear := n - hijrahYearStart(year) + 1
+        var month := 1
+        var left := ofYear
+        while left > hijrahMonthLength(year, month: month) do
+            left := left - hijrahMonthLength(year, month: month)
+            inc(var month)
+        return CalendarDay(year: year, month: month, day: left, dayOfYear: ofYear)
+    let year := case this of
+        Minguo: day.year() - MinguoShift
+        ThaiBuddhist: day.year() + ThaiShift
+        Iso, Japanese, Hijrah: day.year()
+    var ofYear := day.dayOfYear()
+    if this = Chronology.Japanese then
+        let first := japaneseEra(day).start()
+        if first.year() = year then
+            ofYear := ofYear - first.dayOfYear() + 1
+    return CalendarDay(year: year, month: day.monthValue(), day: day.dayOfMonth(), dayOfYear: ofYear)
+
+{ ------------------------------------------------------------------------- dates of any calendar }
+
+export function chronology(this: ChronoLocalDate): Chronology
+    return case this of
+        LocalDate(_): Chronology.Iso
+        JapaneseDate(_): Chronology.Japanese
+        MinguoDate(_): Chronology.Minguo
+        ThaiBuddhistDate(_): Chronology.ThaiBuddhist
+        HijrahDate(_): Chronology.Hijrah
+
+{ The same day in the ISO calendar. }
+export function toLocalDate(this: ChronoLocalDate): LocalDate
+    return case this of
+        LocalDate(d): d
+        JapaneseDate(d): d.iso
+        MinguoDate(d): d.iso
+        ThaiBuddhistDate(d): d.iso
+        HijrahDate(d): d.iso
+
+{ The date of the day `day` in the calendar of `this`. }
+export function withDay(this: ChronoLocalDate, day: LocalDate): ChronoLocalDate
+    return this.chronology().date(day)
+
+export function era(this: ChronoLocalDate): Era
+    return this.chronology().eraOf(this.get(ChronoField.Era))
+
+{ Whether `this` is an earlier day than `other`, in whatever calendars. For two dates of one calendar `<` does. }
+export function isBefore(this: ChronoLocalDate, other: ChronoLocalDate): Boolean
+    return this.toLocalDate() < other.toLocalDate()
+
+export function isAfter(this: ChronoLocalDate, other: ChronoLocalDate): Boolean
+    return this.toLocalDate() > other.toLocalDate()
+
+{ Whether both are the same day. }
+export function isEqual(this: ChronoLocalDate, other: ChronoLocalDate): Boolean
+    return this.toLocalDate() = other.toLocalDate()
+
+{ By the day, and then by the `id` of the calendar. }
+export function compare(a, b: ChronoLocalDate): Order
+    return order(a, b)
+
+function order[D: ChronoDate](a, b: D): Order
+    let r := compare(a.toLocalDate(), b.toLocalDate())
+    return if r = Order.Equal then compare(a.chronology().id(), b.chronology().id()) else r
+
+{ As the JDK writes it: `Japanese Reiwa 8-03-03`. }
+function dateText(c: Chronology, iso: LocalDate): String
+    let d := c.day(iso)
+    let e := case c.eraOf(eraValue(c, iso: iso)) of
+        IsoEra(e): if e = IsoEra.Ce then "CE" else "BCE"
+        JapaneseEra(e): "{e}"
+        MinguoEra(e): if e = MinguoEra.Roc then "ROC" else "BEFORE_ROC"
+        ThaiBuddhistEra(e): if e = ThaiBuddhistEra.Be then "BE" else "BEFORE_BE"
+        HijrahEra(_): "AH"
+    return "{c.id()} {e} {yearOfEra(c, iso: iso)}-{d.month:02}-{d.day:02}"
+
+function eraValue(c: Chronology, iso: LocalDate): Integer
+    return case c of
+        Japanese: japaneseEra(iso).value()
+        Hijrah: 1
+        Iso, Minguo, ThaiBuddhist: if c.day(iso).year >= 1 then 1 else 0
+
+function yearOfEra(c: Chronology, iso: LocalDate): Integer
+    let year := c.day(iso).year
+    if c = Chronology.Japanese then return year - japaneseEra(iso).start().year() + 1
+    return if year >= 1 then year else 1 - year
+
+export function isLeapYear[D: ChronoDate](this: D): Boolean
+    return this.chronology().isLeapYear(this.get(ChronoField.Year))
+
+export function lengthOfMonth[D: ChronoDate](this: D): Integer
+    let c := this.chronology()
+    let iso := this.toLocalDate()
+    if c <> Chronology.Hijrah then return iso.lengthOfMonth()
+    let d := c.day(iso)
+    return hijrahMonthLength(d.year, month: d.month)
+
+{ How many days the year has; for a Japanese date only those of its era. }
+export function lengthOfYear[D: ChronoDate](this: D): Integer
+    let c := this.chronology()
+    let iso := this.toLocalDate()
+    if c = Chronology.Hijrah then return hijrahYearLength(c.day(iso).year)
+    if c = Chronology.Japanese then
+        let e := japaneseEra(iso)
+        let first := max(e.start(), localDate(iso.year(), month: 1, day: 1))
+        let last := min(e.stop(), localDate(iso.year(), month: 12, day: 31))
+        return last.dayOfYear() - first.dayOfYear() + 1
+    return iso.lengthOfYear()
+
+export function toEpochDay[D: ChronoDate](this: D): Integer
+    return this.toLocalDate().toEpochDay()
+
+export function isSupported[D: ChronoDate](this: D, field: TemporalField): Boolean
+    return case field of
+        ChronoField(f): f.isDateBased() and not (this.chronology() = Chronology.Japanese and isAligned(f))
+        IsoField(_): this.chronology() <> Chronology.Hijrah
+        JulianField(_), WeekField(_): true
+
+export function isSupported[D: ChronoDate](this: D, unit: TemporalUnit): Boolean
+    return case unit of
+        ChronoUnit(u): this.toLocalDate().isSupported(u)
+        IsoUnit(_): this.chronology() <> Chronology.Hijrah
+
+{ The value of a field in this calendar; one that a date doesn't have panics. }
+export function get[D: ChronoDate](this: D, field: TemporalField): Integer
+    assert this.isSupported(field), "Unsupported field: {field}"
+    let c := this.chronology()
+    let iso := this.toLocalDate()
+    if field is WeekField(f) then return this.weekValue(f)
+    if field is ChronoField(f) then
+        let d := c.day(iso)
+        case f of
+            Year: return d.year
+            YearOfEra: return yearOfEra(c, iso: iso)
+            Era: return eraValue(c, iso: iso)
+            ProlepticMonth: return d.year * 12 + d.month - 1
+            MonthOfYear: return d.month
+            DayOfMonth: return d.day
+            DayOfYear: return d.dayOfYear
+            AlignedDayOfWeekInMonth: return (d.day - 1) mod 7 + 1
+            AlignedWeekOfMonth: return (d.day - 1) div 7 + 1
+            AlignedDayOfWeekInYear: return (d.dayOfYear - 1) mod 7 + 1
+            AlignedWeekOfYear: return (d.dayOfYear - 1) div 7 + 1
+            else: pass
+    return iso.get(field)
+
+{ The values that `field` can have for this date. }
+export function range[D: ChronoDate](this: D, field: TemporalField): ValueRange
+    assert this.isSupported(field), "Unsupported field: {field}"
+    let iso := this.toLocalDate()
+    return case field of
+        ChronoField(f): this.chronoRange(f)
+        IsoField(f): iso.range(f)
+        JulianField(f): iso.range(f)
+        WeekField(f): this.weekRange(f)
+
+function chronoRange[D: ChronoDate](this: D, field: ChronoField): ValueRange
+    let c := this.chronology()
+    let iso := this.toLocalDate()
+    return case field of
+        DayOfMonth: valueRange(1, maximum: this.lengthOfMonth())
+        DayOfYear: valueRange(1, maximum: this.lengthOfYear())
+        AlignedWeekOfMonth: if c = Chronology.Hijrah then valueRange(1, maximum: 5) else iso.range(field)
+        YearOfEra: yearsOfEra(c, iso: iso)
+        else: c.range(field)
+
+{ The years that the era of a date has, on its month and day. }
+function yearsOfEra(c: Chronology, iso: LocalDate): ValueRange
+    if c = Chronology.Hijrah then return c.range(ChronoField.YearOfEra)
+    if c = Chronology.Japanese then
+        let e := japaneseEra(iso)
+        let last := e.stop()
+        let isPast := iso.toMonthDay() > last.toMonthDay()
+        return valueRange(1, maximum: last.year() - e.start().year() + 1 - (if isPast then 1 else 0))
+    let years := c.range(ChronoField.Year)
+    return valueRange(1, maximum: if c.day(iso).year >= 1 then years.maximum() else 1 - years.minimum())
+
+function valid(r: ValueRange, field: TemporalField, value: Integer): Integer
+    assert value in r, "Invalid value for {field} (valid values {r}): {value}"
+    return value
+
+{ The date with another value of `field`. A day that the month doesn't have becomes its last one. }
+export function with[D: ChronoDate](this: D, field: TemporalField, value: Integer): D
+    assert this.isSupported(field), "Unsupported field: {field}"
+    if this.get(field) = value then return this
+    let c := this.chronology()
+    let iso := this.toLocalDate()
+    if field is WeekField(f) then return this.withWeek(f, value: value)
+    if not (field is ChronoField(_)) then return this.withDay(iso.with(field, value: value))
+    if field is ChronoField(f) then
+        let n := valid(c.range(f), field: f, value: value)
+        if f = ChronoField.ProlepticMonth then return this.plusUnits(n - this.get(f), unit: ChronoUnit.Months)
+        if f = ChronoField.DayOfYear then
+            return this.plusDays(min(n, if c = Chronology.Japanese then n else this.lengthOfYear()) - this.get(f))
+        let d := c.day(iso)
+        let isYear := f = ChronoField.Year or f = ChronoField.YearOfEra or f = ChronoField.Era
+        let era := if f = ChronoField.Era then c.eraOf(n) else c.eraOf(eraValue(c, iso: iso))
+        let year := if f = ChronoField.Year then n else c.prolepticYear(
+            era,
+            year: if f = ChronoField.YearOfEra then n else yearOfEra(c, iso: iso),
+        )
+        if c = Chronology.Hijrah then
+            if isYear then return this.withDay(hijrahDayWithin(year, month: d.month, day: d.day))
+            if f = ChronoField.MonthOfYear then return this.withDay(hijrahDayWithin(d.year, month: n, day: d.day))
+            if f = ChronoField.DayOfMonth then return this.withDay(hijrahDayWithin(d.year, month: d.month, day: n))
+            if f = ChronoField.EpochDay then return this.withDay(LocalDate.ofEpochDay(n))
+            let isWeek := f = ChronoField.AlignedWeekOfMonth or f = ChronoField.AlignedWeekOfYear
+            return this.plusDays((n - this.get(f)) * (if isWeek then 7 else 1))
+        if isYear then return this.withDay(iso.withYear(c.isoYear(year)))
+        return this.withDay(iso.with(f, value: n))
+    return this
+
+{ The date that `adjuster` makes of it, such as `lastDayOfMonth[HijrahDate]()`. }
+export function with[D: ChronoDate](this: D, adjuster: function(D): D): D
+    return adjuster(this)
+
+export function plusDays[D: ChronoDate](this: D, days: Integer): D
+    return this.withDay(this.toLocalDate().plusDays(days))
+
+{ `amount` more of a unit, by the months and years of the calendar. }
+export function plusUnits[D: ChronoDate](this: D, amount: Integer, unit: TemporalUnit): D
+    let iso := this.toLocalDate()
+    let c := this.chronology()
+    case unit of
+        ChronoUnit(u):
+            assert iso.isSupported(u), "Unsupported unit: {u}"
+            if u = ChronoUnit.Eras then return this.with(ChronoField.Era, value: this.get(ChronoField.Era) + amount)
+        IsoUnit(u):
+            if u = IsoUnit.QuarterYears then
+                return this.plusUnits(amount div 4, unit: ChronoUnit.Years).plusUnits(amount mod 4 * 3, unit: ChronoUnit.Months)
+            assert c <> Chronology.Hijrah, "Unsupported field: WeekBasedYear"
+    if c <> Chronology.Hijrah then return this.withDay(iso.plusUnits(amount, unit: unit))
+    let months := unit.months()
+    if months = 0 then return this.withDay(iso.plusUnits(amount, unit: unit))
+    let d := c.day(iso)
+    let total := d.year * 12 + d.month - 1 + amount * months
+    return this.withDay(hijrahDayWithin(floorDiv(total, b: 12), month: floorMod(total, b: 12) + 1, day: d.day))
+
+function floorDiv(a, b: Integer): Integer
+    return if a mod b < 0 then a div b - 1 else a div b
+
+function floorMod(a, b: Integer): Integer
+    return if a mod b < 0 then a mod b + b else a mod b
+
+{ How many months a unit is, or 0 if it is one of days. }
+function months(this: TemporalUnit): Integer
+    return case this of
+        ChronoUnit(u): monthsOf(u)
+        IsoUnit(u): if u = IsoUnit.QuarterYears then 3 else 0
+
+function monthsOf(unit: ChronoUnit): Integer
+    return case unit of
+        Months: 1
+        Years: 12
+        Decades: 120
+        Centuries: 1_200
+        Millennia: 12_000
+        else: 0
+
+export function minusUnits[D: ChronoDate](this: D, amount: Integer, unit: TemporalUnit): D
+    return this.plusUnits(-amount, unit: unit)
+
+{ How many whole units it is to `stop`, which can be of another calendar. }
+export function unitsUntil[D: ChronoDate](this: D, stop: ChronoLocalDate, unit: TemporalUnit): Integer
+    let iso := this.toLocalDate()
+    let last := this.withDay(stop.toLocalDate())
+    case unit of
+        ChronoUnit(u):
+            assert iso.isSupported(u), "Unsupported unit: {u}"
+            if u = ChronoUnit.Eras then return last.get(ChronoField.Era) - this.get(ChronoField.Era)
+        IsoUnit(u):
+            assert u = IsoUnit.QuarterYears or this.chronology() <> Chronology.Hijrah, "Unsupported field: WeekBasedYear"
+    let months := unit.months()
+    if months = 0 then return iso.unitsUntil(stop.toLocalDate(), unit: unit)
+    let a := this.get(ChronoField.ProlepticMonth) * 32 + this.get(ChronoField.DayOfMonth)
+    let b := last.get(ChronoField.ProlepticMonth) * 32 + last.get(ChronoField.DayOfMonth)
+    return (b - a) div 32 div months
+
+{ The years, months and days to `stop`, which isn't counted itself. }
+export function periodUntil[D: ChronoDate](this: D, stop: ChronoLocalDate): ChronoPeriod
+    let last := this.withDay(stop.toLocalDate())
+    var months := last.get(ChronoField.ProlepticMonth) - this.get(ChronoField.ProlepticMonth)
+    var days := last.get(ChronoField.DayOfMonth) - this.get(ChronoField.DayOfMonth)
+    if months > 0 and days < 0 then
+        dec(var months)
+        days := last.toEpochDay() - this.plusUnits(months, unit: ChronoUnit.Months).toEpochDay()
+    else if months < 0 and days > 0 then
+        inc(var months)
+        days := days - last.lengthOfMonth()
+    return this.chronology().period(months div 12, months: months mod 12, days: days)
+
+export function plus[D: ChronoDate](d: D, p: ChronoPeriod): D
+    p.checkFor(d.chronology())
+    return d.plusUnits(p.ys * 12 + p.ms, unit: ChronoUnit.Months).plusDays(p.ds)
+
+export function minus[D: ChronoDate](d: D, p: ChronoPeriod): D
+    p.checkFor(d.chronology())
+    return d.plusUnits(-(p.ys * 12 + p.ms), unit: ChronoUnit.Months).plusDays(-p.ds)
+
+export function atTime[D: ChronoDate](this: D, time: LocalTime): ChronoLocalDateTime[D]
+    return ChronoLocalDateTime(date: this, time: time)
+
+{ ------------------------------------------------------------------------- Japanese }
+
+{ A date by eras: 3 March of the year 8 of Reiwa is `japaneseDate(JapaneseEra.Reiwa, year: 8, month: 3, day: 3)`, and by the ISO year `japaneseDate(2026, month: 3, day: 3)`. A date that doesn't exist panics. }
+export function japaneseDate(year, month, day: Integer): JapaneseDate
+    return JapaneseDate(iso: Chronology.Japanese.isoDate(year, month: month, day: day))
+
+{ The date by the year of an era. }
+export function japaneseDate(era: JapaneseEra, year, month, day: Integer): JapaneseDate
+    return JapaneseDate(iso: Chronology.Japanese.isoDate(era, year: year, month: month, day: day))
+
+{ The date by the day of the year. }
+export function japaneseDate(year, dayOfYear: Integer): JapaneseDate
+    return JapaneseDate(iso: Chronology.Japanese.isoYearDay(year, day: dayOfYear))
+
+export function japaneseDate(era: JapaneseEra, year, dayOfYear: Integer): JapaneseDate
+    return JapaneseDate(iso: Chronology.Japanese.isoYearDay(era, year: year, day: dayOfYear))
+
+{ The same day in this calendar. }
+export function toJapaneseDate(this: ChronoLocalDate): JapaneseDate
+    return JapaneseDate(iso: Chronology.Japanese.checked(this.toLocalDate()))
+
+export function now(): JapaneseDate
+    return LocalDate.now().toJapaneseDate()
+
+export function now(zone: ZoneId): JapaneseDate
+    return LocalDate.now(zone).toJapaneseDate()
+
+export function now(clock: Clock): JapaneseDate
+    return LocalDate.now(clock).toJapaneseDate()
+
+export function chronology(this: JapaneseDate): Chronology
+    return Chronology.Japanese
+
+{ The same day in the ISO calendar. }
+export function toLocalDate(this: JapaneseDate): LocalDate
+    return this.iso
+
+{ The date of the day `day`. }
+export function withDay(this: JapaneseDate, day: LocalDate): JapaneseDate
+    return day.toJapaneseDate()
+
+export function era(this: JapaneseDate): JapaneseEra
+    return JapaneseEra(this.get(ChronoField.Era) + 1)
+
+export function compare(a, b: JapaneseDate): Order
+    return compare(a.iso, b.iso)
+
+export function toString(this: JapaneseDate): String
+    return dateText(Chronology.Japanese, iso: this.iso)
+
+{ ------------------------------------------------------------------------- Minguo }
+
+{ A date by the year of the Republic of China. A date that doesn't exist panics. }
+export function minguoDate(year, month, day: Integer): MinguoDate
+    return MinguoDate(iso: Chronology.Minguo.isoDate(year, month: month, day: day))
+
+{ The date by the year of an era. }
+export function minguoDate(era: MinguoEra, year, month, day: Integer): MinguoDate
+    return MinguoDate(iso: Chronology.Minguo.isoDate(era, year: year, month: month, day: day))
+
+{ The date by the day of the year. }
+export function minguoDate(year, dayOfYear: Integer): MinguoDate
+    return MinguoDate(iso: Chronology.Minguo.isoYearDay(year, day: dayOfYear))
+
+export function minguoDate(era: MinguoEra, year, dayOfYear: Integer): MinguoDate
+    return MinguoDate(iso: Chronology.Minguo.isoYearDay(era, year: year, day: dayOfYear))
+
+{ The same day in this calendar. }
+export function toMinguoDate(this: ChronoLocalDate): MinguoDate
+    return MinguoDate(iso: Chronology.Minguo.checked(this.toLocalDate()))
+
+export function now(): MinguoDate
+    return LocalDate.now().toMinguoDate()
+
+export function now(zone: ZoneId): MinguoDate
+    return LocalDate.now(zone).toMinguoDate()
+
+export function now(clock: Clock): MinguoDate
+    return LocalDate.now(clock).toMinguoDate()
+
+export function chronology(this: MinguoDate): Chronology
+    return Chronology.Minguo
+
+{ The same day in the ISO calendar. }
+export function toLocalDate(this: MinguoDate): LocalDate
+    return this.iso
+
+{ The date of the day `day`. }
+export function withDay(this: MinguoDate, day: LocalDate): MinguoDate
+    return day.toMinguoDate()
+
+export function era(this: MinguoDate): MinguoEra
+    return MinguoEra(this.get(ChronoField.Era))
+
+export function compare(a, b: MinguoDate): Order
+    return compare(a.iso, b.iso)
+
+export function toString(this: MinguoDate): String
+    return dateText(Chronology.Minguo, iso: this.iso)
+
+{ ------------------------------------------------------------------------- ThaiBuddhist }
+
+{ A date by the year of the Buddhist era. A date that doesn't exist panics. }
+export function thaiBuddhistDate(year, month, day: Integer): ThaiBuddhistDate
+    return ThaiBuddhistDate(iso: Chronology.ThaiBuddhist.isoDate(year, month: month, day: day))
+
+{ The date by the year of an era. }
+export function thaiBuddhistDate(era: ThaiBuddhistEra, year, month, day: Integer): ThaiBuddhistDate
+    return ThaiBuddhistDate(iso: Chronology.ThaiBuddhist.isoDate(era, year: year, month: month, day: day))
+
+{ The date by the day of the year. }
+export function thaiBuddhistDate(year, dayOfYear: Integer): ThaiBuddhistDate
+    return ThaiBuddhistDate(iso: Chronology.ThaiBuddhist.isoYearDay(year, day: dayOfYear))
+
+export function thaiBuddhistDate(era: ThaiBuddhistEra, year, dayOfYear: Integer): ThaiBuddhistDate
+    return ThaiBuddhistDate(iso: Chronology.ThaiBuddhist.isoYearDay(era, year: year, day: dayOfYear))
+
+{ The same day in this calendar. }
+export function toThaiBuddhistDate(this: ChronoLocalDate): ThaiBuddhistDate
+    return ThaiBuddhistDate(iso: Chronology.ThaiBuddhist.checked(this.toLocalDate()))
+
+export function now(): ThaiBuddhistDate
+    return LocalDate.now().toThaiBuddhistDate()
+
+export function now(zone: ZoneId): ThaiBuddhistDate
+    return LocalDate.now(zone).toThaiBuddhistDate()
+
+export function now(clock: Clock): ThaiBuddhistDate
+    return LocalDate.now(clock).toThaiBuddhistDate()
+
+export function chronology(this: ThaiBuddhistDate): Chronology
+    return Chronology.ThaiBuddhist
+
+{ The same day in the ISO calendar. }
+export function toLocalDate(this: ThaiBuddhistDate): LocalDate
+    return this.iso
+
+{ The date of the day `day`. }
+export function withDay(this: ThaiBuddhistDate, day: LocalDate): ThaiBuddhistDate
+    return day.toThaiBuddhistDate()
+
+export function era(this: ThaiBuddhistDate): ThaiBuddhistEra
+    return ThaiBuddhistEra(this.get(ChronoField.Era))
+
+export function compare(a, b: ThaiBuddhistDate): Order
+    return compare(a.iso, b.iso)
+
+export function toString(this: ThaiBuddhistDate): String
+    return dateText(Chronology.ThaiBuddhist, iso: this.iso)
+
+{ ------------------------------------------------------------------------- Hijrah }
+
+{ A date of the Umm al-Qura calendar, from the year 1300 to 1600. A date that doesn't exist panics. }
+export function hijrahDate(year, month, day: Integer): HijrahDate
+    return HijrahDate(iso: Chronology.Hijrah.isoDate(year, month: month, day: day))
+
+{ The date by the year of an era. }
+export function hijrahDate(era: HijrahEra, year, month, day: Integer): HijrahDate
+    return HijrahDate(iso: Chronology.Hijrah.isoDate(era, year: year, month: month, day: day))
+
+{ The date by the day of the year. }
+export function hijrahDate(year, dayOfYear: Integer): HijrahDate
+    return HijrahDate(iso: Chronology.Hijrah.isoYearDay(year, day: dayOfYear))
+
+export function hijrahDate(era: HijrahEra, year, dayOfYear: Integer): HijrahDate
+    return HijrahDate(iso: Chronology.Hijrah.isoYearDay(era, year: year, day: dayOfYear))
+
+{ The same day in this calendar. }
+export function toHijrahDate(this: ChronoLocalDate): HijrahDate
+    return HijrahDate(iso: Chronology.Hijrah.checked(this.toLocalDate()))
+
+export function now(): HijrahDate
+    return LocalDate.now().toHijrahDate()
+
+export function now(zone: ZoneId): HijrahDate
+    return LocalDate.now(zone).toHijrahDate()
+
+export function now(clock: Clock): HijrahDate
+    return LocalDate.now(clock).toHijrahDate()
+
+export function chronology(this: HijrahDate): Chronology
+    return Chronology.Hijrah
+
+{ The same day in the ISO calendar. }
+export function toLocalDate(this: HijrahDate): LocalDate
+    return this.iso
+
+{ The date of the day `day`. }
+export function withDay(this: HijrahDate, day: LocalDate): HijrahDate
+    return day.toHijrahDate()
+
+export function era(this: HijrahDate): HijrahEra
+    return HijrahEra(this.get(ChronoField.Era) - 1)
+
+export function compare(a, b: HijrahDate): Order
+    return compare(a.iso, b.iso)
+
+export function toString(this: HijrahDate): String
+    return dateText(Chronology.Hijrah, iso: this.iso)
+
+{ ---------------------------------------------------------------------------- weeks }
+
+{ How far day `day` of a month or year, which is weekday `weekday` of its week, is from the first week that counts. }
+function weekLead(this: WeekFields, day, weekday: Integer): Integer
+    let start := floorMod(day - weekday, b: 7)
+    return if start + 1 > this.minimalDaysInFirstWeek() then 7 - start else -start
+
+function weekNumber(lead, day: Integer): Integer
+    return (7 + lead + day - 1) div 7
+
+function weekday[D: ChronoDate](this: D, weeks: WeekFields): Integer
+    return this.toLocalDate().get(weeks.dayOfWeek())
+
+function weekValue[D: ChronoDate](this: D, field: WeekField): Integer
+    let weeks := field.weekFields()
+    let weekday := this.weekday(weeks)
+    if field = weeks.dayOfWeek() then return weekday
+    let day := this.get(if field = weeks.weekOfMonth() then ChronoField.DayOfMonth else ChronoField.DayOfYear)
+    let lead := weeks.weekLead(day, weekday: weekday)
+    let week := weekNumber(lead, day: day)
+    if field = weeks.weekOfMonth() or field = weeks.weekOfYear() then return week
+    let next := weekNumber(lead, day: this.lengthOfYear() + weeks.minimalDaysInFirstWeek())
+    if field = weeks.weekBasedYear() then
+        return this.get(ChronoField.Year) + (if week = 0 then -1 else if week >= next then 1 else 0)
+    if week = 0 then return this.plusDays(-day).weekValue(field)
+    { the last year of a Japanese era can end in any week }
+    return if week > 50 and week >= next then week - next + 1 else week
+
+function weekRange[D: ChronoDate](this: D, field: WeekField): ValueRange
+    let weeks := field.weekFields()
+    if field = weeks.dayOfWeek() or field = weeks.weekBasedYear() then return field.range()
+    let day := this.get(if field = weeks.weekOfMonth() then ChronoField.DayOfMonth else ChronoField.DayOfYear)
+    let lead := weeks.weekLead(day, weekday: this.weekday(weeks))
+    if field = weeks.weekOfMonth() then
+        return valueRange(weekNumber(lead, day: 1), maximum: weekNumber(lead, day: this.lengthOfMonth()))
+    let length := this.lengthOfYear()
+    if field = weeks.weekOfYear() then
+        return valueRange(weekNumber(lead, day: 1), maximum: weekNumber(lead, day: length))
+    let week := weekNumber(lead, day: day)
+    if week = 0 then return this.plusDays(-day - 7).weekRange(field)
+    let next := weekNumber(lead, day: length + weeks.minimalDaysInFirstWeek())
+    if week >= next then return this.plusDays(length - day + 8).weekRange(field)
+    return valueRange(1, maximum: next - 1)
+
+function withWeek[D: ChronoDate](this: D, field: WeekField, value: Integer): D
+    let weeks := field.weekFields()
+    let n := valid(field.range(), field: field, value: value)
+    if field = weeks.dayOfWeek() then return this.plusDays(n - this.weekday(weeks))
+    if field <> weeks.weekBasedYear() then return this.plusDays((n - this.weekValue(field)) * 7)
+    let first := this.withDay(this.chronology().isoDate(n, month: 1, day: 1))
+    let lead := weeks.weekLead(1, weekday: first.weekday(weeks))
+    let next := weekNumber(lead, day: first.lengthOfYear() + weeks.minimalDaysInFirstWeek())
+    let week := min(this.weekValue(weeks.weekOfWeekBasedYear()), next - 1)
+    return first.plusDays(this.weekday(weeks) - 1 - lead + (week - 1) * 7)
+
+{ ------------------------------------------------------------------------- adjusters }
+
+{ These are made for a calendar, `date.with(lastDayOfMonth[HijrahDate]())`, as each has its own months. }
+export function firstDayOfMonth[D: ChronoDate](): function(D): D
+    return (d) => d.with(ChronoField.DayOfMonth, value: 1)
+
+export function lastDayOfMonth[D: ChronoDate](): function(D): D
+    return (d) => d.with(ChronoField.DayOfMonth, value: d.lengthOfMonth())
+
+export function firstDayOfNextMonth[D: ChronoDate](): function(D): D
+    return (d) => d.with(ChronoField.DayOfMonth, value: 1).plusUnits(1, unit: ChronoUnit.Months)
+
+export function firstDayOfYear[D: ChronoDate](): function(D): D
+    return (d) => d.with(ChronoField.DayOfYear, value: 1)
+
+export function lastDayOfYear[D: ChronoDate](): function(D): D
+    return (d) => d.with(ChronoField.DayOfYear, value: d.lengthOfYear())
+
+export function firstDayOfNextYear[D: ChronoDate](): function(D): D
+    return (d) => d.with(ChronoField.DayOfYear, value: 1).plusUnits(1, unit: ChronoUnit.Years)
+
+export function firstInMonth[D: ChronoDate](day: DayOfWeek): function(D): D
+    return dayOfWeekInMonth[D](1, day: day)
+
+export function lastInMonth[D: ChronoDate](day: DayOfWeek): function(D): D
+    return dayOfWeekInMonth[D](-1, day: day)
+
+{ The `ordinal`th such weekday of the month: -1 is the last one, and 0 the last one of the month before. }
+export function dayOfWeekInMonth[D: ChronoDate](ordinal: Integer, day: DayOfWeek): function(D): D
+    return (d) => d.weekdayInMonth(ordinal, day: day)
+
+function weekdayInMonth[D: ChronoDate](this: D, ordinal: Integer, day: DayOfWeek): D
+    if ordinal >= 0 then
+        let first := this.with(ChronoField.DayOfMonth, value: 1)
+        return first.plusDays((day.value() - first.get(ChronoField.DayOfWeek) + 7) mod 7 + (ordinal - 1) * 7)
+    let last := this.with(ChronoField.DayOfMonth, value: this.lengthOfMonth())
+    return last.plusDays(-((last.get(ChronoField.DayOfWeek) - day.value() + 7) mod 7) + (ordinal + 1) * 7)
+
+export function nextDayOfWeek[D: ChronoDate](day: DayOfWeek): function(D): D
+    return (d) => d.plusDays((day.value() - d.get(ChronoField.DayOfWeek) + 6) mod 7 + 1)
+
+export function nextOrSameDayOfWeek[D: ChronoDate](day: DayOfWeek): function(D): D
+    return (d) => d.plusDays((day.value() - d.get(ChronoField.DayOfWeek) + 7) mod 7)
+
+export function previousDayOfWeek[D: ChronoDate](day: DayOfWeek): function(D): D
+    return (d) => d.plusDays(-((d.get(ChronoField.DayOfWeek) - day.value() + 6) mod 7 + 1))
+
+export function previousOrSameDayOfWeek[D: ChronoDate](day: DayOfWeek): function(D): D
+    return (d) => d.plusDays(-((d.get(ChronoField.DayOfWeek) - day.value() + 7) mod 7))
+
+{ ------------------------------------------------------------------------- amounts }
+
+export function chronology(this: ChronoPeriod): Chronology
+    return this.calendar
+
+export function years(this: ChronoPeriod): Integer
+    return this.ys
+
+export function months(this: ChronoPeriod): Integer
+    return this.ms
+
+export function days(this: ChronoPeriod): Integer
+    return this.ds
+
+export function units(this: ChronoPeriod): List[ChronoUnit]
+    return period(this.ys, months: this.ms, days: this.ds).units()
+
+export function get(this: ChronoPeriod, unit: ChronoUnit): Integer
+    assert unit in this.units(), "Unsupported unit: {unit}"
+    return if unit = ChronoUnit.Years then this.ys else if unit = ChronoUnit.Months then this.ms else this.ds
+
+export function isZero(this: ChronoPeriod): Boolean
+    return this.ys = 0 and this.ms = 0 and this.ds = 0
+
+{ Whether any of the three is below zero. }
+export function isNegative(this: ChronoPeriod): Boolean
+    return this.ys < 0 or this.ms < 0 or this.ds < 0
+
+procedure checkFor(this: ChronoPeriod, c: Chronology)
+    assert this.calendar = c, "Chronology mismatch, expected: {this.calendar.id()}, actual: {c.id()}"
+
+export function plus(a, b: ChronoPeriod): ChronoPeriod
+    a.checkFor(b.calendar)
+    return a.calendar.period(a.ys + b.ys, months: a.ms + b.ms, days: a.ds + b.ds)
+
+export function minus(a, b: ChronoPeriod): ChronoPeriod
+    a.checkFor(b.calendar)
+    return a + -b
+
+export function times(p: ChronoPeriod, n: Integer): ChronoPeriod
+    return p.calendar.period(p.ys * n, months: p.ms * n, days: p.ds * n)
+
+export function negate(p: ChronoPeriod): ChronoPeriod
+    return p * -1
+
+{ With the months below 12, as years. }
+export function normalize(this: ChronoPeriod): ChronoPeriod
+    let total := this.ys * 12 + this.ms
+    return this.calendar.period(total div 12, months: total mod 12, days: this.ds)
+
+{ As the JDK writes it: `Hijrah-umalqura P1Y2M3D`. }
+export function toString(this: ChronoPeriod): String
+    return "{this.calendar.id()} {period(this.ys, months: this.ms, days: this.ds)}"
+
+{ ------------------------------------------------------------------------- with a time }
+
+{ The date, in its own calendar. }
+export function toLocalDate[D: ChronoDate](this: ChronoLocalDateTime[D]): D
+    return this.date
+
+export function toLocalTime[D: ChronoDate](this: ChronoLocalDateTime[D]): LocalTime
+    return this.time
+
+{ The same date and time in the ISO calendar. }
+export function toLocalDateTime[D: ChronoDate](this: ChronoLocalDateTime[D]): LocalDateTime
+    return this.date.toLocalDate().atTime(this.time)
+
+export function chronology[D: ChronoDate](this: ChronoLocalDateTime[D]): Chronology
+    return this.date.chronology()
+
+{ `this` at the ISO date and time `dt`. }
+function moved[D: ChronoDate](this: ChronoLocalDateTime[D], dt: LocalDateTime): ChronoLocalDateTime[D]
+    return ChronoLocalDateTime(date: this.date.withDay(dt.toLocalDate()), time: dt.toLocalTime())
+
+function isTime(field: TemporalField): Boolean
+    return if field is ChronoField(f) then f.isTimeBased() else false
+
+function isTime(unit: TemporalUnit): Boolean
+    return if unit is ChronoUnit(u) then u.isTimeBased() else false
+
+export function isSupported[D: ChronoDate](this: ChronoLocalDateTime[D], field: TemporalField): Boolean
+    return isTime(field) or this.date.isSupported(field)
+
+export function isSupported[D: ChronoDate](this: ChronoLocalDateTime[D], unit: TemporalUnit): Boolean
+    return isTime(unit) or this.date.isSupported(unit)
+
+export function get[D: ChronoDate](this: ChronoLocalDateTime[D], field: TemporalField): Integer
+    return if isTime(field) then this.time.get(field) else this.date.get(field)
+
+export function range[D: ChronoDate](this: ChronoLocalDateTime[D], field: TemporalField): ValueRange
+    return if isTime(field) then this.time.range(field) else this.date.range(field)
+
+export function with[D: ChronoDate](this: ChronoLocalDateTime[D], date: D): ChronoLocalDateTime[D]
+    return ChronoLocalDateTime(date: date, time: this.time)
+
+export function with[D: ChronoDate](this: ChronoLocalDateTime[D], time: LocalTime): ChronoLocalDateTime[D]
+    return ChronoLocalDateTime(date: this.date, time: time)
+
+export function with[D: ChronoDate](
+    this: ChronoLocalDateTime[D],
+    field: TemporalField,
+    value: Integer,
+): ChronoLocalDateTime[D]
+    return (
+        if isTime(field) then this.with(this.time.with(field, value: value))
+        else this.with(this.date.with(field, value: value))
+    )
+
+export function plusUnits[D: ChronoDate](
+    this: ChronoLocalDateTime[D],
+    amount: Integer,
+    unit: TemporalUnit,
+): ChronoLocalDateTime[D]
+    if isTime(unit) then return this.moved(this.toLocalDateTime().plusUnits(amount, unit: unit))
+    return this.with(this.date.plusUnits(amount, unit: unit))
+
+export function minusUnits[D: ChronoDate](
+    this: ChronoLocalDateTime[D],
+    amount: Integer,
+    unit: TemporalUnit,
+): ChronoLocalDateTime[D]
+    return this.plusUnits(-amount, unit: unit)
+
+export function plus[D: ChronoDate](dt: ChronoLocalDateTime[D], d: Duration): ChronoLocalDateTime[D]
+    return dt.moved(dt.toLocalDateTime() + d)
+
+export function minus[D: ChronoDate](dt: ChronoLocalDateTime[D], d: Duration): ChronoLocalDateTime[D]
+    return dt.moved(dt.toLocalDateTime() - d)
+
+export function plus[D: ChronoDate](dt: ChronoLocalDateTime[D], p: ChronoPeriod): ChronoLocalDateTime[D]
+    return dt.with(dt.date + p)
+
+export function minus[D: ChronoDate](dt: ChronoLocalDateTime[D], p: ChronoPeriod): ChronoLocalDateTime[D]
+    return dt.with(dt.date - p)
+
+{ How many whole units it is to `stop`. }
+export function unitsUntil[D: ChronoDate](
+    this: ChronoLocalDateTime[D],
+    stop: ChronoLocalDateTime[D],
+    unit: TemporalUnit,
+): Integer
+    if isTime(unit) then return this.toLocalDateTime().unitsUntil(stop.toLocalDateTime(), unit: unit)
+    { a day that isn't whole doesn't count }
+    let a := this.date.toLocalDate()
+    let b := stop.date.toLocalDate()
+    let less := if b > a and stop.time < this.time then -1 else if b < a and stop.time > this.time then 1 else 0
+    return this.date.unitsUntil(b.plusDays(less), unit: unit)
+
+export function compare[D: ChronoDate](a, b: ChronoLocalDateTime[D]): Order
+    let r := order(a.date, b.date)
+    return if r = Order.Equal then compare(a.time, b.time) else r
+
+export function atZone[D: ChronoDate](this: ChronoLocalDateTime[D], zone: ZoneId): ChronoZonedDateTime[D]
+    let z := this.toLocalDateTime().atZone(zone)
+    return ChronoZonedDateTime(date: this.date.withDay(z.toLocalDate()), at: z)
+
+export function toInstant[D: ChronoDate](this: ChronoLocalDateTime[D], offset: ZoneOffset): Instant
+    return this.toLocalDateTime().toInstant(offset)
+
+export function toEpochSecond[D: ChronoDate](this: ChronoLocalDateTime[D], offset: ZoneOffset): Integer
+    return this.toLocalDateTime().toEpochSecond(offset)
+
+{ As the JDK writes it: `Japanese Reiwa 8-03-03T10:15`. }
+export function toString[D: ChronoDate](this: ChronoLocalDateTime[D]): String
+    return "{dateText(this.date.chronology(), iso: this.date.toLocalDate())}T{this.time}"
+
+{ ------------------------------------------------------------------------- in a zone }
+
+{ `this` at `at`, in its own calendar. }
+function moved[D: ChronoDate](this: ChronoZonedDateTime[D], at: ZonedDateTime): ChronoZonedDateTime[D]
+    return ChronoZonedDateTime(date: this.date.withDay(at.toLocalDate()), at: at)
+
+{ The same moment in the ISO calendar. }
+export function toZonedDateTime[D: ChronoDate](this: ChronoZonedDateTime[D]): ZonedDateTime
+    return this.at
+
+export function toLocalDateTime[D: ChronoDate](this: ChronoZonedDateTime[D]): ChronoLocalDateTime[D]
+    return this.date.atTime(this.at.toLocalTime())
+
+{ The date, in its own calendar. }
+export function toLocalDate[D: ChronoDate](this: ChronoZonedDateTime[D]): D
+    return this.date
+
+export function toLocalTime[D: ChronoDate](this: ChronoZonedDateTime[D]): LocalTime
+    return this.at.toLocalTime()
+
+export function chronology[D: ChronoDate](this: ChronoZonedDateTime[D]): Chronology
+    return this.date.chronology()
+
+export function offset[D: ChronoDate](this: ChronoZonedDateTime[D]): ZoneOffset
+    return this.at.offset()
+
+export function zone[D: ChronoDate](this: ChronoZonedDateTime[D]): ZoneId
+    return this.at.zone()
+
+export function toInstant[D: ChronoDate](this: ChronoZonedDateTime[D]): Instant
+    return this.at.toInstant()
+
+export function toEpochSecond[D: ChronoDate](this: ChronoZonedDateTime[D]): Integer
+    return this.at.toEpochSecond()
+
+export function withEarlierOffsetAtOverlap[D: ChronoDate](this: ChronoZonedDateTime[D]): ChronoZonedDateTime[D]
+    return this.moved(this.at.withEarlierOffsetAtOverlap())
+
+export function withLaterOffsetAtOverlap[D: ChronoDate](this: ChronoZonedDateTime[D]): ChronoZonedDateTime[D]
+    return this.moved(this.at.withLaterOffsetAtOverlap())
+
+export function withZoneSameLocal[D: ChronoDate](this: ChronoZonedDateTime[D], zone: ZoneId): ChronoZonedDateTime[D]
+    return this.moved(this.at.withZoneSameLocal(zone))
+
+export function withZoneSameInstant[D: ChronoDate](this: ChronoZonedDateTime[D], zone: ZoneId): ChronoZonedDateTime[D]
+    return this.moved(this.at.withZoneSameInstant(zone))
+
+export function isSupported[D: ChronoDate](this: ChronoZonedDateTime[D], field: TemporalField): Boolean
+    return isOfMoment(field) or this.date.isSupported(field)
+
+export function isSupported[D: ChronoDate](this: ChronoZonedDateTime[D], unit: TemporalUnit): Boolean
+    return isTime(unit) or this.date.isSupported(unit)
+
+{ Whether a field is of the moment or the offset, which are the same in each calendar. }
+function isOfMoment(field: TemporalField): Boolean
+    return isTime(field) or field = ChronoField.InstantSeconds or field = ChronoField.OffsetSeconds
+
+export function get[D: ChronoDate](this: ChronoZonedDateTime[D], field: TemporalField): Integer
+    return if isOfMoment(field) then this.at.get(field) else this.date.get(field)
+
+export function range[D: ChronoDate](this: ChronoZonedDateTime[D], field: TemporalField): ValueRange
+    return if isOfMoment(field) then this.at.range(field) else this.date.range(field)
+
+export function with[D: ChronoDate](this: ChronoZonedDateTime[D], date: D): ChronoZonedDateTime[D]
+    return this.moved(this.at.with(date.toLocalDate()))
+
+export function with[D: ChronoDate](this: ChronoZonedDateTime[D], time: LocalTime): ChronoZonedDateTime[D]
+    return this.moved(this.at.with(time))
+
+export function with[D: ChronoDate](
+    this: ChronoZonedDateTime[D],
+    field: TemporalField,
+    value: Integer,
+): ChronoZonedDateTime[D]
+    if field = ChronoField.OffsetSeconds then
+        { the moment at which it is this time with that offset }
+        let offset := ofTotalSeconds(valid(ChronoField.OffsetSeconds.range(), field: field, value: value))
+        return this.moved(this.at.toLocalDateTime().toInstant(offset).atZone(this.zone()))
+    return (
+        if isOfMoment(field) then this.moved(this.at.with(field, value: value))
+        else this.with(this.date.with(field, value: value))
+    )
+
+export function plusUnits[D: ChronoDate](
+    this: ChronoZonedDateTime[D],
+    amount: Integer,
+    unit: TemporalUnit,
+): ChronoZonedDateTime[D]
+    if isTime(unit) then return this.moved(this.at.plusUnits(amount, unit: unit))
+    return this.with(this.date.plusUnits(amount, unit: unit))
+
+export function minusUnits[D: ChronoDate](
+    this: ChronoZonedDateTime[D],
+    amount: Integer,
+    unit: TemporalUnit,
+): ChronoZonedDateTime[D]
+    return this.plusUnits(-amount, unit: unit)
+
+export function plus[D: ChronoDate](z: ChronoZonedDateTime[D], d: Duration): ChronoZonedDateTime[D]
+    return z.moved(z.at + d)
+
+export function minus[D: ChronoDate](z: ChronoZonedDateTime[D], d: Duration): ChronoZonedDateTime[D]
+    return z.moved(z.at - d)
+
+export function plus[D: ChronoDate](z: ChronoZonedDateTime[D], p: ChronoPeriod): ChronoZonedDateTime[D]
+    return z.with(z.date + p)
+
+export function minus[D: ChronoDate](z: ChronoZonedDateTime[D], p: ChronoPeriod): ChronoZonedDateTime[D]
+    return z.with(z.date - p)
+
+{ How many whole units it is to `stop`, seen in the zone of `this`. }
+export function unitsUntil[D: ChronoDate](
+    this: ChronoZonedDateTime[D],
+    stop: ChronoZonedDateTime[D],
+    unit: TemporalUnit,
+): Integer
+    let last := stop.withZoneSameInstant(this.zone())
+    if isTime(unit) then return this.at.unitsUntil(last.at, unit: unit)
+    return this.toLocalDateTime().unitsUntil(last.toLocalDateTime(), unit: unit)
+
+{ By the moment, then by the local time, the zone and the calendar. }
+export function compare[D: ChronoDate](a, b: ChronoZonedDateTime[D]): Order
+    let r := compare(a.at, b.at)
+    return if r = Order.Equal then order(a.date, b.date) else r
+
+{ As the JDK writes it: `Japanese Reiwa 8-03-03T10:15+09:00[Asia/Tokyo]`. }
+export function toString[D: ChronoDate](this: ChronoZonedDateTime[D]): String
+    let zone := if this.zone() is ZoneOffset(_) then "" else "[{this.zone()}]"
+    return "{this.toLocalDateTime()}{this.offset()}{zone}"
