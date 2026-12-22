@@ -6701,7 +6701,7 @@ pst release Main.pst        make the executable to hand out
 | `pst test PATH [-r] [--filter TEXT] [--timeout SECONDS] [--release] [--json]` | run the `test` blocks (§13) |
 | `pst check PATH [-r] [--target T] [--json]` | report errors and warnings, and build nothing |
 | `pst fmt PATH [-r] [--check]` | format (§15.3) |
-| `pst query REQUEST ... [-r]` | answer a question about the code, as JSON (§15.5) |
+| `pst query REQUEST ... [-r] [--json]` | answer a question about the code (§15.5) |
 | `pst index [PATH] [-r]` | give everything known of the code, as JSON (§15.5) |
 | `pst lsp [--root DIR]` | language server, for editors (§15.4) |
 | `pst mcp [--root DIR]` | MCP server, for AI agents (§15.7) |
@@ -7107,8 +7107,8 @@ Symbols, colours and hints:
 
 ### 15.5 Query CLI for agents (`pst query`, `pst index`)
 
-`pst query` answers one question about the code, as JSON, for scripts and AI agents that keep
-no language server open. It takes a position, or a name:
+`pst query` answers one question about the code, for AI agents and people that keep no language
+server open: as text, or with `--json` as JSON, for scripts. It takes a position, or a name:
 
 ```
 pst query def Main.pst:12:5
@@ -7128,6 +7128,8 @@ pst query callers restock
 | `complete FILE:LINE:COL` | what can be written there |
 | `symbols [PATH] [-r]` | the declarations in a file or a directory |
 | `symbols UNIT` | what a unit of std, lib or the current directory exports: `symbols Strings` |
+| `units` | the units of std and lib, and what each is for |
+| `find WORD...` | what the units of std and lib export with these words in its name or comment: `find sorted map` |
 | `directive NAME [PATH] [-r]` | the declarations with a directive (§5.3) |
 | `explain CODE` | what an error code means |
 
@@ -7161,8 +7163,12 @@ Which files are searched:
 
 The answer:
 
-- It is one object, with `"schema": "pst-query/1"` and one list. The schema is stable and has
-  a version. `--json` is accepted, but it is always JSON.
+- As text, each declaration has its comment under it, and a place is `FILE:LINE:COL`. That form is
+  to be read, and can change. `nothing found` is an empty list.
+- With `--json` it is one object, with `"schema": "pst-query/1"` and one list. The schema is stable and has
+  a version. `pst index` is always JSON, and accepts `--json`.
+- `find` takes the words in any order and case. What is called so comes first, then what has them all in its
+  name, then the rest. As text it shows the first sentence of each comment, and 40 at most.
 - A location has `"file"`, `"line"`, `"col"`, `"endLine"` and `"endCol"` (§15.1). A file in
   the current directory is relative to it, and another, as of a standard unit, is absolute.
 - A file that can't be read, a malformed position and an unknown code are errors (status 1).
@@ -7173,6 +7179,8 @@ The answer:
 | `refs` | `"locations"` | a location, and `"isDef"` for a declaration |
 | `type` | `"types"` | `"type"`, of the value or of a function's result, and the `"declarations"` of the types in it |
 | `hover`, `symbols` | `"symbols"` | `"name"`, `"kind"`, `"container"` (the type or routine that it belongs to), `"type"` of a value, `"declaration"` in short, `"doc"`, `"location"` |
+| `units` | `"units"` | `"name"`, `"from"` (`std`, or `lib/json`), `"doc"`, `"file"` |
+| `find` | `"symbols"` | as `symbols`, and `"unit"`; a unit itself has `"name"`, `"kind"` and `"doc"` |
 | `directive` | `"symbols"` | the same, and `"directives"`: `"name"`, `"unit"` and `"args"`, each with `"name"`, `"type"` and `"text"` |
 | `complete` | `"items"` | `"label"`, `"kind"` (of a symbol, or `"keyword"`), `"detail"` |
 | `impls` | `"symbols"` | `"name"`, `"kind"`, `"location"` |
@@ -7272,6 +7280,8 @@ its folders.
 | `pst_test` | `paths?`, `filter?`, `timeoutMs?` | runs the tests |
 | `pst_rename` | `symbol` or a position, `newName`, `dryRun?` | renames in all files |
 | `pst_symbols` | `file?`, `query?`, `directive?` | declarations, with signature and doc comment |
+| `pst_units` | | the units of std and lib, as `pst query units` |
+| `pst_find` | `words` | what they have with these words, as `pst query find` |
 | `pst_index` | `paths?` | the whole index |
 | `pst_def`, `pst_refs`, `pst_type`, `pst_hover` | `symbol` or a position | as `pst query` (§15.5) |
 | `pst_impls` | `trait` | as `pst query` |

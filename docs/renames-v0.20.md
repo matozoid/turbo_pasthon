@@ -88,6 +88,9 @@ program's own directory. A program on an older release first goes to v0.19
   painted a `Surface` on a PDF page through C functions of its own can draw on the page itself.
 - **A routine that calls itself on every way through it gets warning `W0822`** (SPEC §6.7), as it never ends. Often
   its name hides the routine of std that was meant; the warning names that one.
+- **`pst query` gives text** (SPEC §15.5) instead of JSON. A script that reads the JSON adds `--json`:
+  `pst query --json refs Main.pst:12:5`. `pst index` and the MCP tools still give JSON. New are `pst query units` and
+  `pst query find WORD...`, which find a unit or routine of std and lib.
 - **`UnicodeProperties`** (SPEC §14) is a new unit of std: `category`, `script`, `numericValue`, `isIdentifierStart`
   and `isIdentifierPart` of a `Char`, `foldCase` of a text, and `charactersWith("Script=Greek")`, the characters
   with a property as ranges. Nothing has to change. A program with Unicode tables of its own can drop them. One

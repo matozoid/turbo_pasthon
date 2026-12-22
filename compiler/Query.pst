@@ -695,6 +695,92 @@ export function querySymbols(
                 items.add(a.symbolInfo(sym))
     return Ok(answer("symbols", items))
 
+{ The files of the units of std and lib for this host, std's first. }
+function unitsOffered(stdDir: Path): Result[List[String], String]
+    var files := try unitFiles(stdDir.toString())
+    let libs := stdDir.parent().resolve(rest: "lib")
+    var dirs := libs.listDirectory().getOr([])
+    dirs.sort()
+    for d in dirs do
+        let dir := libs.resolve(rest: d)
+        if dir.isDirectory() then files.append(try unitFiles(dir.toString()))
+    return Ok(files)
+
+{ The comment under the first line of a unit's `source`, which says what the unit is for; "" if
+  there is none. }
+function unitDoc(source: String): String
+    var started := false
+    var doc: List[String] := []
+    for line in source.toLines() do
+        if doc.length() = 0 then
+            if not started then
+                started := line.startsWith(prefix: "unit ") or line.find(" unit ") is Some(_)
+                continue
+            if line.trim() = "" then continue
+            if not line.startsWith(prefix: "\{ ") then return ""
+            doc.add(line.slice(2, stop: line.byteLength()))
+        else
+            doc.add(line)
+        if line.endsWith(suffix: "}") then break
+    let all := doc.join(separator: "\n")
+    return if all.endsWith(suffix: "}") then all.slice(0, stop: all.byteLength() - 1).trimEnd() else ""
+
+{ The unit in `file` as `queryUnits` gives it. }
+function unitInfo(file: String, stdDir: Path): Result[String, String]
+    let name := path(file).stem().split(separator: ".")[0]
+    let from := if path(file).parent() = stdDir then "std" else "lib/{path(file).parent().name()}"
+    let doc := unitDoc(try readFile(file)).quote()
+    return Ok("\{\"name\":{name.quote()},\"from\":{from.quote()},\"doc\":{doc},\"file\":{shown(file).quote()}}")
+
+{ The units of std and lib (SPEC §15.5): the name of each, where it is from, `std` or its directory
+  in `lib`, and what it is for. }
+export function queryUnits(stdDir: Path): Result[String, String]
+    let files := try unitsOffered(stdDir)
+    let items := for file in files do try unitInfo(file, stdDir: stdDir)
+    return Ok(answer("units", items))
+
+{ What the units of std and lib offer that has each of `words` in its name or its comment (SPEC
+  §15.5): first what is called so, then what has them in its name, then the rest; the units
+  themselves go first in each. Every symbol has its `"unit"`. }
+export function queryFind(words: List[String], stdDir: Path): Result[String, String]
+    let want := for w in words do w.toLowerCase()
+    let paths := for f in try unitsOffered(stdDir) do absolute(f)
+    var s := try serverFor(stdDir, paths)
+    var ranked: List[List[String]] := [[], [], []]
+    var seen: Set[String] := []
+    for file in paths do
+        let name := path(file).stem().split(separator: ".")[0]
+        let doc := unitDoc(s.texts[file])
+        if rankOf(want, name: name, doc: doc) is Some(k) then
+            ranked[k].add("\{\"name\":{name.quote()},\"kind\":\"unit\",\"doc\":{doc.quote()}}")
+    { one check of a program that uses them all, instead of one for each with what it uses }
+    var unitOf: Map[String, String] := [:]
+    for file in paths do unitOf[file] := path(file).stem().split(separator: ".")[0]
+    let whole := absolutePath(stdDir.parent()).resolve(rest: "EveryUnit.pst").toString()
+    let others := for _, name in unitOf do if name <> "System" then name
+    s.texts[whole] := "program EveryUnit\n\nuses {others.join(separator: ", ")}\n"
+    let a := s.analyze(whole)
+    for r in a.checked.resolved.checker.index.refs do
+        if not r.isDef or r.targets.length() <> 1 or not (r.file in unitOf) then continue
+        let sym := r.targets[0]
+        let key := "{r.file}:{r.span.start}"
+        if sym.file <> r.file or sym.kind = Kind.UnitSym or not sym.kind.named() or key in seen or not a.isOffered(sym) then
+            continue
+        seen.add(key)
+        if rankOf(want, name: sym.name, doc: a.docOf(sym).getOr("")) is Some(k) then
+            let info := a.symbolInfo(sym)
+            ranked[k].add("\{\"unit\":{unitOf[r.file].quote()},{info.slice(1, stop: info.byteLength())}")
+    return Ok(answer("symbols", concat(ranked[0], concat(ranked[1], ranked[2]))))
+
+{ How well something fits `want`, words in lower case: 0 if it is called so, 1 if its name has them
+  all, 2 if they are in its name and comment together; None if one is missing. }
+function rankOf(want: List[String], name, doc: String): Option[Integer]
+    let own := name.toLowerCase()
+    if want.join() = own then return Some(0)
+    if want.all(w => own.find(w) is Some(_)) then return Some(1)
+    let about := doc.toLowerCase()
+    return if want.all(w => own.find(w) is Some(_) or about.find(w) is Some(_)) then 2
+
 { The key that names `this` across checks: where it is defined, or its name and kind for a
   built-in. }
 function symbolKey(this: Symbol): String

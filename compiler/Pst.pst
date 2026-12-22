@@ -5,12 +5,12 @@ program Pst
   `units` next to the executable. }
 
 uses (
-    IO, Strings, Source, Ast, Diagnostics, Resolve, Typecheck, Emit, Fmt, Lsp, Mcp, Query, Paths, LexDump, AstDump,
-    Files, Env, Processes
+    IO, Strings, Source, Ast, Diagnostics, Resolve, Typecheck, Emit, Fmt, Lsp, Mcp, Query, QueryText, Paths, LexDump,
+    AstDump, Files, Env, Processes
 )
 
 const
-    Usage = "usage: pst check PATH [-r] [--target T] [--json]\n       pst build FILE [-o OUT] [--target T] [--json]\n       pst release FILE [-o OUT] [--target T] [--profile] [--json]\n       pst run FILE [-- ARGS]\n       pst test PATH [-r] [--filter TEXT] [--timeout SECONDS] [--release] [--json]\n       pst fmt PATH [-r] [--check]\n       pst lsp [--root DIR]\n       pst mcp [--root DIR]\n       pst query def|refs|type|hover|impls|callers|callees|accepts|instances FILE:LINE:COL|NAME [-r]\n       pst query complete FILE:LINE:COL\n       pst query explain CODE\n       pst query symbols [PATH|UNIT] [-r]\n       pst query directive NAME [PATH] [-r]\n       pst index [PATH] [-r]\n       pst tokens FILE\n       pst ast FILE\n       pst --help\n       pst --version"
+    Usage = "usage: pst check PATH [-r] [--target T] [--json]\n       pst build FILE [-o OUT] [--target T] [--json]\n       pst release FILE [-o OUT] [--target T] [--profile] [--json]\n       pst run FILE [-- ARGS]\n       pst test PATH [-r] [--filter TEXT] [--timeout SECONDS] [--release] [--json]\n       pst fmt PATH [-r] [--check]\n       pst lsp [--root DIR]\n       pst mcp [--root DIR]\n       pst query def|refs|type|hover|impls|callers|callees|accepts|instances FILE:LINE:COL|NAME [-r]\n       pst query complete FILE:LINE:COL\n       pst query explain CODE\n       pst query units\n       pst query find WORD...\n       pst query symbols [PATH|UNIT] [-r]\n       pst query directive NAME [PATH] [-r]\n       pst index [PATH] [-r]\n       pst tokens FILE\n       pst ast FILE\n       pst --help\n       pst --version"
 
 type
     Options = record
@@ -147,13 +147,15 @@ function parseArgs(a: List[String]): Options
     return o
 
 { The arguments of `pst query`: the request in `filter`, its position or path in
-  `file`. `--json` is accepted, since the output is always JSON. }
+  `file`, the words of `find` in `rest`. The answer is text, or with `--json` JSON. }
 function queryArgs(a: List[String], o: Options): Options
     var words: List[String] := []
     for i := 1 to a.length() - 1 do
         if a[i] = "-r" then
             o.recursive := true
-        else if a[i] <> "--json" then
+        else if a[i] = "--json" then
+            o.json := true
+        else
             words.add(a[i])
     if words.length() = 0 then
         usage("missing query")
@@ -165,6 +167,15 @@ function queryArgs(a: List[String], o: Options): Options
         o.file := if words.length() = 3 then words[2] else "."
         if words.length() > 3 then
             usage("unrecognized argument '{words[3]}'")
+        return o
+    if o.filter = "find" then
+        o.rest := words.slice(1, stop: words.length())
+        if o.rest.length() = 0 then
+            usage("missing WORD")
+        return o
+    if o.filter = "units" then
+        if words.length() > 1 then
+            usage("unrecognized argument '{words[1]}'")
         return o
     if o.filter = "symbols" then
         o.file := "."
@@ -565,6 +576,10 @@ else if o.command = "query" then
     var result: Result[String, String] := Ok("")
     if o.filter = "explain" then
         result := queryExplain(o.file)
+    else if o.filter = "units" then
+        result := queryUnits(stdDir)
+    else if o.filter = "find" then
+        result := queryFind(o.rest, stdDir: stdDir)
     else if o.filter = "symbols" or o.filter = "directive" then
         { A unit's name, such as `Strings`, stands for what it offers. }
         var offered := false
@@ -585,7 +600,7 @@ else if o.command = "query" then
         result := queryAt(o.filter, position: o.file, stdDir: stdDir, recursive: o.recursive)
     case result of
         Ok(text):
-            writeln(text)
+            writeln(if o.json then text else answerText(text, find: o.filter = "find"))
         Err(e):
             fatal(e)
 else if o.command = "index" then

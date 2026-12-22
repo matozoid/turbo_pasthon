@@ -2594,6 +2594,35 @@ agree. After the fix, see whether those can become aliases (std is built by the 
 
 ## Closed
 
+### #451 What the AI trial of 2026-12-22 found: no way to find a unit, `pst query` as one line of JSON, gaps in the guide
+
+tools · docs · filed 2026-12-22, from the trial on a new AI session (docs/language-changes.md, rule 4) for #350, #403 and #449
+
+One agent, with only the guide and the compiler, wrote four programs: totals by month from lines with an amount and a date,
+a port number with messages of its own, names in any script, and checks in several routines with one count. All four
+passed `pst check` the first time. It wrote `Decimal.parse`, `LocalDate.parse` and `Expense.parse`; it named its reader of a
+port `parsePort`, as the guide says, so `W0822` had nothing to say; it used `UnicodeProperties`; and it gave the count to
+the routines as `var this`, though it thought of a top-level variable. As nothing went wrong, the trial says nothing of
+the messages. What it lacked:
+
+- **It couldn't find a unit**: it knew that it wanted exact decimals and `normalize`, and guessed `Numbers` and `Unicode`.
+- **`pst query symbols` was one line of JSON**, 47 KB for `Time`; it wrote a script to read it.
+- **The guide** didn't name `Decimal`, `SortedMap` or `normalize` where they are wanted, nor say that a routine doesn't see a
+  top-level variable.
+- **`LocalDate.parse` with `dd-MM-yyyy` takes `1-1-26`**, as the year 26. The user: `Time` is to do what `java.time` in the JDK does.
+  That gives an error here, and reads `31-02-2026` as 28 February, which is an error in `Time`. It belongs with the
+  comparison that #258 asks for.
+
+**Decided with the user, 2026-12-22 (Claude's proposals):** `pst query units` and `pst query find WORD...`; `pst query` gives text,
+and JSON with `--json`; the four gaps in the guide.
+
+**Done 2026-12-22**, but for the dates:
+
+- The text is written from the JSON (compiler/QueryText.pst), so every request has it and the MCP tools stay as they were. New
+  there are `pst_units` and `pst_find`. `pst index` stays JSON, as tools read it.
+- `find` checks one program that uses all units, which takes a second; one check for each unit took ten.
+- The cases that read the answers ask for `--json`. Case query.text has each request as text.
+
 ### #450 `E0814` takes the `@` of an address for a directive
 
 compiler · diagnostics · filed 2026-12-22, found when the user asked to check `E0814`

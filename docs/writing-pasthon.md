@@ -17,7 +17,8 @@ reference; `pst query explain CODE` explains an error code.
   `System`); files and directories from `Files`, `args()` and `env` from `Env`, running
   programs from `Processes`. Only `System` is used implicitly. All units go in one `uses`, with
   commas: `uses Files, IO, Paths` (`E0044`). What a unit offers, of std, lib
-  or your own: `pst query symbols Strings`.
+  or your own: `pst query symbols Strings`. Don't you know which unit has it? `pst query find sorted map`
+  searches the names and comments of std and lib, and `pst query units` lists the units.
 - `args()` holds the arguments without the program's name: the first is `args()[0]`.
 - Options, arguments and subcommands are read with `Args` (`Command`, `parse`, `usage`). Does the
   program do its main thing with words, and have a few commands beside it (`runner [TASK...]`,
@@ -158,6 +159,10 @@ reference; `pst query explain CODE` explains an error code.
       writelnError(e)
       halt(1)
   ```
+
+  A `var` or `let` at the top level isn't seen in a routine (`E0103`): there are no global variables. Do several
+  routines add to one thing, as a count of problems? Then it is a record that each takes as `var this`:
+  `report.checkAge(entry)`. A value that never changes is a `const`, which every routine sees.
 - A unit in another directory: `uses Sprites from "gfx"`, a path relative to the file it is
   written in (`"../gfx"` from a sibling directory). There is no search through
   subdirectories: every file names where its units are.
@@ -404,7 +409,7 @@ Not a `let` for each step only to make lines short.
   `change: procedure(var Integer)`, `change(var xs[i])`, `(var n) => inc(var n)`, always with the
   parentheses. Each parameter has its own: in `(var a, b) => ...` `b` can't be changed (`E0837` if
   the type has it otherwise). Not for a callback from C: that takes a `Ptr[T]`.
-- Does a unit of std or lib have it (`pst query symbols Files`)? Use that. Is it only in a C
+- Does a unit of std or lib have it (`pst query find WORD`)? Use that. Is it only in a C
   library? Then declare what you call in an `external` block with the library's file name
   (`uses C`, SPEC §10). A `String` goes to C as `s.toCString()`, and `...` takes any more:
 
@@ -458,6 +463,11 @@ Not a `let` for each step only to make lines short.
   No table of code points of your own. Are texts of people the same but for case? Then
   `a.foldCase() = b.foldCase()`, as lower case keeps `Straße` and `STRASSE` apart; for keywords and
   names in ASCII `toLowerCase()` is enough.
+- Can the same letter be written in two ways, as an `é` that is one character or an `e` and an accent? Texts
+  from elsewhere can, and then aren't `=`. Bring both to one form first:
+  `name.normalize(NormalForm.Nfc)`, from `Unicode`.
+- Is it money, or another amount that has to be exact? Then a `Decimal` (`uses Numbers`), not a `Real`:
+  `try Decimal.parse("12.10")`, or `decimal(1210, scale: 2)`. `+`, `-` and `*` are exact.
 - A real number has a digit on both sides of its point: `2.0`, `0.5`, `1.0e20`, not `2.`, `.5`
   or `1e20`.
 - Enum members are qualified, `Color.Red`, except where the enum is known: `case` labels
@@ -670,6 +680,9 @@ Not a `let` for each step only to make lines short.
   without repeats.
 - To count, `m[k] := m.getOr(k, 0) + 1`; to group, `m.putIfAbsent(k, [])` and then
   `m[k].add(x)`. Each statement searches the map once.
+- Are the keys wanted in order, as totals by month? Then a `SortedMap` (`uses Collections`), made with `sortedMap()`
+  and its type: `var totals: SortedMap[LocalDate, Decimal] := sortedMap()`. A loop goes over it by key. A `Map` keeps
+  the order in which the keys came.
 - `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a
   `String`.
 - With the position: `for i, x in xs.indexed() do`; two lists side by side:

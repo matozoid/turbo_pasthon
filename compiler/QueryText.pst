@@ -1,0 +1,163 @@
+unit QueryText
+
+{ The answers of `pst query` as text, for people and AI agents to read (SPEC §15.5): written
+  from the JSON that `Query` and the MCP tools give, so that both say the same. }
+
+uses Strings, Json
+
+const
+    { How many of what `pst query find` found are shown; `--json` has them all. }
+    MostFound = 40
+
+{ `answer`, the JSON of a query, as text. `find`: its symbols are of many units, each named, with
+  only the first sentence of its comment. }
+export function answerText(answer: String, find: Boolean := false): String
+    let j := JsonValue.parse(answer).value()
+    let lines := (
+        if j.get("symbols") is Some(l) then (if find then l.foundLines() else l.symbolLines())
+        else if j.get("units") is Some(l) then l.unitLines()
+        else if j.get("locations") is Some(l) then for x in l.items() do x.placeLine()
+        else if j.get("types") is Some(l) then l.typeLines()
+        else if j.get("callers") is Some(l) then l.callLines("caller")
+        else if j.get("callees") is Some(l) then l.callLines("callee")
+        else if j.get("instances") is Some(l) then l.instanceLines()
+        else if j.get("items") is Some(l) then for x in l.items() do x.itemLine()
+        else for x in j.field("explanations").items() do "{x.text("code")}: {x.text("meaning")} (SPEC §{x.text("section")})"
+    )
+    return if lines.length() = 0 then "nothing found" else lines.join(separator: "\n")
+
+function text(this: JsonValue, key: String): String
+    return this.field(key).string().getOr("")
+
+{ `Main.pst:12:5`, as an error names a place. }
+function place(this: JsonValue): String
+    return "{this.text("file")}:{this.lineAndColumn()}"
+
+function lineAndColumn(this: JsonValue): String
+    return "{this.field("line").integer().getOr(0)}:{this.field("col").integer().getOr(0)}"
+
+function placeLine(this: JsonValue): String
+    return if this.field("isDef").boolean() = Some(true) then "{this.place()} (declaration)" else this.place()
+
+{ What `complete` offers. }
+function itemLine(this: JsonValue): String
+    let detail := this.text("detail").onOneLine()
+    { a declaration says what kind it is }
+    if detail.startsWith(prefix: "{this.text("kind")} ") then return detail
+    let shown := if detail = "" then this.text("label") else "{this.text("label")}  {detail}"
+    return "{this.text("kind")} {shown}"
+
+{ What `this` is: its declaration, or its kind and name where the answer has none. }
+function head(this: JsonValue): String
+    let owner := this.text("container")
+    let shown := this.text("declaration").onOneLine()
+    if shown = "" then return "{this.text("kind")} {this.text("name")}"
+    return if owner = "" or shown.find("{owner}.") is Some(_) then shown else "{shown}  (of {owner})"
+
+{ The declarations of each file under its name, with line and column, and their comments. }
+function symbolLines(this: JsonValue): List[String]
+    var out: List[String] := []
+    var file := ""
+    for s in this.items() do
+        let at := s.field("location")
+        if at.text("file") <> file then
+            file := at.text("file")
+            out.add(file)
+        out.add(if at.isNull() then "  {s.head()}" else "  {at.lineAndColumn()}: {s.head()}")
+        for d in s.field("directives").items() do
+            let args := for a in d.field("args").items() do a.text("text")
+            out.add(
+                "      directive {d.text("name")}{if args.length() = 0 then "" else "({args.join(separator: ", ")})"}",
+            )
+        if s.text("doc") <> "" then
+            for line in s.text("doc").withoutIndent() do out.add(if line = "" then "" else "      {line}")
+    return out
+
+{ `Numbers: type Decimal = record`, and what it is for. }
+function foundLines(this: JsonValue): List[String]
+    let all := this.items()
+    var out: List[String] := []
+    for i, s in all.indexed() do
+        if i = MostFound then
+            out.add("... and {all.length() - MostFound} more: add a word, or '--json' for all")
+            break
+        out.add(if s.text("kind") = "unit" then "unit {s.text("name")}" else "{s.text("unit")}: {s.head()}")
+        let about := s.text("doc").firstSentence()
+        if about <> "" then out.add("    {about}")
+    return out
+
+function unitLines(this: JsonValue): List[String]
+    var out: List[String] := []
+    var from := ""
+    for u in this.items() do
+        if u.text("from") <> from then
+            from := u.text("from")
+            out.add("{from}:")
+        let about := u.text("doc").firstSentence()
+        out.add(if about = "" then "  {u.text("name")}" else "  {u.text("name")}: {about}")
+    return out
+
+function typeLines(this: JsonValue): List[String]
+    var out: List[String] := []
+    for t in this.items() do
+        out.add(t.text("type"))
+        for d in t.field("declarations").items() do out.add("    declared at {d.place()}")
+    return out
+
+{ Each routine, `who` in the answer, or file where the call is outside a routine, and its calls. }
+function callLines(this: JsonValue, who: String): List[String]
+    var out: List[String] := []
+    for c in this.items() do
+        case c.get(who) of
+            Some(s):
+                let at := s.field("location")
+                out.add(if at.isNull() then s.head() else "{s.head()} at {at.place()}")
+            None: out.add("{c.text("file")}, outside a routine")
+        for at in c.field("calls").items() do out.add("    call at {at.place()}")
+    return out
+
+function instanceLines(this: JsonValue): List[String]
+    var out: List[String] := []
+    for i in this.items() do
+        out.add(i.text("instance"))
+        for at in i.field("locations").items() do out.add("    {at.place()}")
+    return out
+
+{ The lines of a comment, without the indentation that those after the first one have in common. }
+function withoutIndent(this: String): List[String]
+    let lines := this.toLines()
+    var least := -1
+    for i, line in lines.indexed() do
+        if i = 0 or line.trim() = "" then continue
+        let indent := line.byteLength() - line.trimStart().byteLength()
+        least := if least < 0 then indent else min(least, indent)
+    return for i, line in lines.indexed() do line.withoutFirst(if i = 0 then 0 else max(least, 0)).trimEnd()
+
+{ `this` without its first `count` bytes, which are spaces. }
+function withoutFirst(this: String, count: Integer): String
+    return this.slice(min(count, this.byteLength()), stop: this.byteLength())
+
+{ A declaration of several lines as one: `f(`, `    a: Integer,`, `)` is `f(a: Integer)`. }
+function onOneLine(this: String): String
+    let joined := (for line in this.toLines() do line.trim()).join(separator: " ")
+    return joined.replace("( ", replacement: "(").replace(", )", replacement: ")")
+
+{ The first sentence of a comment, on one line. }
+export function firstSentence(this: String): String
+    { a `break` in a `for` expression has to wait for the next release, as the seed builds this }
+    var lines: List[String] := []
+    for line in this.toLines() do
+        if line.trim() = "" then break
+        lines.add(line.trim())
+    let all := lines.join(separator: " ")
+    return if all.find(". ") is Some(at) then all.slice(0, stop: at + 1) else all
+
+test "the first sentence of a comment"
+    assert "Integers of any size.\n\n  More. Here.".firstSentence() = "Integers of any size."
+    assert "A text\n  on two lines. And more".firstSentence() = "A text on two lines."
+    assert "".firstSentence() = ""
+
+test "an answer without items, and one with a place"
+    assert answerText("\{\"schema\":\"s\",\"locations\":[]}") = "nothing found"
+    let one := "\{\"file\":\"A.pst\",\"line\":3,\"col\":5,\"isDef\":true}"
+    assert answerText("\{\"schema\":\"s\",\"locations\":[{one}]}") = "A.pst:3:5 (declaration)"
