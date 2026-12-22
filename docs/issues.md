@@ -2643,7 +2643,9 @@ downloaded, on 2026-12-22:
 - **ThreeTen-Backport**, `src/test/java` in ThreeTen/threetenbp: 86 files, 1.7 MB, by the same author, BSD 3-clause. It has
   a test class for nearly every type wanted here, the formatter and the zones among them.
 
-Proposed: port the tests of ThreeTen-Backport, with its notice, and its source is the one to read. Where the JDK has
+Proposed: port the tests of ThreeTen-Backport, with its notice, and its source is the one to read. It is in `~/dev/threetenbp` since
+2026-12-22, outside this repository. Of 35 types, it lacks some 15 public methods of Java 21, and `InstantSource`. The name of
+each method in Pasthon is proposed in docs/java-time.md, to be agreed before any is written. Where the JDK has
 gone on since, the installed Java 21 is asked, and its answers are kept as the expected ones, so that our tests don't need Java.
 
 It changes std's types, so programs that use them change: did, telegram_downloader, deflower and our own examples and libs. The
