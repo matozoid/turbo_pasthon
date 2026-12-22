@@ -743,11 +743,9 @@ decide: which of these are worth having; in `Time` or a lib of its own; what `Ti
 `Interval` and `Period` already cover; and where the leap seconds come from, and how they
 are kept current, as `Time` takes its zones from the system.
 
-The user, 2026-12-18: ThreeTen-Extra was written for `java.time`, the reworked Joda-Time
-that is in the JDK. So first compare `Time` and `Clock` as they are now with the JDK's
-`java.time`: its types, what each can do, and where the two differ on purpose or have a
-gap. Only then look at what ThreeTen-Extra adds to it. The comparison is discussed with
-the user before any porting starts.
+The user, 2026-12-18: ThreeTen-Extra was written for `java.time`, the reworked Joda-Time that is in the JDK. So this
+waits for #452, which makes our dates and times follow `java.time`. Then the question is only what ThreeTen-Extra adds
+to that, as it does for Java. `Interval` is in it, and not in `java.time`.
 
 ### #268 Investigate: running more of a program while compiling, as Nim does
 
@@ -2592,6 +2590,55 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+### #452 All of date and time after `java.time`: the types of the JDK, and what they do
+
+library · request · filed 2026-12-22, by the user; split from #258
+
+The dates and times of std were made after Joda-Time. Its author reworked it into `java.time`, which is in the JDK (JSR 310), and
+mended what was wrong in it. Ours has to follow that. The user, 2026-12-22: it is about all the classes that came from
+Joda-Time, to be converted to those of the JDK, or all of the date and time code is written anew. And the rule: **it
+functions the same**. What a type of the JDK does with a value or a text, ours does; where Joda-Time differs, the JDK is right.
+
+#258 put this as a comparison of "`Time` and `Clock`", which reads as two classes. They are our two units, which hold all of
+it: `Instant`, `Duration`, `LocalDate`, `LocalTime`, `LocalDateTime`, `Weekday`, `Zone`, `Period`, `Interval`, `DateTime`,
+`DateNames`, and the clock and zones of the system; some 2300 lines with their tests.
+
+What the JDK has, against ours:
+
+| JDK | Ours |
+|---|---|
+| `Instant`, `Duration`, `Period`, `LocalDate`, `LocalTime`, `LocalDateTime` | the same names, by Joda-Time's rules |
+| `ZonedDateTime` | `DateTime` |
+| `ZoneId`, `ZoneOffset`, `ZoneRules`, `ZoneOffsetTransition` | `Zone`, for all of them |
+| `DayOfWeek`; `Month` | `Weekday`; a month is an `Integer` |
+| `Clock`, `InstantSource` | `now()` in the unit `Clock`; no clock as a value, to give a test |
+| `OffsetDateTime`, `OffsetTime`, `Year`, `YearMonth`, `MonthDay` | none |
+| `DateTimeFormatter` and its builder, `ResolverStyle`, `FormatStyle`, `TextStyle` | patterns as a text, with Joda-Time's letters, and `DateNames` |
+| `ChronoUnit`, `ChronoField`, `TemporalAdjusters`, `IsoFields`, `WeekFields` | `daysBetween`, `plusDays` and the like |
+| `java.time.chrono`: the Japanese, Minguo, Thai and Hijrah calendars | none |
+| none (ThreeTen-Extra has it) | `Interval` |
+
+Known to differ, tried in Java 21 with the pattern `dd-MM-yyyy`: `1-3-2026` and `1-1-26` are errors there and dates here, as
+`dd` is two digits and `yyyy` at least four; `31-02-2026` is 28 February there and an error here. Without a pattern,
+`2026-02-31` is an error there too. `ResolverStyle.STRICT` makes it an error with one.
+
+**Proposal (Claude's): write it anew**, type by type from the JDK's, and take from the present code what gives the same: the
+arithmetic of the calendar, and reading the zones of the system. The formatter, the zones and what a missing or wrong field
+means are where the two differ most, and they are most of the code. To settle with the user before any is written:
+
+1. Which types: all of the first six rows and the formatter, it seems; the other calendars probably not at first.
+2. Names: the JDK's for the types (`ZonedDateTime`, `DayOfWeek`), and for the routines Pasthon's way (SPEC §2.5): `localDate(y, m, d)`
+   for `LocalDate.of`, `LocalDate.parse(text)`, `d.plusDays(1)`.
+3. What throws in Java: a `Result` where it comes from a text, a panic where the program is wrong (§12), as now.
+4. `Interval`: stays, by ThreeTen-Extra's rules, or moves with #258.
+
+How to know that it functions the same: one list of cases, run in Java and in ours, with Java's answers kept as the known ones,
+so that the tests don't need Java. The source to read is ThreeTen-Backport, the same library by the same author under the BSD
+license, instead of the JDK's own, which is GPL.
+
+It changes std's types, so programs that use them change: did, telegram_downloader, deflower and our own examples and libs. The
+release notes tell how.
+
 ## Closed
 
 ### #451 What the AI trial of 2026-12-22 found: no way to find a unit, `pst query` as one line of JSON, gaps in the guide
@@ -2610,8 +2657,7 @@ the messages. What it lacked:
 - **The guide** didn't name `Decimal`, `SortedMap` or `normalize` where they are wanted, nor say that a routine doesn't see a
   top-level variable.
 - **`LocalDate.parse` with `dd-MM-yyyy` takes `1-1-26`**, as the year 26. The user: `Time` is to do what `java.time` in the JDK does.
-  That gives an error here, and reads `31-02-2026` as 28 February, which is an error in `Time`. It belongs with the
-  comparison that #258 asks for.
+  That gives an error here, and reads `31-02-2026` as 28 February, which is an error in `Time`. See #452.
 
 **Decided with the user, 2026-12-22 (Claude's proposals):** `pst query units` and `pst query find WORD...`; `pst query` gives text,
 and JSON with `--json`; the four gaps in the guide.
