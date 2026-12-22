@@ -1,0 +1,735 @@
+unit JavaTime
+
+{ Dates, times and amounts of time, after `java.time` of the JDK (docs/java-time.md): immutable values with
+  nanosecond precision, which do what the JDK's do, read from and written as ISO 8601 text. The clock, and the
+  zones of the system, are in `Clock`. }
+
+uses Numbers, Strings
+
+const
+    NanosecondsPerSecond = 1_000_000_000
+    SecondsPerDay = 86_400
+    NanosecondsPerDay = 86_400_000_000_000
+    { The seconds of an average year of the Gregorian calendar, 365.2425 days. }
+    SecondsPerYear = 31_556_952
+    { The numbers of `Period` and the years have the range of Java's `int`. }
+    MaxInt = 2_147_483_647
+    MinInt = -2_147_483_648
+    MaxLong = 9_223_372_036_854_775_807
+    MinLong = -MaxLong - 1
+
+type
+    { An amount of time in seconds and nanoseconds. The nanoseconds are always 0 to
+      999_999_999, so -0.5 seconds is -1 second plus 500_000_000 nanoseconds. }
+    export Duration = record
+        secs: Integer
+        ns: Integer
+
+    { An amount of time in years, months and days of the calendar, such as P1Y2M3D. Each part may be negative.
+      It has no order, as a month has no fixed length. }
+    export Period = record
+        ys: Integer
+        ms: Integer
+        ds: Integer
+
+    export Month = (
+        January, February, March, April, May, June, July, August, September, October, November, December,
+    )
+
+    export DayOfWeek = (Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday)
+
+    { A unit of time. Those above `Days` have an estimated length. }
+    export ChronoUnit = (
+        Nanoseconds, Microseconds, Milliseconds, Seconds, Minutes, Hours, HalfDays, Days, Weeks, Months, Years, Decades,
+        Centuries, Millennia, Eras, Forever,
+    )
+
+    { The values that a field can have. The least and the largest one can depend on other fields, as the last
+      day of a month does. }
+    export ValueRange = record
+        minSmallest: Integer
+        minLargest: Integer
+        maxSmallest: Integer
+        maxLargest: Integer
+
+    { A text that is read from its start: its bytes, and the place in them. }
+    Scan = record
+        text: String
+        bytes: List[Byte]
+        pos: Integer
+
+{ --------------------------------------------------------------------- arithmetic }
+
+{ `a div b` rounded down rather than toward zero. `b` must be positive. }
+function floorDiv(a, b: Integer): Integer
+    let q := a div b
+    return if a mod b < 0 then q - 1 else q
+
+{ `a mod b` in `0 ..< b`. `b` must be positive. }
+function floorMod(a, b: Integer): Integer
+    let r := a mod b
+    return if r < 0 then r + b else r
+
+{ `a + b`, if it fits. }
+function checkedSum(a, b: Integer): Option[Integer]
+    let fits := if b >= 0 then a <= MaxLong - b else a >= MinLong - b
+    return if fits then a + b
+
+{ `a * b`, if it fits. }
+function checkedProduct(a, b: Integer): Option[Integer]
+    if a = 0 or b = 0 then return Some(0)
+    if b = -1 then return if a <> MinLong then -a
+    let fits := if b > 0 then
+        a <= MaxLong div b and a >= MinLong div b
+    else a >= MaxLong div b and a <= MinLong div b
+    return if fits then a * b
+
+{ `a + b`, which has to fit, also in a release build. }
+function sum(a, b: Integer): Integer
+    let r := checkedSum(a, b)
+    assert r is Some(_), "long overflow"
+    return r.value()
+
+{ `a * b`, which has to fit, also in a release build. }
+function product(a, b: Integer): Integer
+    let r := checkedProduct(a, b)
+    assert r is Some(_), "long overflow"
+    return r.value()
+
+function isInt(n: Integer): Boolean
+    return n >= MinInt and n <= MaxInt
+
+{ `n`, which has to be in the range of a `Period`'s numbers. }
+function int(n: Integer): Integer
+    assert isInt(n), "integer overflow"
+    return n
+
+{ ------------------------------------------------------------------------- reading }
+
+{ The byte at the place, in upper case if it is a letter, or 0 at the end. }
+function peek(this: Scan): Char
+    if this.pos >= this.bytes.length() then return Char(0)
+    let c := Char(Integer(this.bytes[this.pos]))
+    return if c >= 'a' and c <= 'z' then Char(Integer(c) - 32) else c
+
+{ Goes past `c`, in either case, if it is there. }
+function take(var this: Scan, c: Char): Boolean
+    if this.peek() <> c then return false
+    inc(var this.pos)
+    return true
+
+{ Goes past the digits, and gives how many there are. }
+function takeDigits(var this: Scan): Integer
+    let start := this.pos
+    while this.peek().isDigit() do inc(var this.pos)
+    return this.pos - start
+
+{ A number with an optional sign before it. `None` if there is none, and then the place stays, or if it doesn't
+  fit. }
+function takeNumber(var this: Scan): Option[Integer]
+    let signed := this.peek() = '+' or this.peek() = '-'
+    let before := this.pos
+    let start := if this.peek() = '+' then before + 1 else before
+    if signed then inc(var this.pos)
+    if this.takeDigits() = 0 then
+        this.pos := before
+        return None
+    return if Integer.parse(this.text.slice(start, stop: this.pos)) is Ok(n) then n
+
+function atEnd(this: Scan): Boolean
+    return this.pos >= this.bytes.length()
+
+{ --------------------------------------------------------------------------- units }
+
+{ How long a unit is; from `Weeks` on by the average year of the calendar. }
+export function duration(this: ChronoUnit): Duration
+    return case this of
+        Nanoseconds: ofNanoseconds(1)
+        Microseconds: ofNanoseconds(1000)
+        Milliseconds: ofNanoseconds(1_000_000)
+        Seconds: ofSeconds(1)
+        Minutes: ofSeconds(60)
+        Hours: ofSeconds(3600)
+        HalfDays: ofSeconds(43_200)
+        Days: ofSeconds(SecondsPerDay)
+        Weeks: ofSeconds(7 * SecondsPerDay)
+        Months: ofSeconds(SecondsPerYear div 12)
+        Years: ofSeconds(SecondsPerYear)
+        Decades: ofSeconds(SecondsPerYear * 10)
+        Centuries: ofSeconds(SecondsPerYear * 100)
+        Millennia: ofSeconds(SecondsPerYear * 1000)
+        Eras: ofSeconds(SecondsPerYear * 1_000_000_000)
+        Forever: ofSeconds(MaxLong, nanoseconds: 999_999_999)
+
+{ Whether the length of `this` is an estimate: for all from `Days` on, as a day can have 23 or 25 hours. }
+export function isDurationEstimated(this: ChronoUnit): Boolean
+    return this >= ChronoUnit.Days
+
+{ Whether `this` is a unit of the calendar, `Days` to `Eras`. }
+export function isDateBased(this: ChronoUnit): Boolean
+    return this >= ChronoUnit.Days and this <> ChronoUnit.Forever
+
+{ Whether `this` is a unit of the clock, up to `HalfDays`. }
+export function isTimeBased(this: ChronoUnit): Boolean
+    return this < ChronoUnit.Days
+
+{ ---------------------------------------------------------------- ranges of values }
+
+{ The values `smallestMinimum` to `maximum`. The least one can go up to `largestMinimum`, and the largest down to
+  `smallestMaximum`. }
+export function valueRange(
+    minimum: Integer,
+    maximum: Integer,
+    largestMinimum: Option[Integer] := None,
+    smallestMaximum: Option[Integer] := None,
+): ValueRange
+    let minLargest := largestMinimum.getOr(minimum)
+    let maxSmallest := smallestMaximum.getOr(maximum)
+    assert minimum <= minLargest, "Smallest minimum value '{minimum}' must be less than largest minimum value '{minLargest}'"
+    assert maxSmallest <= maximum, "Smallest maximum value '{maxSmallest}' must be less than largest maximum value '{maximum}'"
+    assert minLargest <= maximum, "Largest minimum value '{minLargest}' must be less than largest maximum value '{maximum}'"
+    return ValueRange(minSmallest: minimum, minLargest: minLargest, maxSmallest: maxSmallest, maxLargest: maximum)
+
+export function minimum(this: ValueRange): Integer
+    return this.minSmallest
+
+export function largestMinimum(this: ValueRange): Integer
+    return this.minLargest
+
+export function smallestMaximum(this: ValueRange): Integer
+    return this.maxSmallest
+
+export function maximum(this: ValueRange): Integer
+    return this.maxLargest
+
+{ Whether the least and the largest value are always the same. }
+export function isFixed(this: ValueRange): Boolean
+    return this.minSmallest = this.minLargest and this.maxSmallest = this.maxLargest
+
+{ Whether all values are in the range of a 32-bit integer. }
+export function isIntValue(this: ValueRange): Boolean
+    return isInt(this.minSmallest) and isInt(this.maxLargest)
+
+export function contains(this: ValueRange, value: Integer): Boolean
+    return value >= this.minSmallest and value <= this.maxLargest
+
+{ `1 - 28/31` for the days of a month. }
+export function toString(this: ValueRange): String
+    let least := (
+        if this.minSmallest = this.minLargest then "{this.minSmallest}"
+        else "{this.minSmallest}/{this.minLargest}"
+    )
+    let most := (
+        if this.maxSmallest = this.maxLargest then "{this.maxLargest}"
+        else "{this.maxSmallest}/{this.maxLargest}"
+    )
+    return "{least} - {most}"
+
+{ ----------------------------------------------------------------------- durations }
+
+{ A duration of `seconds` plus `nanoseconds` (which may be any value; it is carried into the
+  seconds). }
+export function ofSeconds(seconds: Integer, nanoseconds: Integer := 0): Duration
+    return Duration(
+        secs: sum(seconds, b: floorDiv(nanoseconds, b: NanosecondsPerSecond)),
+        ns: floorMod(nanoseconds, b: NanosecondsPerSecond),
+    )
+
+{ `days` of 24 hours. }
+export function ofDays(days: Integer): Duration
+    return Duration(secs: product(days, b: SecondsPerDay), ns: 0)
+
+export function ofHours(hours: Integer): Duration
+    return Duration(secs: product(hours, b: 3600), ns: 0)
+
+export function ofMinutes(minutes: Integer): Duration
+    return Duration(secs: product(minutes, b: 60), ns: 0)
+
+export function ofMilliseconds(milliseconds: Integer): Duration
+    return Duration(secs: floorDiv(milliseconds, b: 1000), ns: floorMod(milliseconds, b: 1000) * 1_000_000)
+
+export function ofNanoseconds(nanoseconds: Integer): Duration
+    return ofSeconds(0, nanoseconds: nanoseconds)
+
+{ `amount` of `unit`, which is at most `Days`: those above have no exact length. }
+export function ofUnits(amount: Integer, unit: ChronoUnit): Duration
+    return ofSeconds(0).plusUnits(amount, unit: unit)
+
+{ The whole seconds of `this`, rounded down: -0.5 seconds gives -1. }
+export function seconds(this: Duration): Integer
+    return this.secs
+
+{ The nanoseconds of `this` within its second, 0 to 999_999_999. }
+export function nanosecond(this: Duration): Integer
+    return this.ns
+
+{ `this` with other whole seconds, and its nanoseconds. }
+export function withSeconds(this: Duration, seconds: Integer): Duration
+    return Duration(secs: seconds, ns: this.ns)
+
+{ `this` with other nanoseconds within its second, 0 to 999_999_999. }
+export function withNanoseconds(this: Duration, nanoseconds: Integer): Duration
+    assert nanoseconds >= 0 and nanoseconds < NanosecondsPerSecond, "Invalid value for NanoOfSecond (valid values 0 - 999999999): {nanoseconds}"
+    return Duration(secs: this.secs, ns: nanoseconds)
+
+export function isZero(this: Duration): Boolean
+    return this.secs = 0 and this.ns = 0
+
+export function isPositive(this: Duration): Boolean
+    return this.secs > 0 or this.secs = 0 and this.ns > 0
+
+export function isNegative(this: Duration): Boolean
+    return this.secs < 0
+
+export function plus(a, b: Duration): Duration
+    return ofSeconds(sum(a.secs, b: b.secs), nanoseconds: a.ns + b.ns)
+
+export function minus(a, b: Duration): Duration
+    { `-b.secs` alone may not fit where the result does }
+    let borrow := if a.ns < b.ns then 1 else 0
+    let whole := (big(a.secs) - big(b.secs) - big(borrow)).toInteger()
+    assert whole is Some(_), "long overflow"
+    return Duration(secs: whole.value(), ns: a.ns - b.ns + borrow * NanosecondsPerSecond)
+
+function big(n: Integer): BigInt
+    return bigInt(n)
+
+{ `this` and `amount` of `unit`, which is at most `Days`. }
+export function plusUnits(this: Duration, amount: Integer, unit: ChronoUnit): Duration
+    assert unit <= ChronoUnit.Days, "Unit must not have an estimated duration"
+    return case unit of
+        Nanoseconds: this.plusNanoseconds(amount)
+        Microseconds:
+            let whole := floorDiv(amount, b: 1_000_000)
+            this + Duration(secs: whole, ns: floorMod(amount, b: 1_000_000) * 1000)
+        Milliseconds: this.plusMilliseconds(amount)
+        else: this.plusSeconds(product(amount, b: unit.duration().secs))
+
+export function minusUnits(this: Duration, amount: Integer, unit: ChronoUnit): Duration
+    return this - ofUnits(amount, unit: unit)
+
+export function plusDays(this: Duration, days: Integer): Duration
+    return this + Duration.ofDays(days)
+
+export function plusHours(this: Duration, hours: Integer): Duration
+    return this + ofHours(hours)
+
+export function plusMinutes(this: Duration, minutes: Integer): Duration
+    return this + ofMinutes(minutes)
+
+export function plusSeconds(this: Duration, seconds: Integer): Duration
+    return this + ofSeconds(seconds)
+
+export function plusMilliseconds(this: Duration, milliseconds: Integer): Duration
+    return this + ofMilliseconds(milliseconds)
+
+export function plusNanoseconds(this: Duration, nanoseconds: Integer): Duration
+    return this + ofNanoseconds(nanoseconds)
+
+export function minusDays(this: Duration, days: Integer): Duration
+    return this - Duration.ofDays(days)
+
+export function minusHours(this: Duration, hours: Integer): Duration
+    return this - ofHours(hours)
+
+export function minusMinutes(this: Duration, minutes: Integer): Duration
+    return this - ofMinutes(minutes)
+
+export function minusSeconds(this: Duration, seconds: Integer): Duration
+    return this - ofSeconds(seconds)
+
+export function minusMilliseconds(this: Duration, milliseconds: Integer): Duration
+    return this - ofMilliseconds(milliseconds)
+
+export function minusNanoseconds(this: Duration, nanoseconds: Integer): Duration
+    return this - ofNanoseconds(nanoseconds)
+
+{ All of `this` in nanoseconds. }
+function toBig(this: Duration): BigInt
+    return big(this.secs) * big(NanosecondsPerSecond) + big(this.ns)
+
+{ The duration of `nanoseconds`, which has to fit. }
+function ofBig(nanoseconds: BigInt): Duration
+    let parts := divMod(nanoseconds, b: big(NanosecondsPerSecond))
+    let whole := parts.quotient.toInteger()
+    assert whole is Some(_), "Exceeds capacity of Duration: {nanoseconds}"
+    return ofSeconds(whole.value(), nanoseconds: parts.remainder.toInteger().value())
+
+{ Whether a product of `n` with another that is so stays far from the limits. }
+function isSmall(n: Integer): Boolean
+    return n > -1_000_000_000 and n < 1_000_000_000
+
+{ `d` multiplied by `n`. }
+export function times(d: Duration, n: Integer): Duration
+    if isSmall(d.secs) and isSmall(n) then return ofSeconds(d.secs * n, nanoseconds: d.ns * n)
+    return ofBig(d.toBig() * big(n))
+
+{ `d` divided by `n`, rounded toward zero to a whole nanosecond. }
+export function dividedBy(this: Duration, divisor: Integer): Duration
+    assert divisor <> 0, "Cannot divide by zero"
+    if isSmall(this.secs) then return ofNanoseconds(this.toNanoseconds() div divisor)
+    return ofBig(divMod(this.toBig(), b: big(divisor)).quotient)
+
+{ How many times `divisor` goes in `this`, rounded toward zero. }
+export function dividedBy(this: Duration, divisor: Duration): Integer
+    assert not divisor.isZero(), "Cannot divide by zero"
+    if isSmall(this.secs) and isSmall(divisor.secs) then return this.toNanoseconds() div divisor.toNanoseconds()
+    let count := divMod(this.toBig(), b: divisor.toBig()).quotient.toInteger()
+    assert count is Some(_), "Overflow"
+    return count.value()
+
+export function negate(d: Duration): Duration
+    return d * -1
+
+export function abs(d: Duration): Duration
+    return if d.isNegative() then -d else d
+
+{ `this` in days of 24 hours, rounded toward zero. }
+export function toDays(this: Duration): Integer
+    return this.secs div SecondsPerDay
+
+export function toHours(this: Duration): Integer
+    return this.secs div 3600
+
+export function toMinutes(this: Duration): Integer
+    return this.secs div 60
+
+{ The whole seconds of `this`, rounded down, as `seconds`. }
+export function toSeconds(this: Duration): Integer
+    return this.secs
+
+{ `this` in whole milliseconds, rounded toward zero. It has to fit. }
+export function toMilliseconds(this: Duration): Integer
+    return this.inParts(1000)
+
+{ `this` in nanoseconds. It has to fit, which it does up to about 292 years. }
+export function toNanoseconds(this: Duration): Integer
+    return this.inParts(NanosecondsPerSecond)
+
+{ `this` in parts of a second of which there are `count`. A negative one goes from the second above it, as its lowest
+  value would not fit otherwise. }
+function inParts(this: Duration, count: Integer): Integer
+    let size := NanosecondsPerSecond div count
+    if this.secs >= 0 then return sum(product(this.secs, b: count), b: this.ns div size)
+    return sum(product(this.secs + 1, b: count), b: (this.ns - NanosecondsPerSecond) div size)
+
+{ The days of `this`; its hours, minutes, seconds, milliseconds and nanoseconds are what is left beside
+  the larger parts: 26 hours have 1 day and 2 hours. }
+export function toDaysPart(this: Duration): Integer
+    return this.toDays()
+
+export function toHoursPart(this: Duration): Integer
+    return this.toHours() mod 24
+
+export function toMinutesPart(this: Duration): Integer
+    return this.toMinutes() mod 60
+
+export function toSecondsPart(this: Duration): Integer
+    return this.secs mod 60
+
+{ The milliseconds within the second, 0 to 999. }
+export function toMillisecondsPart(this: Duration): Integer
+    return this.ns div 1_000_000
+
+{ The nanoseconds within the second, 0 to 999_999_999. }
+export function toNanosecondsPart(this: Duration): Integer
+    return this.ns
+
+{ `this` without what is smaller than `unit`, which goes a whole number of times in a day. }
+export function truncatedTo(this: Duration, unit: ChronoUnit): Duration
+    if unit = ChronoUnit.Seconds and (this.secs >= 0 or this.ns = 0) then return Duration(secs: this.secs, ns: 0)
+    if unit = ChronoUnit.Days then return Duration.ofDays(this.toDays())
+    assert unit < ChronoUnit.Days, "Unit is too large to be used for truncation"
+    let size := unit.duration().toNanoseconds()
+    let ofDay := this.secs mod SecondsPerDay * NanosecondsPerSecond + this.ns
+    return this.plusNanoseconds(ofDay div size * size - ofDay)
+
+{ The units that `get` takes: `Seconds` and `Nanoseconds`. }
+export function units(this: Duration): List[ChronoUnit]
+    return [ChronoUnit.Seconds, ChronoUnit.Nanoseconds]
+
+{ The seconds or the nanoseconds of `this`. }
+export function get(this: Duration, unit: ChronoUnit): Integer
+    assert unit = ChronoUnit.Seconds or unit = ChronoUnit.Nanoseconds, "Unsupported unit: {unit}"
+    return if unit = ChronoUnit.Seconds then this.secs else this.ns
+
+export function compare(a, b: Duration): Order
+    let s := compare(a.secs, b.secs)
+    return if s <> Order.Equal then s else compare(a.ns, b.ns)
+
+{ ISO 8601 text in hours, minutes and seconds, such as `PT8H6M12.345S`, `PT0S`, or
+  `PT-1.5S` for a negative duration. }
+export function toString(this: Duration): String
+    if this.isZero() then return "PT0S"
+    { the seconds rounded toward zero, and how much is left }
+    let up := this.secs < 0 and this.ns > 0
+    let total := if up then this.secs + 1 else this.secs
+    let left := if up then NanosecondsPerSecond - this.ns else this.ns
+    let h := total div 3600
+    let m := total mod 3600 div 60
+    let s := total mod 60
+    let hours := if h <> 0 then "{h}H" else ""
+    let minutes := if m <> 0 then "{m}M" else ""
+    if s = 0 and left = 0 then return "PT{hours}{minutes}"
+    let whole := if up and s = 0 then "-0" else "{s}"
+    return "PT{hours}{minutes}{whole}{fraction(left)}S"
+
+{ `.` and the nanoseconds without the zeros at the end, or nothing for 0. }
+function fraction(nanoseconds: Integer): String
+    if nanoseconds = 0 then return ""
+    let digits := "{nanoseconds:09}"
+    var stop := digits.byteLength()
+    while digits.slice(stop - 1, stop: stop) = "0" do dec(var stop)
+    return ".{digits.slice(0, stop: stop)}"
+
+{ Reads an ISO 8601 duration of days, hours, minutes and seconds, such as `PT8H6M12.5S`, `P2DT3H` or `-PT1S`. A day is
+  24 hours. Each number can have a sign of its own, and the letters can be in lower case. }
+export function parse(text: String): Result[Duration, String]
+    let what := "Text cannot be parsed to a Duration"
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    let negative := s.take('-')
+    if not negative then _ := s.take('+')
+    if not s.take('P') then return Err(what)
+    var total: Option[Integer] := Some(0)
+    var nanoseconds := 0
+    var ofTime := false
+    var left := "D"
+    var any := false
+    while not s.atEnd() do
+        if not ofTime and s.take('T') then
+            ofTime := true
+            left := "HMS"
+            any := false
+            if s.atEnd() then return Err(what)
+        let isMinus := s.peek() = '-'
+        let start := s.pos
+        let number := s.takeNumber()
+        if s.pos = start then return Err(what)
+        if (s.peek() = '.' or s.peek() = ',') and left.endsWith(suffix: "S") then
+            inc(var s.pos)
+            let digits := s.takeDigits()
+            if digits > 9 or s.peek() <> 'S' then return Err(what)
+            for i := 1 to 9 do
+                let digit := if i <= digits then Integer(s.bytes[s.pos - digits + i - 1]) - 48 else 0
+                nanoseconds := nanoseconds * 10 + digit
+            if isMinus then nanoseconds := -nanoseconds
+        let unit := s.peek().toString()
+        let place := left.find(unit)
+        if place is None then return Err(what)
+        inc(var s.pos)
+        left := left.slice(place.value() + 1, stop: left.byteLength())
+        any := true
+        let size := case unit of
+            "D": SecondsPerDay
+            "H": 3600
+            "M": 60
+            else: 1
+        let part := if number is Some(n) then checkedProduct(n, b: size) else None
+        if part is None then
+            let name := case unit of
+                "D": "days"
+                "H": "hours"
+                "M": "minutes"
+                else: "seconds"
+            return Err("{what}: {name}")
+        if total is Some(t) then total := checkedSum(t, b: part.value())
+    if not any then return Err(what)
+    if total is Some(t) then
+        let borrow := if nanoseconds < 0 then -1 else 0
+        if checkedSum(t, b: borrow) is Some(secs) then
+            let d := Duration(secs: secs, ns: nanoseconds - borrow * NanosecondsPerSecond)
+            if not negative then return Ok(d)
+            { the lowest seconds have no opposite, unless nanoseconds go with them }
+            if secs <> MinLong or d.ns > 0 then return Ok(-d)
+    return Err("{what}: overflow")
+
+{ ------------------------------------------------------------------------- periods }
+
+{ `years`, `months` and `days`, each of which may be negative. }
+export function period(years: Integer := 0, months: Integer := 0, days: Integer := 0): Period
+    return Period(ys: int(years), ms: int(months), ds: int(days))
+
+export function ofYears(years: Integer): Period
+    return period(years: years)
+
+export function ofMonths(months: Integer): Period
+    return period(months: months)
+
+{ A period of `weeks` times 7 days. }
+export function ofWeeks(weeks: Integer): Period
+    return period(days: product(weeks, b: 7))
+
+export function ofDays(days: Integer): Period
+    return period(days: days)
+
+export function years(this: Period): Integer
+    return this.ys
+
+export function months(this: Period): Integer
+    return this.ms
+
+export function days(this: Period): Integer
+    return this.ds
+
+export function withYears(this: Period, years: Integer): Period
+    return period(years: years, months: this.ms, days: this.ds)
+
+export function withMonths(this: Period, months: Integer): Period
+    return period(years: this.ys, months: months, days: this.ds)
+
+export function withDays(this: Period, days: Integer): Period
+    return period(years: this.ys, months: this.ms, days: days)
+
+export function isZero(this: Period): Boolean
+    return this.ys = 0 and this.ms = 0 and this.ds = 0
+
+{ Whether any of the three parts is negative. }
+export function isNegative(this: Period): Boolean
+    return this.ys < 0 or this.ms < 0 or this.ds < 0
+
+{ The parts added each on its own: nothing is carried from days to months. }
+export function plus(a, b: Period): Period
+    return period(years: a.ys + b.ys, months: a.ms + b.ms, days: a.ds + b.ds)
+
+export function minus(a, b: Period): Period
+    return period(years: a.ys - b.ys, months: a.ms - b.ms, days: a.ds - b.ds)
+
+export function plusYears(this: Period, years: Integer): Period
+    return this.withYears(sum(this.ys, b: years))
+
+export function plusMonths(this: Period, months: Integer): Period
+    return this.withMonths(sum(this.ms, b: months))
+
+export function plusDays(this: Period, days: Integer): Period
+    return this.withDays(sum(this.ds, b: days))
+
+export function minusYears(this: Period, years: Integer): Period
+    return this.plusYears(product(years, b: -1))
+
+export function minusMonths(this: Period, months: Integer): Period
+    return this.plusMonths(product(months, b: -1))
+
+export function minusDays(this: Period, days: Integer): Period
+    return this.plusDays(product(days, b: -1))
+
+export function times(p: Period, n: Integer): Period
+    return period(years: product(p.ys, b: n), months: product(p.ms, b: n), days: product(p.ds, b: n))
+
+export function negate(p: Period): Period
+    return p * -1
+
+{ `this` with whole years taken out of the months, so P1Y15M becomes P2Y3M, and P1Y-1M becomes P11M. The days
+  stay. }
+export function normalize(this: Period): Period
+    let total := this.toTotalMonths()
+    return period(years: total div 12, months: total mod 12, days: this.ds)
+
+{ The years and the months together, in months. }
+export function toTotalMonths(this: Period): Integer
+    return this.ys * 12 + this.ms
+
+{ The units that `get` takes: `Years`, `Months` and `Days`. }
+export function units(this: Period): List[ChronoUnit]
+    return [ChronoUnit.Years, ChronoUnit.Months, ChronoUnit.Days]
+
+{ The years, the months or the days of `this`. }
+export function get(this: Period, unit: ChronoUnit): Integer
+    assert unit = ChronoUnit.Years or unit = ChronoUnit.Months or unit = ChronoUnit.Days, "Unsupported unit: {unit}"
+    return if unit = ChronoUnit.Years then this.ys else if unit = ChronoUnit.Months then this.ms else this.ds
+
+{ ISO 8601 text such as `P1Y2M3D`, without the parts that are 0; `P0D` for nothing. }
+export function toString(this: Period): String
+    if this.isZero() then return "P0D"
+    let years := if this.ys <> 0 then "{this.ys}Y" else ""
+    let months := if this.ms <> 0 then "{this.ms}M" else ""
+    let days := if this.ds <> 0 then "{this.ds}D" else ""
+    return "P{years}{months}{days}"
+
+{ Reads ISO 8601 text of years, months, weeks and days, such as `P1Y2M`, `P3W` or `-P1Y`. Each number can have a sign
+  of its own, and the letters can be in lower case. }
+export function parse(text: String): Result[Period, String]
+    let what := "Text cannot be parsed to a Period"
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    let sign := if s.take('-') then -1 else 1
+    if sign = 1 then _ := s.take('+')
+    if not s.take('P') or s.atEnd() then return Err(what)
+    var left := "YMWD"
+    var years := 0
+    var months := 0
+    var days := 0
+    while not s.atEnd() do
+        let number := s.takeNumber()
+        if number is None or not isInt(number.value()) then return Err(what)
+        let n := number.value() * sign
+        let unit := s.peek().toString()
+        let place := left.find(unit)
+        if place is None or not isInt(n) then return Err(what)
+        inc(var s.pos)
+        left := left.slice(place.value() + 1, stop: left.byteLength())
+        case unit of
+            "Y": years := n
+            "M": months := n
+            "W": days := n * 7
+            else: days := days + n
+        if not isInt(days) then return Err(what)
+    return Ok(period(years: years, months: months, days: days))
+
+{ ------------------------------------------------------------- months and weekdays }
+
+{ The month with number `n`, 1 to 12. }
+export function monthOf(n: Integer): Month
+    assert n >= 1 and n <= 12, "Invalid value for MonthOfYear: {n}"
+    return Month(n - 1)
+
+{ The number of `this`, 1 to 12. }
+export function value(this: Month): Integer
+    return Integer(this) + 1
+
+{ The month `months` later, going on with January after December. }
+export function plusMonths(this: Month, months: Integer): Month
+    return Month(floorMod(Integer(this) + months mod 12, b: 12))
+
+export function minusMonths(this: Month, months: Integer): Month
+    return this.plusMonths(-(months mod 12))
+
+{ The number of days of `this`, in a leap year or not. }
+export function length(this: Month, leapYear: Boolean): Integer
+    return case this of
+        February: if leapYear then 29 else 28
+        April, June, September, November: 30
+        else: 31
+
+export function minLength(this: Month): Integer
+    return this.length(false)
+
+export function maxLength(this: Month): Integer
+    return this.length(true)
+
+{ The day of the year, 1 to 336, that `this` begins on. }
+export function firstDayOfYear(this: Month, leapYear: Boolean): Integer
+    let leap := if leapYear and this > Month.February then 1 else 0
+    return FirstDays[Integer(this)] + leap
+
+{ The first month of the quarter that `this` is in. }
+export function firstMonthOfQuarter(this: Month): Month
+    return Month(Integer(this) div 3 * 3)
+
+const
+    { The day of the year that each month begins on, in a year that isn't a leap year. }
+    FirstDays = [1, 32, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335]
+
+{ The day with number `n`, 1 for Monday to 7 for Sunday. }
+export function dayOfWeekOf(n: Integer): DayOfWeek
+    assert n >= 1 and n <= 7, "Invalid value for DayOfWeek: {n}"
+    return DayOfWeek(n - 1)
+
+{ The number of `this`, 1 for Monday to 7 for Sunday. }
+export function value(this: DayOfWeek): Integer
+    return Integer(this) + 1
+
+{ The day `days` later, going on with Monday after Sunday. }
+export function plusDays(this: DayOfWeek, days: Integer): DayOfWeek
+    return DayOfWeek(floorMod(Integer(this) + days mod 7, b: 7))
+
+export function minusDays(this: DayOfWeek, days: Integer): DayOfWeek
+    return this.plusDays(-(days mod 7))
