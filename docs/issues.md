@@ -2666,6 +2666,10 @@ gone on since, the installed Java 21 is asked, and its answers are kept as the e
   and 405 that expect an exception (std.java-time-mistakes). 526 are left out, each with its reason in `port/skipped.txt`: most give
   a `null`, or need zones, clocks and formatters, so it has to run again for stages 2 to 4. They found one fault that the comparison
   hadn't: `Duration` plus an amount overflowed at the very edge where the result fits.
+- Input of a user: every `parse` gives an `Err`, whatever the text. Numbers that are out of range (`localDate(2026, month: 2, day: 30)`,
+  `date.plusDays(999_999_999_999)`) panic, where a Java program can catch the exception; `isValidDate` and `isValidTime` ask first.
+  Proposed by Claude: `LocalDate.checked(...)`, `checkedPlus` and `checkedMinus`, each a `Result`. The user, 2026-12-22: no, keep it
+  like this for now.
 - `with` takes a `Month`, `DayOfWeek`, `Year`, `YearMonth`, `MonthDay` or an offset too, as in Java, and `Month`, `DayOfWeek` and
   `ZoneOffset` have `get` of their field.
 
