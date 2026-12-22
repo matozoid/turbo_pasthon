@@ -2622,19 +2622,29 @@ Known to differ, tried in Java 21 with the pattern `dd-MM-yyyy`: `1-3-2026` and 
 `dd` is two digits and `yyyy` at least four; `31-02-2026` is 28 February there and an error here. Without a pattern,
 `2026-02-31` is an error there too. `ResolverStyle.STRICT` makes it an error with one.
 
+**Decided with the user, 2026-12-22** (Claude's proposals, but for the rule in 2):
+
+1. The main types of `java.time` and the formatter; the Japanese, Minguo, Thai and Hijrah calendars later.
+2. The JDK's names for the types (`ZonedDateTime`, `DayOfWeek`), and Pasthon's style for the routines (SPEC §2.5):
+   `localDate(y, m, d)` for `LocalDate.of`. The user: the style is Pasthon's, but **no functionality is lost**. So each public
+   method of a JDK type gets its counterpart, or a line here that says which routine or operator does the same.
+3. What throws in Java gives a `Result` where it comes from a text, and a panic where the program is wrong (§12).
+4. `Interval` stays, by ThreeTen-Extra's rules.
+
 **Proposal (Claude's): write it anew**, type by type from the JDK's, and take from the present code what gives the same: the
-arithmetic of the calendar, and reading the zones of the system. The formatter, the zones and what a missing or wrong field
-means are where the two differ most, and they are most of the code. To settle with the user before any is written:
+arithmetic of the calendar, and reading the zones of the system.
 
-1. Which types: all of the first six rows and the formatter, it seems; the other calendars probably not at first.
-2. Names: the JDK's for the types (`ZonedDateTime`, `DayOfWeek`), and for the routines Pasthon's way (SPEC §2.5): `localDate(y, m, d)`
-   for `LocalDate.of`, `LocalDate.parse(text)`, `d.plusDays(1)`.
-3. What throws in Java: a `Result` where it comes from a text, a panic where the program is wrong (§12), as now.
-4. `Interval`: stays, by ThreeTen-Extra's rules, or moves with #258.
+How to know that it functions the same: the tests that exist, and Java's own answers. Both suites were looked up, not
+downloaded, on 2026-12-22:
 
-How to know that it functions the same: one list of cases, run in Java and in ours, with Java's answers kept as the known ones,
-so that the tests don't need Java. The source to read is ThreeTen-Backport, the same library by the same author under the BSD
-license, instead of the JDK's own, which is GPL.
+- **OpenJDK 21**, `test/jdk/java/time` in openjdk/jdk21u: `tck` (105 Java files, 2.4 MB), what every `java.time` has to
+  do, and `test` (79 files, 0.9 MB), of the JDK's own implementation. GPL version 2; the header of `TCKLocalDate` also gives
+  the BSD notice that its first version had.
+- **ThreeTen-Backport**, `src/test/java` in ThreeTen/threetenbp: 86 files, 1.7 MB, by the same author, BSD 3-clause. It has
+  a test class for nearly every type wanted here, the formatter and the zones among them.
+
+Proposed: port the tests of ThreeTen-Backport, with its notice, and its source is the one to read. Where the JDK has
+gone on since, the installed Java 21 is asked, and its answers are kept as the expected ones, so that our tests don't need Java.
 
 It changes std's types, so programs that use them change: did, telegram_downloader, deflower and our own examples and libs. The
 release notes tell how.
