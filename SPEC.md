@@ -3202,6 +3202,13 @@ fits for what it refers to (§6.6).
 - The conversion to a union also counts inside a list or map literal, which is checked against
   the type of the parameter of each candidate.
 - In a generic routine the routines that its bounds require are candidates too (§8.2).
+- As the routine of the file goes first, one with the name of a routine of a unit in `uses` calls itself where that
+  one was meant: a `parse` that gives an `Integer` does so with `Integer.parse(text)`. A routine that calls itself on
+  every way through it gets warning `W0822` from `pst check`, which names the unit where there is such a routine.
+  - A way that ends before the call is enough for no warning: a `return`, a `try`, an `assert`, `halt`, or a routine
+    that has a `halt` in it. A panic of another kind isn't seen as one.
+  - `a + b` in the `plus` of its type and `"{this}"` in its `toString` are such calls too. Two routines that call each
+    other aren't looked into.
 
 ---
 
@@ -7824,6 +7831,7 @@ run` or `pst test`.
 | `W0819` | an exported type with the name of a type of `System` (§3.5): each file that uses its unit has to write the unit before it |
 | `W0820` | a branch of an `if` or `case` expression, or the body of a `for` expression, written as a block of more than 10 lines (§9.3, §9.4): a routine of its own reads better |
 | `W0821` | a `var` that only copies a field, is changed and is put back into it (§6.2); fix: change the field itself, `var this.buffer` |
+| `W0822` | a routine that calls itself on every way through it, so that it never ends (§6.7), often as its name hides one of a unit in `uses` that was meant: another name for it, or the unit before the call |
 
 ---
 

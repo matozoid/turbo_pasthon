@@ -97,6 +97,15 @@ type
           that type, with the union's own parameters in it. }
         export sameAs: Option[Type] := None
 
+    { What a piece of a routine can do without having called the routine itself (W0822): go on to
+      what follows, leave the routine or the program, or leave a turn of the loop around it.
+      `call` is the first such call in it. }
+    Passage = record
+        on: Boolean := false
+        out: Boolean := false
+        jumps: Boolean := false
+        call: Option[Span] := None
+
     { An overload candidate. `pre` binds `This` and the trait's parameters for a bound
       member, or a generic record's parameters for an alias. }
     Cand = record
@@ -4535,6 +4544,7 @@ procedure routine(this: ref TC, r: Routine)
         if st is VarDecl(v) then
             this.paramCopy(r, v)
             this.fieldCopy(r, i)
+    if not this.failedSince(before) then this.endless(sym, r)
     this.tparams := []
     this.inRoutine := false
     this.inUnsafe := false
@@ -6367,6 +6377,184 @@ procedure fieldCopy(this: TC, r: Routine, i: Integer)
         "'{y.name}' only copies '{place}', which it is put back into: while '{y.name}' changes, the value has two holders, so a change copies it; change '{place}' itself, as 'var {place}' where it is passed",
         fixes: [Fix(description: "change '{place}' instead of '{y.name}'", edits: edits)],
     )
+
+{ W0822: every way through the routine `r` calls `own`, its symbol, again before it leaves, so that
+  it never ends (SPEC §6.7). Where a unit in use has a routine that the name fits too, that one was
+  probably meant. }
+procedure endless(this: ref TC, own: ref Symbol, r: Routine)
+    let way := this.wayOf(r.body.stmts, own)
+    if way.on or way.out or way.jumps or way.call is None then return
+    let units := (for o in this.visibleRoutines(own.name) do if this.standsFor(own, o) then o.unitName).toSet().toList()
+    var advice := "; it needs a way that ends without that call"
+    if units.length() > 0 then
+        let unitName := units[0]
+        let inUnit := for o in this.visibleRoutines(own.name) do if o.unitName = unitName then o
+        let name := if own.name = "parse" then "a name that says what it reads, as 'parsePort'" else "another name"
+        let direct := (
+            if units.length() = 1 and inUnit.length() = 1 and not own.takesThis()
+            then "write '{unitName}::{own.name}(...)', or "
+            else ""
+        )
+        advice := "; is the '{own.name}' of unit {unitName} meant? The one of this file goes before it: {direct}give this one {name}"
+    this.warn(
+        way.call.value(),
+        "W0822",
+        "every way through '{own.name}' calls '{own.name}' itself again, so it never ends{advice}",
+    )
+
+{ Whether `other`, of another unit, takes what `own` takes, and gives what it gives or another
+  type of the same name in it: `Result[Integer, String]` and `Result[Integer, PortError]`. }
+function standsFor(this: ref TC, own, other: ref Symbol): Boolean
+    if other.unitName = own.unitName or other.takesThis() <> own.takesThis() then return false
+    let a := this.env.sig(own)
+    let b := this.env.sig(other)
+    if a.isFunction <> b.isFunction or a.params.length() > b.params.length() then return false
+    for i, p in b.params.indexed() do
+        if i < a.params.length() then
+            { the general one for any type, as `toString`, isn't meant }
+            var s: Subst := [:]
+            if a.params[i].ty.hasError() then return false
+            if p.ty is ParamT(_) or not unify(p.ty, a.params[i].ty, var s, setOf(b.tparams)) then return false
+        else if p.default is None then
+            return false
+    if not a.isFunction or a.result = b.result then return true
+    if own.node is Routine(x) and other.node is Routine(y) then
+        if x.sig.result is Some(mine) and y.sig.result is Some(theirs) then
+            let names := theirs.namesGiven()
+            return mine.namesGiven().any(n => not (n in ["Result", "Option", "List"]) and n in names)
+    return false
+
+function goesOn(): Passage
+    return Passage(on: true)
+
+{ `this` and then `next`, which is only reached where `this` goes on. }
+function followedBy(this: Passage, next: Passage): Passage
+    if not this.on then return this
+    return Passage(
+        on: next.on,
+        out: this.out or next.out,
+        jumps: this.jumps or next.jumps,
+        call: if this.call is Some(_) then this.call else next.call,
+    )
+
+{ Either `this` or `other`. }
+function orElse(this: Passage, other: Passage): Passage
+    return Passage(
+        on: this.on or other.on,
+        out: this.out or other.out,
+        jumps: this.jumps or other.jumps,
+        call: if this.call is Some(_) then this.call else other.call,
+    )
+
+{ `this`, or nothing of it: what is behind an `and`, or the body of a loop. }
+function maybe(this: Passage): Passage
+    return Passage(on: true, out: this.out, jumps: this.jumps, call: this.call)
+
+{ `this`, the body of a loop: what leaves only the loop goes on after it. }
+function asLoop(this: Passage): Passage
+    return Passage(on: this.on or this.jumps, out: this.out, call: this.call)
+
+function wayOf(this: ref TC, stmts: List[Stmt], own: ref Symbol): Passage
+    var way := goesOn()
+    for s in stmts do
+        way := way.followedBy(this.wayOf(s, own))
+        if not way.on then break
+    return way
+
+function wayOf(this: ref TC, s: Stmt, own: ref Symbol): Passage
+    case s of
+        VarDecl(x): return this.wayOf(x.value, own)
+        Assign(x): return this.wayOf(x.target, own).followedBy(this.wayOf(x.value, own))
+        Discard(x): return this.wayOf(x.value, own)
+        ExprStmt(x): return this.wayOf(x.expr, own)
+        ForValue(x): return this.wayOf(x.value, own)
+        If(x):
+            var way := if x.elseBody is Some(b) then this.wayOf(b.stmts, own) else goesOn()
+            for i := x.branches.length() - 1 downto 0 do
+                let b := x.branches[i]
+                way := this.wayOf(b.cond, own).followedBy(this.wayOf(b.body.stmts, own).orElse(way))
+            return way
+        Case(x):
+            let arms := for arm in x.arms do this.wayOf(arm.body.armStmts(), own)
+            return this.wayOf(x.subject, own).followedBy(arms.anyOf())
+        While(x):
+            let body := this.wayOf(x.body.stmts, own).asLoop()
+            let forever := if x.cond.unparen() is BoolLit(b) then b.value else false
+            { a loop that doesn't end isn't one that ends in the call }
+            if forever then return Passage(on: body.on, out: body.out or body.on, call: body.call)
+            return this.wayOf(x.cond, own).followedBy(body.maybe())
+        Repeat(x): return this.wayOf(x.body.stmts, own).asLoop().followedBy(this.wayOf(x.cond, own))
+        ForRange(x):
+            let ends := this.wayOf(x.start, own).followedBy(this.wayOf(x.stop, own))
+            return ends.followedBy(this.wayOf(x.body.stmts, own).asLoop().maybe())
+        ForIn(x):
+            let items := this.wayOf(x.iterable, own)
+            let body := this.wayOf(x.body.stmts, own).asLoop().maybe()
+            return items.followedBy(Passage(on: true, out: x.tries is Some(_))).followedBy(body)
+        Break(_), Continue(_): return Passage(jumps: true)
+        Return(x):
+            let value := if x.value is Some(v) then this.wayOf(v, own) else goesOn()
+            return value.followedBy(Passage(out: true))
+        Assert(x): return this.wayOf(x.cond, own).followedBy(Passage(on: true, out: true))
+        Defer(_), Pass(_), ErrorStmt(_): return goesOn()
+
+{ One of `this`, the ways of the arms of a `case`. }
+function anyOf(this: List[Passage]): Passage
+    if this.length() = 0 then return goesOn()
+    var way := this[0]
+    for w in this do way := way.orElse(w)
+    return way
+
+function wayOf(this: ref TC, e: Expr, own: ref Symbol): Passage
+    case e of
+        Lambda(_): return goesOn()
+        Leave(x): return this.wayOf(x.stmt, own)
+        BlockValue(x): return this.wayOf(x.body.stmts, own).followedBy(this.wayOf(x.value, own))
+        ForExpr(x): return this.wayOf(x.loop, own)
+        IfExpr(x):
+            var way := if x.hasElse then this.wayOf(x.elseValue, own) else goesOn()
+            for i := x.branches.length() - 1 downto 0 do
+                let b := x.branches[i]
+                way := this.wayOf(b.cond, own).followedBy(this.wayOf(b.value, own).orElse(way))
+            return way
+        CaseExpr(x):
+            let arms := for arm in x.arms do this.wayOf(arm.value, own)
+            return this.wayOf(x.subject, own).followedBy(arms.anyOf())
+        Binary(x):
+            let right := this.wayOf(x.right, own)
+            let short := x.op = "and" or x.op = "or"
+            let both := this.wayOf(x.left, own).followedBy(if short then right.maybe() else right)
+            return both.followedBy(this.callWay(e, own))
+        else:
+            var way := goesOn()
+            for k in e.exprKids() do way := way.followedBy(this.wayOf(k, own))
+            if e is Unary(u) and u.op = "try" then return way.followedBy(Passage(on: true, out: true))
+            if e is InterpString(_) and own.name = "toString" and own.takesThis() then
+                { of a type parameter it is the text of the type that it stands for }
+                let shown := this.env.sig(own).params[0].ty
+                for k in e.exprKids() do
+                    if not (shown is ParamT(_)) and this.types.get(k.exprId()) = Some(shown) then
+                        way := way.followedBy(Passage(call: Some(k.exprSpan())))
+            return way.followedBy(this.callWay(e, own))
+
+{ The call `e` itself, behind its arguments, if it is one: it is of `own`, or it may end the
+  program, or it goes on. }
+function callWay(this: TC, e: Expr, own: ref Symbol): Passage
+    if this.calls.get(e.exprId()) is Some(m) and m.sig.sym is Some(sym) then
+        if sym.id = own.id then return Passage(call: Some(e.exprSpan()))
+        if sym.name = "halt" and sym.unitName = "System" then return Passage(out: true)
+        if sym.node is Routine(r) and r.body.stmts.any(s => s.halts()) then return Passage(on: true, out: true)
+    return goesOn()
+
+{ Whether `halt` is called in `this`. A routine that a called one calls isn't looked into. }
+function halts(this: Stmt): Boolean
+    var found: List[Expr] := []
+    found.loopExprs(this)
+    return found.any(e => e.halts())
+
+function halts(this: Expr): Boolean
+    if this is Call(c) and c.callee is Name(n) and n.name = "halt" then return true
+    return this.exprKids().any(e => e.halts())
 
 { An edit that takes away the line of `span`, with its line end. }
 function lineOf(this: TC, span: Span): Edit

@@ -86,6 +86,8 @@ program's own directory. A program on an older release first goes to v0.19
   `Pixels` keep their `Integer`s.
 - **`Cairo`** draws to files (SPEC §14.1): `createPdf` and `createSvg`, with `showPage` and `finish`. A program that
   painted a `Surface` on a PDF page through C functions of its own can draw on the page itself.
+- **A routine that calls itself on every way through it gets warning `W0822`** (SPEC §6.7), as it never ends. Often
+  its name hides the routine of std that was meant; the warning names that one.
 - **`UnicodeProperties`** (SPEC §14) is a new unit of std: `category`, `script`, `numericValue`, `isIdentifierStart`
   and `isIdentifierPart` of a `Char`, `foldCase` of a text, and `charactersWith("Script=Greek")`, the characters
   with a property as ranges. Nothing has to change. A program with Unicode tables of its own can drop them. One
@@ -108,8 +110,8 @@ program's own directory. A program on an older release first goes to v0.19
   - **`DateTime.parse` needs `Time` in `uses`**, where the type is, besides `Clock`, whose `parseDateTime` did
     without (`E0100`).
   - **A `parse` of the program itself that gives an `Integer`** or another type that std reads goes before that of
-    std: `Integer.parse(text)` in it calls itself, until the stack is full (`P0013`), and the compiler doesn't
-    say so. Before step 2, name it for what it reads: `parsePort(text)`.
+    std: `Integer.parse(text)` in it calls itself, until the stack is full (`P0013`). `pst check` gives warning
+    `W0822` for it. Before step 2, name it for what it reads: `parsePort(text)`.
     `grep -rnE "function parse\(.*(Result|Option)\[(Integer|Real|BigInt|Decimal|Instant|Local|JsonValue)" .` finds them.
   - A routine of the program that reads a type of its own, `parseAccount(text)`, stays as it is. Called `parse`
     it is found as the ones of std are: `Account.parse(text)`.

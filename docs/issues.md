@@ -2592,6 +2592,8 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+## Closed
+
 ### #449 Nothing is said of a routine that can only call itself
 
 compiler · request · filed 2026-12-21, found while building #350
@@ -2614,7 +2616,21 @@ Proposal: a warning for a call that a routine makes of itself on every path befo
 since it can't end; where the name also fits a routine of a unit in `uses`, the warning names that one, and says to give the
 own one another name (`parsePort`). To look at too: whether a type and a unit can be written in one call.
 
-## Closed
+**Decided with the user, 2026-12-22 (Claude's proposal):** the warning, as proposed.
+
+**Done 2026-12-22:** `W0822`, at the first such call, where every way through a routine calls it again before it leaves
+(`endless` in compiler/Typecheck.pst; SPEC §6.7). Where a unit in `uses` has a routine that takes the same and gives the
+same type, or a `Result` of it with another error, the warning names that unit and says to give the own one another name;
+where the unit has only one of the name, also `Strings::ofBytes(...)`. Operators and `"{this}"` in a `toString` count as calls.
+
+- No warning where a way ends first: `return`, `try`, `assert`, `halt`, or a call of a routine with a `halt` in it. What
+  isn't seen: a `halt` two routines away, which would give a warning that is wrong, and two routines that call each other.
+- There is no fix: whether the name or the call has to change is the writer's choice.
+- **A type and a unit in one call** (`Strings::parse` for an `Integer`) isn't added: another name for the own routine
+  always works.
+- Tried on compiler, std, lib, examples, tools and seven ports: none has such a routine. The trial found one wrong
+  warning, `"{this}"` in System's `toString` for a type parameter, which is none now.
+- The language server shows it as any warning, with `pst query explain W0822`. Case check.endless.
 
 ### #350 Whether `parseInstant(text)` and the like become `Instant.parse(text)`
 

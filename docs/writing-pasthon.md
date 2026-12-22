@@ -380,7 +380,7 @@ Not a `let` for each step only to make lines short.
   reader is a `parse` beside it, a plain function, and called so:
   `function parse(text: String): Result[Item, String]`, `try Item.parse(text)`. Does it give a type that
   isn't yours, as an `Integer` or a list? Then the name says what is read, `parsePort(text)`: a `parse`
-  of your own for an `Integer` goes before that of std, so `Integer.parse(text)` in it calls itself. One of
+  of your own for an `Integer` goes before that of std, so `Integer.parse(text)` in it calls itself (`W0822`). One of
   lib that gives a list is called with its unit, `Csv::parse(text)`.
 - Do the arguments tell which function is meant? Then call it by its name: `ofSeconds(90)`,
   `localDate(2026, 12, 21)`. Do several of one name take the same, and differ only in what they give,
