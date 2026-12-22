@@ -2,7 +2,7 @@ unit JdkOffsetDateTime
 
 { Translated by Port.java from TestOffsetDateTime.java of ThreeTen-Backport: its licence is in LICENSE.txt. }
 
-uses JavaTime, Strings
+uses JavaClock, JavaTime, Strings
 
 function theOFFSET_PONE(): ZoneOffset
     return zoneOffset(hours: 1)
@@ -17,11 +17,17 @@ function theTEST_2008_6_30_11_30_59_000000500(): OffsetDateTime
 function theOFFSET_PTWO(): ZoneOffset
     return zoneOffset(hours: 2)
 
-function theOFFSET_MONE(): ZoneOffset
-    return zoneOffset(hours: -1)
-
 function theOFFSET_MTWO(): ZoneOffset
     return zoneOffset(hours: -2)
+
+function theZONE_PARIS(): ZoneId
+    return zoneId("Europe/Paris").value()
+
+function theZONE_GAZA(): ZoneId
+    return zoneId("Asia/Gaza").value()
+
+function theOFFSET_MONE(): ZoneOffset
+    return zoneOffset(hours: -1)
 
 procedure helpCheck(
     theTest: OffsetDateTime,
@@ -47,6 +53,77 @@ procedure helpCheck(
         localDate(y, month: mo, day: d).atTime(h, minute: m, second: s, nanosecond: n),
         offset: theOffset,
     ) = theTest
+
+test "now"
+    var theExpected := OffsetDateTime.now(systemClock(systemDefault()))
+    var theTest := OffsetDateTime.now()
+    var diff := abs(theTest.toLocalTime().toNanosecondOfDay() - theExpected.toLocalTime().toNanosecondOfDay())
+    if diff >= 100_000_000 then
+        theExpected := OffsetDateTime.now(systemClock(systemDefault()))
+        theTest := OffsetDateTime.now()
+        diff := abs(theTest.toLocalTime().toNanosecondOfDay() - theExpected.toLocalTime().toNanosecondOfDay())
+    assert diff < 100_000_000
+
+test "now Clock allSecsInDay utc"
+    var i := 0
+    while i < (((2 * 24) * 60) * 60) do
+        let theInstant := Instant.ofEpochSecond(i).plusNanoseconds(123_456_789)
+        let theClock := fixedClock(theInstant, zone: utc())
+        let theTest := OffsetDateTime.now(theClock)
+        assert theTest.year() = 1970
+        assert theTest.month() = Month.January
+        assert theTest.dayOfMonth() = (if i < ((24 * 60) * 60) then 1 else 2)
+        assert theTest.hour() = ((i div (60 * 60)) mod 24)
+        assert theTest.minute() = ((i div 60) mod 60)
+        assert theTest.second() = (i mod 60)
+        assert theTest.nanosecond() = 123_456_789
+        assert theTest.offset() = utc()
+        inc(var i)
+
+test "now Clock allSecsInDay offset"
+    var i := 0
+    while i < (((2 * 24) * 60) * 60) do
+        let theInstant := Instant.ofEpochSecond(i).plusNanoseconds(123_456_789)
+        let theClock := fixedClock(theInstant.minusSeconds(theOFFSET_PONE().totalSeconds()), zone: theOFFSET_PONE())
+        let theTest := OffsetDateTime.now(theClock)
+        assert theTest.year() = 1970
+        assert theTest.month() = Month.January
+        assert theTest.dayOfMonth() = (if (i < ((24 * 60) * 60)) then 1 else 2)
+        assert theTest.hour() = ((i div (60 * 60)) mod 24)
+        assert theTest.minute() = ((i div 60) mod 60)
+        assert theTest.second() = (i mod 60)
+        assert theTest.nanosecond() = 123_456_789
+        assert theTest.offset() = theOFFSET_PONE()
+        inc(var i)
+
+test "now Clock allSecsInDay beforeEpoch"
+    var theExpected := midnight().plusNanoseconds(123_456_789)
+    var i := -1
+    while i >= -((24 * 60) * 60) do
+        let theInstant := Instant.ofEpochSecond(i).plusNanoseconds(123_456_789)
+        let theClock := fixedClock(theInstant, zone: utc())
+        let theTest := OffsetDateTime.now(theClock)
+        assert theTest.year() = 1969
+        assert theTest.month() = Month.December
+        assert theTest.dayOfMonth() = 31
+        theExpected := theExpected.minusSeconds(1)
+        assert theTest.toLocalTime() = theExpected
+        assert theTest.offset() = utc()
+        dec(var i)
+
+test "now Clock offsets"
+    let base := offsetDateTime(localDate(1970, month: 1, day: 1), time: localTime(12, minute: 0), offset: utc())
+    var i := -9
+    while i < 15 do
+        let theOffset := zoneOffset(hours: i)
+        let theClock := fixedClock(base.toInstant(), zone: theOffset)
+        let theTest := OffsetDateTime.now(theClock)
+        assert theTest.hour() = ((12 + i) mod 24)
+        assert theTest.minute() = 0
+        assert theTest.second() = 0
+        assert theTest.nanosecond() = 0
+        assert theTest.offset() = theOffset
+        inc(var i)
 
 test "factory of intMonthIntHM"
     let theTest := offsetDateTime(
@@ -670,6 +747,55 @@ test "minusNanos"
         time: localTime(11, minute: 30, second: 58, nanosecond: 999_999_999),
         offset: theOFFSET_PONE(),
     )
+
+test "atZone"
+    let t := offsetDateTime(
+        localDate(2008, month: 6, day: 30),
+        time: localTime(11, minute: 30),
+        offset: theOFFSET_MTWO(),
+    )
+    assert t.atZoneSameInstant(theZONE_PARIS()) = zonedDateTime(
+        localDate(2008, month: 6, day: 30).atTime(localTime(15, minute: 30)),
+        zone: theZONE_PARIS(),
+    )
+
+test "atZoneSimilarLocal"
+    let t := offsetDateTime(
+        localDate(2008, month: 6, day: 30),
+        time: localTime(11, minute: 30),
+        offset: theOFFSET_MTWO(),
+    )
+    assert t.atZoneSimilarLocal(theZONE_PARIS()) = zonedDateTime(
+        localDate(2008, month: 6, day: 30).atTime(localTime(11, minute: 30)),
+        zone: theZONE_PARIS(),
+    )
+
+test "atZoneSimilarLocal dstGap"
+    let t := offsetDateTime(localDate(2007, month: 4, day: 1), time: localTime(0, minute: 0), offset: theOFFSET_MTWO())
+    assert t.atZoneSimilarLocal(theZONE_GAZA()) = zonedDateTime(
+        localDate(2007, month: 4, day: 1).atTime(localTime(1, minute: 0)),
+        zone: theZONE_GAZA(),
+    )
+
+test "atZone dstOverlapSummer"
+    let t := offsetDateTime(
+        localDate(2007, month: 10, day: 28),
+        time: localTime(2, minute: 30),
+        offset: theOFFSET_PTWO(),
+    )
+    assert t.atZoneSimilarLocal(theZONE_PARIS()).toLocalDateTime() = t.toLocalDateTime()
+    assert t.atZoneSimilarLocal(theZONE_PARIS()).offset() = theOFFSET_PTWO()
+    assert t.atZoneSimilarLocal(theZONE_PARIS()).zone() = theZONE_PARIS()
+
+test "atZone dstOverlapWinter"
+    let t := offsetDateTime(
+        localDate(2007, month: 10, day: 28),
+        time: localTime(2, minute: 30),
+        offset: theOFFSET_PONE(),
+    )
+    assert t.atZoneSimilarLocal(theZONE_PARIS()).toLocalDateTime() = t.toLocalDateTime()
+    assert t.atZoneSimilarLocal(theZONE_PARIS()).offset() = theOFFSET_PONE()
+    assert t.atZoneSimilarLocal(theZONE_PARIS()).zone() = theZONE_PARIS()
 
 test "toEpochSecond afterEpoch"
     var i := 0

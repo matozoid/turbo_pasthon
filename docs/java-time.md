@@ -99,7 +99,8 @@ say: 12:00 in Amsterdam and 11:00 in UTC are one moment, so `isBefore` and `isAf
 `minLength()`, `maxLength()`, `firstDayOfYear(leapYear)`, `firstMonthOfQuarter()`.
 
 **`ZoneId`** (now `Zone`): `zoneId("Europe/Amsterdam")`, a `Result`, from `Clock`, also with `aliases`; `ofOffset(prefix, offset: o)`, `systemDefault()`,
-`availableZoneIds()`; `id()`, `displayName(style, names: n)`, `rules()`, `normalize()` for `normalized`. `tzif` and `posixZone` stay, to make one from data.
+`availableZoneIds()`; `id()`, `displayName(style, names: n)`, `rules()`, `normalize()` for `normalized`. `tzif` and `posixZone` stay, to make one from data,
+and `abbreviation(at)`, such as `CET`. `ZonedDateTime.parse(text, find: f)` and `ZoneId.parse(text, find: f)` get the regions from a function, such as `zoneId`.
 **`ZoneOffset`**: `ZoneOffset.parse("+01:00")` for `of`; `zoneOffset(hours: 1, minutes: 30)` for `ofHours`, `ofHoursMinutes` and
 `ofHoursMinutesSeconds`, so that `ofHours(2)` stays a `Duration`; `ofTotalSeconds(n)`; `totalSeconds()`, `id()`, `rules()`; `utc()`.
 
@@ -112,7 +113,8 @@ say: 12:00 in Amsterdam and 11:00 in UTC are one moment, so `isBefore` and `isAf
 **`Clock`**, with **`InstantSource`**: one record that holds how to read the time, as a trait can't be the type of a value (`E0420`). `systemClock(zone)` for
 `system`, `systemUTC`, `systemDefaultZone`; `fixedClock(i, zone: z)` for `fixed`, `offsetClock(c, by: d)` for `offset`, `tickClock(c, every: d)` for `tick`,
 `tickMillis`, `tickSeconds` and `tickMinutes`; `clock(read, zone: z)` for one of your own; `instant()`, `toEpochMillisecond()` for `millis`,
-`zone()`, `withZone(z)`. The zone may be left out, which is an `InstantSource`.
+`zone()`, `withZone(z)`. The zone may be left out, which is an `InstantSource`. `LocalDate.now()`, `LocalDate.now(zone)` and `LocalDate.now(clock)`, for each
+type with a `now`; that of an `Instant` is `Instant.now()`. Clocks have no `=`, as they hold a function.
 
 **`DateTimeFormatter`**: `ofPattern(p)`, with `names` for the `Locale`; `localizedDate(style)`, `localizedTime(style)` and `localizedDateTime(date, time: style)` for
 `ofLocalizedDate`, `ofLocalizedTime`, `ofLocalizedDateTime`, and `ofLocalizedPattern(skeleton)`; the 15 constants, `ISO_LOCAL_DATE` to `RFC_1123_DATE_TIME`, are `isoLocalDate()` to `rfc1123DateTime()`. `names()`, `withNames(n)`

@@ -21,7 +21,7 @@ class Port {
     static final Set<String> KEYWORDS = Set.of("and", "or", "not", "mod", "div", "in", "is", "of", "to", "do", "type", "end", "until", "unit", "test", "program", "function", "procedure", "record", "case", "then", "with", "var", "let", "uses", "object", "result", "string", "real", "set", "array", "file", "next", "by", "step", "min", "max", "abs", "pass", "constant", "expected");
 
     static void readSigs(Path p) throws Exception {
-        var m = java.util.regex.Pattern.compile("^export function (\\w+)(?:\\[[^\\]]*\\])?\\((.*?)\\)(?:: ([^\\n]*))?$", java.util.regex.Pattern.MULTILINE | java.util.regex.Pattern.DOTALL).matcher(Files.readString(p));
+        var m = java.util.regex.Pattern.compile("^export (?:unsafe )?function (\\w+)(?:\\[[^\\]]*\\])?\\((.*?)\\)(?:: ([^\\n]*))?$", java.util.regex.Pattern.MULTILINE | java.util.regex.Pattern.DOTALL).matcher(Files.readString(p));
         while (m.find()) {
             String l = m.group(1) + "(" + m.group(2).trim().replaceAll("\\s+", " ") + "): " + (m.group(3) == null ? "" : m.group(3));
             int i = l.indexOf('('), j = l.lastIndexOf("): ");
@@ -51,6 +51,7 @@ class Port {
         String c = CONST.get(cls + "." + name);
         if (c != null) return c;
         if (cls.equals("ChronoField") || cls.equals("ChronoUnit") || cls.equals("Month") || cls.equals("DayOfWeek")) return cls + "." + camel(name);
+        if (cls.equals("TimeDefinition")) return cls + "." + camel(name);
         if (cls.equals("JulianFields")) return "JulianField." + camel(name);
         throw new No("constant " + cls + "." + name);
     }
@@ -71,7 +72,7 @@ class Port {
         String s = switch (name) {
             case "getNano" -> "nanosecond"; case "withNano" -> "withNanosecond"; case "plusNanos" -> "plusNanoseconds"; case "minusNanos" -> "minusNanoseconds"; case "plusMillis" -> "plusMilliseconds"; case "minusMillis" -> "minusMilliseconds";
             case "toNanos" -> "toNanoseconds"; case "toMillis" -> "toMilliseconds"; case "toMillisPart" -> "toMillisecondsPart"; case "toNanosPart" -> "toNanosecondsPart"; case "toEpochMilli" -> "toEpochMillisecond"; case "toNanoOfDay" -> "toNanosecondOfDay"; case "get", "getLong" -> "get";
-            case "plus", "minus" -> n == 2 ? name + "Units" : name; case "until" -> n == 2 ? "unitsUntil" : "periodUntil"; case "normalized" -> "normalize"; default -> name;
+            case "plus", "minus" -> n == 2 ? name + "Units" : name; case "until" -> n == 2 ? "unitsUntil" : "periodUntil"; case "normalized" -> "normalize"; case "millis" -> "toEpochMillisecond"; default -> name;
         };
         if (name.startsWith("get") && name.length() > 3 && Character.isUpperCase(name.charAt(3)) && s.equals(name)) s = name.substring(3, 4).toLowerCase() + name.substring(4);
         return s;
@@ -81,8 +82,9 @@ class Port {
         String s = simple(t);
         return switch (s) {
             case "int", "long", "Integer", "Long", "short", "byte" -> "Integer"; case "boolean", "Boolean" -> "Boolean"; case "String", "CharSequence" -> "String"; case "char" -> "Char"; case "TemporalUnit", "TemporalField" -> s;
-            case "LocalDate", "LocalTime", "LocalDateTime", "OffsetDateTime", "OffsetTime", "ZoneOffset", "Instant", "Duration", "Period", "Year", "YearMonth", "MonthDay", "Month", "DayOfWeek", "ChronoUnit", "ChronoField", "ValueRange" -> s;
+            case "LocalDate", "LocalTime", "LocalDateTime", "OffsetDateTime", "OffsetTime", "ZoneOffset", "Instant", "Duration", "Period", "Year", "YearMonth", "MonthDay", "Month", "DayOfWeek", "ChronoUnit", "ChronoField", "ValueRange", "ZoneId", "ZoneRules", "ZoneOffsetTransition", "ZoneOffsetTransitionRule", "TimeDefinition", "ZonedDateTime", "Clock" -> s;
             case "TemporalAdjuster" -> "function(LocalDate): LocalDate";
+            case "List" -> { if (t instanceof DeclaredType dt && dt.getTypeArguments().size() == 1) yield "List[" + type(dt.getTypeArguments().get(0)) + "]"; throw new No("type " + s); }
             default -> { if (t instanceof ArrayType a) yield "List[" + type(a.getComponentType()) + "]"; if (s.endsWith("[]")) throw new No("type " + s); throw new No("type " + s); }
         };
     }
@@ -104,7 +106,7 @@ class Port {
     static String field(String n) { return "the" + local("x_" + n).substring(1).replaceAll("^(\\d)", "$1").replaceAll("^_", ""); }
     static String text(String s) {
         StringBuilder b = new StringBuilder("\"");
-        for (char c : s.toCharArray()) switch (c) { case '"' -> b.append("\\\""); case '\\' -> b.append("\\\\"); case '{' -> b.append("{{"); case '}' -> b.append("}}"); case '\n' -> b.append("\\n"); default -> { if (c > 126 || c < 32) throw new No("a text with other characters"); b.append(c); } }
+        for (char c : s.toCharArray()) switch (c) { case '"' -> b.append("\\\""); case '\\' -> b.append("\\\\"); case '{' -> b.append("\\{"); case '}' -> b.append("}"); case '\n' -> b.append("\\n"); default -> { if (c > 126 || c < 32) throw new No("a text with other characters"); b.append(c); } }
         return b.append('"').toString();
     }
     static String number(String s) { boolean neg = s.startsWith("-"); if (neg) s = s.substring(1); if (s.length() > 4) { StringBuilder b = new StringBuilder(); for (int i = 0; i < s.length(); i++) { if (i > 0 && (s.length() - i) % 3 == 0) b.append('_'); b.append(s.charAt(i)); } s = b.toString(); } return neg ? "-" + s : s; }
@@ -114,7 +116,7 @@ class Port {
         Sig best = null;
         for (Sig s : sigs.getOrDefault(key, List.of())) {
             if (s.params.size() < as.size()) continue;
-            if (self != null && !(self.equals(s.self) || s.self != null && s.self.equals("TemporalField") && self.endsWith("Field") || s.self != null && s.self.equals("TemporalUnit") && self.endsWith("Unit"))) continue;
+            if (self != null && !(self.equals(s.self) || self.equals("ZoneOffset") && "ZoneId".equals(s.self) || s.self != null && s.self.equals("TemporalField") && self.endsWith("Field") || s.self != null && s.self.equals("TemporalUnit") && self.endsWith("Unit"))) continue;
             if (self == null && (s.self != null || result != null && !s.result.equals(result))) continue;
             if (best == null || s.params.size() < best.params.size()) best = s;
         }
@@ -172,7 +174,42 @@ class Port {
     String paren2(ExpressionTree e) { return e instanceof LiteralTree || e instanceof UnaryTree ? tr(e) : paren(e); }
     String part(ExpressionTree e) { String s = tr(e); return s.startsWith("\"") && s.endsWith("\"") && !(e instanceof MethodInvocationTree) ? s.substring(1, s.length() - 1) : "{" + s + "}"; }
 
+    // a call of a static method of the zones and the clocks
+    String zoned(String cls, String name, List<? extends ExpressionTree> a) {
+        if (a.stream().anyMatch(x -> x instanceof LiteralTree l && l.getValue() == null) && !name.equals("ofLocal") && !cls.equals("ZoneOffsetTransitionRule")) throw new No("null");
+        java.util.function.IntFunction<String> t = i -> tr(a.get(i)), p = i -> paren(a.get(i));
+        return switch (cls + "." + name) {
+            case "ZoneId.of" -> "zoneId(" + t.apply(0) + (a.size() > 1 ? ", aliases: " + t.apply(1) : "") + ").value()";
+            case "ZoneId.ofOffset" -> "ofOffset(" + t.apply(0) + ", offset: " + t.apply(1) + ")";
+            case "ZoneId.systemDefault" -> "systemDefault()";
+            case "ZonedDateTime.parse" -> { if (a.size() > 1) throw new No("parse with a formatter"); yield "ZonedDateTime.parse(" + t.apply(0) + ", find: (zoneName) => zoneId(zoneName)).value()"; }
+            case "ZonedDateTime.of" -> a.size() == 2 ? "zonedDateTime(" + t.apply(0) + ", zone: " + t.apply(1) + ")" : a.size() == 3 ? "zonedDateTime(" + t.apply(0) + ", time: " + t.apply(1) + ", zone: " + t.apply(2) + ")"
+                : "localDate(" + t.apply(0) + ", month: " + t.apply(1) + ", day: " + t.apply(2) + ").atTime(" + t.apply(3) + ", minute: " + t.apply(4) + ", second: " + t.apply(5) + ", nanosecond: " + t.apply(6) + ").atZone(" + t.apply(7) + ")";
+            case "ZonedDateTime.ofLocal" -> "ofLocal(" + t.apply(0) + ", zone: " + t.apply(1) + ", preferred: " + option(a.get(2)) + ")";
+            case "ZonedDateTime.ofStrict" -> "ofStrict(" + t.apply(0) + ", offset: " + t.apply(1) + ", zone: " + t.apply(2) + ").value()";
+            case "ZonedDateTime.ofInstant", "OffsetDateTime.ofInstant", "OffsetTime.ofInstant", "LocalDateTime.ofInstant", "LocalDate.ofInstant", "LocalTime.ofInstant" -> a.size() == 3 ? p.apply(0) + ".toInstant(" + t.apply(1) + ").atZone(" + t.apply(2) + ")" : cls + ".ofInstant(" + t.apply(0) + ", zone: " + t.apply(1) + ")";
+            case "ZoneRules.of" -> { if (a.size() == 5) yield "zoneRules(" + t.apply(0) + ", offset: " + t.apply(1) + ", standardTransitions: " + t.apply(2) + ", transitions: " + t.apply(3) + ", lastRules: " + t.apply(4) + ")"; yield "zoneRules(" + t.apply(0) + ")"; }
+            case "ZoneOffsetTransition.of" -> "zoneOffsetTransition(" + t.apply(0) + ", offsetBefore: " + t.apply(1) + ", offsetAfter: " + t.apply(2) + ")";
+            case "ZoneOffsetTransitionRule.of" -> "zoneOffsetTransitionRule(" + t.apply(0) + ", dayOfMonthIndicator: " + t.apply(1) + ", dayOfWeek: " + option(a.get(2)) + ", time: " + t.apply(3) + ", midnightEndOfDay: " + t.apply(4) + ", timeDefinition: " + t.apply(5) + ", standardOffset: " + t.apply(6) + ", offsetBefore: " + t.apply(7) + ", offsetAfter: " + t.apply(8) + ")";
+            case "Clock.systemUTC" -> "systemClock()"; case "Clock.systemDefaultZone" -> "systemClock(systemDefault())"; case "Clock.system" -> "systemClock(" + t.apply(0) + ")";
+            case "Clock.fixed" -> "fixedClock(" + t.apply(0) + ", zone: " + t.apply(1) + ")"; case "Clock.offset" -> "offsetClock(" + t.apply(0) + ", by: " + t.apply(1) + ")"; case "Clock.tick" -> "tickClock(" + t.apply(0) + ", every: " + t.apply(1) + ")";
+            case "Clock.tickSeconds" -> "tickClock(systemClock(" + t.apply(0) + "), every: ofSeconds(1))"; case "Clock.tickMinutes" -> "tickClock(systemClock(" + t.apply(0) + "), every: ofMinutes(1))";
+            default -> { if (name.equals("now") && !cls.startsWith("Chrono") && a.size() < 2) yield cls + ".now(" + (a.isEmpty() ? "" : t.apply(0)) + ")"; yield null; }
+        };
+    }
+    String option(ExpressionTree e) { return e instanceof LiteralTree l && l.getValue() == null ? "None" : "Some(" + tr(e) + ")"; }
+    // what gives null in Java if there is none
+    boolean isOption(ExpressionTree e) { return e instanceof MethodInvocationTree m && (Set.of("nextTransition", "previousTransition").contains(el(m).getSimpleName().toString()) || el(m).getSimpleName().contentEquals("getTransition") || el(m).getSimpleName().contentEquals("getDayOfWeek") && el(m).getEnclosingElement().getSimpleName().contentEquals("ZoneOffsetTransitionRule")); }
+    boolean optional;
+
     String call(MethodInvocationTree m) {
+        boolean keep = optional; optional = false;
+        return callOf(m) + (isOption(m) && !keep ? ".value()" : "");
+    }
+    String asOption(ExpressionTree e) { if (!isOption(e)) throw new No("null"); optional = true; return tr(e); }
+    static final Set<String> BY_INSTANT = Set.of("OffsetDateTime", "OffsetTime", "ZonedDateTime");
+
+    String callOf(MethodInvocationTree m) {
         ExecutableElement x = (ExecutableElement) el(m);
         String cls = x.getEnclosingElement().getSimpleName().toString(), name = x.getSimpleName().toString();
         List<? extends ExpressionTree> a = m.getArguments();
@@ -185,6 +222,8 @@ class Port {
         if ((cls.equals("Integer") || cls.equals("Long")) && name.equals("toString") || cls.equals("String") && name.equals("valueOf")) return "\"{" + tr(a.get(0)) + "}\"";
         if (x.getModifiers().contains(Modifier.STATIC)) {
             if (name.equals("values")) return "for v in " + cls + " do v";
+            String z = zoned(cls, name, a);
+            if (z != null) return z;
             if (name.equals("parse") && a.size() == 1 || cls.equals("ZoneOffset") && name.equals("of")) return cls + ".parse(" + tr(a.get(0)) + ").value()";
             if (name.equals("from") || name.equals("now") || name.equals("ofInstant") || name.equals("parse") || cls.startsWith("Date") || cls.startsWith("Zone") && !cls.equals("ZoneOffset") || cls.startsWith("Clock") || cls.equals("EnumSet") || cls.equals("Arrays") || cls.equals("String") || cls.equals("TemporalQueries") || cls.equals("MockSimplePeriod")) throw new No(cls + "." + name);
             String f = factory(cls, name, a.size(), x.getParameters());
@@ -199,17 +238,18 @@ class Port {
         if (!(m.getMethodSelect() instanceof MemberSelectTree s)) throw new No("call of " + name);
         ExpressionTree on = s.getExpression();
         String self = simple(ty(on)), o = paren(on);
+        if (name.equals("equals") && self.equals("Clock")) { if (!simple(ty(a.get(0))).equals("Clock")) throw new No("equals of another type"); return "(" + o + ".toString() = " + paren(a.get(0)) + ".toString())"; }
         if (name.equals("equals")) { if (!simple(ty(a.get(0))).equals(self)) throw new No("equals of another type"); return o + " = " + paren(a.get(0)); }
         if (name.equals("toString")) return o + ".toString()";
         if (name.equals("compareTo")) throw new No(simple(ty(a.get(0))).equals(self) ? "compareTo other than with 0" : "compareTo of another type");
         if (cls.equals("Enum") && name.equals("name")) throw new No("Enum.name");
         if (self.equals("String")) { if (name.equals("substring") && a.size() == 1) return o + ".slice(" + tr(a.get(0)) + ", stop: " + o + ".byteLength())"; throw new No("String." + name); }
-        if (Set.of("query", "hashCode", "format", "getDisplayName", "atZone", "atZoneSameInstant", "atZoneSimilarLocal", "getRules", "getFrom", "rangeRefinedBy", "toArray").contains(name) || self.startsWith("List") || self.equals("Class")) throw new No(cls + "." + name);
+        if (Set.of("query", "hashCode", "format", "getDisplayName", "getFrom", "rangeRefinedBy", "toArray").contains(name) || self.startsWith("List") && !name.equals("size") && !name.equals("get") || self.equals("Class")) throw new No(cls + "." + name);
+        if (self.startsWith("List")) return name.equals("size") ? o + ".length()" : o + "[" + tr(a.get(0)) + "]";
         if (self.equals("TemporalAdjuster") && name.equals("adjustInto")) return o + "(" + tr(a.get(0)) + ")";
         if (cls.equals("ChronoUnit") && name.equals("between")) return paren(a.get(0)) + ".unitsUntil(" + tr(a.get(1)) + ", unit: " + o + ")";
-        if (name.equals("atStartOfDay") && a.size() == 1) throw new No("atStartOfDay(zone)");
-        if (name.equals("isAfter") && !self.startsWith("Offset")) return o + " > " + paren(a.get(0));
-        if (name.equals("isBefore") && !self.startsWith("Offset")) return o + " < " + paren(a.get(0));
+        if (name.equals("isAfter") && !BY_INSTANT.contains(self)) return o + " > " + paren(a.get(0));
+        if (name.equals("isBefore") && !BY_INSTANT.contains(self)) return o + " < " + paren(a.get(0));
         if ((name.equals("isValidValue") || name.equals("isValidIntValue")) && a.size() == 1) return tr(a.get(0)) + " in " + o;
         if (name.equals("addTo")) return tr(a.get(0)) + " + " + o;
         if (name.equals("subtractFrom")) return tr(a.get(0)) + " - " + o;
@@ -277,11 +317,14 @@ class Port {
                     if (m.toString().contains("hashCode()") || n.equals("assertNotNull")) return;
                     written++;
                     switch (n) {
+                        case "assertNull" -> line(d, "assert " + asOption(a.get(0)) + " is None");
                         case "assertEquals", "assertSame" -> {
                             ExpressionTree p = a.get(0), q = a.get(1);
+                            if (simple(ty(p)).equals("Clock") && simple(ty(q)).equals("Clock")) { line(d, "assert " + paren(p) + ".toString() = " + paren(q) + ".toString()"); return; } // clocks have no `=`
+                            if (q instanceof LiteralTree nl && nl.getValue() == null) { line(d, "assert " + asOption(p) + " is None"); return; }
                             if (isTrue(q, "true")) line(d, "assert " + tr(p)); else if (isTrue(q, "false")) line(d, "assert not " + (p instanceof MethodInvocationTree pm && !Set.of("equals", "isAfter", "isBefore", "isValidValue", "isValidIntValue").contains(el(pm).getSimpleName().toString()) ? tr(p) : "(" + tr(p) + ")"));
                             else if (p instanceof MethodInvocationTree pm && el(pm).getSimpleName().contentEquals("compareTo")) { String o = switch (tr(q)) { case "-1" -> "Less"; case "0" -> "Equal"; case "1" -> "Greater"; default -> throw new No("compareTo as a number"); }; line(d, "assert compare(" + tr(((MemberSelectTree) pm.getMethodSelect()).getExpression()) + ", b: " + tr(pm.getArguments().get(0)) + ") = Order." + o); }
-                            else { String l = simple(ty(p)), r = simple(ty(q)); if (!l.equals(r) && !(isNumber(p) && isNumber(q)) && !l.startsWith("Temporal") && !r.startsWith("Temporal") && !(l.equals("Object") || r.equals("Object"))) throw new No("equality of " + l + " and " + r); line(d, "assert " + paren2(p) + " = " + paren2(q)); }
+                            else { String l = simple(ty(p)), r = simple(ty(q)); if (!l.equals(r) && !(l.startsWith("Zone") && r.startsWith("Zone")) && !(isNumber(p) && isNumber(q)) && !l.startsWith("Temporal") && !r.startsWith("Temporal") && !(l.equals("Object") || r.equals("Object"))) throw new No("equality of " + l + " and " + r); line(d, "assert " + paren2(p) + " = " + paren2(q)); }
                         }
                         case "assertTrue" -> line(d, "assert " + tr(a.get(0)));
                         case "assertFalse" -> line(d, "assert not (" + tr(a.get(0)) + ")");
@@ -300,7 +343,7 @@ class Port {
     record Result(String name, String text, List<String> calls) {}
 
     public static void main(String[] a) throws Exception {
-        readSigs(Path.of(a[2]));
+        for (String f : a[2].split(":")) readSigs(Path.of(f));
         Path no = Path.of("refused.txt");
         if (Files.exists(no)) for (String l : Files.readAllLines(no)) refused.put(l.substring(0, l.indexOf(": ")), "left out: " + l.substring(l.indexOf(": ") + 2));
         JavaCompiler c = ToolProvider.getSystemJavaCompiler(); var fm = c.getStandardFileManager(null, null, null);
@@ -330,12 +373,13 @@ class Port {
         for (Tree t : k.getMembers()) {
             if (!(t instanceof MethodTree m)) continue;
             String an = m.getModifiers().getAnnotations().toString();
-            if (!an.contains("@Test") || an.contains("enabled = false")) continue;
+            // the mark on a class makes every public method a test
+            boolean marked = an.contains("@Test") || k.getModifiers().getAnnotations().toString().contains("@Test") && m.getModifiers().getFlags().contains(Modifier.PUBLIC) && m.getReturnType() != null && m.getReturnType().toString().equals("void") && !an.contains("Before") && !an.contains("After");
+            if (!marked || an.contains("enabled = false")) continue;
             String name = m.getName().toString(); boolean exc = an.contains("expectedExceptions"); out = new StringBuilder(); written = 0; loops.clear(); usedFields.clear(); usedMethods.clear();
             try {
                 if (refused.containsKey(title + "." + name)) throw new No(refused.get(title + "." + name));
                 if (an.contains("NullPointerException")) throw new No("null");
-                if (m.toString().contains("(ZonedDateTime") ) throw new No("ZonedDateTime");
                 var dp = java.util.regex.Pattern.compile("dataProvider = \"([^\"]*)\"").matcher(an); List<String> rows = new ArrayList<>();
                 String proc = local(name.replaceFirst("^test_?", "try_"));
                 if (dp.find()) {
@@ -353,8 +397,8 @@ class Port {
             } catch (No e) { n[2]++; if (exc) { String s = out.toString(); if (panics.toString().endsWith(s) && !s.isEmpty()) { panics.setLength(panics.length() - s.length()); String proc = local(name.replaceFirst("^test_?", "try_")); arms.removeIf(q -> q.startsWith(proc + "(")); } } skipped.append(title + "." + name + ": " + e.getMessage() + "\n"); }
         }
         String head = "{ Translated by Port.java from " + k.getSimpleName() + ".java of ThreeTen-Backport: its licence is in LICENSE.txt. }\n\n";
-        if (tests.length() > 0) Files.writeString(dir.resolve(title + ".pst"), "unit " + title + "\n\n" + head + "uses JavaTime, Strings\n\n" + need(fields, decls, methods, uf, um, new LinkedHashSet<>(), new LinkedHashSet<>()) + tests);
-        if (!arms.isEmpty()) { StringBuilder b = new StringBuilder("program " + title + "Mistakes\n\n" + head + "uses Env, IO, JavaTime, Strings\n\n" + need(fields, decls, methods, pf, pm, new LinkedHashSet<>(), new LinkedHashSet<>()) + panics + "procedure call(n: Integer)\n    case n of\n"); for (int i = 0; i < arms.size(); i++) b.append("        " + (i + 1) + ": " + arms.get(i) + "\n"); Files.writeString(dir.resolve(title + "Mistakes.pst"), b + "        else: pass\n\ncase Integer.parse(args()[0]) of\n    Ok(n):\n        if n > " + arms.size() + " then\n            writeln(\"end\")\n        else\n            call(n)\n            writeln(\"no panic\")\n    Err(e): writeln(e)\n"); }
+        if (tests.length() > 0) Files.writeString(dir.resolve(title + ".pst"), "unit " + title + "\n\n" + head + "uses JavaClock, JavaTime, Strings\n\n" + need(fields, decls, methods, uf, um, new LinkedHashSet<>(), new LinkedHashSet<>()) + tests);
+        if (!arms.isEmpty()) { StringBuilder b = new StringBuilder("program " + title + "Mistakes\n\n" + head + "uses Env, IO, JavaClock, JavaTime, Strings\n\n" + need(fields, decls, methods, pf, pm, new LinkedHashSet<>(), new LinkedHashSet<>()) + panics + "procedure call(n: Integer)\n    case n of\n"); for (int i = 0; i < arms.size(); i++) b.append("        " + (i + 1) + ": " + arms.get(i) + "\n"); Files.writeString(dir.resolve(title + "Mistakes.pst"), b + "        else: pass\n\ncase Integer.parse(args()[0]) of\n    Ok(n):\n        if n > " + arms.size() + " then\n            writeln(\"end\")\n        else\n            call(n)\n            writeln(\"no panic\")\n    Err(e): writeln(e)\n"); }
     }
     String out(MethodTree m, String name, boolean exc, List<String> rows) { return out.toString(); }
 

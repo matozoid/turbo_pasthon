@@ -2650,7 +2650,9 @@ gone on since, the installed Java 21 is asked, and its answers are kept as the e
 
 **State**, on the branch `java-time`, as the unit `JavaTime` until it can take the place of `Time`: `Duration`, `Period`, `Month`,
 `DayOfWeek`, `ChronoUnit`, `ValueRange`, the fields, `WeekFields`, `LocalDate`, `LocalTime`, `LocalDateTime`, `Instant`, `Year`,
-`YearMonth`, `MonthDay`, `ZoneOffset`, `OffsetDateTime` and `OffsetTime`: all of stage 1. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
+`YearMonth`, `MonthDay`, `ZoneOffset`, `OffsetDateTime` and `OffsetTime`: all of stage 1. Of stage 2 `ZoneId`, `ZoneRules`,
+`ZoneOffsetTransition`, `ZoneOffsetTransitionRule`, `ZonedDateTime` and `Interval`, and in the unit `JavaClock`, which becomes `Clock`,
+the `Clock`, `now` and the system's zones; its Windows form is still to be written. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
 
 - The JDK of now isn't ThreeTen-Backport in all: `Duration.toMillis` and `Instant.until` round toward zero, quarters are added as years
   first, an `Instant` is read with an offset. Java 21 is followed.
@@ -2662,10 +2664,19 @@ gone on since, the installed Java 21 is asked, and its answers are kept as the e
   week field throws for a date in the outermost weeks of the range.
 - `ofDays` and `ofHours` are of `Duration` alone. A `Period` of days is `period(days: n)`, an offset `zoneOffset(hours: 1, minutes: 30)`.
 - The calls that panic have the JDK's messages, with our names of the fields (`NanosecondOfSecond`).
-- The tests of ThreeTen-Backport are translated by a program, `port/port.sh` in the case std.java-time-tests, for these types: 747 tests,
-  and 405 that expect an exception (std.java-time-mistakes). 526 are left out, each with its reason in `port/skipped.txt`: most give
-  a `null`, or need zones, clocks and formatters, so it has to run again for stages 2 to 4. They found one fault that the comparison
-  hadn't: `Duration` plus an amount overflowed at the very edge where the result fits.
+- The tests of ThreeTen-Backport are translated by a program, `port/port.sh` in the case std.java-time-tests: 1108 tests, and 445 that
+  expect an exception, which make 714 calls (std.java-time-mistakes). 669 are left out, each with its reason in `port/skipped.txt`: most
+  give a `null`, are about Java's serialized form, or need the formatter, so it has to run again for stages 3 and 4. They found
+  two faults that the comparison hadn't: `Duration` plus an amount overflowed at the very edge where the result fits, and
+  `LocalTime.ofInstant` panicked for the first and the last instants.
+- Zones, compared for the 591 that Java 21 and the system both have, at tzdata 2026f. 477 have the same offsets at all times. The
+  others differ almost only before 1970, where Java's data gives one zone the history of another (Amsterdam that of Brussels).
+- A TZif file has less than Java's own data, so three things can differ. The **standard offset** has to be derived from the flag for
+  daylight saving time; it isn't Java's in Paris in 1945, in Montevideo in 1923 and 1942, in Rarotonga in 1978, in Dublin from
+  1968 to 1971, and in Windhoek since 2017. The time in a rule is always the one on the clock (`Wall`), where Java's may be in UTC. And
+  `transitions` goes on for a year more in 25 zones before the rules take over. The offsets are the same in each case.
+- A `Clock` has no `=`, as it holds a function; its text tells what it is. `tick` of the JDK divides by zero in `millis` for a step under a
+  millisecond, which ours doesn't.
 - Input of a user: every `parse` gives an `Err`, whatever the text. Numbers that are out of range (`localDate(2026, month: 2, day: 30)`,
   `date.plusDays(999_999_999_999)`) panic, where a Java program can catch the exception; `isValidDate` and `isValidTime` ask first.
   Proposed by Claude: `LocalDate.checked(...)`, `checkedPlus` and `checkedMinus`, each a `Result`. The user, 2026-12-22: no, keep it
