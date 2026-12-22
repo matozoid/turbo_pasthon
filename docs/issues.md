@@ -2654,8 +2654,8 @@ std.java-time makes the same calls in Java and in Pasthon and compares the answe
 
 - The JDK of now isn't ThreeTen-Backport in all: `Duration.toMillis` and `Instant.until` round toward zero, quarters are added as years
   first, an `Instant` is read with an offset. Java 21 is followed.
-- **A fault of the JDK, to decide with the user**: `LocalDateTime.plus(256, HALF_DAYS)` adds 1 day, where 128 is right, as its `Instant`
-  does. Its newest source has it too. Ours adds 128.
+- **A fault of the JDK**: `LocalDateTime.plus(256, HALF_DAYS)` adds 1 day, where 128 is right, as its `Instant` does. Its newest source
+  has it too. The user, 2026-12-22: ours is correct, so it adds 128.
 - `until` is a word of the language, so `until(end, unit)` is `unitsUntil`, and `until(date)` is `periodUntil`.
 - `Period.parse` of the JDK lets an `ArithmeticException` out for some numbers that are too large. Ours is an `Err`, as for each text.
 - The calls that panic, where Java throws, aren't in the comparison yet; nor are the tests of ThreeTen-Backport ported.
