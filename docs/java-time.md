@@ -61,7 +61,8 @@ What the table above doesn't say already.
 `d div other` for `dividedBy` if a routine can be `div`, else `dividedBy`; `-d` for `negated`, `abs(d)`. `isZero`, `isPositive`, `isNegative`,
 `withSeconds`, `withNanoseconds`. `getUnits` with `get(unit)`: `units()`.
 
-**`Period`**: `period(years: 1, months: 2)`, `Period.ofYears(n)`, `ofMonths`, `ofWeeks`, `ofDays`; `Period.between(a, b)`; `years()`, `months()`, `days()`,
+**`Period`**: `period(years: 1, months: 2)`, `ofYears(n)`, `ofMonths`, `ofWeeks`, and `period(days: n)` for `ofDays`, so that `ofDays(3)` stays
+a `Duration`; `Period.between(a, b)`; `years()`, `months()`, `days()`,
 `withYears` and the like, `p + q`, `p - q`, `p * n`, `-p`, `normalize()` for `normalized`, `toTotalMonths()`, `isZero`, `isNegative`, `units()`.
 It has no order, as in the JDK.
 
@@ -99,8 +100,8 @@ say: 12:00 in Amsterdam and 11:00 in UTC are one moment, so `isBefore` and `isAf
 
 **`ZoneId`** (now `Zone`): `zoneId("Europe/Amsterdam")`, a `Result`, from `Clock`, also with `aliases`; `ofOffset(prefix, offset: o)`, `systemDefault()`,
 `availableZoneIds()`; `id()`, `displayName(style, names: n)`, `rules()`, `normalize()` for `normalized`. `tzif` and `posixZone` stay, to make one from data.
-**`ZoneOffset`**: `zoneOffset("+01:00")`, a `Result`; `ofHours`, `ofHoursMinutes`, `ofHoursMinutesSeconds`, `ofTotalSeconds`, each called as
-`ZoneOffset.ofHours(1)`; `totalSeconds()`, `id()`, `rules()`; `utc()`.
+**`ZoneOffset`**: `ZoneOffset.parse("+01:00")` for `of`; `zoneOffset(hours: 1, minutes: 30)` for `ofHours`, `ofHoursMinutes` and
+`ofHoursMinutesSeconds`, so that `ofHours(2)` stays a `Duration`; `ofTotalSeconds(n)`; `totalSeconds()`, `id()`, `rules()`; `utc()`.
 
 **`ZoneRules`**: `zoneRules(...)`; `isFixedOffset()`, `offset(at)` for an `Instant` or a `LocalDateTime`, `validOffsets(local)`, `transition(local)`, an `Option`;
 `standardOffset(i)`, `daylightSavings(i)`, `isDaylightSavings(i)`, `isValidOffset(local, offset: o)`, `nextTransition(i)`, `previousTransition(i)`, each an

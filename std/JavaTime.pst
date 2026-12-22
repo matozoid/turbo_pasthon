@@ -101,6 +101,36 @@ type
         secs: Integer
         ns: Integer
 
+    { How far a local time is ahead of UTC, from -18:00 to +18:00. The greater offset comes first in order, as its
+      day begins first. }
+    export ZoneOffset = record
+        secs: Integer
+
+    { A date and a time with their offset from UTC, such as 2026-11-10T09:30+01:00. In order they go by their
+      instant, and by their local time if that is the same; `=` is for the same time and offset. }
+    export OffsetDateTime = record
+        dt: LocalDateTime
+        off: ZoneOffset
+
+    { A time of day with its offset from UTC, such as 09:30+01:00. }
+    export OffsetTime = record
+        lt: LocalTime
+        off: ZoneOffset
+
+    { A year, such as 2026. }
+    export Year = record
+        n: Integer
+
+    { A month of a year, such as 2026-11. }
+    export YearMonth = record
+        yr: Integer
+        mon: Integer
+
+    { A day that comes every year, such as --12-22. }
+    export MonthDay = record
+        mon: Integer
+        dom: Integer
+
     { The dates that `datesUntil` gives. }
     export Dates = record
         start: LocalDate
@@ -374,7 +404,7 @@ export function minusUnits(this: Duration, amount: Integer, unit: ChronoUnit): D
     return this - ofUnits(amount, unit: unit)
 
 export function plusDays(this: Duration, days: Integer): Duration
-    return this + Duration.ofDays(days)
+    return this + ofDays(days)
 
 export function plusHours(this: Duration, hours: Integer): Duration
     return this + ofHours(hours)
@@ -392,7 +422,7 @@ export function plusNanoseconds(this: Duration, nanoseconds: Integer): Duration
     return this + ofNanoseconds(nanoseconds)
 
 export function minusDays(this: Duration, days: Integer): Duration
-    return this - Duration.ofDays(days)
+    return this - ofDays(days)
 
 export function minusHours(this: Duration, hours: Integer): Duration
     return this - ofHours(hours)
@@ -503,7 +533,7 @@ export function toNanosecondsPart(this: Duration): Integer
 { `this` without what is smaller than `unit`, which goes a whole number of times in a day. }
 export function truncatedTo(this: Duration, unit: ChronoUnit): Duration
     if unit = ChronoUnit.Seconds and (this.secs >= 0 or this.ns = 0) then return Duration(secs: this.secs, ns: 0)
-    if unit = ChronoUnit.Days then return Duration.ofDays(this.toDays())
+    if unit = ChronoUnit.Days then return ofDays(this.toDays())
     assert unit < ChronoUnit.Days, "Unit is too large to be used for truncation"
     let size := unit.duration().toNanoseconds()
     let ofDay := this.secs mod SecondsPerDay * NanosecondsPerSecond + this.ns
@@ -623,9 +653,6 @@ export function ofMonths(months: Integer): Period
 { A period of `weeks` times 7 days. }
 export function ofWeeks(weeks: Integer): Period
     return period(days: product(weeks, b: 7))
-
-export function ofDays(days: Integer): Period
-    return period(days: days)
 
 export function years(this: Period): Integer
     return this.ys
@@ -2104,3 +2131,946 @@ export function parse(text: String): Result[LocalDateTime, String]
     try checked(text, fault: timeFault(p[3], minute: p[4], second: p[5], nanosecond: p[6]))
     let time := LocalTime(hr: p[3], mins: p[4], sec: p[5], ns: p[6])
     return Ok(LocalDateTime(ld: LocalDate(yr: p[0], mon: p[1], dom: p[2]), lt: time))
+
+{ ------------------------------------------------------------------------- offsets }
+
+const
+    RangeOfOffsets = "Zone offset not in valid range: -18:00 to +18:00"
+
+function offsetFault(hours, minutes, seconds: Integer): Option[String]
+    if hours < -18 or hours > 18 then
+        return Some("Zone offset hours not in valid range: value {hours} is not in the range -18 to 18")
+    if hours > 0 and (minutes < 0 or seconds < 0) then
+        return Some("Zone offset minutes and seconds must be positive because hours is positive")
+    if hours < 0 and (minutes > 0 or seconds > 0) then
+        return Some("Zone offset minutes and seconds must be negative because hours is negative")
+    if minutes > 0 and seconds < 0 or minutes < 0 and seconds > 0 then
+        return Some("Zone offset minutes and seconds must have the same sign")
+    if minutes < -59 or minutes > 59 then
+        return Some("Zone offset minutes not in valid range: value {minutes} is not in the range -59 to 59")
+    if seconds < -59 or seconds > 59 then
+        return Some("Zone offset seconds not in valid range: value {seconds} is not in the range -59 to 59")
+    if (hours = 18 or hours = -18) and (minutes <> 0 or seconds <> 0) then return Some(RangeOfOffsets)
+    return None
+
+{ The offset of `hours`, `minutes` and `seconds`, which all have one sign: `zoneOffset(hours: -3, minutes: -30)`. }
+export function zoneOffset(hours: Integer, minutes: Integer := 0, seconds: Integer := 0): ZoneOffset
+    let fault := offsetFault(hours, minutes: minutes, seconds: seconds)
+    assert fault is None, fault.getOr("")
+    return ZoneOffset(secs: (hours * 60 + minutes) * 60 + seconds)
+
+{ The offset of `seconds`, -64_800 to 64_800. }
+export function ofTotalSeconds(seconds: Integer): ZoneOffset
+    assert seconds >= -64_800 and seconds <= 64_800, RangeOfOffsets
+    return ZoneOffset(secs: seconds)
+
+{ The offset of UTC itself. }
+export function utc(): ZoneOffset
+    return ZoneOffset(secs: 0)
+
+{ The greatest offset, +18:00. It is the first in order. }
+export function max(): ZoneOffset
+    return ZoneOffset(secs: 64_800)
+
+{ The least offset, -18:00. }
+export function min(): ZoneOffset
+    return ZoneOffset(secs: -64_800)
+
+export function totalSeconds(this: ZoneOffset): Integer
+    return this.secs
+
+{ Its text: `Z`, `+01:00` or `-03:30:15`. }
+export function id(this: ZoneOffset): String
+    return this.toString()
+
+export function compare(a, b: ZoneOffset): Order
+    return compare(b.secs, a.secs)
+
+{ `Z` for UTC, or a sign with hours and minutes, and seconds if there are any: `+01:00`, `-03:30:15`. }
+export function toString(this: ZoneOffset): String
+    if this.secs = 0 then return "Z"
+    let n := abs(this.secs)
+    let seconds := if n mod 60 <> 0 then ":{n mod 60:02}" else ""
+    return "{if this.secs < 0 then "-" else "+"}{n div 3600:02}:{n div 60 mod 60:02}{seconds}"
+
+{ Reads `Z`, or a sign with hours, minutes and seconds in one of the forms `+1`, `+01`, `+0130`, `+01:30`, `+013015` and
+  `+01:30:15`. }
+export function parse(text: String): Result[ZoneOffset, String]
+    if text = "Z" then return Ok(utc())
+    let what := "Invalid ID for ZoneOffset"
+    let form := case text.byteLength() of
+        2: "s1"
+        3: "s2"
+        5: "s22"
+        6: "s2:2"
+        7: "s222"
+        9: "s2:2:2"
+        else: ""
+    if form = "" then return Err("{what}, invalid format: {text}")
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 1)
+    var parts: List[Integer] := []
+    for c in form.slice(1, stop: form.byteLength()) do
+        if c = ':' then
+            if not s.take(':') then return Err("{what}, colon not found when expected: {text}")
+        else
+            case s.digits(Integer(c) - Integer('0')) of
+                Ok(n): parts.add(n)
+                Err(_): return Err("{what}, non numeric characters found: {text}")
+    let first := Char(Integer(s.bytes[0]))
+    if first <> '+' and first <> '-' then return Err("{what}, plus/minus not found when expected: {text}")
+    while parts.length() < 3 do parts.add(0)
+    let sign := if first = '-' then -1 else 1
+    if offsetFault(parts[0] * sign, minutes: parts[1] * sign, seconds: parts[2] * sign) is Some(e) then return Err(e)
+    return Ok(ZoneOffset(secs: ((parts[0] * 60 + parts[1]) * 60 + parts[2]) * sign))
+
+{ `this` at `offset`. }
+export function atOffset(this: LocalDateTime, offset: ZoneOffset): OffsetDateTime
+    return OffsetDateTime(dt: this, off: offset)
+
+export function atOffset(this: LocalTime, offset: ZoneOffset): OffsetTime
+    return OffsetTime(lt: this, off: offset)
+
+{ The date and the time that a clock at `offset` shows at `this`. }
+export function atOffset(this: Instant, offset: ZoneOffset): OffsetDateTime
+    return LocalDateTime.ofEpochSecond(this.secs, nanosecond: this.ns, offset: offset).atOffset(offset)
+
+{ The date and the time at `offset`, `seconds` after 1970-01-01T00:00:00Z. }
+export function ofEpochSecond(seconds: Integer, nanosecond: Integer, offset: ZoneOffset): LocalDateTime
+    let local := sum(seconds, b: offset.secs)
+    let time := ofSecondOfDay(floorMod(local, b: SecondsPerDay)).withNanosecond(nanosecond)
+    return LocalDateTime(ld: ofEpochDay(floorDiv(local, b: SecondsPerDay)), lt: time)
+
+{ The instant when a clock at `offset` shows `this`. }
+export function toInstant(this: LocalDateTime, offset: ZoneOffset): Instant
+    return Instant(secs: this.toEpochSecond(offset), ns: this.lt.ns)
+
+{ Seconds since 1970-01-01T00:00:00Z, for a clock at `offset` that shows `this`. }
+export function toEpochSecond(this: LocalDateTime, offset: ZoneOffset): Integer
+    return this.secondsAtUtc() - offset.secs
+
+export function toEpochSecond(this: LocalDate, time: LocalTime, offset: ZoneOffset): Integer
+    return this.atTime(time).toEpochSecond(offset)
+
+export function toEpochSecond(this: LocalTime, date: LocalDate, offset: ZoneOffset): Integer
+    return this.atDate(date).toEpochSecond(offset)
+
+{ `this` at the time and offset of `time`. }
+export function atTime(this: LocalDate, time: OffsetTime): OffsetDateTime
+    return this.atTime(time.lt).atOffset(time.off)
+
+{ ---------------------------------------------------------- dates with an offset }
+
+export function offsetDateTime(date: LocalDate, time: LocalTime, offset: ZoneOffset): OffsetDateTime
+    return date.atTime(time).atOffset(offset)
+
+export function offsetDateTime(dateTime: LocalDateTime, offset: ZoneOffset): OffsetDateTime
+    return dateTime.atOffset(offset)
+
+{ The first one that there is, by its instant. }
+export function min(): OffsetDateTime
+    return LocalDateTime.min().atOffset(ZoneOffset.max())
+
+{ The last one that there is, by its instant. }
+export function max(): OffsetDateTime
+    return LocalDateTime.max().atOffset(ZoneOffset.min())
+
+export function offset(this: OffsetDateTime): ZoneOffset
+    return this.off
+
+export function toLocalDateTime(this: OffsetDateTime): LocalDateTime
+    return this.dt
+
+export function toLocalDate(this: OffsetDateTime): LocalDate
+    return this.dt.ld
+
+export function toLocalTime(this: OffsetDateTime): LocalTime
+    return this.dt.lt
+
+export function toOffsetTime(this: OffsetDateTime): OffsetTime
+    return this.dt.lt.atOffset(this.off)
+
+export function toInstant(this: OffsetDateTime): Instant
+    return this.dt.toInstant(this.off)
+
+{ Seconds since 1970-01-01T00:00:00Z. }
+export function toEpochSecond(this: OffsetDateTime): Integer
+    return this.dt.toEpochSecond(this.off)
+
+{ The same local time at another offset, which is another instant. }
+export function withOffsetSameLocal(this: OffsetDateTime, offset: ZoneOffset): OffsetDateTime
+    return this.dt.atOffset(offset)
+
+{ The same instant, with the local time of another offset. }
+export function withOffsetSameInstant(this: OffsetDateTime, offset: ZoneOffset): OffsetDateTime
+    return this.dt.plusSeconds(offset.secs - this.off.secs).atOffset(offset)
+
+export function year(this: OffsetDateTime): Integer
+    return this.dt.year()
+
+export function month(this: OffsetDateTime): Month
+    return this.dt.month()
+
+export function monthValue(this: OffsetDateTime): Integer
+    return this.dt.monthValue()
+
+export function dayOfMonth(this: OffsetDateTime): Integer
+    return this.dt.dayOfMonth()
+
+export function dayOfYear(this: OffsetDateTime): Integer
+    return this.dt.dayOfYear()
+
+export function dayOfWeek(this: OffsetDateTime): DayOfWeek
+    return this.dt.dayOfWeek()
+
+export function hour(this: OffsetDateTime): Integer
+    return this.dt.hour()
+
+export function minute(this: OffsetDateTime): Integer
+    return this.dt.minute()
+
+export function second(this: OffsetDateTime): Integer
+    return this.dt.second()
+
+export function nanosecond(this: OffsetDateTime): Integer
+    return this.dt.nanosecond()
+
+export function withYear(this: OffsetDateTime, year: Integer): OffsetDateTime
+    return this.dt.withYear(year).atOffset(this.off)
+
+export function withMonth(this: OffsetDateTime, month: Integer): OffsetDateTime
+    return this.dt.withMonth(month).atOffset(this.off)
+
+export function withDayOfMonth(this: OffsetDateTime, day: Integer): OffsetDateTime
+    return this.dt.withDayOfMonth(day).atOffset(this.off)
+
+export function withDayOfYear(this: OffsetDateTime, day: Integer): OffsetDateTime
+    return this.dt.withDayOfYear(day).atOffset(this.off)
+
+export function withHour(this: OffsetDateTime, hour: Integer): OffsetDateTime
+    return this.dt.withHour(hour).atOffset(this.off)
+
+export function withMinute(this: OffsetDateTime, minute: Integer): OffsetDateTime
+    return this.dt.withMinute(minute).atOffset(this.off)
+
+export function withSecond(this: OffsetDateTime, second: Integer): OffsetDateTime
+    return this.dt.withSecond(second).atOffset(this.off)
+
+export function withNanosecond(this: OffsetDateTime, nanosecond: Integer): OffsetDateTime
+    return this.dt.withNanosecond(nanosecond).atOffset(this.off)
+
+export function plusYears(this: OffsetDateTime, years: Integer): OffsetDateTime
+    return this.dt.plusYears(years).atOffset(this.off)
+
+export function plusMonths(this: OffsetDateTime, months: Integer): OffsetDateTime
+    return this.dt.plusMonths(months).atOffset(this.off)
+
+export function plusWeeks(this: OffsetDateTime, weeks: Integer): OffsetDateTime
+    return this.dt.plusWeeks(weeks).atOffset(this.off)
+
+export function plusDays(this: OffsetDateTime, days: Integer): OffsetDateTime
+    return this.dt.plusDays(days).atOffset(this.off)
+
+export function plusHours(this: OffsetDateTime, hours: Integer): OffsetDateTime
+    return this.dt.plusHours(hours).atOffset(this.off)
+
+export function plusMinutes(this: OffsetDateTime, minutes: Integer): OffsetDateTime
+    return this.dt.plusMinutes(minutes).atOffset(this.off)
+
+export function plusSeconds(this: OffsetDateTime, seconds: Integer): OffsetDateTime
+    return this.dt.plusSeconds(seconds).atOffset(this.off)
+
+export function plusNanoseconds(this: OffsetDateTime, nanoseconds: Integer): OffsetDateTime
+    return this.dt.plusNanoseconds(nanoseconds).atOffset(this.off)
+
+export function plus(dt: OffsetDateTime, d: Duration): OffsetDateTime
+    return (dt.dt + d).atOffset(dt.off)
+
+export function plus(dt: OffsetDateTime, p: Period): OffsetDateTime
+    return (dt.dt + p).atOffset(dt.off)
+
+export function plusUnits(this: OffsetDateTime, amount: Integer, unit: TemporalUnit): OffsetDateTime
+    return this.dt.plusUnits(amount, unit: unit).atOffset(this.off)
+
+export function minusYears(this: OffsetDateTime, years: Integer): OffsetDateTime
+    return this.dt.minusYears(years).atOffset(this.off)
+
+export function minusMonths(this: OffsetDateTime, months: Integer): OffsetDateTime
+    return this.dt.minusMonths(months).atOffset(this.off)
+
+export function minusWeeks(this: OffsetDateTime, weeks: Integer): OffsetDateTime
+    return this.dt.minusWeeks(weeks).atOffset(this.off)
+
+export function minusDays(this: OffsetDateTime, days: Integer): OffsetDateTime
+    return this.dt.minusDays(days).atOffset(this.off)
+
+export function minusHours(this: OffsetDateTime, hours: Integer): OffsetDateTime
+    return this.dt.minusHours(hours).atOffset(this.off)
+
+export function minusMinutes(this: OffsetDateTime, minutes: Integer): OffsetDateTime
+    return this.dt.minusMinutes(minutes).atOffset(this.off)
+
+export function minusSeconds(this: OffsetDateTime, seconds: Integer): OffsetDateTime
+    return this.dt.minusSeconds(seconds).atOffset(this.off)
+
+export function minusNanoseconds(this: OffsetDateTime, nanoseconds: Integer): OffsetDateTime
+    return this.dt.minusNanoseconds(nanoseconds).atOffset(this.off)
+
+export function minus(dt: OffsetDateTime, d: Duration): OffsetDateTime
+    return (dt.dt - d).atOffset(dt.off)
+
+export function minus(dt: OffsetDateTime, p: Period): OffsetDateTime
+    return (dt.dt - p).atOffset(dt.off)
+
+export function minusUnits(this: OffsetDateTime, amount: Integer, unit: TemporalUnit): OffsetDateTime
+    return this.dt.minusUnits(amount, unit: unit).atOffset(this.off)
+
+{ `this` with another date, at the same time and offset. }
+export function with(this: OffsetDateTime, date: LocalDate): OffsetDateTime
+    return this.dt.with(date).atOffset(this.off)
+
+export function with(this: OffsetDateTime, time: LocalTime): OffsetDateTime
+    return this.dt.with(time).atOffset(this.off)
+
+{ `adjuster` applied to the date of `this`: `x.with(lastDayOfMonth())`. }
+export function with(this: OffsetDateTime, adjuster: function(LocalDate): LocalDate): OffsetDateTime
+    return this.dt.with(adjuster).atOffset(this.off)
+
+{ `this` with another value for `field`; another `InstantSeconds` keeps the offset, and another `OffsetSeconds` the local
+  time. }
+export function with(this: OffsetDateTime, field: TemporalField, value: Integer): OffsetDateTime
+    if field = ChronoField.InstantSeconds then
+        return ofEpochSecond(value, nanoseconds: this.dt.lt.ns).atOffset(this.off)
+    if field = ChronoField.OffsetSeconds then
+        return this.dt.atOffset(ofTotalSeconds(ChronoField.OffsetSeconds.valid(value)))
+    return this.dt.with(field, value: value).atOffset(this.off)
+
+{ The value of `field`: every one has a value here. }
+export function get(this: OffsetDateTime, field: TemporalField): Integer
+    if field = ChronoField.InstantSeconds then return this.toEpochSecond()
+    if field = ChronoField.OffsetSeconds then return this.off.secs
+    return this.dt.get(field)
+
+export function range(this: OffsetDateTime, field: TemporalField): ValueRange
+    if field is ChronoField(f) and f >= ChronoField.InstantSeconds then return f.range()
+    return this.dt.range(field)
+
+export function isSupported(this: OffsetDateTime, field: TemporalField): Boolean
+    return true
+
+export function isSupported(this: OffsetDateTime, unit: TemporalUnit): Boolean
+    return unit <> ChronoUnit.Forever
+
+{ `this` without what is smaller than `unit`, `Days` or shorter. }
+export function truncatedTo(this: OffsetDateTime, unit: ChronoUnit): OffsetDateTime
+    return this.dt.truncatedTo(unit).atOffset(this.off)
+
+{ How many whole `unit`s go between `this` and `stop`, by the calendar at the offset of `this`. }
+export function unitsUntil(this: OffsetDateTime, stop: OffsetDateTime, unit: TemporalUnit): Integer
+    return this.dt.unitsUntil(stop.withOffsetSameInstant(this.off).dt, unit: unit)
+
+{ The duration from `a` to `b`, negative if `b` is before `a`. }
+export function between(a, b: OffsetDateTime): Duration
+    return Duration.between(a.toInstant(), b: b.toInstant())
+
+{ Whether `this` is at an earlier instant than `other`. }
+export function isBefore(this: OffsetDateTime, other: OffsetDateTime): Boolean
+    return this.toInstant() < other.toInstant()
+
+{ Whether `this` is at a later instant than `other`. }
+export function isAfter(this: OffsetDateTime, other: OffsetDateTime): Boolean
+    return this.toInstant() > other.toInstant()
+
+{ Whether both are the same instant, whatever their offsets. }
+export function isEqual(this: OffsetDateTime, other: OffsetDateTime): Boolean
+    return this.toInstant() = other.toInstant()
+
+export function compare(a, b: OffsetDateTime): Order
+    let c := compare(a.toInstant(), b: b.toInstant())
+    return if c <> Order.Equal then c else compare(a.dt, b: b.dt)
+
+{ ISO 8601 text such as `2026-11-10T09:30+01:00`. }
+export function toString(this: OffsetDateTime): String
+    return "{this.dt}{this.off}"
+
+{ ---------------------------------------------------------- times with an offset }
+
+export function offsetTime(time: LocalTime, offset: ZoneOffset): OffsetTime
+    return time.atOffset(offset)
+
+{ The first one that there is, midnight at +18:00. }
+export function min(): OffsetTime
+    return LocalTime.min().atOffset(ZoneOffset.max())
+
+export function max(): OffsetTime
+    return LocalTime.max().atOffset(ZoneOffset.min())
+
+export function offset(this: OffsetTime): ZoneOffset
+    return this.off
+
+export function toLocalTime(this: OffsetTime): LocalTime
+    return this.lt
+
+{ `this` on `date`. }
+export function atDate(this: OffsetTime, date: LocalDate): OffsetDateTime
+    return date.atTime(this)
+
+{ Seconds since 1970-01-01T00:00:00Z, for `this` on `date`. }
+export function toEpochSecond(this: OffsetTime, date: LocalDate): Integer
+    return this.atDate(date).toEpochSecond()
+
+{ The same local time at another offset. }
+export function withOffsetSameLocal(this: OffsetTime, offset: ZoneOffset): OffsetTime
+    return this.lt.atOffset(offset)
+
+{ The same moment of the day, with the local time of another offset. }
+export function withOffsetSameInstant(this: OffsetTime, offset: ZoneOffset): OffsetTime
+    return this.lt.plusSeconds(offset.secs - this.off.secs).atOffset(offset)
+
+export function hour(this: OffsetTime): Integer
+    return this.lt.hour()
+
+export function minute(this: OffsetTime): Integer
+    return this.lt.minute()
+
+export function second(this: OffsetTime): Integer
+    return this.lt.second()
+
+export function nanosecond(this: OffsetTime): Integer
+    return this.lt.nanosecond()
+
+export function withHour(this: OffsetTime, hour: Integer): OffsetTime
+    return this.lt.withHour(hour).atOffset(this.off)
+
+export function withMinute(this: OffsetTime, minute: Integer): OffsetTime
+    return this.lt.withMinute(minute).atOffset(this.off)
+
+export function withSecond(this: OffsetTime, second: Integer): OffsetTime
+    return this.lt.withSecond(second).atOffset(this.off)
+
+export function withNanosecond(this: OffsetTime, nanosecond: Integer): OffsetTime
+    return this.lt.withNanosecond(nanosecond).atOffset(this.off)
+
+export function plusHours(this: OffsetTime, hours: Integer): OffsetTime
+    return this.lt.plusHours(hours).atOffset(this.off)
+
+export function plusMinutes(this: OffsetTime, minutes: Integer): OffsetTime
+    return this.lt.plusMinutes(minutes).atOffset(this.off)
+
+export function plusSeconds(this: OffsetTime, seconds: Integer): OffsetTime
+    return this.lt.plusSeconds(seconds).atOffset(this.off)
+
+export function plusNanoseconds(this: OffsetTime, nanoseconds: Integer): OffsetTime
+    return this.lt.plusNanoseconds(nanoseconds).atOffset(this.off)
+
+export function plus(t: OffsetTime, d: Duration): OffsetTime
+    return (t.lt + d).atOffset(t.off)
+
+export function plusUnits(this: OffsetTime, amount: Integer, unit: TemporalUnit): OffsetTime
+    return this.lt.plusUnits(amount, unit: unit).atOffset(this.off)
+
+export function minusHours(this: OffsetTime, hours: Integer): OffsetTime
+    return this.lt.minusHours(hours).atOffset(this.off)
+
+export function minusMinutes(this: OffsetTime, minutes: Integer): OffsetTime
+    return this.lt.minusMinutes(minutes).atOffset(this.off)
+
+export function minusSeconds(this: OffsetTime, seconds: Integer): OffsetTime
+    return this.lt.minusSeconds(seconds).atOffset(this.off)
+
+export function minusNanoseconds(this: OffsetTime, nanoseconds: Integer): OffsetTime
+    return this.lt.minusNanoseconds(nanoseconds).atOffset(this.off)
+
+export function minus(t: OffsetTime, d: Duration): OffsetTime
+    return (t.lt - d).atOffset(t.off)
+
+export function minusUnits(this: OffsetTime, amount: Integer, unit: TemporalUnit): OffsetTime
+    return this.lt.minusUnits(amount, unit: unit).atOffset(this.off)
+
+{ `this` with another time, at the same offset. }
+export function with(this: OffsetTime, time: LocalTime): OffsetTime
+    return time.atOffset(this.off)
+
+export function with(this: OffsetTime, field: TemporalField, value: Integer): OffsetTime
+    if field = ChronoField.OffsetSeconds then
+        return this.lt.atOffset(ofTotalSeconds(ChronoField.OffsetSeconds.valid(value)))
+    return this.lt.with(field, value: value).atOffset(this.off)
+
+{ The value of `field`, one of a time of day or `OffsetSeconds`. }
+export function get(this: OffsetTime, field: TemporalField): Integer
+    return if field = ChronoField.OffsetSeconds then this.off.secs else this.lt.get(field)
+
+export function range(this: OffsetTime, field: TemporalField): ValueRange
+    return if field = ChronoField.OffsetSeconds then ChronoField.OffsetSeconds.range() else this.lt.range(field)
+
+export function isSupported(this: OffsetTime, field: TemporalField): Boolean
+    return field = ChronoField.OffsetSeconds or this.lt.isSupported(field)
+
+export function isSupported(this: OffsetTime, unit: TemporalUnit): Boolean
+    return this.lt.isSupported(unit)
+
+{ `this` without what is smaller than `unit`, `Days` or shorter. }
+export function truncatedTo(this: OffsetTime, unit: ChronoUnit): OffsetTime
+    return this.lt.truncatedTo(unit).atOffset(this.off)
+
+{ The nanoseconds since midnight in UTC, which can be before it or after the next one. }
+function nanosecondsAtUtc(this: OffsetTime): Integer
+    return this.lt.toNanosecondOfDay() - this.off.secs * NanosecondsPerSecond
+
+{ How many whole `unit`s go between `this` and `stop` on one day, negative if `stop` is earlier. }
+export function unitsUntil(this: OffsetTime, stop: OffsetTime, unit: TemporalUnit): Integer
+    if unit.clockSize() is Some(size) then return (stop.nanosecondsAtUtc() - this.nanosecondsAtUtc()) div size
+    unsupported(unit)
+    return 0
+
+{ The duration from `a` to `b` on one day. }
+export function between(a, b: OffsetTime): Duration
+    return ofNanoseconds(b.nanosecondsAtUtc() - a.nanosecondsAtUtc())
+
+{ Whether `this` is earlier than `other` on one day. }
+export function isBefore(this: OffsetTime, other: OffsetTime): Boolean
+    return this.nanosecondsAtUtc() < other.nanosecondsAtUtc()
+
+export function isAfter(this: OffsetTime, other: OffsetTime): Boolean
+    return this.nanosecondsAtUtc() > other.nanosecondsAtUtc()
+
+{ Whether both are the same moment of a day, whatever their offsets. }
+export function isEqual(this: OffsetTime, other: OffsetTime): Boolean
+    return this.nanosecondsAtUtc() = other.nanosecondsAtUtc()
+
+export function compare(a, b: OffsetTime): Order
+    let c := compare(a.nanosecondsAtUtc(), b.nanosecondsAtUtc())
+    return if c <> Order.Equal then c else compare(a.lt, b: b.lt)
+
+{ ISO 8601 text such as `09:30+01:00`. }
+export function toString(this: OffsetTime): String
+    return "{this.lt}{this.off}"
+
+{ -------------------------------------------------------------------------- years }
+
+{ The year `n`, -999_999_999 to 999_999_999. }
+export function year(n: Integer): Year
+    return Year(n: ChronoField.Year.valid(n))
+
+export function value(this: Year): Integer
+    return this.n
+
+export function isLeap(this: Year): Boolean
+    return isLeapYear(this.n)
+
+{ The number of days of `this`. }
+export function length(this: Year): Integer
+    return if this.isLeap() then 366 else 365
+
+{ Whether `this` has the day `day`: 29 February isn't in every year. }
+export function isValidMonthDay(this: Year, day: MonthDay): Boolean
+    return day.isValidYear(this.n)
+
+{ The date that is day `day`, 1 to 365 or 366, of `this`. }
+export function atDay(this: Year, day: Integer): LocalDate
+    return ofYearDay(this.n, day: day)
+
+export function atMonth(this: Year, month: Integer): YearMonth
+    return yearMonth(this.n, month: month)
+
+export function atMonth(this: Year, month: Month): YearMonth
+    return yearMonth(this.n, month: month.value())
+
+{ `day` in `this`; 29 February becomes the 28th where there is none. }
+export function atMonthDay(this: Year, day: MonthDay): LocalDate
+    return day.atYear(this.n)
+
+export function plusYears(this: Year, years: Integer): Year
+    return year(sum(this.n, b: years))
+
+export function minusYears(this: Year, years: Integer): Year
+    return this.plusYears(opposite(years))
+
+{ How many years go in `unit`, or none if it isn't one of years. }
+function inYears(unit: TemporalUnit): Option[Integer]
+    if unit is ChronoUnit(u) then
+        return case u of
+            Years: Some(1)
+            Decades: Some(10)
+            Centuries: Some(100)
+            Millennia: Some(1000)
+            else: None
+    return None
+
+{ `this` moved by `amount` of `Years` or a longer unit. }
+export function plusUnits(this: Year, amount: Integer, unit: TemporalUnit): Year
+    if inYears(unit) is Some(count) then return this.plusYears(product(amount, b: count))
+    if unit <> ChronoUnit.Eras then unsupported(unit)
+    return this.with(ChronoField.Era, value: sum(this.get(ChronoField.Era), b: amount))
+
+export function minusUnits(this: Year, amount: Integer, unit: TemporalUnit): Year
+    return this.plusUnits(opposite(amount), unit: unit)
+
+export function isSupported(this: Year, unit: TemporalUnit): Boolean
+    return inYears(unit) is Some(_) or unit = ChronoUnit.Eras
+
+export function isSupported(this: Year, field: TemporalField): Boolean
+    return field = ChronoField.Year or field = ChronoField.YearOfEra or field = ChronoField.Era
+
+{ The first day of `this`, which has the same year and era. }
+function firstDay(this: Year): LocalDate
+    return LocalDate(yr: this.n, mon: 1, dom: 1)
+
+{ The value of `Year`, `YearOfEra` or `Era`. }
+export function get(this: Year, field: TemporalField): Integer
+    if not this.isSupported(field) then unsupported(field)
+    return this.firstDay().get(field)
+
+export function range(this: Year, field: TemporalField): ValueRange
+    if not this.isSupported(field) then unsupported(field)
+    return this.firstDay().range(field)
+
+export function with(this: Year, field: TemporalField, value: Integer): Year
+    if not this.isSupported(field) then unsupported(field)
+    return Year(n: this.firstDay().with(field, value: value).yr)
+
+{ How many whole `unit`s go between `this` and `stop`, negative if `stop` is before `this`. }
+export function unitsUntil(this: Year, stop: Year, unit: TemporalUnit): Integer
+    if inYears(unit) is Some(count) then return (stop.n - this.n) div count
+    if unit <> ChronoUnit.Eras then unsupported(unit)
+    return stop.get(ChronoField.Era) - this.get(ChronoField.Era)
+
+export function compare(a, b: Year): Order
+    return compare(a.n, b.n)
+
+{ The number alone: `2026`. }
+export function toString(this: Year): String
+    return "{this.n}"
+
+{ Reads a year of up to 9 digits, with a sign or without. }
+export function parse(text: String): Result[Year, String]
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    let negative := s.take('-')
+    if not negative then _ := s.take('+')
+    let start := s.pos
+    var n := 0
+    while s.peek().isDigit() and s.pos - start < 9 do
+        n := n * 10 + Integer(s.peek()) - Integer('0')
+        inc(var s.pos)
+    if s.pos = start then return Err(notAt(text, place: start))
+    try s.finish()
+    return Ok(Year(n: if negative then -n else n))
+
+{ --------------------------------------------------------------- months of a year }
+
+export function yearMonth(year, month: Integer): YearMonth
+    return YearMonth(yr: ChronoField.Year.valid(year), mon: ChronoField.MonthOfYear.valid(month))
+
+export function yearMonth(year: Integer, month: Month): YearMonth
+    return yearMonth(year, month: month.value())
+
+{ The month that `this` is in. }
+export function toYearMonth(this: LocalDate): YearMonth
+    return YearMonth(yr: this.yr, mon: this.mon)
+
+export function toYear(this: LocalDate): Year
+    return Year(n: this.yr)
+
+export function toMonthDay(this: LocalDate): MonthDay
+    return MonthDay(mon: this.mon, dom: this.dom)
+
+export function year(this: YearMonth): Integer
+    return this.yr
+
+export function month(this: YearMonth): Month
+    return Month(this.mon - 1)
+
+{ The number of the month, 1 to 12. }
+export function monthValue(this: YearMonth): Integer
+    return this.mon
+
+export function isLeapYear(this: YearMonth): Boolean
+    return isLeapYear(this.yr)
+
+export function lengthOfMonth(this: YearMonth): Integer
+    return monthLength(this.yr, month: this.mon)
+
+export function lengthOfYear(this: YearMonth): Integer
+    return if this.isLeapYear() then 366 else 365
+
+export function isValidDay(this: YearMonth, day: Integer): Boolean
+    return day >= 1 and day <= this.lengthOfMonth()
+
+{ Day `day` of `this`. }
+export function atDay(this: YearMonth, day: Integer): LocalDate
+    return localDate(this.yr, month: this.mon, day: day)
+
+export function atEndOfMonth(this: YearMonth): LocalDate
+    return this.atDay(this.lengthOfMonth())
+
+export function withYear(this: YearMonth, year: Integer): YearMonth
+    return yearMonth(year, month: this.mon)
+
+export function withMonth(this: YearMonth, month: Integer): YearMonth
+    return yearMonth(this.yr, month: month)
+
+{ The first day of `this`, for what goes by the month and the year alone. }
+function firstDay(this: YearMonth): LocalDate
+    return LocalDate(yr: this.yr, mon: this.mon, dom: 1)
+
+export function plusMonths(this: YearMonth, months: Integer): YearMonth
+    return this.firstDay().plusMonths(months).toYearMonth()
+
+export function plusYears(this: YearMonth, years: Integer): YearMonth
+    return this.withYear(sum(this.yr, b: years))
+
+export function minusMonths(this: YearMonth, months: Integer): YearMonth
+    return this.plusMonths(opposite(months))
+
+export function minusYears(this: YearMonth, years: Integer): YearMonth
+    return this.plusYears(opposite(years))
+
+{ `m` moved by the years and months of `p`, which has no days. }
+export function plus(m: YearMonth, p: Period): YearMonth
+    if p.ds <> 0 then unsupported(ChronoUnit.Days)
+    return m.plusMonths(p.toTotalMonths())
+
+export function minus(m: YearMonth, p: Period): YearMonth
+    return m + -p
+
+{ `this` moved by `amount` of `Months` or a longer unit. }
+export function plusUnits(this: YearMonth, amount: Integer, unit: TemporalUnit): YearMonth
+    if not this.isSupported(unit) and unit <> IsoUnit.QuarterYears then unsupported(unit)
+    return this.firstDay().plusUnits(amount, unit: unit).toYearMonth()
+
+export function minusUnits(this: YearMonth, amount: Integer, unit: TemporalUnit): YearMonth
+    return this.plusUnits(opposite(amount), unit: unit)
+
+export function isSupported(this: YearMonth, unit: TemporalUnit): Boolean
+    return unit = ChronoUnit.Months or inYears(unit) is Some(_) or unit = ChronoUnit.Eras
+
+export function isSupported(this: YearMonth, field: TemporalField): Boolean
+    return (
+        field = ChronoField.Year
+        or field = ChronoField.YearOfEra
+        or field = ChronoField.Era
+        or field = ChronoField.MonthOfYear
+        or field = ChronoField.ProlepticMonth
+        or field = IsoField.QuarterOfYear
+    )
+
+{ The value of a field of months or years. }
+export function get(this: YearMonth, field: TemporalField): Integer
+    if not this.isSupported(field) then unsupported(field)
+    return this.firstDay().get(field)
+
+export function range(this: YearMonth, field: TemporalField): ValueRange
+    if not this.isSupported(field) then unsupported(field)
+    return this.firstDay().range(field)
+
+export function with(this: YearMonth, field: TemporalField, value: Integer): YearMonth
+    if not this.isSupported(field) then unsupported(field)
+    return this.firstDay().with(field, value: value).toYearMonth()
+
+{ How many whole `unit`s go between `this` and `stop`, negative if `stop` is before `this`. }
+export function unitsUntil(this: YearMonth, stop: YearMonth, unit: TemporalUnit): Integer
+    if not this.isSupported(unit) and unit <> IsoUnit.QuarterYears then unsupported(unit)
+    return this.firstDay().unitsUntil(stop.firstDay(), unit: unit)
+
+export function compare(a, b: YearMonth): Order
+    return compare(a.firstDay(), b: b.firstDay())
+
+{ `2026-11`; a year beyond 9999 has no `+` here. }
+export function toString(this: YearMonth): String
+    return "{if this.yr < 0 then "-" else ""}{abs(this.yr):04}-{this.mon:02}"
+
+{ Reads ISO 8601 text such as `2026-11`. }
+export function parse(text: String): Result[YearMonth, String]
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    let m := case s.takeYearMonth() of
+        Ok(parts): parts
+        Err(place): return Err(notAt(text, place: place))
+    try s.finish()
+    try checked(text, fault: dateFault(m[0], month: m[1], day: 1))
+    return Ok(YearMonth(yr: m[0], mon: m[1]))
+
+function takeYearMonth(var this: Scan): Result[List[Integer], Integer]
+    let year := try this.takeYear()
+    try this.expect('-')
+    return Ok([year, try this.digits(2)])
+
+{ --------------------------------------------------------------- days of any year }
+
+export function monthDay(month, day: Integer): MonthDay
+    return monthDay(monthOf(month), day: day)
+
+export function monthDay(month: Month, day: Integer): MonthDay
+    let fault := monthDayFault(month.value(), day: day)
+    assert fault is None, fault.getOr("")
+    return MonthDay(mon: month.value(), dom: day)
+
+function monthDayFault(month, day: Integer): Option[String]
+    if ChronoField.MonthOfYear.checkValidValue(month) is Err(e) then return Some(e)
+    if ChronoField.DayOfMonth.checkValidValue(day) is Err(e) then return Some(e)
+    let m := monthOf(month)
+    if day <= m.maxLength() then return None
+    let name := m.toString().toUpperCase()
+    return Some("Illegal value for DayOfMonth field, value {day} is not valid for month {name}")
+
+export function month(this: MonthDay): Month
+    return Month(this.mon - 1)
+
+{ The number of the month, 1 to 12. }
+export function monthValue(this: MonthDay): Integer
+    return this.mon
+
+export function dayOfMonth(this: MonthDay): Integer
+    return this.dom
+
+{ Whether `year` has the day: every one but 29 February is in every year. }
+export function isValidYear(this: MonthDay, year: Integer): Boolean
+    return this.dom <> 29 or this.mon <> 2 or isLeapYear(year)
+
+{ `this` in `year`; 29 February becomes the 28th where there is none. }
+export function atYear(this: MonthDay, year: Integer): LocalDate
+    return localDate(year, month: this.mon, day: if this.isValidYear(year) then this.dom else 28)
+
+{ `this` in another month, on its last day if that month is too short. }
+export function with(this: MonthDay, month: Month): MonthDay
+    return MonthDay(mon: month.value(), dom: min(this.dom, month.maxLength()))
+
+export function withMonth(this: MonthDay, month: Integer): MonthDay
+    return this.with(monthOf(month))
+
+export function withDayOfMonth(this: MonthDay, day: Integer): MonthDay
+    return monthDay(this.mon, day: day)
+
+export function isSupported(this: MonthDay, field: TemporalField): Boolean
+    return field = ChronoField.MonthOfYear or field = ChronoField.DayOfMonth or field = IsoField.QuarterOfYear
+
+{ The value of `MonthOfYear`, `DayOfMonth` or `QuarterOfYear`. }
+export function get(this: MonthDay, field: TemporalField): Integer
+    if not this.isSupported(field) then unsupported(field)
+    return if field = ChronoField.DayOfMonth then this.dom else this.atYear(2000).get(field)
+
+{ The values that `field` can have; the days of February are `1 - 28/29`. }
+export function range(this: MonthDay, field: TemporalField): ValueRange
+    if not this.isSupported(field) then unsupported(field)
+    let m := this.month()
+    if field = ChronoField.DayOfMonth then
+        return valueRange(1, maximum: m.maxLength(), smallestMaximum: Some(m.minLength()))
+    return this.atYear(2000).range(field)
+
+export function compare(a, b: MonthDay): Order
+    return compare(a.mon * 32 + a.dom, b.mon * 32 + b.dom)
+
+{ ISO 8601 text such as `--12-22`. }
+export function toString(this: MonthDay): String
+    return "--{this.mon:02}-{this.dom:02}"
+
+{ Reads ISO 8601 text such as `--12-22`. }
+export function parse(text: String): Result[MonthDay, String]
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    let d := case s.takeMonthDay() of
+        Ok(parts): parts
+        Err(place): return Err(notAt(text, place: place))
+    try s.finish()
+    try checked(text, fault: monthDayFault(d[0], day: d[1]))
+    return Ok(MonthDay(mon: d[0], dom: d[1]))
+
+function takeMonthDay(var this: Scan): Result[List[Integer], Integer]
+    if not this.text.startsWith(prefix: "--") then return Err(0)
+    this.pos := 2
+    let month := try this.digits(2)
+    try this.expect('-')
+    return Ok([month, try this.digits(2)])
+
+{ -------------------------------------------------- reading times with an offset }
+
+{ An offset, `Z` or a sign with hours, minutes and seconds between colons. The seconds may be left out, and with
+  `hoursAlone` the minutes too. What comes after a part that isn't whole is left. }
+function takeOffset(var this: Scan, hoursAlone: Boolean := false): Result[Integer, Integer]
+    let start := this.pos
+    if this.take('Z') then return Ok(0)
+    let negative := this.take('-')
+    if not negative and not this.take('+') then return Err(start)
+    var parts := [0, 0, 0]
+    for i := 0 to 2 do
+        let before := this.pos
+        let there := i = 0 or this.take(':')
+        let n := if there then this.digits(2).getOr(60) else 60
+        if n > 59 then
+            this.pos := before
+            if i = 0 or i = 1 and not hoursAlone then
+                this.pos := start
+                return Err(start)
+            break
+        parts[i] := n
+    let seconds := (parts[0] * 60 + parts[1]) * 60 + parts[2]
+    return Ok(if negative then -seconds else seconds)
+
+function isOffset(seconds: Integer): Boolean
+    return seconds >= -64_800 and seconds <= 64_800
+
+{ Reads ISO 8601 text such as `2026-11-10T09:30:15+01:00` or `2026-11-10T09:30Z`. }
+export function parse(text: String): Result[OffsetDateTime, String]
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    let p := case s.takeOffsetDateTime() of
+        Ok(parts): parts
+        Err(place): return Err(notAt(text, place: place))
+    try s.finish()
+    try checked(text, fault: dateFault(p[0], month: p[1], day: p[2]))
+    try checked(text, fault: timeFault(p[3], minute: p[4], second: p[5], nanosecond: p[6]))
+    if not isOffset(p[7]) then try checked(text, fault: Some(RangeOfOffsets))
+    let time := LocalTime(hr: p[3], mins: p[4], sec: p[5], ns: p[6])
+    return Ok(LocalDate(yr: p[0], mon: p[1], dom: p[2]).atTime(time).atOffset(ZoneOffset(secs: p[7])))
+
+function takeOffsetDateTime(var this: Scan): Result[List[Integer], Integer]
+    var parts := try this.takeDateTime()
+    parts.add(try this.takeOffset(hoursAlone: true))
+    return Ok(parts)
+
+{ Reads ISO 8601 text such as `09:30:15+01:00` or `09:30Z`. }
+export function parse(text: String): Result[OffsetTime, String]
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    let p := case s.takeOffsetTime() of
+        Ok(parts): parts
+        Err(place): return Err(notAt(text, place: place))
+    try s.finish()
+    try checked(text, fault: timeFault(p[0], minute: p[1], second: p[2], nanosecond: p[3]))
+    if not isOffset(p[4]) then try checked(text, fault: Some(RangeOfOffsets))
+    return Ok(LocalTime(hr: p[0], mins: p[1], sec: p[2], ns: p[3]).atOffset(ZoneOffset(secs: p[4])))
+
+function takeOffsetTime(var this: Scan): Result[List[Integer], Integer]
+    var parts := try this.takeTime()
+    parts.add(try this.takeOffset())
+    return Ok(parts)
+
+{ Date, time with its seconds, and offset. }
+function takeInstant(var this: Scan): Result[List[Integer], Integer]
+    var parts := try this.takeDate()
+    try this.expect('T')
+    parts.add(try this.digits(2))
+    try this.expect(':')
+    parts.add(try this.digits(2))
+    try this.expect(':')
+    parts.add(try this.digits(2))
+    parts.add(this.takeFraction())
+    parts.add(try this.takeOffset())
+    return Ok(parts)
+
+{ Reads ISO 8601 text with its seconds and an offset, such as `2026-11-10T09:30:15Z` or `2026-11-10T10:30:15+01:00`. `24:00:00` is
+  midnight at the end of the day, and a leap second, `23:59:60`, the second before it. }
+export function parse(text: String): Result[Instant, String]
+    var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
+    let p := case s.takeInstant() of
+        Ok(parts): parts
+        Err(place): return Err(notAt(text, place: place))
+    let isEnd := p[3] = 24 and p[4] = 0 and p[5] = 0 and p[6] = 0
+    let isLeap := p[3] = 23 and p[4] = 59 and p[5] = 60
+    let hour := if isEnd then 0 else p[3]
+    let second := if isLeap then 59 else p[5]
+    { the years of an instant go beyond those of a date, and leap years come back every 400 }
+    let isDate := dateFault(p[0] mod 400, month: p[1], day: p[2]) is None
+    let isTime := isValidTime(hour, minute: p[4], second: second, nanosecond: p[6])
+    if not isDate or not isTime or not isOffset(p[7]) then return Err(notAt(text, place: 0))
+    try s.finish()
+    let day := LocalDate(yr: p[0], mon: p[1], dom: p[2]).toEpochDay() + (if isEnd then 1 else 0)
+    let seconds := day * SecondsPerDay + (hour * 60 + p[4]) * 60 + second - p[7]
+    if seconds < MinSecond or seconds > MaxSecond then
+        try checked(text, fault: Some("Instant exceeds minimum or maximum instant"))
+    return Ok(Instant(secs: seconds, ns: p[6]))
