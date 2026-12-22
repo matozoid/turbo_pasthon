@@ -2650,7 +2650,7 @@ gone on since, the installed Java 21 is asked, and its answers are kept as the e
 
 **State**, on the branch `java-time`, as the unit `JavaTime` until it can take the place of `Time`: `Duration`, `Period`, `Month`,
 `DayOfWeek`, `ChronoUnit`, `ValueRange`, the fields, `WeekFields`, `LocalDate`, `LocalTime`, `LocalDateTime`, `Instant`, `Year`,
-`YearMonth`, `MonthDay`, `ZoneOffset`, `OffsetDateTime` and `OffsetTime`: all of stage 1 but the ported tests. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
+`YearMonth`, `MonthDay`, `ZoneOffset`, `OffsetDateTime` and `OffsetTime`: all of stage 1. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
 
 - The JDK of now isn't ThreeTen-Backport in all: `Duration.toMillis` and `Instant.until` round toward zero, quarters are added as years
   first, an `Instant` is read with an offset. Java 21 is followed.
@@ -2662,7 +2662,12 @@ gone on since, the installed Java 21 is asked, and its answers are kept as the e
   week field throws for a date in the outermost weeks of the range.
 - `ofDays` and `ofHours` are of `Duration` alone. A `Period` of days is `period(days: n)`, an offset `zoneOffset(hours: 1, minutes: 30)`.
 - The calls that panic have the JDK's messages, with our names of the fields (`NanosecondOfSecond`).
-- The tests of ThreeTen-Backport aren't ported yet.
+- The tests of ThreeTen-Backport are translated by a program, `port/port.sh` in the case std.java-time-tests, for these types: 747 tests,
+  and 405 that expect an exception (std.java-time-mistakes). 526 are left out, each with its reason in `port/skipped.txt`: most give
+  a `null`, or need zones, clocks and formatters, so it has to run again for stages 2 to 4. They found one fault that the comparison
+  hadn't: `Duration` plus an amount overflowed at the very edge where the result fits.
+- `with` takes a `Month`, `DayOfWeek`, `Year`, `YearMonth`, `MonthDay` or an offset too, as in Java, and `Month`, `DayOfWeek` and
+  `ZoneOffset` have `get` of their field.
 
 It changes std's types, so programs that use them change: did, telegram_downloader, deflower and our own examples and libs. The
 release notes tell how.

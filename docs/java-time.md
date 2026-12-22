@@ -41,7 +41,7 @@ Units can't use each other in a circle (`E0107`), so `TimeFormat` uses `Time` an
 | `isBefore`, `isAfter`, `isEqual` | `<`, `>`, `=`, but see `ZonedDateTime` | |
 | `toString` | `toString`, `"{x}"`, with the JDK's text | |
 | `from(temporal)` | `toX()`: `dt.toLocalDate()` | §2.5; what can't be converted doesn't compile |
-| `query(q)`, `adjustInto(t)`, `addTo(t)`, `subtractFrom(t)` | none: they are how the JDK's interfaces call each other. `x.toX()`, `t.with(...)`, `t + amount` and `t - amount` do it | |
+| `query(q)`, `adjustInto(t)`, `addTo(t)`, `subtractFrom(t)` | none: they are how the JDK's interfaces call each other. `x.toX()`, `t.with(...)`, also with a `Month`, a `Year` and the like, `t + amount` and `t - amount` do it | |
 | `getChronology()`, `getEra()` | `get(ChronoField.Era)`; the rest with the other calendars, later | |
 | `values()`, `valueOf(name)` | what each enum has (§4.6) | |
 
