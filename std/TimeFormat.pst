@@ -1,10 +1,10 @@
-unit JavaFormat
+unit TimeFormat
 
-{ Dates and times as text by a pattern, and back, after `java.time.format` (#452): this becomes `TimeFormat`. `x.format("d MMMM uuuu")` writes, and
+{ Dates and times as text by a pattern, and back, after `java.time.format`. `x.format("d MMMM uuuu")` writes, and
   `LocalDate.parse(text, "d MMMM uuuu")` reads. A `DateTimeFormatter` made once by `ofPattern` can be used many times, and a
   `DateTimeFormatterBuilder` makes one that a pattern can't say. The names are English; `DateNames` has those of another language. }
 
-uses JavaCalendars, JavaClock, JavaTime, Strings
+uses Calendars, Clock, Time, Strings
 
 const
     { The offsets that `appendOffset` knows: `H` without a zero before it, a small `mm` or `ss` only if it isn't zero. }
@@ -96,8 +96,8 @@ type
     { What a formatter can write. }
     export Temporal = (
         LocalDate | LocalTime | LocalDateTime | Instant | OffsetDateTime | OffsetTime | ZonedDateTime | Year | YearMonth
-        | MonthDay | Month | DayOfWeek | ZoneOffset | Parsed | JapaneseDate | MinguoDate | ThaiBuddhistDate | HijrahDate
-        | ChronoLocalDateTime[ChronoLocalDate] | ChronoZonedDateTime[ChronoLocalDate]
+        | MonthDay | Month | DayOfWeek | ZoneOffset | ParsedFields | JapaneseDate | MinguoDate | ThaiBuddhistDate
+        | HijrahDate | ChronoLocalDateTime[ChronoLocalDate] | ChronoZonedDateTime[ChronoLocalDate]
     )
 
     { Writes dates and times as text, and reads them. }
@@ -123,7 +123,7 @@ type
         numberAt: Integer := -1
 
     { What a text gave: fields, a zone, and the date and the time if there is enough for them. `toLocalDate` and the like make a value of it. }
-    export Parsed = record
+    export ParsedFields = record
         fields: List[FieldValue] := []
         tz: Option[ZoneId] := None
         date: Option[LocalDate] := None
@@ -269,7 +269,7 @@ type
         calendar: Chronology
         isSensitive: Boolean := true
         isStrict: Boolean := true
-        parsed: Parsed
+        parsed: ParsedFields
         { What is wrong with a value that was read, and ends all. }
         fault: String := ""
 
@@ -1610,7 +1610,7 @@ function writer(this: DateTimeFormatter, x: Temporal): Writer
                 assert not (f.isDateBased() and iso.has(f)), "Unable to apply override chronology '{c.id()}' because the temporal object being formatted contains date fields but does not represent a whole date: {x.text()}"
         w.calendar := Some(c)
     if w.calendar is Some(c) and w.x.has(ChronoField.EpochDay) then
-        let isParsed := w.x is Parsed(_)
+        let isParsed := w.x is ParsedFields(_)
         if c <> Chronology.Iso or isParsed then
             w.date := Some(c.dateEpochDay(w.x.valueOf(ChronoField.EpochDay)))
     return w
@@ -1635,7 +1635,7 @@ function calendarOf(this: Temporal): Option[Chronology]
         HijrahDate(_): Some(Chronology.Hijrah)
         ChronoLocalDateTime(dt): Some(dt.chronology())
         ChronoZonedDateTime(z): Some(z.chronology())
-        Parsed(p): Some(p.chronology())
+        ParsedFields(p): Some(p.chronology())
         LocalTime(_), OffsetTime(_), Instant(_), ZoneOffset(_): None
         else: Some(Chronology.Iso)
 
@@ -1654,7 +1654,7 @@ function text(this: Temporal): String
         Month(x): "{x}"
         DayOfWeek(x): "{x}"
         ZoneOffset(x): "{x}"
-        Parsed(x): "{x}"
+        ParsedFields(x): "{x}"
         JapaneseDate(x): "{x}"
         MinguoDate(x): "{x}"
         ThaiBuddhistDate(x): "{x}"
@@ -1678,7 +1678,7 @@ function has(this: Temporal, field: TemporalField): Boolean
         Month(x): x.isSupported(field)
         DayOfWeek(x): x.isSupported(field)
         ZoneOffset(x): x.isSupported(field)
-        Parsed(x): x.isSupported(field)
+        ParsedFields(x): x.isSupported(field)
         else: this.inIso().has(field)
 
 function valueOf(this: Temporal, field: TemporalField): Integer
@@ -1696,14 +1696,14 @@ function valueOf(this: Temporal, field: TemporalField): Integer
         Month(x): x.get(field)
         DayOfWeek(x): x.get(field)
         ZoneOffset(x): x.get(field)
-        Parsed(x): x.get(field)
+        ParsedFields(x): x.get(field)
         else: this.inIso().valueOf(field)
 
 { The zone that `this` has, which isn't its offset. }
 function zoneOf(this: Temporal): Option[ZoneId]
     return case this of
         ZonedDateTime(x): Some(x.zone())
-        Parsed(x): x.tz
+        ParsedFields(x): x.tz
         else: None
 
 function offsetOf(this: Temporal): Option[ZoneOffset]
@@ -2017,7 +2017,7 @@ function number(this: WeekPiece, weeks: WeekFields): NumberPiece
 
 { What `text` says by `this`: all of it must fit. `toLocalDate` and the like make a value of it, and if a pattern has optional parts, one
   after the other shows what it is. The place in a message is in bytes, from 0, as for `slice`. }
-export function parse(this: DateTimeFormatter, text: String): Result[Parsed, String]
+export function parse(this: DateTimeFormatter, text: String): Result[ParsedFields, String]
     var r := this.reader(text)
     let end := r.read(this.pieces, at: 0)
     if r.fault <> "" then return Err(parseFault(text, reason: ": {r.fault}"))
@@ -2036,7 +2036,11 @@ export function parse(this: DateTimeFormatter, text: String): Result[Parsed, Str
 
 { Reads the start of `text` from the byte `position` on, and moves that behind it. The fields are as they are in the text: nothing is made
   of them, and nothing is checked. If it doesn't fit, `position` stays and the message has the place. }
-export function parseUnresolved(this: DateTimeFormatter, text: String, var position: Integer): Result[Parsed, String]
+export function parseUnresolved(
+    this: DateTimeFormatter,
+    text: String,
+    var position: Integer,
+): Result[ParsedFields, String]
     assert position >= 0 and position <= text.byteLength(), "Invalid position: {position}"
     var r := this.reader(text.slice(position, stop: text.byteLength()))
     let end := r.read(this.pieces, at: 0)
@@ -2053,7 +2057,7 @@ function reader(this: DateTimeFormatter, text: String): Reader
         names: this.dateNames,
         decimals: this.decimals,
         calendar: this.calendar.getOr(Chronology.Iso),
-        parsed: Parsed(),
+        parsed: ParsedFields(),
     )
 
 { The calendar in the text, or else that of the formatter. }
@@ -2346,7 +2350,7 @@ function readInstant(var this: Reader, digits: Integer, at: Integer): Integer
         )
     b.appendOffsetId()
     var inner := this
-    inner.parsed := Parsed()
+    inner.parsed := ParsedFields()
     let end := inner.read(b.toFormatter().pieces, at: at)
     if inner.fault <> "" then
         this.fault := inner.fault
@@ -2461,7 +2465,7 @@ function readZoneId(var this: Reader, at: Integer): Integer
     let offset := OffsetPiece(pattern: "+HH:MM:ss", zero: "Z")
     var inner := this
     inner.isStrict := true
-    inner.parsed := Parsed()
+    inner.parsed := ParsedFields()
     if this.chars[at] in ['+', '-'] then
         let end := inner.readOffset(offset, at: at)
         this.fault := inner.fault
@@ -2498,7 +2502,7 @@ function readZoneId(var this: Reader, at: Integer): Integer
     return -1 - at
 
 { The offset that was read, as the end of a zone's `id`. }
-function ofFields(p: Parsed): String
+function ofFields(p: ParsedFields): String
     let seconds := p.fields.valueOf(ChronoField.OffsetSeconds).getOr(0)
     return OffsetPiece(pattern: "+HH:MM:ss", zero: "+00:00").offsetText(seconds)
 
@@ -2523,14 +2527,14 @@ function valueOf(this: List[FieldValue], field: TemporalField): Option[Integer]
     return None
 
 { Takes the value of `field` out. }
-function take(var this: Parsed, field: TemporalField): Option[Integer]
+function take(var this: ParsedFields, field: TemporalField): Option[Integer]
     let value := this.fields.valueOf(field)
     if value is Some(_) then
         this.fields := for f in this.fields do if f.field <> field then f
     return value
 
 { Sets a field that comes from `source`: if it has another value, the text says two things. }
-procedure merge(var this: Parsed, source: TemporalField, field: TemporalField, value: Integer): Err[String]
+procedure merge(var this: ParsedFields, source: TemporalField, field: TemporalField, value: Integer): Err[String]
     case this.fields.valueOf(field) of
         Some(old): if old <> value then return Err(
             "Conflict found: {field} {old} differs from {field} {value} while resolving {source}",
@@ -2538,7 +2542,7 @@ procedure merge(var this: Parsed, source: TemporalField, field: TemporalField, v
         None: this.fields.add(FieldValue(field: field, value: value))
 
 { Whether all of `fields` have a value. }
-function hasAll(this: Parsed, fields: List[TemporalField]): Boolean
+function hasAll(this: ParsedFields, fields: List[TemporalField]): Boolean
     for f in fields do
         if this.fields.valueOf(f) is None then return false
     return true
@@ -2575,7 +2579,7 @@ function rest(a, by: Integer): Integer
     return if a mod by < 0 then a mod by + by else a mod by
 
 { Makes a date and a time of the fields, as far as they are enough for one, and checks that they agree. }
-procedure resolve(var this: Parsed, style: ResolverStyle): Err[String]
+procedure resolve(var this: ParsedFields, style: ResolverStyle): Err[String]
     try this.resolveInstant()
     try this.resolveDate(style)
     try this.resolveTime(style)
@@ -2616,7 +2620,7 @@ function clockText(this: Integer): String
     return "{this div 60:02}:{this mod 60:02}"
 
 { An instant with a zone or an offset has a date and a time. }
-procedure resolveInstant(var this: Parsed): Err[String]
+procedure resolveInstant(var this: ParsedFields): Err[String]
     if this.fields.valueOf(ChronoField.InstantSeconds) is Some(seconds) then
         var zone := this.tz
         if zone is None and this.fields.valueOf(ChronoField.OffsetSeconds) is Some(o) then
@@ -2639,7 +2643,7 @@ function offsetZone(seconds: Integer): Result[ZoneId, String]
     return Ok(ofTotalSeconds(seconds))
 
 { Sets the date; if there is another one, the text says two things. }
-procedure setDate(var this: Parsed, d: LocalDate): Err[String]
+procedure setDate(var this: ParsedFields, d: LocalDate): Err[String]
     let c := this.chronology()
     let day := try c.known(d)
     if this.date is Some(old) and old <> d then
@@ -2662,13 +2666,13 @@ function dayIn(this: Chronology, year, month, day: Integer): LocalDate
     return this.date(year, month: month, day: day).toLocalDate()
 
 { Sets the year that an era and its year are. }
-procedure addYear(var this: Parsed, year: Integer): Err[String]
+procedure addYear(var this: ParsedFields, year: Integer): Err[String]
     case this.fields.valueOf(ChronoField.Year) of
         Some(old): if old <> year then return Err("Conflict found: Year {old} differs from Year {year}")
         None: this.fields.add(FieldValue(field: ChronoField.Year, value: year))
 
 { Makes a year of an era and its year. }
-procedure resolveEra(var this: Parsed, style: ResolverStyle): Err[String]
+procedure resolveEra(var this: ParsedFields, style: ResolverStyle): Err[String]
     let c := this.chronology()
     let isLenient := style = ResolverStyle.Lenient
     if this.take(ChronoField.YearOfEra) is Some(n) then
@@ -2689,7 +2693,7 @@ procedure resolveEra(var this: Parsed, style: ResolverStyle): Err[String]
         _ := try checkedIn(era, range: c.range(ChronoField.Era), field: ChronoField.Era)
 
 { Makes a date of a year of a Japanese era, which can begin and end in the middle of a year; without a whole date the fields stay. }
-procedure resolveJapaneseEra(var this: Parsed, style: ResolverStyle): Err[String]
+procedure resolveJapaneseEra(var this: ParsedFields, style: ResolverStyle): Err[String]
     let c := Chronology.Japanese
     if this.fields.valueOf(ChronoField.YearOfEra) is Some(n) then
         _ := try checkedIn(n, range: c.range(ChronoField.YearOfEra), field: ChronoField.YearOfEra)
@@ -2734,7 +2738,7 @@ function firstYear(this: JapaneseEra): Integer
     return this.firstDay().year()
 
 { Makes a date of the fields of the calendar. }
-procedure resolveDate(var this: Parsed, style: ResolverStyle): Err[String]
+procedure resolveDate(var this: ParsedFields, style: ResolverStyle): Err[String]
     let c := this.chronology()
     if this.take(ChronoField.EpochDay) is Some(n) then
         try this.setDate(ofEpochDay(try ChronoField.EpochDay.checkValidValue(n)))
@@ -2801,7 +2805,7 @@ function dateOf(
         if last > length then
             if c = Chronology.Hijrah then return Err("Invalid Hijrah day of month: {last}")
             if last = 29 then return Err("Invalid date 'February 29' as '{isoYear}' is not a leap year")
-            return Err("Invalid date '{Month(month - 1)} {last}'")
+            return Err("Invalid date '{Month(month - 1).toString().toUpperCase()} {last}'")
         return Ok(c.dayIn(year, month: month, day: last))
     if way = 3 then
         let length := c.dayIn(year, month: 1, day: 1).daysInYear(c)
@@ -2834,7 +2838,7 @@ function daysInYear(this: LocalDate, c: Chronology): Integer
     return if c = Chronology.Hijrah then this.toHijrahDate().lengthOfYear() else this.lengthOfYear()
 
 { Makes a date of a field that isn't one of the ISO calendar's own; false if there is none that can. }
-function resolveOther(var this: Parsed, style: ResolverStyle): Result[Boolean, String]
+function resolveOther(var this: ParsedFields, style: ResolverStyle): Result[Boolean, String]
     for f in this.fields do
         case f.field of
             JulianField(j):
@@ -2855,7 +2859,12 @@ function epochDay(this: JulianField, day: Integer): Integer
     let first := localDate(1970, month: 1, day: 1).get(this)
     return day - first
 
-function resolveIso(var this: Parsed, field: IsoField, value: Integer, style: ResolverStyle): Result[Boolean, String]
+function resolveIso(
+    var this: ParsedFields,
+    field: IsoField,
+    value: Integer,
+    style: ResolverStyle,
+): Result[Boolean, String]
     let isLenient := style = ResolverStyle.Lenient
     let c := this.chronology()
     let isDay := field = IsoField.DayOfQuarter and this.hasAll([ChronoField.Year, IsoField.QuarterOfYear])
@@ -2899,7 +2908,12 @@ function resolveIso(var this: Parsed, field: IsoField, value: Integer, style: Re
         return Ok(true)
     return Ok(false)
 
-function resolveWeek(var this: Parsed, field: WeekField, value: Integer, style: ResolverStyle): Result[Boolean, String]
+function resolveWeek(
+    var this: ParsedFields,
+    field: WeekField,
+    value: Integer,
+    style: ResolverStyle,
+): Result[Boolean, String]
     let isLenient := style = ResolverStyle.Lenient
     let weeks := field.weekFields()
     let first := weeks.firstDayOfWeek().value()
@@ -2952,7 +2966,7 @@ function resolveWeek(var this: Parsed, field: WeekField, value: Integer, style: 
     return Ok(false)
 
 { Splits the fields of a time into hour, minute, second and nanosecond. }
-procedure resolveTime(var this: Parsed, style: ResolverStyle): Err[String]
+procedure resolveTime(var this: ParsedFields, style: ResolverStyle): Err[String]
     let isLenient := style = ResolverStyle.Lenient
     for clock in [ChronoField.ClockHourOfDay, ChronoField.ClockHourOfAmPm] do
         let hour := if clock = ChronoField.ClockHourOfDay then ChronoField.HourOfDay else ChronoField.HourOfAmPm
@@ -3020,7 +3034,7 @@ procedure resolveTime(var this: Parsed, style: ResolverStyle): Err[String]
             try this.merge(s.from, field: s.to, value: n * s.count + rest)
 
 { Makes a time of an hour with what is known of the rest. }
-procedure makeTime(var this: Parsed, style: ResolverStyle): Err[String]
+procedure makeTime(var this: ParsedFields, style: ResolverStyle): Err[String]
     let isLenient := style = ResolverStyle.Lenient
     let minute := this.fields.valueOf(ChronoField.MinuteOfHour)
     let second := this.fields.valueOf(ChronoField.SecondOfMinute)
@@ -3081,7 +3095,7 @@ procedure makeTime(var this: Parsed, style: ResolverStyle): Err[String]
             this.fields.add(FieldValue(field: f, value: n div count))
 
 { A date and a time with an offset or a zone are an instant. }
-procedure makeInstant(var this: Parsed): Err[String]
+procedure makeInstant(var this: ParsedFields): Err[String]
     if this.date is Some(d) and this.time is Some(t) then
         let local := d.atTime(t)
         var offset: Option[ZoneOffset] := None
@@ -3108,12 +3122,12 @@ procedure makeInstant(var this: Parsed): Err[String]
 { --------------------------------------------------------------- what a text gave }
 
 { Whether the text gave a value for `field`, or a date or a time that has it. }
-export function isSupported(this: Parsed, field: TemporalField): Boolean
+export function isSupported(this: ParsedFields, field: TemporalField): Boolean
     if this.fields.valueOf(field) is Some(_) then return true
     if this.date is Some(d) and this.chronology().date(d).isSupported(field) then return true
     return if this.time is Some(t) then t.isSupported(field) else false
 
-export function get(this: Parsed, field: TemporalField): Integer
+export function get(this: ParsedFields, field: TemporalField): Integer
     if this.fields.valueOf(field) is Some(n) then return n
     if this.date is Some(day) then
         let d := this.chronology().date(day)
@@ -3123,23 +3137,23 @@ export function get(this: Parsed, field: TemporalField): Integer
     return 0
 
 { The calendar in the text, or that of the formatter. }
-export function chronology(this: Parsed): Chronology
+export function chronology(this: ParsedFields): Chronology
     return this.calendar.getOr(Chronology.Iso)
 
 { The zone in the text, or that of the formatter. }
-export function zone(this: Parsed): Option[ZoneId]
+export function zone(this: ParsedFields): Option[ZoneId]
     return this.tz
 
 { The days that a time without a date was beyond its day: 24:00 is 00:00 and one day. }
-export function excessDays(this: Parsed): Period
+export function excessDays(this: ParsedFields): Period
     return period(days: this.excess)
 
 { Whether the text was an instant in a leap second, 23:59:60, which is read as 23:59:59. }
-export function leapSecond(this: Parsed): Boolean
+export function leapSecond(this: ParsedFields): Boolean
     return this.leap
 
 { The fields, the zone, and the date and the time: `\{Year=2026, MonthOfYear=1},ISO`. }
-export function toString(this: Parsed): String
+export function toString(this: ParsedFields): String
     let fields := (for f in this.fields do "{f.field}={f.value}").join(", ")
     let zone := if this.tz is Some(z) then ",{z}" else ""
     let date := if this.date is Some(d) then "{this.chronology().date(d)}" else ""
@@ -3148,45 +3162,45 @@ export function toString(this: Parsed): String
     let resolved := if date = "" and time = "" then "" else " resolved to {date}{between}{time}"
     return "\{{fields}},{this.chronology().id()}{zone}{resolved}"
 
-function unobtainable(this: Parsed, what: String): String
+function unobtainable(this: ParsedFields, what: String): String
     return "Unable to obtain {what} from TemporalAccessor: {this}"
 
 { A field that is right for what is made of it, in the ISO calendar. }
-function checkedField(this: Parsed, field: ChronoField, what: String): Result[Integer, String]
+function checkedField(this: ParsedFields, field: ChronoField, what: String): Result[Integer, String]
     if this.chronology() <> Chronology.Iso and field <> ChronoField.DayOfWeek then
         return if this.date is Some(d) then Ok(d.get(field)) else Err(this.unobtainable(what))
     if not this.isSupported(field) then return Err(this.unobtainable(what))
     return field.checkValidValue(this.get(field))
 
 { The date in the ISO calendar, whatever calendar the text was of. }
-export function toLocalDate(this: Parsed): Result[LocalDate, String]
+export function toLocalDate(this: ParsedFields): Result[LocalDate, String]
     return if this.date is Some(d) then Ok(d) else Err(this.unobtainable("LocalDate"))
 
 { The date in the calendar of the text. }
-export function toChronoLocalDate(this: Parsed): Result[ChronoLocalDate, String]
+export function toChronoLocalDate(this: ParsedFields): Result[ChronoLocalDate, String]
     return Ok(this.chronology().date(try this.toLocalDate()))
 
-export function toJapaneseDate(this: Parsed): Result[JapaneseDate, String]
+export function toJapaneseDate(this: ParsedFields): Result[JapaneseDate, String]
     return Ok((try Chronology.Japanese.known(try this.toLocalDate())).toJapaneseDate())
 
-export function toMinguoDate(this: Parsed): Result[MinguoDate, String]
+export function toMinguoDate(this: ParsedFields): Result[MinguoDate, String]
     return Ok((try this.toLocalDate()).toMinguoDate())
 
-export function toThaiBuddhistDate(this: Parsed): Result[ThaiBuddhistDate, String]
+export function toThaiBuddhistDate(this: ParsedFields): Result[ThaiBuddhistDate, String]
     return Ok((try this.toLocalDate()).toThaiBuddhistDate())
 
-export function toHijrahDate(this: Parsed): Result[HijrahDate, String]
+export function toHijrahDate(this: ParsedFields): Result[HijrahDate, String]
     return Ok((try Chronology.Hijrah.known(try this.toLocalDate())).toHijrahDate())
 
-export function toLocalTime(this: Parsed): Result[LocalTime, String]
+export function toLocalTime(this: ParsedFields): Result[LocalTime, String]
     return if this.time is Some(t) then Ok(t) else Err(this.unobtainable("LocalTime"))
 
-export function toLocalDateTime(this: Parsed): Result[LocalDateTime, String]
+export function toLocalDateTime(this: ParsedFields): Result[LocalDateTime, String]
     if this.date is Some(d) and this.time is Some(t) then return Ok(d.atTime(t))
     return Err(this.unobtainable("LocalDateTime"))
 
 { The offset in the text. }
-export function toZoneOffset(this: Parsed): Result[ZoneOffset, String]
+export function toZoneOffset(this: ParsedFields): Result[ZoneOffset, String]
     if this.fields.valueOf(ChronoField.OffsetSeconds) is Some(o) then
         _ := try offsetZone(o)
         return Ok(ofTotalSeconds(o))
@@ -3194,12 +3208,12 @@ export function toZoneOffset(this: Parsed): Result[ZoneOffset, String]
     return Err(this.unobtainable("ZoneOffset"))
 
 { The zone in the text, or else the offset. }
-export function toZoneId(this: Parsed): Result[ZoneId, String]
+export function toZoneId(this: ParsedFields): Result[ZoneId, String]
     if this.tz is Some(z) then return Ok(z)
     if this.fields.valueOf(ChronoField.OffsetSeconds) is Some(o) then return offsetZone(o)
     return Err(this.unobtainable("ZoneId"))
 
-export function toInstant(this: Parsed): Result[Instant, String]
+export function toInstant(this: ParsedFields): Result[Instant, String]
     if this.fields.valueOf(ChronoField.InstantSeconds) is Some(s) and this.isSupported(ChronoField.NanosecondOfSecond) then
         let n := this.get(ChronoField.NanosecondOfSecond)
         let whole := try countable(s) + floor(n, by: 1_000_000_000)
@@ -3212,41 +3226,41 @@ export function toInstant(this: Parsed): Result[Instant, String]
 function hasDate(this: Instant, offset: ZoneOffset): Boolean
     return floor(this.epochSecond() + offset.totalSeconds(), by: 86_400) in ChronoField.EpochDay.range()
 
-export function toOffsetDateTime(this: Parsed): Result[OffsetDateTime, String]
+export function toOffsetDateTime(this: ParsedFields): Result[OffsetDateTime, String]
     if this.toZoneOffset() is Ok(o) then
         if this.date is Some(d) and this.time is Some(t) then return Ok(d.atTime(t).atOffset(o))
         if this.toInstant() is Ok(i) and i.hasDate(o) then return Ok(i.atOffset(o))
     return Err(this.unobtainable("OffsetDateTime"))
 
-export function toOffsetTime(this: Parsed): Result[OffsetTime, String]
+export function toOffsetTime(this: ParsedFields): Result[OffsetTime, String]
     if this.toZoneOffset() is Ok(o) and this.time is Some(t) then return Ok(t.atOffset(o))
     return Err(this.unobtainable("OffsetTime"))
 
-export function toZonedDateTime(this: Parsed): Result[ZonedDateTime, String]
+export function toZonedDateTime(this: ParsedFields): Result[ZonedDateTime, String]
     if this.toZoneId() is Ok(z) then
         if this.toInstant() is Ok(i) then
             return if i.hasDate(z.rules().offset(i)) then Ok(i.atZone(z)) else Err(this.unobtainable("ZonedDateTime"))
         if this.date is Some(d) and this.time is Some(t) then return Ok(d.atTime(t).atZone(z))
     return Err(this.unobtainable("ZonedDateTime"))
 
-export function toYear(this: Parsed): Result[Year, String]
+export function toYear(this: ParsedFields): Result[Year, String]
     return Ok(year(try this.checkedField(ChronoField.Year, what: "Year")))
 
-export function toYearMonth(this: Parsed): Result[YearMonth, String]
+export function toYearMonth(this: ParsedFields): Result[YearMonth, String]
     let y := try this.checkedField(ChronoField.Year, what: "YearMonth")
     return Ok(yearMonth(y, month: try this.checkedField(ChronoField.MonthOfYear, what: "YearMonth")))
 
-export function toMonthDay(this: Parsed): Result[MonthDay, String]
+export function toMonthDay(this: ParsedFields): Result[MonthDay, String]
     let m := try this.checkedField(ChronoField.MonthOfYear, what: "MonthDay")
     let d := try this.checkedField(ChronoField.DayOfMonth, what: "MonthDay")
     if d > Month(m - 1).maxLength() then
         return Err("Illegal value for DayOfMonth field, value {d} is not valid for month {Month(m - 1)}")
     return Ok(monthDay(m, day: d))
 
-export function toMonth(this: Parsed): Result[Month, String]
+export function toMonth(this: ParsedFields): Result[Month, String]
     return Ok(Month(try this.checkedField(ChronoField.MonthOfYear, what: "Month") - 1))
 
-export function toDayOfWeek(this: Parsed): Result[DayOfWeek, String]
+export function toDayOfWeek(this: ParsedFields): Result[DayOfWeek, String]
     return Ok(DayOfWeek(try this.checkedField(ChronoField.DayOfWeek, what: "DayOfWeek") - 1))
 
 { --------------------------------------------------- a value of a text by a pattern }

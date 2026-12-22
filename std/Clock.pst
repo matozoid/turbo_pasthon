@@ -1,118 +1,230 @@
 unit Clock
 
-{ The system's clock and time zones, for `Time`'s values: `now`, the tzdata zones by
-  name (`zone`), the system's zone, and zoned text with a zone name. On Linux, from libc's
-  `clock_gettime` and the TZif files under `TZDIR` or `/usr/share/zoneinfo`. }
+{ The system's clock and time zones, after `java.time`. A `Clock` says what time it is, and in which zone; a program that takes one as a
+  parameter can be tested with a clock that stands still. `zoneId` gives a zone by name, from the tzdata files under `TZDIR` or
+  `/usr/share/zoneinfo`, on Windows from its ICU. To measure how long something takes there is `monotonicMilliseconds`. }
 
-uses C, Strings, LibC, Files, Env, Time, Paths
+uses ClockSystem, Strings, Time
 
-const
-    { `clock_gettime`'s clocks: the time of day, and one that only goes forward. }
-    RealTime = 0
-    Monotonic = 1
+type
+    { What tells the time in a zone. }
+    export Clock = record
+        read: function(): Instant
+        timeZone: ZoneId
+        { The clock's text with that zone. }
+        describe: function(ZoneId): String
+        { What tells a clock of one's own from every other one. }
+        own: Option[ref Mark] := None
 
-{ The current time from the system's real-time clock. }
-export unsafe function now(): Instant
-    var ts := Timespec(sec: 0, nsec: 0)
-    _ := clockGettime(CInt(RealTime), ts: addr(var ts))
-    return ofEpochSecond(Integer(ts.sec), nanoseconds: Integer(ts.nsec))
+    { Made anew for each clock of one's own. }
+    Mark = record
+        n: Integer
 
-{ Milliseconds on the monotonic clock: counted from a fixed point (on Linux, the system's
-  start, without the time it was suspended), and never set back or forward as the time of
-  day can be. For timing, time-outs and animations; `now` is for dates. }
+{ -------------------------------------------------------------------------- zones }
+
+{ The time zone `name`: an offset (`+01:00`), one behind `UTC`, `GMT` or `UT`, or a region such as `Europe/Amsterdam`. }
+export unsafe function zoneId(name: String): Result[ZoneId, String]
+    return ZoneId.parse(name, find: (n) => region(n))
+
+{ `zoneId`, with names of your own: `aliases` has the full name for each. }
+export unsafe function zoneId(name: String, aliases: Map[String, String]): Result[ZoneId, String]
+    return zoneId(aliases.get(name).getOr(name))
+
+{ Reads text such as `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`; the name in the brackets is a zone of the system. }
+export unsafe function parse(text: String): Result[ZonedDateTime, String]
+    return ZonedDateTime.parse(text, find: (n) => region(n))
+
+{ The names of the regions that the system has, in the order of the letters. }
+export unsafe function availableZoneIds(): List[String]
+    var names := regionNames()
+    names.sort()
+    return names
+
+{ The system's zone: the `TZ` environment variable, as the name of a zone, a TZif file's path or a POSIX rule; or else the one that
+  `/etc/localtime` links to, or that Windows is set to. If there is none that can be read, it is `GMT`. }
+export unsafe function systemDefault(): ZoneId
+    return systemZone().getOr(ofOffset("GMT", offset: utc()))
+
+{ ------------------------------------------------------------------------- clocks }
+
+{ The system's clock, in `zone`: `systemClock(systemDefault())` for the time that people here see. }
+export unsafe function systemClock(zone: ZoneId := utc()): Clock
+    return Clock(read: () => systemTime(), timeZone: zone, describe: (z) => "SystemClock[{z}]")
+
+{ A clock that always tells `instant`, for tests. }
+export function fixedClock(instant: Instant, zone: ZoneId := utc()): Clock
+    return Clock(read: () => instant, timeZone: zone, describe: (z) => "FixedClock[{instant},{z}]")
+
+{ `clock`, but `by` later, or earlier if that is negative. }
+export function offsetClock(clock: Clock, by: Duration): Clock
+    if by = ofSeconds(0) then return clock
+    return Clock(
+        read: () => clock.instant() + by,
+        timeZone: clock.timeZone,
+        describe: (z) => "OffsetClock[{clock.withZone(z)},{by}]",
+        own: clock.own,
+    )
+
+{ `clock` in whole steps of `every`: `tickClock(c, every: ofMinutes(1))` tells the minute. A step is a number of whole milliseconds, or
+  goes a whole number of times into a second. }
+export function tickClock(clock: Clock, every: Duration): Clock
+    assert not every.isNegative(), "Tick duration must not be negative"
+    let step := every.toNanoseconds()
+    if step <= 1 then return clock
+    assert step mod 1_000_000 = 0 or 1_000_000_000 mod step = 0, "Invalid tick duration"
+    return Clock(
+        read: () => clock.instant().steppedBy(step),
+        timeZone: clock.timeZone,
+        describe: (z) => "TickClock[{clock.withZone(z)},{every}]",
+        own: clock.own,
+    )
+
+{ `this`, without what is left of the last step of `step` nanoseconds. }
+function steppedBy(this: Instant, step: Integer): Instant
+    if step mod 1_000_000 <> 0 then return this.minusNanoseconds(this.nanosecond() mod step)
+    let now := this.toEpochMillisecond()
+    let every := step div 1_000_000
+    return Instant.ofEpochMillisecond(now - (now mod every + every) mod every)
+
+{ A clock of your own: `read` gives the time. }
+export function clock(read: function(): Instant, zone: ZoneId := utc()): Clock
+    return Clock(read: read, timeZone: zone, describe: (z) => "Clock[{z}]", own: Some(new(Mark(n: 0))))
+
+{ The time now. }
+export function instant(this: Clock): Instant
+    let read := this.read
+    return read()
+
+{ The time now, in milliseconds since 1970-01-01T00:00:00Z. }
+export function toEpochMillisecond(this: Clock): Integer
+    return this.instant().toEpochMillisecond()
+
+export function zone(this: Clock): ZoneId
+    return this.timeZone
+
+{ The same clock, in another zone. }
+export function withZone(this: Clock, zone: ZoneId): Clock
+    return Clock(read: this.read, timeZone: zone, describe: this.describe, own: this.own)
+
+{ Whether both are the same kind of clock, with the same instant or step, in the same zone. One made by `clock` equals only itself. }
+export function equals(a, b: Clock): Boolean
+    return a.own = b.own and a.toString() = b.toString()
+
+export procedure hash(var h: Hasher, x: Clock)
+    h.combine(x.toString())
+
+export function toString(this: Clock): String
+    let describe := this.describe
+    return describe(this.timeZone)
+
+{ Milliseconds on the monotonic clock: counted from a fixed point, and never set back or forward as the time of day can be. For timing,
+  time-outs and animations; `now` is for dates. }
 export unsafe function monotonicMilliseconds(): Integer
-    return monotonicNanoseconds() div 1_000_000
+    return monotonicTime() div 1_000_000
 
 { Nanoseconds on the monotonic clock (`monotonicMilliseconds`). }
 export unsafe function monotonicNanoseconds(): Integer
-    var ts := Timespec(sec: 0, nsec: 0)
-    _ := clockGettime(CInt(Monotonic), ts: addr(var ts))
-    return Integer(ts.sec) * 1_000_000_000 + Integer(ts.nsec)
+    return monotonicTime()
 
-{ The directory with the tzdata files: `TZDIR`, or `/usr/share/zoneinfo`. }
-function zoneDirectory(): Path
-    if env("TZDIR") is Some(d) then
-        if d.byteLength() > 0 then return path(d)
-    return path("/usr/share/zoneinfo")
+{ --------------------------------------------------------------------------- now }
 
-{ The IANA time zone `name`, such as `Europe/Amsterdam`, read from the tzdata files. }
-export unsafe function zone(name: String): Result[Zone, String]
-    if name.byteLength() = 0 or name.startsWith(prefix: "/") or name.find(part: "..") is Some(_) then
-        return Err("invalid time zone name '{name}'")
-    return readZone(zoneDirectory().resolve(rest: name), name: name)
+{ The time of the system's clock: `Instant.now()`. The other types are in the system's zone, or in `zone`, or as `clock` tells it. }
+export unsafe function now(): Instant
+    return systemTime()
 
-{ The system's time zone: the one `TZ` names (a tzdata name, a file, or a POSIX TZ rule),
-  or else the one `/etc/localtime` links to. }
-export unsafe function systemZone(): Result[Zone, String]
-    var tz := env("TZ").getOr(default: "")
-    if tz.startsWith(prefix: ":") then
-        tz := tz.slice(1, stop: tz.byteLength())
-    if tz.byteLength() > 0 then
-        if tz.startsWith(prefix: "/") then
-            return readZone(path(tz), name: nameFromPath(path(tz)))
-        if zone(tz) is Ok(z) then return Ok(z)
-        return posixZone(tz)
-    let localtime := path("/etc/localtime")
-    let file := localtime.realPath().getOr(default: localtime)
-    return readZone(file, name: nameFromPath(file))
+export function now(clock: Clock): Instant
+    return clock.instant()
 
-{ The zone name in a path under a `zoneinfo` directory, or the path itself. }
-function nameFromPath(file: Path): String
-    let text := file.toString()
-    case text.find(part: "/zoneinfo/") of
-        Some(at):
-            return text.slice(at + 10, stop: text.byteLength())
-        None:
-            return text
+export unsafe function now(): ZonedDateTime
+    return ZonedDateTime.now(systemClock(systemDefault()))
 
-unsafe function readZone(path: Path, name: String): Result[Zone, String]
-    let f := try open(path)
-    let data := try f.readAllBytes()
-    case tzif(name, data: data) of
-        Ok(z):
-            return Ok(z)
-        Err(e):
-            return Err("{path}: {e}")
+export unsafe function now(zone: ZoneId): ZonedDateTime
+    return ZonedDateTime.now(systemClock(zone))
 
-{ The current time in zone `z`. }
-export unsafe function now(z: Zone): DateTime
-    return now().inZone(z: z)
+export function now(clock: Clock): ZonedDateTime
+    return ZonedDateTime.ofInstant(clock.instant(), zone: clock.timeZone)
 
-{ Reads ISO-8601 text with an offset and an optional zone name in brackets, such as
-  `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`, the name's zone read with `zone`
-  (`DateTime.parse` of `Time` with a `find`). }
-export unsafe function parse(s: String): Result[DateTime, String]
-    return DateTime.parse(s, find: (name) => zone(name))
+export unsafe function now(): OffsetDateTime
+    return OffsetDateTime.now(systemClock(systemDefault()))
 
-{ `zone`, under a name that a parameter called `zone` doesn't hide. }
-unsafe function tzdataZone(name: String): Result[Zone, String]
-    return zone(name)
+export unsafe function now(zone: ZoneId): OffsetDateTime
+    return OffsetDateTime.now(systemClock(zone))
 
-{ Reads `s` with `pattern`, as `DateTime.parse` of `Time` does, a zone name
-  (`ZZZ`) read with `zone`: `DateTime.parse("10-12-2026 23:42 Europe/Amsterdam",
-  pattern: "dd-MM-yyyy HH:mm ZZZ", zone: utc())`. Without a name or an offset in the
-  text, the time is in `zone`. }
-export unsafe function parse(
-    s: String,
-    pattern: String,
-    zone: Zone,
-    names: DateNames := English,
-    defaultYear: Integer := 2000,
-): Result[DateTime, String]
-    return DateTime.parse(
-        s,
-        pattern: pattern,
-        zone: zone,
-        find: (name) => tzdataZone(name),
-        names: names,
-        defaultYear: defaultYear,
-    )
+export function now(clock: Clock): OffsetDateTime
+    return OffsetDateTime.ofInstant(clock.instant(), zone: clock.timeZone)
 
-test "the clock"
-    let i := ofEpochSecond(1_700_000_000)
-    assert now() > i
-    let epoch := ofEpochSecond(0).inZone(z: utc())
-    assert now(utc()).zone().name() = "UTC" and now(utc()) > epoch
+export unsafe function now(): OffsetTime
+    return OffsetTime.now(systemClock(systemDefault()))
+
+export unsafe function now(zone: ZoneId): OffsetTime
+    return OffsetTime.now(systemClock(zone))
+
+export function now(clock: Clock): OffsetTime
+    return OffsetTime.ofInstant(clock.instant(), zone: clock.timeZone)
+
+export unsafe function now(): LocalDateTime
+    return LocalDateTime.now(systemClock(systemDefault()))
+
+export unsafe function now(zone: ZoneId): LocalDateTime
+    return LocalDateTime.now(systemClock(zone))
+
+export function now(clock: Clock): LocalDateTime
+    return LocalDateTime.ofInstant(clock.instant(), zone: clock.timeZone)
+
+export unsafe function now(): LocalDate
+    return LocalDate.now(systemClock(systemDefault()))
+
+export unsafe function now(zone: ZoneId): LocalDate
+    return LocalDate.now(systemClock(zone))
+
+export function now(clock: Clock): LocalDate
+    return LocalDate.ofInstant(clock.instant(), zone: clock.timeZone)
+
+export unsafe function now(): LocalTime
+    return LocalTime.now(systemClock(systemDefault()))
+
+export unsafe function now(zone: ZoneId): LocalTime
+    return LocalTime.now(systemClock(zone))
+
+export function now(clock: Clock): LocalTime
+    return LocalTime.ofInstant(clock.instant(), zone: clock.timeZone)
+
+export unsafe function now(): Year
+    return Year.now(systemClock(systemDefault()))
+
+export unsafe function now(zone: ZoneId): Year
+    return Year.now(systemClock(zone))
+
+export function now(clock: Clock): Year
+    return year(LocalDate.now(clock).year())
+
+export unsafe function now(): YearMonth
+    return YearMonth.now(systemClock(systemDefault()))
+
+export unsafe function now(zone: ZoneId): YearMonth
+    return YearMonth.now(systemClock(zone))
+
+export function now(clock: Clock): YearMonth
+    let d := LocalDate.now(clock)
+    return yearMonth(d.year(), month: d.month())
+
+export unsafe function now(): MonthDay
+    return MonthDay.now(systemClock(systemDefault()))
+
+export unsafe function now(zone: ZoneId): MonthDay
+    return MonthDay.now(systemClock(zone))
+
+export function now(clock: Clock): MonthDay
+    let d := LocalDate.now(clock)
+    return monthDay(d.month(), day: d.dayOfMonth())
+
+test "the system's clock"
+    let start := Instant.now()
+    let clock := systemClock()
+    assert not (clock.instant() < start) and start > Instant.ofEpochSecond(1_700_000_000)
+    assert clock.toString() = "SystemClock[Z]"
+    assert ZonedDateTime.now(utc()).zone().id() = "Z"
+    assert not (Instant.now() < LocalDateTime.now(utc()).toInstant(utc()).minusSeconds(60))
 
 test "the monotonic clock"
     let nanos := monotonicNanoseconds()
@@ -123,63 +235,31 @@ test "the monotonic clock"
         later := monotonicNanoseconds()
     assert later > nanos and monotonicMilliseconds() >= millis
 
-test "tzdata zones"
-    let ams := zone("Europe/Amsterdam").value()
-    let winter := Instant.parse("2026-01-15T12:00:00Z").value()
+test "zones from the tzdata files"
+    let home := zoneId("Europe/Amsterdam").value()
     let summer := Instant.parse("2026-07-15T12:00:00Z").value()
-    assert ams.offsetAt(i: winter) = 3600 and ams.abbreviationAt(i: winter) = "CET"
-    assert ams.offsetAt(i: summer) = 7200 and ams.isDstAt(i: summer)
-    assert summer.inZone(z: ams).toString() = "2026-07-15T14:00:00+02:00[Europe/Amsterdam]"
-    let future := Instant.parse("2100-07-15T12:00:00Z").value()
-    assert ams.offsetAt(i: future) = 7200 and ams.abbreviationAt(i: future) = "CEST"
-    let syd := zone("Australia/Sydney").value()
-    assert syd.offsetAt(i: winter) = 39_600 and syd.offsetAt(i: summer) = 36_000
-    { Past the last transition each zone follows its POSIX rule. }
-    let rules := [
-        "CET-1CEST,M3.5.0,M10.5.0/3",
-        "EST5EDT,M3.2.0,M11.1.0",
-        "AEST-10AEDT,M10.1.0,M4.1.0/3",
-    ]
-    let zones := [ams, zone("America/New_York").value(), syd]
-    for k := 0 to 2 do
-        let rule := posixZone(rules[k]).value()
-        for day := 0 to 365 do
-            let i := plus(
-                Instant.parse("2027-01-01T00:30:00Z").value(),
-                d: ofHours(day * 24 + day mod 24),
-            )
-            assert zones[k].offsetAt(i: i) = rule.offsetAt(i: i)
-    assert zone("Nope/Where") is Err(_) and zone("../etc/passwd") is Err(_)
-    assert zone("zone.tab") = Err("{zoneDirectory()}/zone.tab: not a TZif file")
+    assert summer.atZone(home).toString() = "2026-07-15T14:00+02:00[Europe/Amsterdam]"
+    assert home.abbreviation(summer) = "CEST"
+    assert zoneId("work", aliases: ["work": "Europe/Amsterdam"]).value() = home
+    assert zoneId("GMT-3").value().toString() = "GMT-03:00"
+    for name in ["Nope/Where", "europe/amsterdam", "Europe", "Europe/", "zone.tab.x", "Europe/../UTC"] do
+        assert zoneId(name) is Err(_)
+    assert "{zoneId("zone.tab")}".endsWith("/zone.tab: not a TZif file)")
+    assert ZonedDateTime.parse("2026-07-15T12:00Z[Europe/Amsterdam]").value() = summer.atZone(home)
+    assert ZonedDateTime.parse("2026-07-15T12:00+02:00").value().toString() = "2026-07-15T12:00+02:00"
+    assert ZonedDateTime.parse("2026-07-15T12:00Z[Nope/Where]") is Err(_)
+    let names := availableZoneIds()
+    assert "Europe/Amsterdam" in names and "UTC" in names and names.length() > 400
+    assert not ("posix/UTC" in names)
 
-test "zoned date-times"
-    let read := DateTime.parse(
-        "10-12-2026 23:42 Europe/Amsterdam",
-        pattern: "dd-MM-yyyy HH:mm ZZZ",
-        zone: utc(),
-    ).value()
-    assert read.toString() = "2026-12-10T23:42:00+01:00[Europe/Amsterdam]"
-    assert read.format(pattern: "d MMM HH:mm z") = "10 Dec 23:42 CET"
-    let ams := zone("Europe/Amsterdam").value()
-    let gap := LocalDateTime.parse("2026-03-29T02:30").value().atZone(z: ams)
-    assert gap.toString() = "2026-03-29T03:30:00+02:00[Europe/Amsterdam]"
-    let overlap := LocalDateTime.parse("2026-10-25T02:30").value().atZone(z: ams)
-    assert overlap.offset() = 7200 and (overlap + ofHours(1)).offset() = 3600
-    let noon := LocalDateTime.parse("2026-03-28T12:00").value().atZone(z: ams)
-    assert noon.plusDays(days: 1).time() = localTime(12, 0)
-    assert (noon + ofDays(1)).time() = localTime(13, 0)
-    assert noon.plusMonths(months: 1).date() = localDate(2026, 4, 28)
-    let parsed := DateTime.parse("2026-11-10T09:30:00+01:00[Europe/Amsterdam]").value()
-    assert parsed.toString() = "2026-11-10T09:30:00+01:00[Europe/Amsterdam]"
-    assert parsed.zone().name() = "Europe/Amsterdam"
-    let fixed := DateTime.parse("2026-11-10T09:30:00-03:00").value()
-    assert fixed.toString() = "2026-11-10T09:30:00-03:00" and fixed > parsed
-    assert fixed.zone().toString() = "-03:00"
-    assert ofEpochSecond(0).inZone(z: utc()).toString() = "1970-01-01T00:00:00Z[UTC]"
-    let local := parsed.toLocalDateTime()
-    assert parsed.year() = 2026 and parsed.month() = 11 and parsed.day() = 10
-    assert parsed.dayOfYear() = 314 and parsed.weekday() = Weekday.Tuesday
-    assert parsed.hour() = 9 and parsed.minute() = 30 and parsed.second() = 0 and parsed.nanosecond() = 0
-    assert local.year() = 2026 and local.dayOfYear() = 314 and local.weekday() = Weekday.Tuesday
-    assert local.hour() = 9 and local.minute() = 30 and local.second() = 0 and local.nanosecond() = 0
-    assert fixed.hour() = 9 and fixed.toInstant().inZone(z: ams).day() = 10
+test "clocks that are equal"
+    let i := Instant.ofEpochSecond(100)
+    assert fixedClock(i) = fixedClock(i) and fixedClock(i) <> fixedClock(i.plusSeconds(1))
+    assert systemClock() = systemClock() and systemClock() <> systemClock(zoneOffset(hours: 1))
+    assert tickClock(systemClock(), every: ofSeconds(1)) = tickClock(systemClock(), every: ofSeconds(1))
+    assert offsetClock(fixedClock(i), by: ofSeconds(1)) <> offsetClock(fixedClock(i), by: ofSeconds(2))
+    let mine := clock(() => i)
+    let other := clock(() => i)
+    assert mine = mine and mine.withZone(utc()) = mine and mine <> other
+    assert offsetClock(mine, by: ofSeconds(1)) = offsetClock(mine, by: ofSeconds(1))
+    assert offsetClock(mine, by: ofSeconds(1)) <> offsetClock(other, by: ofSeconds(1))

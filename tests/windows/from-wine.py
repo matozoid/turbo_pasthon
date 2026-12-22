@@ -17,9 +17,11 @@ for wine, windows in [
     t = t.replace(wine, windows)
 if 'hello from cmd\r\n' not in t:
     once('hello from cmd\n', 'hello from cmd\r\n')
-once('exit 53\n', '''2026-07-15T14:00:00+02:00[Europe/Amsterdam]
-2026-11-10T09:30:00+01:00[Europe/Amsterdam]
-2026-12-10T23:42:00+01:00[Europe/Amsterdam]
+once('exit 53\n', '''2026-07-15T14:00+02:00[Europe/Amsterdam]
+2026-11-10T09:30+01:00[Europe/Amsterdam]
+2026-12-10T23:42+01:00[Europe/Amsterdam]
+true
+true
 Etc/UTC
 exit 0
 ''')

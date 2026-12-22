@@ -2590,6 +2590,28 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+### #455 A program with the name of a standard unit takes the place of that unit for `toString`
+
+compiler · filed 2026-12-22, found by the case build.ir while building #452
+
+`program Numbers` with a unit in `uses` that shows a `BigInt` was `E0421`, "BigInt can't be shown in a string: its unit, 'Numbers', has no 'function
+toString'", in the file of that unit: the compiler looked for the unit of a type by its name, and found the program. It came up as `Time` uses
+`Numbers` now.
+
+**Done 2026-12-22:** the unit of a type is found by its file.
+
+### #454 A check looks into the routines of std that a program doesn't use
+
+compiler · speed · filed 2026-12-22, measured for #452
+
+`pst check` and `pst build` check the body of each routine of each unit that a program uses, directly or not, at some 35 µs a line. A program
+that uses only `Files` checks the 4700 lines of `Time` for one type: 0.17 of its 0.32 s. Release builds leave the code out, so what is made is the
+same.
+
+Proposed by Claude: for a unit of std or lib that the program doesn't have in its own directory, check the bodies only of what is called, from the
+program on. A fault in another body is then not reported, but those are std's own, and `pst check std` finds them. To look at first: what
+`Reflect`, hooks and the language server need of a body that nobody calls.
+
 ### #452 All of date and time after `java.time`: the types of the JDK, and what they do
 
 library · request · filed 2026-12-22, by the user; split from #258
@@ -2648,15 +2670,10 @@ Proposed: port the tests of ThreeTen-Backport, with its notice, and its source i
 each method in Pasthon is in docs/java-time.md, agreed the same day. Where the JDK has
 gone on since, the installed Java 21 is asked, and its answers are kept as the expected ones, so that our tests don't need Java.
 
-**State**, on the branch `java-time`, as the unit `JavaTime` until it can take the place of `Time`: `Duration`, `Period`, `Month`,
-`DayOfWeek`, `ChronoUnit`, `ValueRange`, the fields, `WeekFields`, `LocalDate`, `LocalTime`, `LocalDateTime`, `Instant`, `Year`,
-`YearMonth`, `MonthDay`, `ZoneOffset`, `OffsetDateTime` and `OffsetTime`: all of stage 1. Of stage 2 `ZoneId`, `ZoneRules`,
-`ZoneOffsetTransition`, `ZoneOffsetTransitionRule`, `ZonedDateTime` and `Interval`, and in the unit `JavaClock`, which becomes `Clock`,
-the `Clock`, `now` and the system's zones; its Windows form is still to be written. Stage 3 is the unit `JavaFormat`, which becomes
-`TimeFormat`: the formatter, its builder, `Parsed`, `DecimalStyle` and `DateNames`, with English built in; `dateNames(locale)` of `lib/icu`
-gives other languages. `lib/icu` uses the new units already, so the example `ledger` doesn't compile on the branch until `Time` is
-replaced. Stage 4 is the unit `JavaCalendars`, which becomes `Calendars`: the Japanese, Minguo, Thai Buddhist
-and Hijrah calendars, and the formatter and `lib/icu` know them. Left: the new units take the place of `Time` and `Clock`. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
+**State**: all of it is built, and stands in the place of the old `Time` and `Clock`: `Time` has the types and their arithmetic, `Clock` the
+clocks, `now` and the system's zones, `TimeFormat` the formatter, its builder and `DateNames`, with English built in (`dateNames(locale)` of `lib/icu`
+gives other languages), and `Calendars` the Japanese, Minguo, Thai Buddhist and Hijrah calendars. What differs between Linux and
+Windows is in `ClockSystem`. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
 
 - The JDK of now isn't ThreeTen-Backport in all: `Duration.toMillis` and `Instant.until` round toward zero, quarters are added as years
   first, an `Instant` is read with an offset. Java 21 is followed.
@@ -2671,7 +2688,7 @@ and Hijrah calendars, and the formatter and `lib/icu` know them. Left: the new u
 - The tests of ThreeTen-Backport are translated by a program, `port/port.sh` in the case std.java-time-tests: 1281 tests, and those that
   expect an exception, which make 756 calls (std.java-time-mistakes). 1228 tests or rows are left out, each with its reason in
   `port/skipped.txt`: most give a `null` or are about Java's serialized form. The tests of the calendars are translated by hand, 26 of
-  them (`Calendars.pst`); the backport's tables of Hijrah dates are of another method than the JDK's, so they aren't. They found
+  them (`JdkCalendars.pst`); the backport's tables of Hijrah dates are of another method than the JDK's, so they aren't. They found
   two faults that the comparison hadn't: `Duration` plus an amount overflowed at the very edge where the result fits, and
   `LocalTime.ofInstant` panicked for the first and the last instants. The tests of the formatter's inner classes are in
   `port/parsers.pst`, written by hand through the public builder, and `Rows.java` adds the rows of the backport's own providers.
@@ -2684,7 +2701,7 @@ and Hijrah calendars, and the formatter and `lib/icu` know them. Left: the new u
 - The names of `lib/icu` are of a newer CLDR than Java 21's, so a text can differ (`n.Chr.` for `n. Chr.` in Dutch, `Monday 3 August` for
   `Monday, 3 August` in British English); of 377 texts in 13 languages 31 do. For `ofLocalizedPattern` ICU gives the lengths that were asked
   (`maandag 3 augustus` for `MMMMEEEEd`), where Java gives the nearest that it has (`ma 3 aug`).
-- The calendars, compared with Java 21: dates, date-times and fields (`Calendars.java`), calls that panic (`CalendarMistakes.java`), and 3152 texts written
+- The calendars, compared with Java 21: dates, date-times and fields (`CalendarDates.java`), calls that panic (`CalendarMistakes.java`), and 3152 texts written
   and read (`CalendarText.java`). What differs are faults of Java's, listed in docs/java-time.md; the comparison leaves them out. With `lib/icu`, 924 texts in 11
   languages: 12 differ, by the newer CLDR (`Hijri Calendar` for `Islamic Calendar`, and the spelling of a month in Persian).
 - Zones, compared for the 591 that Java 21 and the system both have, at tzdata 2026f. 477 have the same offsets at all times. The
@@ -2699,6 +2716,12 @@ and Hijrah calendars, and the formatter and `lib/icu` know them. Left: the new u
   `date.plusDays(999_999_999_999)`) panic, where a Java program can catch the exception; `isValidDate` and `isValidTime` ask first.
   Proposed by Claude: `LocalDate.checked(...)`, `checkedPlus` and `checkedMinus`, each a `Result`. The user, 2026-12-22: no, keep it
   like this for now.
+- The type that a formatter's `parse(text)` gives is called `ParsedFields`. `Parsed`, its name inside the JDK, is also a type of `Args`, so a program with
+  arguments that writes a date couldn't use both.
+- The Windows form of the zones was run on Linux, on the ICU here, against tzdata: of 597 zones 42 differ, as that ICU is of 2023. Wine has no
+  ICU, so there only the clock is run.
+- A check of a program that uses `Files` takes 0.32 s, where it was 0.15: `Time` is twice as long, and `Files` uses it for the time of a file
+  (#454).
 - `with` takes a `Month`, `DayOfWeek`, `Year`, `YearMonth`, `MonthDay` or an offset too, as in Java, and `Month`, `DayOfWeek` and
   `ZoneOffset` have `get` of their field.
 

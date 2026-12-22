@@ -90,7 +90,7 @@ class Port {
         return switch (s) {
             case "int", "long", "Integer", "Long", "short", "byte" -> "Integer"; case "boolean", "Boolean" -> "Boolean"; case "String", "CharSequence" -> "String"; case "char" -> "Char"; case "TemporalUnit", "TemporalField" -> s;
             case "LocalDate", "LocalTime", "LocalDateTime", "OffsetDateTime", "OffsetTime", "ZoneOffset", "Instant", "Duration", "Period", "Year", "YearMonth", "MonthDay", "Month", "DayOfWeek", "ChronoUnit", "ChronoField", "ValueRange", "ZoneId", "ZoneRules", "ZoneOffsetTransition", "ZoneOffsetTransitionRule", "TimeDefinition", "ZonedDateTime", "Clock" -> s;
-            case "DateTimeFormatter", "DateTimeFormatterBuilder", "DecimalStyle", "TextStyle", "SignStyle", "ResolverStyle", "FormatStyle" -> s; case "TemporalAccessor" -> "Parsed"; case "Locale" -> "DateNames"; case "ParsePosition" -> "Integer";
+            case "DateTimeFormatter", "DateTimeFormatterBuilder", "DecimalStyle", "TextStyle", "SignStyle", "ResolverStyle", "FormatStyle" -> s; case "TemporalAccessor" -> "ParsedFields"; case "Locale" -> "DateNames"; case "ParsePosition" -> "Integer";
             case "TemporalAdjuster" -> "function(LocalDate): LocalDate";
             case "List" -> { if (t instanceof DeclaredType dt && dt.getTypeArguments().size() == 1) yield "List[" + type(dt.getTypeArguments().get(0)) + "]"; throw new No("type " + s); }
             default -> { if (t instanceof ArrayType a) yield "List[" + type(a.getComponentType()) + "]"; if (s.endsWith("[]")) throw new No("type " + s); throw new No("type " + s); }
@@ -123,7 +123,7 @@ class Port {
 
     String args(String name, String self, String result, List<String> as) {
         String key = name.substring(name.lastIndexOf('.') + 1);
-        if ("TemporalAccessor".equals(self)) self = "Parsed";
+        if ("TemporalAccessor".equals(self)) self = "ParsedFields";
         Sig best = null;
         for (Sig s : sigs.getOrDefault(key, List.of())) {
             if (s.params.size() < as.size()) continue;
@@ -463,8 +463,8 @@ class Port {
             } catch (No e) { n[2]++; if (exc) { String s = out.toString(); if (panics.toString().endsWith(s) && !s.isEmpty()) { panics.setLength(panics.length() - s.length()); String proc = local(name.replaceFirst("^test_?", "try_")); arms.removeIf(q -> q.startsWith(proc + "(")); } } skipped.append(title + "." + name + ": " + e.getMessage() + "\n"); }
         }
         String head = "{ Translated by Port.java from " + k.getSimpleName() + ".java of ThreeTen-Backport: its licence is in LICENSE.txt. }\n\n";
-        if (tests.length() > 0) Files.writeString(dir.resolve(title + ".pst"), "unit " + title + "\n\n" + head + "uses JavaClock, JavaFormat, JavaTime, Strings\n\n" + need(fields, decls, methods, uf, um, new LinkedHashSet<>(), new LinkedHashSet<>()) + tests);
-        if (!arms.isEmpty()) { StringBuilder b = new StringBuilder("program " + title + "Mistakes\n\n" + head + "uses Env, IO, JavaClock, JavaFormat, JavaTime, Strings\n\n" + need(fields, decls, methods, pf, pm, new LinkedHashSet<>(), new LinkedHashSet<>()) + panics + "procedure call(n: Integer)\n    case n of\n"); for (int i = 0; i < arms.size(); i++) b.append("        " + (i + 1) + ": " + arms.get(i) + "\n"); Files.writeString(dir.resolve(title + "Mistakes.pst"), b + "        else: pass\n\ncase Integer.parse(args()[0]) of\n    Ok(n):\n        if n > " + arms.size() + " then\n            writeln(\"end\")\n        else\n            call(n)\n            writeln(\"no panic\")\n    Err(e): writeln(e)\n"); }
+        if (tests.length() > 0) Files.writeString(dir.resolve(title + ".pst"), "unit " + title + "\n\n" + head + "uses Clock, TimeFormat, Time, Strings\n\n" + need(fields, decls, methods, uf, um, new LinkedHashSet<>(), new LinkedHashSet<>()) + tests);
+        if (!arms.isEmpty()) { StringBuilder b = new StringBuilder("program " + title + "Mistakes\n\n" + head + "uses Env, IO, Clock, TimeFormat, Time, Strings\n\n" + need(fields, decls, methods, pf, pm, new LinkedHashSet<>(), new LinkedHashSet<>()) + panics + "procedure call(n: Integer)\n    case n of\n"); for (int i = 0; i < arms.size(); i++) b.append("        " + (i + 1) + ": " + arms.get(i) + "\n"); Files.writeString(dir.resolve(title + "Mistakes.pst"), b + "        else: pass\n\ncase Integer.parse(args()[0]) of\n    Ok(n):\n        if n > " + arms.size() + " then\n            writeln(\"end\")\n        else\n            call(n)\n            writeln(\"no panic\")\n    Err(e): writeln(e)\n"); }
     }
     String out(MethodTree m, String name, boolean exc, List<String> rows) { return out.toString(); }
 

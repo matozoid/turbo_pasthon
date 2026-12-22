@@ -1,4 +1,4 @@
-// The answers of the JDK for Calendars.pst: `java Calendars.java > calendars.txt`.
+// The answers of the JDK for CalendarDates.pst: `java CalendarDates.java > calendardates.txt`.
 // Left out is where Java 21 is wrong (docs/java-time.md): the day of the quarter, the range of the ISO week-based year,
 // setting the week in the last year of a Japanese era, and whole hours between date-times.
 import java.time.*;
@@ -7,7 +7,7 @@ import java.time.temporal.*;
 import java.util.*;
 import static java.time.temporal.ChronoField.*;
 
-class Calendars {
+class CalendarDates {
     static StringBuilder out = new StringBuilder();
     static void say(Object... xs) { for (Object x : xs) out.append(x).append(' '); out.setLength(out.length() - 1); out.append('\n'); }
     public static void main(String[] args) {

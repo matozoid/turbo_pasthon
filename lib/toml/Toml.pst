@@ -10,7 +10,7 @@ unit Toml
   Each step gives `None` if there is nothing to read: the value is missing, or is of another
   kind. Those two can't be told apart this way; `is` asks for the kind, which is also how a
   date or a time is read: `if t.field("since") is Some(TomlLocalDate(d)) then`. Dates and times are `Time`'s values: an offset date-time is a
-  `DateTime` in a fixed zone, the local kinds are `LocalDateTime`, `LocalDate` and
+  `OffsetDateTime`, the local kinds are `LocalDateTime`, `LocalDate` and
   `LocalTime`; digits of a second's fraction past nanoseconds are cut off. Errors give
   line and column.
 
@@ -27,9 +27,8 @@ type
 
     export TomlBoolean = distinct Boolean
 
-    { An offset date-time, such as `1979-05-27T07:32:00-08:00`: a `DateTime` in the fixed
-      zone of its offset. }
-    export TomlDateTime = distinct DateTime
+    { An offset date-time, such as `1979-05-27T07:32:00-08:00`. }
+    export TomlDateTime = distinct OffsetDateTime
 
     export TomlLocalDateTime = distinct LocalDateTime
 
@@ -214,14 +213,6 @@ function keyText(key: String): String
 function pad2(n: Integer): String
     return if n < 10 then "0{n}" else "{n}"
 
-{ `Z`, or the offset as `+hh:mm`. }
-function offsetText(seconds: Integer): String
-    if seconds = 0 then
-        return "Z"
-    let a := if seconds < 0 then -seconds else seconds
-    let sign := if seconds < 0 then "-" else "+"
-    return "{sign}{pad2(a div 3600)}:{pad2(a mod 3600 div 60)}"
-
 function floatText(x: Real): String
     if x <> x then
         return "nan"
@@ -241,13 +232,13 @@ export function toInlineString(this: TomlValue): String
         TomlBoolean(b):
             return if b then "true" else "false"
         TomlDateTime(d):
-            return "{d.toLocalDateTime()}{offsetText(d.offset())}"
+            return "{d.toLocalDate()}T{timeText(d.toLocalTime())}{d.offset()}"
         TomlLocalDateTime(d):
-            return "{d}"
+            return "{d.toLocalDate()}T{timeText(d.toLocalTime())}"
         TomlLocalDate(d):
             return "{d}"
-        TomlLocalTime(d):
-            return "{d}"
+        TomlLocalTime(t):
+            return timeText(t)
         TomlArray(xs):
             let parts := for x in xs do x.toInlineString()
             return "[{parts.join(separator: ", ")}]"
@@ -256,6 +247,10 @@ export function toInlineString(this: TomlValue): String
                 return "\{}"
             let parts := for e in es do "{keyText(e.key)} = {e.value.toInlineString()}"
             return "\{ {parts.join(separator: ", ")} }"
+
+{ `t` with its seconds, which TOML wants and `toString` leaves out when they are 0. }
+function timeText(t: LocalTime): String
+    return if t.second() = 0 and t.nanosecond() = 0 then "{t}:00" else "{t}"
 
 { Whether `this` is written as `[[header]]` sections: a non-empty array of tables only. }
 function isTableArray(this: TomlValue): Boolean
@@ -798,9 +793,9 @@ function timeOfDay(var this: Parser): Result[LocalTime, String]
             ns := ns + (this.peek() - Integer('0')) * scale
             scale := scale div 10
             this.pos := this.pos + 1
-    if not isValidTime(h, mi, s, ns) then
+    if not isValidTime(h, minute: mi, second: s, nanosecond: ns) then
         return Err(this.failureAt(start, what: "not a valid time"))
-    return Ok(localTime(h, mi, second: s, nanosecond: ns))
+    return Ok(localTime(h, minute: mi, second: s, nanosecond: ns))
 
 { Reads a date, and the time and offset after it if there are. }
 function dateValue(var this: Parser): Result[TomlValue, String]
@@ -810,9 +805,9 @@ function dateValue(var this: Parser): Result[TomlValue, String]
     let m := try this.fixedDigits(2)
     try this.expect('-')
     let d := try this.fixedDigits(2)
-    if not isValidDate(y, m, d) then
+    if not isValidDate(y, month: m, day: d) then
         return Err(this.failureAt(start, what: "not a valid date"))
-    let ld := localDate(y, m, d)
+    let ld := localDate(y, month: m, day: d)
     let b := this.peek()
     let spaced := b = Integer(' ') and this.peek(1).isDigitByte() and this.peek(2).isDigitByte() and this.peek(3) = Integer(':')
     if b <> Integer('T') and b <> Integer('t') and not spaced then
@@ -822,21 +817,18 @@ function dateValue(var this: Parser): Result[TomlValue, String]
     let o := this.peek()
     if o = Integer('Z') or o = Integer('z') then
         this.pos := this.pos + 1
-        return Ok(TomlDateTime(value: dt.toInstant().inZone(utcOffset(0))))
+        return Ok(TomlDateTime(value: dt.atOffset(utc())))
     if o = Integer('+') or o = Integer('-') then
         let at := this.pos
         this.pos := this.pos + 1
         let oh := try this.fixedDigits(2)
         try this.expect(':')
         let om := try this.fixedDigits(2)
-        if oh > 23 or om > 59 then
+        if oh > 18 or om > 59 or oh = 18 and om > 0 then
             return Err(this.failureAt(at, what: "not a valid offset"))
         let secs := (if o = Integer('-') then -1 else 1) * (oh * 3600 + om * 60)
-        return Ok(TomlDateTime(value: dt.toInstant(offsetSeconds: secs).inZone(utcOffset(secs))))
+        return Ok(TomlDateTime(value: dt.atOffset(ofTotalSeconds(secs))))
     return Ok(TomlLocalDateTime(value: dt))
-
-function utcOffset(seconds: Integer): Zone
-    return fixedZone(seconds)
 
 function number(var this: Parser): Result[TomlValue, String]
     let start := this.pos
@@ -1010,7 +1002,7 @@ test "the example of the TOML spec"
     assert t.keys() = ["title", "owner", "database", "servers"]
     assert t.lookup(path: "title") = Some(TomlString("TOML Example"))
     let dob := (if t.lookup(path: "owner.dob") is Some(TomlDateTime(d)) then d).value()
-    assert dob.toString() = "1979-05-27T07:32:00-08:00" and dob.offset() = -8 * 3600
+    assert dob.toString() = "1979-05-27T07:32-08:00" and dob.offset() = zoneOffset(hours: -8)
     assert dob.toInstant() = Instant.parse("1979-05-27T15:32:00Z").value()
     assert t.lookup(path: "database.enabled") = Some(TomlBoolean(true))
     let ports := for x in t.lookup(path: "database.ports").value().items() do if x is TomlInteger(n) then n
@@ -1195,7 +1187,7 @@ test "writing"
         Member(key: "a b", value: TomlFloat(value: 1.0e16)),
         Member(key: "n", value: TomlFloat(value: -1.0 / Real(0))),
         Member(key: "list", value: TomlArray([TomlInteger(value: 1), TomlBoolean(value: false)])),
-        Member(key: "when", value: TomlDateTime(value: ofEpochSecond(0).inZone(fixedZone(5400)))),
+        Member(key: "when", value: TomlDateTime(value: Instant.ofEpochSecond(0).atOffset(ofTotalSeconds(5400)))),
         Member(key: "sub", value: TomlTable([Member(key: "deep", value: TomlTable([]))])),
     ])
     let text := t.toString()

@@ -5150,6 +5150,7 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `Collections` | deques, priority queues, sorted maps and sets |
 | `Math`, `Numbers`, `Random` | functions on reals, big and decimal numbers, chance |
 | `Time`, `Clock` | dates and times, and what time it is |
+| `TimeFormat`, `Calendars` | dates and times as text by a pattern, and dates of other calendars |
 | `Binary`, `Hashes` | bytes of a file format, checksums |
 | `Net`, `Sources` | TCP and UDP, waiting for several things at once |
 | `Terminal` | colours, the cursor and keys |
@@ -5157,7 +5158,7 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `C`, `LibC` | calling C |
 | `Workers` | jobs and workers: several things at once |
 
-`PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths`, `UnicodePropertyData`,
+`ClockSystem`, `PathSystem`, `TerminalSystem`, `Win32`, `UnicodeData`, `UnicodeWidths`, `UnicodePropertyData`,
 `WorkerLines`, `WorkerRuntime`, `WorkerSystem`, `WorkerStop` and `MainThread` are parts of other units, which programs don't use themselves.
 
 Where something can fail, the routine gives a `Result[_, String]`, or is a procedure that can
@@ -5762,56 +5763,57 @@ writeln(h.value())
   an `OutStream` too (`Streams`).
 - They aren't for passwords, keys and signatures.
 
-**`Time`** has dates and times as values, after Joda-Time, with nanoseconds. It knows no clock
-of its own (`Clock`).
+**`Time`** has dates and times as values, with nanoseconds. They do what those of `java.time` in the JDK do, by the same names:
+docs/java-time.md has the routine for each of its methods. `Time` knows no clock (`Clock`), and reads and writes ISO 8601 alone
+(`TimeFormat` has the rest).
 
 ```pascal
-let d := localDate(2026, 12, 18)
+let d := localDate(2026, month: 12, day: 18)
 writeln(d.plusMonths(2))                                     { 2027-02-18 }
-writeln(d.format("EEEE d MMMM yyyy"))                        { Friday 18 December 2026 }
 let start := try Instant.parse("2026-11-10T09:30:00Z")
 writeln(start + ofHours(2))                                  { 2026-11-10T11:30:00Z }
-if localTime(9, 30) < localTime(17, 0) then
+if localTime(9, minute: 30) < noon() then
     writeln("in the morning")
 ```
 
 | Type | Is | Made with |
 |---|---|---|
-| `Instant` | a moment, counted from 1970-01-01T00:00:00Z | `ofEpochSecond(s)`, `ofEpochMillisecond(ms)`, `now()` of `Clock` |
-| `LocalDate`, `LocalTime`, `LocalDateTime` | what a calendar and a wall clock show, without a zone | `localDate(y, m, d)`, `localTime(h, m, second := 0, nanosecond := 0)`, `localDateTime(date, time)`, `ofEpochDay(n)`, `ofNanosecondOfDay(n)`, `midnight()`, `noon()` |
-| `DateTime` | an `Instant` in a `Zone` | `i.inZone(z)`, `local.atZone(z)` |
-| `Duration` | a length of time, in seconds and nanoseconds | `ofDays(n)`, `ofHours(n)`, `ofMinutes(n)`, `ofSeconds(n)`, `ofMilliseconds(n)`, `ofNanoseconds(n)` |
-| `Period` | years, months and days of the calendar | `period(years := 0, months := 0, days := 0)` |
+| `Instant` | a moment, counted from 1970-01-01T00:00:00Z | `Instant.ofEpochSecond(s)`, `Instant.ofEpochMillisecond(ms)`, `Instant.now()` of `Clock` |
+| `LocalDate`, `LocalTime`, `LocalDateTime` | what a calendar and a wall clock show, without a zone | `localDate(y, month: m, day: d)`, `localTime(h, minute: m, second: s, nanosecond: n)`, `d.atTime(t)`, `d.atStartOfDay()`, `midnight()`, `noon()` |
+| `ZonedDateTime` | a date and time in a `ZoneId` | `i.atZone(z)`, `local.atZone(z)` |
+| `OffsetDateTime`, `OffsetTime` | a date and time, or a time, with an offset from UTC | `i.atOffset(o)`, `local.atOffset(o)` |
+| `Year`, `YearMonth`, `MonthDay` | a part of a date | `yearMonth(2026, month: 2)` |
+| `Month`, `DayOfWeek` | `January` to `December`, `Monday` to `Sunday` | `d.month()`, `d.dayOfWeek()` |
+| `Duration` | a length of time, in seconds and nanoseconds | `ofDays(n)`, `ofHours(n)`, `ofMinutes(n)`, `ofSeconds(n)`, `ofMilliseconds(n)`, `ofNanoseconds(n)`, `between(a, b)` |
+| `Period` | years, months and days of the calendar | `period(years: 1, months: 2)`, `a.periodUntil(b)` |
 | `Interval` | the instants from a start up to, not including, an end | `interval(start, end: e)`, `interval(start, d)` |
-| `Zone` | the offsets from UTC of a place | `utc()`, `fixedZone(offsetSeconds)`, `posixZone(rule)`, `tzif(name, data)`, and by name in `Clock` |
-| `Weekday` | `Monday` to `Sunday` | `d.weekday()` |
+| `ZoneId`, `ZoneOffset` | the offsets from UTC of a place, one offset | `zoneId(name)` of `Clock`, `posixZone(rule)`, `tzif(name, data: bytes)`; `zoneOffset(hours: 1)`, `utc()` |
 
 | To | Write |
 |---|---|
-| ask for a part | `d.year()`, `d.month()`, `d.day()`, `d.weekday()`, `d.dayOfYear()`, `t.hour()`, `t.minute()`, `t.second()`, `t.nanosecond()`, also of a `LocalDateTime` and a `DateTime` |
-| take a date and time apart | `dt.date()`, `dt.time()`, and of a `DateTime` `zone()`, `offset()`, `toInstant()`, `toLocalDateTime()` |
-| count on | `x + duration`, `x - duration`, `x + period`, `x - period`, `d.plusDays(n)`, `d.plusMonths(n)`, `d.plusYears(n)` |
+| ask for a part | `d.year()`, `d.month()`, `d.dayOfMonth()`, `d.dayOfWeek()`, `d.dayOfYear()`, `t.hour()`, `t.minute()`, `t.second()`, `t.nanosecond()`, or `x.get(field)` for any field |
+| go to another type | `x.toLocalDate()`, `x.toLocalTime()`, `x.toLocalDateTime()`, `x.toInstant()`, `x.toYearMonth()` |
+| change a part | `d.withDayOfMonth(1)`, `t.withSecond(0)`, `x.with(field, value: n)`, `d.with(lastDayOfMonth())`, `t.truncatedTo(ChronoUnit.Minutes)` |
+| count on | `x + duration`, `x - duration`, `x + period`, `x - period`, `d.plusDays(n)`, `d.minusMonths(n)`, `x.plusUnits(n, unit: u)` |
 | compare | `<`, `<=`, `>`, `>=`, `=` between two of a kind |
-| know what lies between | `between(a, b)`, a `Duration` for instants and a `Period` for dates, and `daysBetween(a, b)` |
-| calculate with durations | `a + b`, `a - b`, `-d`, `d * 3`, `abs(d)` |
-| get a number | `i.epochSecond()`, `i.toEpochMillisecond()`, `d.toEpochDay()`, `t.toNanosecondOfDay()`, `duration.seconds()`, `duration.nanoseconds()`, `duration.toMilliseconds()`, `duration.toNanoseconds()` |
-| write it | `"{x}"` by ISO 8601, or `x.format(pattern)` |
-| read it | `LocalDate.parse(s)`, `LocalTime.parse(s)`, `LocalDateTime.parse(s)`, `Instant.parse(s)`, `DateTime.parse(s, find)`, `Duration.parse(s)`, `Period.parse(s)`, `Interval.parse(s)` |
+| know what lies between | `between(a, b)`, a `Duration`; `a.periodUntil(b)`, a `Period`; `a.unitsUntil(b, unit: ChronoUnit.Days)`, a number |
+| calculate with durations | `a + b`, `a - b`, `-d`, `d * 3`, `d.dividedBy(2)`, `abs(d)` |
+| get a number | `i.epochSecond()`, `i.toEpochMillisecond()`, `d.toEpochDay()`, `t.toSecondOfDay()`, `m.value()` of a `Month`, `duration.toMinutes()`, `duration.toMilliseconds()` |
+| write it | `"{x}"` by ISO 8601 |
+| read it | `LocalDate.parse(s)`, and so for each type |
 
 Dates and times:
 
-- The calendar is the Gregorian one, also for before it existed, and the years go from -999_999
-  to 999_999.
-- `localDate` and `localTime` panic (`P0020`) for what doesn't exist. `isValidDate(y, m, d)`
-  and `isValidTime(...)` ask that first. `isLeapYear(year)` and `monthLength(year, month)` are
-  there too.
+- The calendar is the Gregorian one, also for before it existed, and the years go from -999_999_999
+  to 999_999_999.
+- What doesn't exist panics (`P0020`), and so does what goes past these years. `isValidDate(y, month: m, day: d)`
+  and `isValidTime(...)` ask that first, for numbers from outside.
 - A day past the end of the new month becomes the last day of it. A `LocalTime` goes on after
   midnight.
-- `i.toLocalDateTime(offsetSeconds := 0)` and `dt.toInstant(offsetSeconds := 0)` go between the
-  two at an offset from UTC that is given.
 - A `Period` can have negative parts, each on its own. `p.normalize()` makes whole years of the
-  months. Adding one takes the years and months first, then the days. `a + between(a, b)` is
-  `b`, if `b` isn't before `a`.
+  months. Adding one takes the years and months first, then the days.
+- A field is a `ChronoField`, `IsoField` (`QuarterOfYear`, `WeekOfWeekBasedYear`), `JulianField`, or one of `WeekFields`, such as
+  `isoWeeks().weekOfYear()`; a unit a `ChronoUnit` or an `IsoUnit`.
 - Of an `Interval` there are `start()`, `end()` and `duration()`, `i in iv`, `overlaps(a, b)`
   and `abuts(a, b)`, and `overlap(a, b)` and `gap(a, b)`, which give an `Option`.
 
@@ -5820,71 +5822,91 @@ Zones:
 - `posixZone` takes a rule of POSIX, such as `CET-1CEST,M3.5.0,M10.5.0/3`. `tzif` takes the
   data of a file in the format of RFC 8536 (versions 1 to 4; leap seconds are ignored), whose
   last rule goes for the time after its last change.
-- `z.offsetAt(i)`, `z.isDstAt(i)`, `z.abbreviationAt(i)` and `z.name()` say what goes for an
-  instant.
+- `z.rules()` has the offsets: `offset(at)`, `isDaylightSavings(i)`, `transition(at)`, `nextTransition(i)` and others.
+  `z.abbreviation(i)` is `CET` or `CEST`, and `z.id()` the name.
 - `atZone` moves a time that was skipped, when the clock went forward, on by as much, and takes
-  the first of two when the clock went back.
-- A `Duration` added to a `DateTime` is an exact time. `plusDays`, `plusMonths`, `plusYears`
+  the first of two when the clock went back; `withLaterOffsetAtOverlap()` takes the second.
+- A `Duration` added to a `ZonedDateTime` is an exact time. `plusDays`, `plusMonths`, `plusYears`
   and a `Period` change the date on the calendar, and then look for the instant again.
-- Two `DateTime`s are compared by their instant, then by the name of the zone, so that it
-  agrees with `=`.
+- `=` of two `ZonedDateTime`s asks that all of them is the same. `a.isEqual(b)` asks only for the same instant.
 
 Text by ISO 8601:
 
-- `2026-11-10T09:30:00.250Z`, `PT8H6M12.500S`, `P1Y2M3D` (`P0D` for nothing), `start/end` for
+- `2026-11-10T09:30:00.250Z`, `09:30` (no seconds if they are 0), `PT8H6M12.5S`, `P1Y2M3D` (`P0D` for nothing), `start/end` for
   an interval. Fractions have 3, 6 or 9 digits, and years past 9999 a `+`.
-- A `DateTime` is `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`, without brackets for a fixed
-  offset and with `Z` for offset 0. In `DateTime.parse(s, find)` the offset gives the instant,
-  and `find` the zone that has the name.
-- Reading gives a `Result` with the byte offset of the error. An instant has `Z` or `±hh:mm`. A
-  duration is `[±]PnDTnHnMn.nS`, with days of 24 hours, a period `[±]PnYnMnWnD`, in which each
-  part can have its own sign. An interval can be `start/end`, `start/duration` or
-  `duration/end`.
+- A `ZonedDateTime` is `2026-11-10T09:30+01:00[Europe/Amsterdam]`, without brackets where the zone is an
+  offset, which is `Z` if it is 0.
+- Reading gives a `Result`, whose error says where the text is wrong or what doesn't exist. An interval can be `start/end`,
+  `start/duration` or `duration/end`.
 
-Patterns, after the `DateTimeFormat` of Joda-Time:
+**`TimeFormat`** writes and reads dates and times by a pattern, as `java.time.format` does.
+
+```pascal
+writeln(d.format("EEEE d MMMM uuuu"))                        { Friday 18 December 2026 }
+let day := try LocalDate.parse("18-12-2026", pattern: "dd-MM-uuuu")
+writeln(localizedDate(FormatStyle.Long).format(day))         { December 18, 2026 }
+```
+
+- `x.format(pattern)` and `LocalDate.parse(s, pattern: p)`, and so for each type, also with `names`. The pattern is one of the program, so
+  a wrong one panics. `readPattern(p)` gives a `Result`, for one that a user wrote.
+- `ofPattern(p)` makes a `DateTimeFormatter`, which can be used many times: `f.format(x)`, `LocalDate.parse(s, formatter: f)`.
+  `isoLocalDate()` and the others are the formats of ISO 8601, `rfc1123DateTime()` that of mail and HTTP. `localizedDate(style)`,
+  `localizedTime(style)` and `localizedDateTime(date, time: style)` write as people of a language do.
+- `f.parse(s)` gives `ParsedFields`, for a text that can be one of several types: `p.toLocalDate()`, `p.toInstant()`, `p.get(field)`.
+- `dateTimeFormatterBuilder()` makes one in steps, with what no pattern can say: optional parts with a default, `parseCaseInsensitive`,
+  a text for each value.
+- The names are English. `names` is a `DateNames`, and `dateNames("nl")` of `lib/icu` gives that of another language.
 
 | Letter | Is |
 |---|---|
-| `y`, `Y`, `C`, `G` | year (`yy` is two digits), year of the era, century, era |
-| `M` | month; `MMM` and `MMMM` are its name, short and full |
-| `d`, `D` | day of the month, day of the year |
-| `E`, `e` | name of the weekday (`EEEE` in full), its number (Monday is 1) |
-| `x`, `w` | year and week by ISO 8601 |
-| `H`, `k`, `K`, `h`, `a` | hour from 0 to 23, 1 to 24, 0 to 11, 1 to 12, and AM or PM |
-| `m`, `s`, `S` | minute, second, fraction |
-| `Z`, `ZZ`, `ZZZ`, `z` | `+0100`, `+01:00`, name of the zone, its abbreviation |
-| `'text'`, `''` | text as it is, a quote |
+| `u`, `y`, `G` | year, year of the era (`uu` and `yy` are two digits, from 2000), era |
+| `M`, `L` | month: `M`, `MM`, `MMM` (`Dec`), `MMMM` (`December`), `MMMMM` (`D`); `L` for a name that stands alone |
+| `d`, `D`, `F`, `g` | day of the month, day of the year, the how manieth of its weekday in the month, the Modified Julian day |
+| `E`, `e`, `c` | name of the weekday (`EEEE` in full), its number or name by the language's week |
+| `Q`, `q` | quarter: `Q`, `QQQ` (`Q4`), `QQQQ` (`4th quarter`) |
+| `Y`, `w`, `W` | week-based year, week of it, week of the month, by the language's week |
+| `H`, `k`, `K`, `h`, `a`, `B` | hour from 0 to 23, 1 to 24, 0 to 11, 1 to 12, AM or PM, `in the morning` |
+| `m`, `s`, `S`, `n`, `A`, `N` | minute, second, fraction, nanosecond, millisecond and nanosecond of the day |
+| `VV`, `z`, `v`, `O`, `X`, `x`, `Z` | name of the zone, its abbreviation, the same without summer time, `GMT+1`, offset with `Z` for 0, offset, `+0100` |
+| `'text'`, `''`, `[`, `]`, `p` | text as it is, a quote, a part that may be left out, padding |
 
-- A number has at least as many digits as the letter is repeated. Another letter panics.
-- `LocalDate.parse`, `LocalTime.parse` and `LocalDateTime.parse` also take a pattern,
-  `LocalDate.parse(s, pattern: "dd-MM-yyyy")`, and so does
-  `DateTime.parse(s, pattern, zone, find)`.
-  - A number has 1 to 9 digits, or exactly as many as the letter if another number follows at
-    once (`yyyyMMdd`). `yy` is from 2000 to 2099. Names are read without regard to case.
-  - What is missing is `defaultYear` (2000) for the year, and 1 or 0 for the rest. What is
-    there besides, such as a weekday, has to agree with the date. `z` can't be read (it
-    panics).
-- `names` gives the names of another language, as a `DateNames`: `months`, `shortMonths`,
-  `weekdays`, `shortWeekdays`, `halfdays` and `eras`. It is `English` if nothing is said.
+- **`dd` is two digits, and `d` one or two.** `1-3-2026` isn't `dd-MM-uuuu`, but it is `d-M-uuuu`. `uuuu` is at least four digits.
+- **A day that the month doesn't have** depends on the `ResolverStyle` of the formatter. `Smart`, which it is if nothing is said, takes the last day of the month for
+  31 in a shorter one, and refuses 32. `f.withResolverStyle(ResolverStyle.Strict)` refuses 31 February, and `Lenient` counts on. `Strict` wants `uuuu` for the year,
+  as `yyyy` says nothing without an era.
+
+**`Calendars`** has the dates of the Japanese, Minguo, Thai Buddhist and Hijrah calendars, as `java.time.chrono` does.
+
+```pascal
+writeln(d.toJapaneseDate())                                  { Japanese Reiwa 8-12-18 }
+writeln(d.toHijrahDate().lengthOfMonth())                    { 30 }
+let f := localizedDate(FormatStyle.Long).withChronology(Chronology.ThaiBuddhist)
+writeln(f.format(d))                                         { December 18, 2569 BE }
+```
+
+- `JapaneseDate`, `MinguoDate`, `ThaiBuddhistDate` and `HijrahDate` have the routines of a `LocalDate`, and `toLocalDate()` goes back. `ChronoLocalDate` is a
+  date of any of them, `Chronology` the calendar itself.
+- An adjuster needs the type of the date: `d.toHijrahDate().with(lastDayOfMonth[HijrahDate]())`.
+- The Hijrah calendar is that of Umm al-Qura, for the years 1300 to 1600.
 
 **`Clock`** says what time it is, and has the time zones of the system.
 
 ```pascal
-let home := try systemZone()
-writeln(now(home).format("HH:mm"))
+writeln(LocalTime.now().format("HH:mm"))
 let begun := monotonicMilliseconds()
 work()
 writeln("{monotonicMilliseconds() - begun} ms")
 ```
 
-- `now()` is an `Instant`, and `now(z)` a `DateTime`.
+- `Instant.now()`, and `now` of each other type: in the zone of this computer, in a zone with `LocalDate.now(z)`, or by a `Clock` with `LocalDate.now(clock)`.
+- A `Clock` tells the time: `systemClock(z)`, or for a test `fixedClock(i)`. `offsetClock` and `tickClock` change what another tells, and `clock(read)` is
+  one of your own. A routine that takes a `Clock` can be tested without waiting.
 - `monotonicMilliseconds()` and `monotonicNanoseconds()` count from some point and are never
   set, so they are for measuring.
-- `zone(name)` takes a name such as `Europe/Amsterdam`, and reads it from the files under
-  `TZDIR` or `/usr/share/zoneinfo`. `systemZone()` is the zone of this computer: `TZ`, which is
-  a name, a file or a rule of POSIX, or else `/etc/localtime`.
-- `DateTime.parse(s)` is that of `Time`, with the zones looked up by `zone`. With a pattern it
-  is `DateTime.parse(s, pattern, zone: z)`. The type is of `Time`, so that is in `uses` too.
+- `zoneId(name)` takes a name such as `Europe/Amsterdam`, and reads it from the files under
+  `TZDIR` or `/usr/share/zoneinfo`; or an offset, as `+01:00` or `UTC+1`. `availableZoneIds()` has all names. `systemDefault()` is the zone of this computer: `TZ`, which is
+  a name, a file or a rule of POSIX, or else `/etc/localtime`; `GMT` if there is none.
+- `ZonedDateTime.parse(s)` looks up the zone in the text by `zoneId`.
 - On Windows:
   - The zones come from ICU, which Windows has since Windows 10 1903 (`icu.dll`). A program
     that reads a zone doesn't start without it.

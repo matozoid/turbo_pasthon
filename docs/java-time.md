@@ -1,7 +1,7 @@
 # Dates and times after `java.time`: the names (#452)
 
 What each public method of the JDK's `java.time` is called in Pasthon. Proposed by Claude and agreed with the user, 2026-12-22. It is
-the plan for #452; when that is built, SPEC §14 describes the result and this file can go.
+what #452 was built by. SPEC §14 describes the units; this is for who knows Java, and says where ours differs from it.
 
 The rule is the user's: it functions the same as in the JDK, in Pasthon's style, and no functionality is lost. The methods are
 those that `javap` gives for Java 21.
@@ -120,8 +120,8 @@ type with a `now`; that of an `Instant` is `Instant.now()`. `=` of two clocks is
 `ofLocalizedDate`, `ofLocalizedTime`, `ofLocalizedDateTime`, and `ofLocalizedPattern(skeleton)`; the 15 constants, `ISO_LOCAL_DATE` to `RFC_1123_DATE_TIME`, are `isoLocalDate()` to `rfc1123DateTime()`. `names()`, `withNames(n)`
 for `getLocale` and `withLocale`, and `localizedBy(n)`, which takes the digits of the language too; `decimalStyle()`, `zone()`, `resolverStyle()`, `resolverFields()`, each with its `withDecimalStyle`, `withZone`,
 `withResolverStyle`, `withResolverFields`; `chronology()`, `withChronology(c)`. `f.format(x)`, `f.formatTo(x, var into)`;
-`f.parse(text)` gives a `Parsed`, whose fields are read with `get` and which has `toLocalDate()` and the like, each a `Result`; that is
-also `parseBest`. `parseUnresolved(text, var position)`. `Parsed` has `excessDays()` and `leapSecond()` for `parsedExcessDays` and `parsedLeapSecond`.
+`f.parse(text)` gives a `ParsedFields`, whose fields are read with `get` and which has `toLocalDate()` and the like, each a `Result`; that is
+also `parseBest`. `parseUnresolved(text, var position)`. `ParsedFields` has `excessDays()` and `leapSecond()` for `parsedExcessDays` and `parsedLeapSecond`.
 `toFormat` is for `java.text`, which we don't have. `readPattern(p)` isn't in the JDK: it is `ofPattern` with a `Result`, for a pattern that a user typed.
 `english()` is built in, and `dateNames("nl")` of `lib/icu` gives another language; with `readsZones: true` a text can have the names of zones in it.
 
@@ -156,7 +156,7 @@ and a unit `ChronoUnit | IsoUnit`, for `WeekBasedYears` and `QuarterYears`. The 
 
 Tried in Java 21 and in Pasthon on 2026-12-22:
 
-| | JDK, and ours after #452 | Now |
+| | JDK, and ours | Before #452 |
 |---|---|---|
 | `"{localTime(9, 0)}"` | `09:00` | `09:00:00` |
 | a duration of -1.5 s | `PT-1.5S` | `-PT1.500S` |
@@ -182,7 +182,7 @@ another year. `ChronoLocalDate` is a union of these four and `LocalDate`.
 | `IsoEra.CE`, `JapaneseEra.REIWA`, ... | `IsoEra.Ce`, `JapaneseEra.Reiwa`; `value()` |
 | `TemporalAdjusters.lastDayOfMonth()` on such a date | `lastDayOfMonth[HijrahDate]()`: the type of the date has to be named |
 
-`withChronology(c)` of a formatter writes and reads dates of a calendar. A `Parsed` has `chronology()`, `toChronoLocalDate()` and
+`withChronology(c)` of a formatter writes and reads dates of a calendar. A `ParsedFields` has `chronology()`, `toChronoLocalDate()` and
 `toJapaneseDate()` and the like. `dateNames(locale)` of `lib/icu` has the names of the calendars too.
 
 Not in the JDK: `isValidDate` and `lengthOfMonth(year, month: m)` of a `Chronology`, to ask first about numbers from outside, and `firstDay()` of a

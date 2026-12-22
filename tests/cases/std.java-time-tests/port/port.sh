@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 out=$(mktemp -d)
-java --add-exports jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED Port.java "$1/src" stub ../../../../std/JavaTime.pst:../../../../std/JavaClock.pst:../../../../std/JavaFormat.pst "$out" \
+java --add-exports jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED Port.java "$1/src" stub ../../../../std/Time.pst:../../../../std/Clock.pst:../../../../std/TimeFormat.pst "$out" \
     TestDuration TestPeriod TestInstant TestLocalDate TestLocalTime TestLocalDateTime TestOffsetDateTime TestOffsetDateTime_instants \
     TestOffsetTime TestZoneOffset TestMonth TestDayOfWeek temporal/TestYear temporal/TestYearMonth temporal/TestMonthDay \
     temporal/TestTemporalAdjusters temporal/TestIsoFields temporal/TestJulianFields temporal/TestValueRange temporal/TestChronoUnit \

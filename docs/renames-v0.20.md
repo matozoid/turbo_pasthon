@@ -100,8 +100,55 @@ program's own directory. A program on an older release first goes to v0.19
   `w.join()`.
 - **`Random`**: `nextBits` gives a `Bits64` instead of a `UInt64`: the same bits. `Integer(g.nextBits() shr 1)`
   stays as it is; where a `UInt64` is needed, `UInt64(g.nextBits())`. The numbers for a seed are the same.
+- **`Time` and `Clock` do what `java.time` in the JDK does**, by its names (SPEC §14, docs/java-time.md). Patterns are in the new unit
+  `TimeFormat`, and `Calendars` has other calendars. Step 2 renames what the table has. By hand, and look at each of these, as some still
+  compile and do something else:
+  - **`format`, and `parse` with a pattern, need `TimeFormat`** in `uses`. The letters are those of the JDK: `dd` is exactly two digits and `d` one
+    or two; the year is `uuuu` (or `yyyy`, of the era); `VV` is the name of a zone (was `ZZZ`), `XXX` an offset with a colon (was `ZZ`), `Y` with `w` the
+    week-based year (was `x`). A pattern panics if it is wrong: read one that a user wrote with `readPattern(p)`. `31-02-2026` is read as
+    28 February, unless the formatter has `ResolverStyle.Strict`; `isValidDate` and `LocalDate.parse(s)` without a pattern refuse it, as before.
+  - **`"{x}"` leaves out seconds that are 0**: `09:30`, and `2026-11-10T09:30+01:00[Europe/Amsterdam]`; and a duration is `PT12.5S`, `PT-1.5S`. Does something
+    else read the text, as a file, a database or a server? Then give it a pattern, `HH:mm:ss`. `parse` reads both.
+  - **`now()`** is `Instant.now()`, and `now(z)` is `ZonedDateTime.now(z)`; `LocalDate.now()` and the others are in the zone of this computer.
+  - **`systemZone()`** gave a `Result`. `systemDefault()` is a `ZoneId`, `GMT` where the system says none.
+  - **A month is a `Month`**: `d.month().value()` for its number. `localDate(y, month: m, day: d)` takes a number or a `Month`.
+  - **An offset is a `ZoneOffset`**, not a number of seconds: `z.rules().offset(i).totalSeconds()` for `z.offsetAt(i)`, `z.rules().isDaylightSavings(i)` for `z.isDstAt(i)`,
+    `zoneOffset(hours: 1)` or `ofTotalSeconds(n)` for `fixedZone(n)`, `i.atOffset(utc()).toLocalDateTime()` for `i.toLocalDateTime()`, `dt.toInstant(utc())` for `dt.toInstant()`.
+  - **`daysBetween(a, b)`** is `a.unitsUntil(b, unit: ChronoUnit.Days)`.
+  - **`monthLength(y, month: m)`** is `yearMonth(y, month: m).lengthOfMonth()`.
+  - **`English`** is `english()`, and a `DateNames` has other fields; `dateNames(locale)` of `Icu` makes one.
+  - **`TomlDateTime`** of `Toml` is an `OffsetDateTime`, and refuses offsets past 18 hours.
+
+  | Unit | Old | New | Kind |
+  |---|---|---|---|
+  | Time | DateTime | ZonedDateTime | type |
+  | Time | Zone | ZoneId | type |
+  | Time | Weekday | DayOfWeek | type |
+  | Time | weekday | dayOfWeek | routine |
+  | Time | day | dayOfMonth | routine |
+  | Time | date | toLocalDate | routine |
+  | Time | time | toLocalTime | routine |
+  | Time | inZone | atZone | routine |
+  | Time | abbreviationAt | abbreviation | routine |
+  | Time | name | id | routine |
+  | Time | nanoseconds | nanosecond | routine |
+  | Time | ofEpochDay | LocalDate.ofEpochDay | routine |
+  | Time | ofNanosecondOfDay | LocalTime.ofNanosecondOfDay | routine |
+  | Time | English | english() | changed |
+  | Time | offsetAt | | changed |
+  | Time | isDstAt | | changed |
+  | Time | fixedZone | | changed |
+  | Time | daysBetween | | changed |
+  | Time | monthLength | | changed |
+  | Time | month | | changed |
+  | Time | format | | changed |
+  | Time | toString | | changed |
+  | Clock | zone | zoneId | routine |
+  | Clock | now | | changed |
+  | Clock | systemZone | systemDefault | changed |
+
 - **A routine that reads a text as one type is called `parse`, through its type** (SPEC §2.5, §4.10):
-  `Instant.parse(text)`, `Integer.parse(text, base: 16)`, `LocalDate.parse(text, pattern: "dd-MM-yyyy")`. The old
+  `Instant.parse(text)`, `Integer.parse(text, base: 16)`, `LocalDate.parse(text, pattern: "dd-MM-uuuu")`. The old
   names are gone; step 2 renames them, and `E0100` for one that is left names the new one. The arguments and the
   results are the same. By hand:
   - **`parse(text)` alone is `E0510` in a file that also uses `Strings`**, `Numbers` or `Time`. For that of `Json`,
@@ -110,7 +157,7 @@ program's own directory. A program on an older release first goes to v0.19
     Then write the unit: `Csv::parse(text)`, `Md4c::parse(text)`, `Gumbo::parse(html)`. In the unit that
     declares a `parse` of its own, that one goes first.
   - **As a function value** it is a lambda: `text => Integer.parse(text)` for `parseInteger` (`E0314`).
-  - **`DateTime.parse` needs `Time` in `uses`**, where the type is, besides `Clock`, whose `parseDateTime` did
+  - **`ZonedDateTime.parse` needs `Time` in `uses`**, where the type is, besides `Clock`, whose `parseDateTime` did
     without (`E0100`).
   - **A `parse` of the program itself that gives an `Integer`** or another type that std reads goes before that of
     std: `Integer.parse(text)` in it calls itself, until the stack is full (`P0013`). `pst check` gives warning
@@ -130,10 +177,10 @@ program's own directory. A program on an older release first goes to v0.19
   | Time | parseLocalDate | LocalDate.parse | routine |
   | Time | parseLocalTime | LocalTime.parse | routine |
   | Time | parseLocalDateTime | LocalDateTime.parse | routine |
-  | Time | parseDateTime | DateTime.parse | routine |
+  | Time | parseDateTime | ZonedDateTime.parse | routine |
   | Time | parsePeriod | Period.parse | routine |
   | Time | parseInterval | Interval.parse | routine |
-  | Clock | parseDateTime | DateTime.parse | routine |
+  | Clock | parseDateTime | ZonedDateTime.parse | routine |
   | Json | parse | JsonValue.parse | routine |
   | Toml | parse | TomlValue.parse | routine |
   | Xml | parse | Document.parse | routine |
