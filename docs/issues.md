@@ -2590,30 +2590,6 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
-### #454 A check looks into the routines of std that a program doesn't use
-
-compiler · speed · filed 2026-12-22, measured for #452
-
-`pst check` and `pst build` check the body of each routine of each unit that a program uses, directly or not, at some 35 µs a line. A program
-that uses only `Files` checks the 4700 lines of `Time` for one type: 0.17 of its 0.32 s. Release builds leave the code out, so what is made is the
-same.
-
-Proposed by Claude: for a unit of std or lib that the program doesn't have in its own directory, check the bodies only of what is called, from the
-program on. A fault in another body is then not reported, but those are std's own, and `pst check std` finds them. To look at first: what
-`Reflect`, hooks and the language server need of a body that nobody calls.
-
-**State 2026-12-23**: done for `pst check` of one file and the language server's and `pst query`'s requests that look only at the open file
-and at declarations (`lean` of `typecheck`). A program with `Files`: 0.22 to 0.12 s; `examples/photos/Grids.pst`: 0.39 to 0.22 s. The output is the
-same for the 1521 files of examples, tests, lib, tools and compiler. A body is still checked where:
-
-- W0815 asks what a routine that is called does (`needBody`); the case is `Callback.pst` of `check.needless-ref`.
-- The resolver found something in it: a bare member as in `[Red]` is an unknown name until the body is checked.
-- References, callers, instances and `pst index` are asked for, which look into std too (`query.std`).
-- Several files are checked in one run, as W0815 needs all bodies then.
-
-To do: `pst build`, `run` and `test`, where the code generator would ask for a body when it gets to the routine. It takes over all types before it
-starts.
-
 ### #453 Investigate: the date and time features of the JDK that ThreeTen-Backport doesn't have
 
 library · request · filed 2026-12-22, by the user
@@ -2634,7 +2610,60 @@ To do: go through the release notes and the `@since` tags of the API documentati
 with changed behaviour, and say for each whether #452 has it already, should take it in, or leaves it out and why. What is newer than
 Java 21 can't be compared with the installed Java; that needs a newer JDK, to be asked for first.
 
+### #457 A `Real` constant with a conversion in it is 0.0 in a program that uses `Workers`
+
+compiler or runtime · bug · filed 2026-12-23, found by Claude while building a game
+
+```pascal
+program RealConv
+
+uses IO, Workers
+
+const
+    Hours = 16
+    X = Real(Hours)
+
+let work := jobs[Integer](atOnce: 1)
+work.add(() => 1)
+for n in work.awaited() do writeln("job {n}")
+writeln("X: {X}")
+```
+
+`pst run` writes `X: 0.0`, and should write `X: 16.0`. Without `Workers` and the job it is right. No error or warning: the program goes on with the
+wrong number. In a larger program with the constant in a unit, `10.0 / Real(HourTicks)`, the value was also seen as 16.0 instead of 0.625, and as 0.0
+with a slightly different main program, so it isn't always 0.
+
+- Wrong: `Real(Hours)`, `10.0 / Real(Hours)`; in the program or in a unit; in a job and in the main thread, also before the first job.
+- Right: `0.625`, `10.0 * 2.0`, `6 * Hours`, `"h{Hours}"`, `[Hours, 2]`.
+- Seen in debug and release builds of v0.19-84-g4cb69a9d, and in v0.19 and v0.17 with `10.0 / Real(Hours)`.
+
+Not looked into: the cause. Until then, write the number itself.
+
 ## Closed
+
+### #454 A check looks into the routines of std that a program doesn't use
+
+compiler · speed · filed 2026-12-22, measured for #452
+
+`pst check` and `pst build` check the body of each routine of each unit that a program uses, directly or not, at some 35 µs a line. A program
+that uses only `Files` checks the 4700 lines of `Time` for one type: 0.17 of its 0.32 s. Release builds leave the code out, so what is made is the
+same.
+
+Proposed by Claude: for a unit of std or lib that the program doesn't have in its own directory, check the bodies only of what is called, from the
+program on. A fault in another body is then not reported, but those are std's own, and `pst check std` finds them. To look at first: what
+`Reflect`, hooks and the language server need of a body that nobody calls.
+
+**Done** for `pst check` of one file and the language server's and `pst query`'s requests that look only at the open file
+and at declarations (`lean` of `typecheck`). A program with `Files`: 0.22 to 0.12 s; `examples/photos/Grids.pst`: 0.39 to 0.22 s. The output is the
+same for the 1521 files of examples, tests, lib, tools and compiler. A body is still checked where:
+
+- W0815 asks what a routine that is called does (`needBody`); the case is `Callback.pst` of `check.needless-ref`.
+- The resolver found something in it: a bare member as in `[Red]` is an unknown name until the body is checked.
+- References, callers, instances and `pst index` are asked for, which look into std too (`query.std`).
+- Several files are checked in one run, as W0815 needs all bodies then.
+
+**Closed 2026-12-23** without the same for `pst build`, `run` and `test`. The user: not worth the extra code, as programs are usually large, the saving
+comes once per build, and nobody notices 0.1 s.
 
 ### #455 A program with the name of a standard unit takes the place of that unit for `toString`
 
