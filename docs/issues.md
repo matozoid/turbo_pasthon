@@ -2628,6 +2628,33 @@ Nothing else differs, also not in the zones, the calendars' dates and the messag
 Proposed by Claude: take in the first six, so that ours is Java 27's, with `until` as a name for `Duration.between` left out. Leave out the names,
 as `lib/icu` has the newest, and the provider. Open: which JDK is the measure from now on, 21 or the newest.
 
+### #458 `contains` on a `Map` is an error that doesn't say to write `key in m`
+
+diagnostics, or library · request · filed 2026-12-23, found by Claude while building a game
+
+```pascal
+program HasMap
+
+uses IO
+
+var m: Map[Integer, String] := [:]
+writeln("{m.contains(3)}")
+```
+
+`E0511`: "no overload of 'contains' takes (Map[Integer, String], integer literal); candidates: contains(Set[T], T) ...;
+contains(BitSet[T], T) ...". What is meant is `3 in m`, which works on a `Map` as it does on a `Set`. The message names only the other
+two types, so it reads as if a `Map` can't be asked for a key; the game got a helper with `m.get(key) is Some(_)` because of it.
+
+`"cottage".contains("cot")` and `indexOf` on a `String` get the same bare message with the same candidates, while `"cot" in "cottage"` has a good
+one: "search a string with Strings' 's.find(part: ...)'". The calls could say that too.
+
+Asked for, one of the two:
+
+- the message says it: "to ask whether a 'Map' has a key, write '3 in m'"; or
+- `contains` for a `Map` too, next to those of `Set` and `BitSet` in `System`, so that all three can be asked in the same two ways.
+
+## Closed
+
 ### #457 A `Real` constant with a conversion in it is 0.0 in a program that uses `Workers`
 
 compiler or runtime · bug · filed 2026-12-23, found by Claude while building a game
@@ -2655,34 +2682,10 @@ with a slightly different main program, so it isn't always 0.
 - Right: `0.625`, `10.0 * 2.0`, `6 * Hours`, `"h{Hours}"`, `[Hours, 2]`.
 - Seen in debug and release builds of v0.19-84-g4cb69a9d, and in v0.19 and v0.17 with `10.0 / Real(Hours)`.
 
-Not looked into: the cause. Until then, write the number itself.
-
-### #458 `contains` on a `Map` is an error that doesn't say to write `key in m`
-
-diagnostics, or library · request · filed 2026-12-23, found by Claude while building a game
-
-```pascal
-program HasMap
-
-uses IO
-
-var m: Map[Integer, String] := [:]
-writeln("{m.contains(3)}")
-```
-
-`E0511`: "no overload of 'contains' takes (Map[Integer, String], integer literal); candidates: contains(Set[T], T) ...;
-contains(BitSet[T], T) ...". What is meant is `3 in m`, which works on a `Map` as it does on a `Set`. The message names only the other
-two types, so it reads as if a `Map` can't be asked for a key; the game got a helper with `m.get(key) is Some(_)` because of it.
-
-`"cottage".contains("cot")` and `indexOf` on a `String` get the same bare message with the same candidates, while `"cot" in "cottage"` has a good
-one: "search a string with Strings' 's.find(part: ...)'". The calls could say that too.
-
-Asked for, one of the two:
-
-- the message says it: "to ask whether a 'Map' has a key, write '3 in m'"; or
-- `contains` for a `Map` too, next to those of `Set` and `BitSet` in `System`, so that all three can be asked in the same two ways.
-
-## Closed
+**Done 2026-12-23.** The cause: in a program with threads such a constant is worked out once and put in a word that all threads share. For
+that word the compiler wrote only the last byte of the instruction (`inGlobal` in `X86.pst`): right for whole numbers, but the `movsd` of a `Real`
+became `adc`, so nothing was stored or read. A `Real32` was wrong too. What the compiler works out itself, as `10.0 * 2.0`, never took this way.
+The test is `Constants.pst` of `build.workers`.
 
 ### #454 A check looks into the routines of std that a program doesn't use
 
