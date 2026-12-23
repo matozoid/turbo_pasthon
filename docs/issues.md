@@ -2606,9 +2606,27 @@ Known so far, from comparing the public methods of the backport with Java 21 for
 - Behaviour that changed without a new method, such as the rounding of `Duration.toMillis` and an `Instant` read with an offset: see
   #452.
 
-To do: go through the release notes and the `@since` tags of the API documentation for each version after 8, complete this list, also
-with changed behaviour, and say for each whether #452 has it already, should take it in, or leaves it out and why. What is newer than
-Java 21 can't be compared with the installed Java; that needs a newer JDK, to be asked for first.
+**Looked into 2026-12-23** with Java 27.0.1.1, installed by the user beside 21. How: the public methods of all classes of `java.time` in both; the Java
+programs of the case std.java-time run in both (17,960 lines, the calendars' texts besides); each pattern letter at 1 to 6 long, the styles and a
+dozen skeletons, written and read, in three locales. Oracle's release notes can't be read by a program; what a search shows of them agrees.
+
+From 9 to 21: the methods listed above are all in ours since #452, `InstantSource` as a `Clock` without a zone. From 21 to 27:
+
+| New or changed | In | Ours |
+|---|---|---|
+| ISO texts take short offsets: `+01` in each type, and `+0100`, `+010030` in an `Instant` | 27 (JDK-8210336) | as Java 21: only `+01`, and not in an `Instant` or `OffsetTime` |
+| A lenient formatter reads any kind of space for a space, as the no-break space that newer CLDR writes before `PM` | 23 (JDK-8324665) | no |
+| `Instant.plusSaturating(duration)`: the first or last instant instead of an overflow | 26 (JDK-8368856) | no |
+| `Duration.MIN` and `Duration.MAX` | 26 (JDK-8366829) | no |
+| `Instant.until(instant)`, a `Duration` | 23 (JDK-8331202) | `Duration.between(a, b)` does it |
+| The range of `InstantSeconds` is that of an `Instant`, not of a 64-bit number | after 21 (JDK-8212895) | as Java 21 |
+| Names from a newer CLDR: 00:30 is `in the morning`, not `at night`; without a locale `CE` and `GMT+02:00`, not `AD` and `CEST` | the data | English is as Java 21 |
+| `DateTimeFormatterPatternProvider`, for a program that brings its own locales | after 21 | `DateNames` is that |
+
+Nothing else differs, also not in the zones, the calendars' dates and the messages of mistakes.
+
+Proposed by Claude: take in the first six, so that ours is Java 27's, with `until` as a name for `Duration.between` left out. Leave out the names,
+as `lib/icu` has the newest, and the provider. Open: which JDK is the measure from now on, 21 or the newest.
 
 ### #457 A `Real` constant with a conversion in it is 0.0 in a program that uses `Workers`
 
@@ -2638,6 +2656,31 @@ with a slightly different main program, so it isn't always 0.
 - Seen in debug and release builds of v0.19-84-g4cb69a9d, and in v0.19 and v0.17 with `10.0 / Real(Hours)`.
 
 Not looked into: the cause. Until then, write the number itself.
+
+### #458 `contains` on a `Map` is an error that doesn't say to write `key in m`
+
+diagnostics, or library · request · filed 2026-12-23, found by Claude while building a game
+
+```pascal
+program HasMap
+
+uses IO
+
+var m: Map[Integer, String] := [:]
+writeln("{m.contains(3)}")
+```
+
+`E0511`: "no overload of 'contains' takes (Map[Integer, String], integer literal); candidates: contains(Set[T], T) ...;
+contains(BitSet[T], T) ...". What is meant is `3 in m`, which works on a `Map` as it does on a `Set`. The message names only the other
+two types, so it reads as if a `Map` can't be asked for a key; the game got a helper with `m.get(key) is Some(_)` because of it.
+
+`"cottage".contains("cot")` and `indexOf` on a `String` get the same bare message with the same candidates, while `"cot" in "cottage"` has a good
+one: "search a string with Strings' 's.find(part: ...)'". The calls could say that too.
+
+Asked for, one of the two:
+
+- the message says it: "to ask whether a 'Map' has a key, write '3 in m'"; or
+- `contains` for a `Map` too, next to those of `Set` and `BitSet` in `System`, so that all three can be asked in the same two ways.
 
 ## Closed
 
