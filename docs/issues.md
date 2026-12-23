@@ -2590,6 +2590,8 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+## Closed
+
 ### #458 `contains` on a `Map` is an error that doesn't say to write `key in m`
 
 diagnostics, or library · request · filed 2026-12-23, found by Claude while building a game
@@ -2615,7 +2617,9 @@ Asked for, one of the two:
 - the message says it: "to ask whether a 'Map' has a key, write '3 in m'"; or
 - `contains` for a `Map` too, next to those of `Set` and `BitSet` in `System`, so that all three can be asked in the same two ways.
 
-## Closed
+**Done 2026-12-23**, the message only, as Claude proposed and the user agreed: a routine would be a second way to ask what `in` asks. `m.contains(k)` of a
+`Map`, a `List` or an `Array` now says `write 'k in m'`, with a fix for editors and `pst_apply_fix`; `s.contains(part)` and `s.indexOf(part)` of a `String` say
+`s.find(part: ...)`.
 
 ### #453 Investigate: the date and time features of the JDK that ThreeTen-Backport doesn't have
 

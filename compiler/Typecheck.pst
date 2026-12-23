@@ -8776,6 +8776,31 @@ function inOp(this: ref TC, b: Binary): Type
             this.fail(b.opSpan, "E0305", msg)
     return booleanT()
 
+{ How to ask what the call at `span` of a `contains` that there isn't asks: whether `args[0]`, of type `t`, has
+  `args[1]`. Of a `String` it is only said, as `find` is of a unit. }
+function withIn(this: TC, span: Span, args: List[Expr], t: Type): Option[Fix]
+    if t = stringT() then
+        return Some(Fix(description: "search a string with Strings' 's.find(part: ...)'", edits: []))
+    let known := t.isBuiltin("List") or t.isBuiltin("Array") or this.env.isMap(t)
+    if not known or args.length() <> 2 or span.line <> span.endLine then return None
+    let item := this.text(args[1].exprSpan())
+    let whole := this.text(args[0].exprSpan())
+    let isPlain := args[1] is Name(_) or args[1] is Call(_) or args[1] is FieldAccess(_) or args[1] is IntLit(_) or args[1] is StringLit(_)
+    let asked := "{if isPlain then item else "({item})"} in {whole}"
+    { alone between brackets it needs none of its own }
+    let before := if span.start > 0 then this.text(Span(
+        start: span.start - 1,
+        end: span.start,
+        line: 0,
+        col: 0,
+        endLine: 0,
+        endCol: 0,
+    )) else ""
+    let after := this.text(Span(start: span.end, end: span.end + 1, line: 0, col: 0, endLine: 0, endCol: 0))
+    let isAlone := (before = "(" or before = "\{") and (after = ")" or after = "}")
+    let edit := Edit(span: span, text: if isAlone then asked else "({asked})")
+    return Some(Fix(description: "write '{asked}'", edits: [edit]))
+
 { The type of an `if` expression without `else` (SPEC §9.3): `Option[T]`, with `T` the
   type of its branches. A branch that is itself an `Option` needs an `else` (E0810). }
 function optionOfBranches(this: ref TC, x: IfExpr, values: List[Expr], expected: Type): Type
@@ -10041,6 +10066,11 @@ function call(this: ref TC, req: CallReq): Type
             var hint := advice
             if req.name = "length" and descs = ["String"] then
                 hint := "; a String's length is 's.charCount()' in characters or 's.byteLength()' in bytes, from unit Strings"
+            if req.name = "contains" or req.name = "indexOf" and descs.length() = 2 and args[0].ty = stringT() then
+                if this.withIn(req.e.span, for g in args do g.expr, args[0].ty) is Some(fix) then
+                    hint := "; {fix.description}"
+                    if fix.edits.length() > 0 then
+                        iterating.add(fix)
             this.fail(
                 req.e.span,
                 "E0511",
