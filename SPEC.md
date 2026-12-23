@@ -6427,6 +6427,7 @@ while running do
 | let the user type | `entry`, `searchEntry`, `completingEntry`, `textArea` |
 | ask | `message`, `confirm`, `ask`, `askText`, `openDialog`, `saveDialog`, `dialogWindow`, `menu`, `popoverButton` |
 | change a widget | `setText`, `setMarkup`, `setActive` (`isActive`), `setSpinning`, `setVisible`, `setEnabled`, `setTooltip`, `setSize`, `setBackground`, `setTint`, `setOpacity`, `setMixed`, `setCursor`, ... |
+| use icons of your own | `addIconPath(directory)`: each file in it by its name, `x-symbolic.svg` in the colour of the text |
 
 All are called on the `ref Ui`. The fine points:
 

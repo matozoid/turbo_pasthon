@@ -98,6 +98,8 @@ program's own directory. A program on an older release first goes to v0.19
 - **`Workers`**: `w.join()` waits until a worker has ended and drops what it sent and nobody read; it gives the
   error of a worker that can fail. Nothing has to change. A loop over `awaited()` whose body does nothing can be
   `w.join()`.
+- **`Gtk`**: `ui.addIconPath(directory)` makes the icon files in a directory usable by name, `x-symbolic.svg` in the colour of the text.
+  Nothing has to change.
 - **`Random`**: `nextBits` gives a `Bits64` instead of a `UInt64`: the same bits. `Integer(g.nextBits() shr 1)`
   stays as it is; where a `UInt64` is needed, `UInt64(g.nextBits())`. The numbers for a seed are the same.
 - **A routine that reads a text as one type is called `parse`, through its type** (SPEC §2.5, §4.10):

@@ -2673,6 +2673,20 @@ Java 21 can't be compared with the installed Java; that needs a newer JDK, to be
 
 ## Closed
 
+### #456 `Gtk`: an icon of the program's own in the colour of the theme
+
+library · request · high · filed 2026-12-23, by did (its #160 waits on it)
+
+did wants iD's `iD-icon-info-filled.svg` on a button. `setIcon(widget, path, size)` draws the file as it is, black, beside icons of the theme that take
+the colour of the text, also in a dark theme. did proposed either a `symbolic` argument of `setIcon` and `iconButton` with a path, or a
+directory of icons that are found by name.
+
+**Done 2026-12-23**, the second: `ui.addIconPath(directory)`. It serves whatever takes the name of an icon, so buttons, toggles, links and menus. A
+file gets the colour if its name ends in `-symbolic.svg`; GTK decides that by the name. The test compares pictures of the same red square under
+three names, and did's own icon was drawn in the dark theme.
+
+(#454 and #455 are on the branch `java-time`.)
+
 ### #451 What the AI trial of 2026-12-22 found: no way to find a unit, `pst query` as one line of JSON, gaps in the guide
 
 tools · docs · filed 2026-12-22, from the trial on a new AI session (docs/language-changes.md, rule 4) for #350, #403 and #449

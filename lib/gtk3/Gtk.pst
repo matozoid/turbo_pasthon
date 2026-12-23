@@ -204,6 +204,8 @@ external "libgtk-3.so.0"
         y: Ptr[CDouble],
     ): CInt
     symbol("gtk_image_new_from_icon_name") function gtkImageNewFromIconName(icon: CString, size: CInt): Pointer
+    symbol("gtk_icon_theme_get_default") function gtkIconThemeGetDefault(): Pointer
+    symbol("gtk_icon_theme_append_search_path") procedure gtkIconThemeAppendSearchPath(theme: Pointer, path: CString)
     symbol("gtk_button_set_image") procedure gtkButtonSetImage(button, image: Pointer)
     symbol("gtk_button_get_image") function gtkButtonGetImage(button: Pointer): Pointer
     symbol("gtk_button_set_always_show_image") procedure gtkButtonSetAlwaysShowImage(button: Pointer, on: CInt)
@@ -1903,6 +1905,13 @@ export procedure setSpinning(this: Ui, widget: Integer, on: Boolean)
         gtkSpinnerStart(this.widgets.inner[widget])
     else
         gtkSpinnerStop(this.widgets.inner[widget])
+
+{ Makes the icon files in `directory` usable by name wherever one of the desktop's icons is: after `ui.addIconPath(path("icons"))`,
+  `icons/map-symbolic.svg` is `map-symbolic`. A file whose name ends in `-symbolic.svg` gets the colour of the text around it, as
+  the desktop's own symbolic icons do, also in a dark theme; another file is drawn as it is. The desktop's icon goes
+  before one of the same name, so give yours names of their own. }
+export procedure addIconPath(this: Ui, directory: Path)
+    gtkIconThemeAppendSearchPath(gtkIconThemeGetDefault(), directory.toString().toCString())
 
 { A button with one of the desktop's icons, such as `edit-undo-symbolic`. }
 export function iconButton(this: Ui, icon: String, tooltip: String): Integer
@@ -4667,6 +4676,26 @@ test "a button gets another icon or picture"
         let named := ui.imageButton(path("/nonexistent.svg"), 16, "Text")
         ui.setIcon(named, "list-add-symbolic")
         assert ui.text(named) = "Text"
+
+test "icons of the program's own by name"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let dir := try tempDirectory()
+        defer _ := dir.removeTree()
+        let square := "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='#ff0000'/></svg>"
+        for name in ["pst-square", "pst-square-symbolic", "pst-other"] do
+            try dir.resolve("{name}.svg").writeText(square)
+        ui.addIconPath(dir)
+        { the same red square in each file, and only the symbolic one in the colour of the text }
+        let shots := for name in ["pst-square", "pst-other", "pst-square-symbolic"] do
+            let win := ui.window("Icons", 80, 60)
+            ui.put(win, child: ui.iconButton(name, tooltip: "Square"))
+            ui.show(win)
+            for _ in [1, 2, 3, 4, 5, 6, 7] do _ := ui.settle()  { drawn after a few rounds }
+            let shot := dir.resolve("{name}.png")
+            try ui.snapshot(win, shot)
+            try shot.readBytes()
+        assert shots[0] = shots[1] and shots[0] <> shots[2]
 
 test "an entry can look wrong, and no longer"
     if ui(offscreen: true) is Ok(u) then
