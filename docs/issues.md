@@ -2602,6 +2602,18 @@ Proposed by Claude: for a unit of std or lib that the program doesn't have in it
 program on. A fault in another body is then not reported, but those are std's own, and `pst check std` finds them. To look at first: what
 `Reflect`, hooks and the language server need of a body that nobody calls.
 
+**State 2026-12-23**: done for `pst check` of one file and the language server's and `pst query`'s requests that look only at the open file
+and at declarations (`lean` of `typecheck`). A program with `Files`: 0.22 to 0.12 s; `examples/photos/Grids.pst`: 0.39 to 0.22 s. The output is the
+same for the 1521 files of examples, tests, lib, tools and compiler. A body is still checked where:
+
+- W0815 asks what a routine that is called does (`needBody`); the case is `Callback.pst` of `check.needless-ref`.
+- The resolver found something in it: a bare member as in `[Red]` is an unknown name until the body is checked.
+- References, callers, instances and `pst index` are asked for, which look into std too (`query.std`).
+- Several files are checked in one run, as W0815 needs all bodies then.
+
+To do: `pst build`, `run` and `test`, where the code generator would ask for a body when it gets to the routine. It takes over all types before it
+starts.
+
 ### #453 Investigate: the date and time features of the JDK that ThreeTen-Backport doesn't have
 
 library · request · filed 2026-12-22, by the user
