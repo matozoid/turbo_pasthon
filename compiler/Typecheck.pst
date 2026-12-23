@@ -488,12 +488,6 @@ type
         guest: Option[ref Unit] := None
         found: Map[String, List[Diagnostic]] := [:]
         refs: RefUse := RefUse()
-        { Whether the bodies of the routines and tests of std and lib wait until something asks for
-          them (`needBody`): they are most of the work for a small program, and `pst check std` finds
-          what is wrong in them. }
-        lean: Boolean := false
-        { By symbol, the routines whose bodies wait. }
-        waiting: Map[Integer, Routine] := [:]
         { The unions that are types of their own (SPEC §4.7): those without type parameters by
           the `setKey` of their variants, and the generic ones, which a set of variants matches by
           unification. }
@@ -3144,7 +3138,6 @@ procedure runDecl(this: ref TC, d: Decl)
                                 this.cSignature(s, x.sig)
                             this.constPointers(s, x.sig)
         TestBlock(t):
-            if this.waits(t.span) then return
             this.inTest := true
             this.body(t.body.stmts)
             this.inTest := false
@@ -4520,24 +4513,6 @@ procedure constPointers(this: TC, s: ref Symbol, g: Signature)
                 "a 'const' parameter is a Pointer or a Ptr[T], whose target C leaves alone; '{p.name}' has type {p.ty.show()}",
             )
 
-{ Whether the body at `span` of a routine or test in this unit waits until it is asked for. Not
-  one that the resolver found something in: of a bare member, as in `[Red]`, only the check of
-  the body tells whether it is an error. }
-function waits(this: TC, span: Span): Boolean
-    if not this.env.lean or this.c.isAsked(this.home) then return false
-    return not this.c.diagnostics.any(
-        d => d.file = this.file and span.start <= d.span.start and d.span.start < span.end,
-    )
-
-{ Checks the body of the routine `s` if it still waits, so that what is in it has types. }
-procedure needBody(this: ref Env, s: ref Symbol)
-    if this.waiting.get(s.id) is Some(r) then
-        this.waiting.remove(s.id)
-        let tc := this.checker(this.byFile[s.file])
-        tc.routineBody(s, r)
-        if this.hooks().length() > 0 then
-            tc.walkDecl(r)
-
 procedure routine(this: ref TC, r: Routine)
     this.noConst(r.sig)
     let found := this.symAt(r.sig.name.span)
@@ -4547,15 +4522,6 @@ procedure routine(this: ref TC, r: Routine)
     let g := this.signature(sym)
     for p in g.params do
         this.setType(p.sym, p.ty)
-    if this.waits(r.span) then
-        this.env.waiting[sym.id] := r
-        this.tparams := []
-    else
-        this.routineBody(sym, r)
-
-procedure routineBody(this: ref TC, sym: ref Symbol, r: Routine)
-    let g := this.signature(sym)
-    this.tparams := g.tparams
     this.result := voidT()
     if g.isFunction then
         this.result := g.result
@@ -4627,10 +4593,6 @@ procedure walkDecl(this: ref TC, d: Decl)
                 if this.env.isHook(s) then
                     if this.env.sig(s).params[0].ty.namedSym() is Some(rs) then
                         this.hookRecord := rs.id
-                if s.id in this.env.waiting then
-                    this.walkSignature(r.sig)
-                    this.hookRecord := outer
-                    return
             this.walkSignature(r.sig)
             for e in r.pre do
                 this.walkExpr(e, noParent())
@@ -4644,7 +4606,7 @@ procedure walkDecl(this: ref TC, d: Decl)
                     ExternDecl(x):
                         this.walkSignature(x.sig)
         TestBlock(t):
-            if not this.waits(t.span) then this.walkStmts(t.body.stmts)
+            this.walkStmts(t.body.stmts)
         DirectiveDecl(_):
             pass
 
@@ -12806,7 +12768,6 @@ function newRefFacts(own: Option[ref Symbol]): ref RefFacts
 function refFacts(this: ref Env, s: ref Symbol): Option[ref RefFacts]
     if this.refs.facts.get(s.id) is Some(f) then return Some(f)
     if not (s.node is Routine(_)) or not (s.file in this.checkers) then return None
-    this.needBody(s)
     var f := newRefFacts(None)
     let tc := this.checkers[s.file]
     if s.node is Routine(r) then
@@ -13195,22 +13156,18 @@ procedure refsInArm(this: TC, f: ref RefFacts, body: ArmBody)
   `keep` keeps the checkers of the units, for the backend.
   `overlay` holds texts by absolute path, read instead of the files.
   `target` is the target OS whose platform files are used; by default that of the
-  platform file at `path`, else the host's.
-  With `lean`, the bodies of std and lib are only checked where the program's diagnostics
-  need them: then the index lacks the uses in them. }
+  platform file at `path`, else the host's. }
 export function typecheck(
     path: String,
     stdDir: Path,
     keep: Boolean := false,
     overlay: Map[String, String] := [:],
     target: String := "",
-    lean: Boolean := false,
 ): Checked
     let r := resolveUnits(path, stdDir: stdDir, overlay: overlay, target: target)
     var env: Option[ref Env] := None
     if r.main is Some(_) then
         let e := r.checker.newEnv()
-        e.lean := lean
         e.checkUnits(r.units, lints: not keep)
         if not keep then
             e.forget()
@@ -13268,8 +13225,6 @@ export function checkNext(var this: Session, path: String, target: String := "")
         if env.unionNames.length() > 0 then  { what they have may be another unit's now }
             env.satCache := [:]
             env.satWhy := [:]
-        { Of several files W0815 asks for all bodies, as a later file may call them. }
-        env.lean := not this.keep and not env.c.isShared()
         env.checkUnits(r.units, lints: not this.keep)
         if m.parsed.file.kind = "program" then
             env.guest := Some(m)
@@ -13277,7 +13232,6 @@ export function checkNext(var this: Session, path: String, target: String := "")
     { What only the check of these units needed. }
     env.written := [:]
     env.calls := []
-    env.waiting := [:]
     if this.keep and r.main is Some(m) then
         for d in ds do
             var known := env.found.getOr(d.file, default: [])

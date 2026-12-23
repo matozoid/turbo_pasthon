@@ -263,7 +263,7 @@ function diagnostic(this: Text, d: Diagnostic): String
 { Checks every open document and pushes its diagnostics. }
 procedure checkAll(this: Server)
     for path, text in this.texts do
-        let checked := typecheck(path, stdDir: this.stdDir, overlay: this.texts, lean: true)
+        let checked := typecheck(path, stdDir: this.stdDir, overlay: this.texts)
         let t := textOf(text)
         var parts: List[String] := []
         for d in checked.resolved.checker.diagnostics.relaxed() do
@@ -367,14 +367,12 @@ function fileOf(this: Analysis): String
 
 { ----------------------------------------------------------------------- symbols }
 
-{ A check of `path`. With `lean` it is faster, but lacks the uses in the bodies of std and lib: for
-  a request that looks only at uses in `path` itself, and at declarations. }
-export function analyze(this: Server, path: String, lean: Boolean := false): Analysis
-    return this.analyzeWith(path, texts: this.texts, lean: lean)
+export function analyze(this: Server, path: String): Analysis
+    return this.analyzeWith(path, texts: this.texts)
 
 { A check of `path` with `texts` in place of the files. }
-function analyzeWith(this: Server, path: String, texts: Map[String, String], lean: Boolean := false): Analysis
-    let checked := typecheck(path, stdDir: this.stdDir, overlay: texts, lean: lean)
+function analyzeWith(this: Server, path: String, texts: Map[String, String]): Analysis
+    let checked := typecheck(path, stdDir: this.stdDir, overlay: texts)
     var srcs: Map[String, Text] := [:]
     for u in checked.resolved.units do
         srcs[u.path] := u.src
@@ -495,7 +493,7 @@ function hoverOf(this: Analysis, r: Ref): String
     return "```pst\n{heads.join(separator: "\n")}\n```\n\nThe one of the variant that the union holds (SPEC §4.7)."
 
 function hover(this: Server, path: String, params: JsonValue): String
-    let a := this.analyze(path, lean: true)
+    let a := this.analyze(path)
     case a.refAt(path, params: params) of
         Some(r):
             if r.targets.length() = 0 then return "null"
@@ -507,7 +505,7 @@ function hover(this: Server, path: String, params: JsonValue): String
 
 { Where the symbols at the position are defined: several for an overloaded name. }
 function definition(this: Server, path: String, params: JsonValue): String
-    let a := this.analyze(path, lean: true)
+    let a := this.analyze(path)
     var parts: List[String] := []
     if a.refAt(path, params: params) is Some(r) then
         for sym in r.targets do
@@ -900,7 +898,7 @@ function activeParameter(this: ref Env, sym: ref Symbol, path: String, call: Cal
     return if call.onType and not sym.takesThis() then call.index - 1 else call.index
 
 function signatureHelp(this: Server, path: String, params: JsonValue): String
-    let a := this.analyze(path, lean: true)
+    let a := this.analyze(path)
     let t := a.texts.get(path)
     if t is None or a.checked.env is None then return "null"
     let text := t.value()
@@ -1391,7 +1389,7 @@ export function completionsAt(this: Server, path: String, line, col: Integer): L
         var texts := this.texts
         texts[path] := "{t.sub(0, end: receiverEnd)}{t.sub(stop, end: t.chars.length())}"
         let receiverSpan := t.span(begin, end: end)
-        var a := this.analyzeWith(path, texts: texts, lean: true)
+        var a := this.analyzeWith(path, texts: texts)
         if afterUnit then  { whatever else has the unit's name }
             for u in a.usedUnits(path) do
                 if u.name = t.sub(begin, end: end) then
@@ -1414,7 +1412,7 @@ export function completionsAt(this: Server, path: String, line, col: Integer): L
             let before := t.sub(0, end: lineStart)
             let pad := t.sub(lineStart, end: indent)
             texts[path] := "{before}{pad}{t.sub(begin, end: end)}{t.sub(lineEnd, end: t.chars.length())}"
-            a := this.analyzeWith(path, texts: texts, lean: true)
+            a := this.analyzeWith(path, texts: texts)
             r := a.checked.resolved.checker.index.at(
                 path,
                 receiverSpan.line,
@@ -1424,7 +1422,7 @@ export function completionsAt(this: Server, path: String, line, col: Integer): L
             if found.targets.length() > 0 then
                 c.members(a, path: path, receiver: found.targets[0])
     else
-        let a := this.analyze(path, lean: true)
+        let a := this.analyze(path)
         c.labelNames(a, path: path, t: t, start: start)
         c.names(a, path: path, offset: offset)
     return c.items
@@ -1491,7 +1489,7 @@ function documentSymbol(this: Text, sym: ref Symbol): String
 
 { The types, routines and constants declared in the document, with their members. }
 function documentSymbols(this: Server, path: String): String
-    let a := this.analyze(path, lean: true)
+    let a := this.analyze(path)
     let t := a.texts.get(path)
     if t is None then return "[]"
     var parts: List[String] := []
@@ -1511,7 +1509,7 @@ function documentSymbols(this: Server, path: String): String
   requested lines without a type, shown after their names, and the inferred type
   arguments of generic routines called there, shown after the routine's name. }
 function inlayHints(this: Server, path: String, params: JsonValue): String
-    let a := this.analyze(path, lean: true)
+    let a := this.analyze(path)
     let text := a.texts.get(path)
     if text is None or a.checked.env is None then return "[]"
     let t := text.value()
@@ -1640,7 +1638,7 @@ function isDeclWord(this: List[Token], i: Integer, refs: Map[Integer, Ref]): Boo
 { The document's names, by what they mean, and its keywords, literals and comments, as
   LSP's relative encoding: five numbers per token. }
 function semanticTokens(this: Server, path: String): String
-    let a := this.analyze(path, lean: true)
+    let a := this.analyze(path)
     let text := a.texts.get(path)
     if text is None or a.checked.env is None then return "\{\"data\":[]}"
     let t := text.value()
@@ -2003,7 +2001,7 @@ function foldingRanges(this: Server, path: String): String
 
 { Quick fixes from the diagnostics of the document that touch the request's range. }
 function codeActions(this: Server, path: String, params: JsonValue): String
-    let a := this.analyze(path, lean: true)
+    let a := this.analyze(path)
     let t := a.texts.get(path)
     if t is None then return "[]"
     let text := t.value()
