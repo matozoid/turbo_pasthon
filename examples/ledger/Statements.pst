@@ -3,7 +3,7 @@ unit Statements
 { Bank statements, read into lines that an import can book: from CSV, laid out as the rules
   say, and from CAMT.053 XML. }
 
-uses Camt, CamtReflect, Csv, Money, Numbers, Paths, Rules, Strings, Time, XmlCodec
+uses Camt, CamtReflect, Csv, Money, Numbers, Paths, Rules, Strings, Time, TimeFormat, XmlCodec
 
 type
     { What happened on the account once: on a day, an amount that came in, or went out if
@@ -74,10 +74,11 @@ function csvLine(
     fields: List[String],
     columns: Columns,
     layout: CsvLayout,
+    dates: DateTimeFormatter,
     commodity: Commodity,
 ): Result[StatementLine, String]
     let dateText := fields.fieldAt(Some(columns.date))
-    let date := case LocalDate.parse(dateText, pattern: layout.dateFormat) of
+    let date := case LocalDate.parse(dateText, formatter: dates) of
         Ok(d): d
         Err(_): return Err("'{dateText}' is no date written as {layout.dateFormat}")
     let amount := try parseAmount(fields.fieldAt(Some(columns.amount)), decimalComma: layout.decimalComma)
@@ -95,6 +96,9 @@ export function parseCsvStatement(
     layout: CsvLayout,
     commodity: Commodity,
 ): Result[List[StatementLine], String]
+    let dates := case readPattern(layout.dateFormat) of
+        Ok(f): f
+        Err(e): return Err("date-format '{layout.dateFormat}': {e}")
     var lines: List[StatementLine] := []
     var columns: Option[Columns] := None
     var number := 0
@@ -104,7 +108,7 @@ export function parseCsvStatement(
             None:
                 columns := Some(try findColumns(fields, layout: layout))
             Some(found):
-                let line := case csvLine(fields, columns: found, layout: layout, commodity: commodity) of
+                let line := case csvLine(fields, columns: found, layout: layout, dates: dates, commodity: commodity) of
                     Ok(l): l
                     Err(e): return Err("record {number}: {e}")
                 lines.add(line)
@@ -172,7 +176,7 @@ test "a CSV statement"
         Corner Grocer;05-01-2026;-23,40;Card payment
         "Smith; Jones";25-01-2026; 2.400,00 ;"said ""hi"""
 
-        Nobody;1-2-2026;0,5
+        Nobody;01-02-2026;0,5
         """
     assert parseStatement(text, format: StatementFormat.CsvText, rules: sampleRules()).show() = """
         2026-01-05 | -23.40 EUR | Corner Grocer | Card payment;
@@ -200,6 +204,10 @@ test "CSV statements that are wrong"
     for text, message in cases do
         let found := parseCsvStatement(text, layout: rules.csv, commodity: rules.commodity)
         assert found.show() = "error: {message}\n", text
+    var layout := rules.csv
+    layout.dateFormat := "dd-bb"
+    let found := parseCsvStatement("Date;Amount\n", layout: layout, commodity: rules.commodity)
+    assert found.show() = "error: date-format 'dd-bb': Unknown pattern letter: b\n"
 
 test "a CAMT.053 statement"
     let text := """

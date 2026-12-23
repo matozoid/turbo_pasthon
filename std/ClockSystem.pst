@@ -1,0 +1,77 @@
+unit ClockSystem
+
+{ What `Clock` asks of the system, on Linux: the time from `clock_gettime`, and the zones from the TZif files of tzdata. Programs use `Clock`. }
+
+uses C, Env, Files, LibC, Paths, Strings, Time
+
+const
+    { `clock_gettime`'s clocks: the time of day, and one that only goes forward. }
+    RealTime = 0
+    Monotonic = 1
+
+{ The time of day. }
+export unsafe function systemTime(): Instant
+    var ts := Timespec(sec: 0, nsec: 0)
+    _ := clockGettime(CInt(RealTime), ts: addr(var ts))
+    return Instant.ofEpochSecond(Integer(ts.sec), nanoseconds: Integer(ts.nsec))
+
+{ Nanoseconds since the system's start, without the time that it was suspended. }
+export unsafe function monotonicTime(): Integer
+    var ts := Timespec(sec: 0, nsec: 0)
+    _ := clockGettime(CInt(Monotonic), ts: addr(var ts))
+    return Integer(ts.sec) * 1_000_000_000 + Integer(ts.nsec)
+
+{ The directory with the tzdata files: `TZDIR`, or `/usr/share/zoneinfo`. }
+function zoneDirectory(): Path
+    let own := env("TZDIR").getOr("")
+    return path(if own <> "" then own else "/usr/share/zoneinfo")
+
+{ The region `name` from the tzdata files. }
+export unsafe function region(name: String): Result[ZoneId, String]
+    let unknown := "Unknown time-zone ID: {name}"
+    if name.find("..") is Some(_) or name.find("//") is Some(_) then return Err(unknown)
+    let file := zoneDirectory().resolve(name)
+    if file.fileInfo() is Err(_) or file.isDirectory() then return Err(unknown)
+    return readZone(file, name: name)
+
+unsafe function readZone(file: Path, name: String): Result[ZoneId, String]
+    let data := try file.readBytes()
+    return case tzif(name, data: data) of
+        Ok(z): Ok(z)
+        Err(e): Err("{file}: {e}")
+
+{ The names of the regions in the tzdata files. }
+export unsafe function regionNames(): List[String]
+    var names: List[String] := []
+    addNames(var names, directory: zoneDirectory(), prefix: "")
+    return names
+
+{ Adds the zones in `directory`. Those of `posix` and `right` are the same ones again, and other names are no regions. }
+unsafe procedure addNames(var names: List[String], directory: Path, prefix: String)
+    for name in directory.listDirectory().getOr([]) do
+        let file := directory.resolve(name)
+        let id := "{prefix}{name}"
+        if file.isDirectory() then
+            if not (id in ["posix", "right"]) then addNames(var names, directory: file, prefix: "{id}/")
+        else if isRegionName(id) and not (id in ["localtime", "posixrules", "Factory"]) then
+            if readZone(file, name: id) is Ok(_) then names.add(id)
+
+{ The zone that `TZ` says, or else the one that `/etc/localtime` links to. }
+export unsafe function zoneOfSystem(): Result[ZoneId, String]
+    var tz := env("TZ").getOr("")
+    if tz.startsWith(prefix: ":") then
+        tz := tz.slice(1, stop: tz.byteLength())
+    if tz = "" then
+        let link := path("/etc/localtime")
+        return readFile(link.realPath().getOr(link))
+    if tz.startsWith(prefix: "/") then return readFile(path(tz))
+    if ZoneId.parse(tz, find: (n) => region(n)) is Ok(z) then return Ok(z)
+    return posixZone(tz)
+
+{ The zone in `file`, whose name is what stands behind `/zoneinfo/` in its path. }
+unsafe function readFile(file: Path): Result[ZoneId, String]
+    let text := file.toString()
+    let name := case text.find("/zoneinfo/") of
+        Some(at): text.slice(at + 10, stop: text.byteLength())
+        None: text
+    return readZone(file, name: name)

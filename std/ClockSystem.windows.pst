@@ -1,17 +1,14 @@
-unit Clock
+unit ClockSystem
 
-{ The system's clock and time zones on Windows (#34), for `Time`'s values: `now` from
-  `GetSystemTimePreciseAsFileTime`, the monotonic clock from `QueryPerformanceCounter`, and
-  the IANA time zones by name (`zone`) from the ICU that Windows has had since Windows 10
-  1903 (`icu.dll`). Windows keeps no tzdata files, and its own time zone API knows only
-  Windows' zones ("W. Europe Standard Time"), each standing for many IANA zones, with rules
-  for a few years back at most. ICU holds the tz database, history included, and Windows
-  Update keeps it current. A program that reads a zone needs `icu.dll` to start; one that
-  only takes the time doesn't. ICU gives the offsets, not tzdata's abbreviations: a zone
-  has the short name ICU's English gives it now (`EST`, `GMT`), for its present standard
-  and daylight saving time, and else the offset (`+01`), as tzdata writes one. }
+{ What `Clock` asks of Windows (#34): the time from `GetSystemTimePreciseAsFileTime`, the monotonic clock from `QueryPerformanceCounter`, and
+  the IANA time zones by name from the ICU that Windows has had since Windows 10 1903 (`icu.dll`). Programs use `Clock`. Windows keeps no
+  tzdata files, and its own time zone API knows only Windows' zones ("W. Europe Standard Time"), each standing for many IANA zones, with
+  rules for a few years back at most. ICU holds the tz database, history included, and Windows Update keeps it current. A program that reads a
+  zone needs `icu.dll` to start; one that only takes the time doesn't. ICU gives the offsets, not tzdata's abbreviations: a zone has the short
+  name ICU's English gives it now (`EST`, `GMT`), for its present standard and daylight saving time, and else the offset (`+01`), as tzdata
+  writes one. }
 
-uses C, LibC, Strings, Env, Binary, Time, Win32
+uses Binary, C, Env, LibC, Strings, Time, Win32
 
 const
     { A FILETIME counts 100-nanosecond intervals from 1601-01-01 UTC, this many seconds
@@ -27,6 +24,8 @@ const
     NextTransition = 0
     ShortStandard = 1
     ShortDst = 3
+    { What ICU calls a zone that it doesn't know. }
+    NoZone = "Etc/Unknown"
     { UTF-16 units in the buffers for zone ids and names. }
     NameSize = 128
     { Where the transitions start, in milliseconds since 1970: before any zone's first. }
@@ -76,6 +75,14 @@ external "icu.dll"
         capacity: CInt,
         status: Ptr[CInt],
     ): CInt
+    symbol("ucal_openTimeZoneIDEnumeration") function ucalOpenTimeZoneIdEnumeration(
+        kind: CInt,
+        region: Pointer,
+        rawOffset: Pointer,
+        status: Ptr[CInt],
+    ): Pointer
+    symbol("uenum_unext") function uenumUnext(all: Pointer, length: Ptr[CInt], status: Ptr[CInt]): Ptr[UInt16]
+    symbol("uenum_close") procedure uenumClose(all: Pointer)
     symbol("ucal_getDSTSavings") function ucalGetDstSavings(zoneId: Ptr[UInt16], status: Ptr[CInt]): CInt
 
 type
@@ -93,21 +100,15 @@ type
         stdOffset: Integer
         dstOffset: Integer
 
-{ The current time from the system's clock, `GetSystemTimePreciseAsFileTime`. }
-export unsafe function now(): Instant
+{ The time of day. }
+export unsafe function systemTime(): Instant
     var t := Int64(0)
     getSystemTimePreciseAsFileTime(addr(var t))
     let ticks := Integer(t)
-    return ofEpochSecond(ticks div 10_000_000 - FileTimeEpoch, nanoseconds: ticks mod 10_000_000 * 100)
+    return Instant.ofEpochSecond(ticks div 10_000_000 - FileTimeEpoch, nanoseconds: ticks mod 10_000_000 * 100)
 
-{ Milliseconds on the monotonic clock: counted from a fixed point (on Windows, the
-  performance counter's, `QueryPerformanceCounter`), and never set back or forward as the
-  time of day can be. For timing, time-outs and animations; `now` is for dates. }
-export unsafe function monotonicMilliseconds(): Integer
-    return monotonicNanoseconds() div 1_000_000
-
-{ Nanoseconds on the monotonic clock (`monotonicMilliseconds`). }
-export unsafe function monotonicNanoseconds(): Integer
+{ Nanoseconds since the performance counter's start. }
+export unsafe function monotonicTime(): Integer
     var count := Int64(0)
     var frequency := Int64(0)
     _ := queryPerformanceCounter(addr(var count))
@@ -119,9 +120,9 @@ export unsafe function monotonicNanoseconds(): Integer
 { The IANA time zone `name`, such as `Europe/Amsterdam`, from ICU's copy of the tz
   database: its offsets over time, and after its last transition before 2038 its rule
   for every year, where ICU's transitions follow one (else its transitions up to 2200). }
-export unsafe function zone(name: String): Result[Zone, String]
-    if name.byteLength() = 0 or name.byteLength() >= NameSize then
-        return Err("invalid time zone name '{name}'")
+export unsafe function region(name: String): Result[ZoneId, String]
+    let unknown := "Unknown time-zone ID: {name}"
+    if name = "" or name.byteLength() >= NameSize or name = NoZone then return Err(unknown)
     let id := toWide(name)
     defer freeWide(id)
     var status := CInt(0)
@@ -136,14 +137,14 @@ export unsafe function zone(name: String): Result[Zone, String]
         isSystemId: addr(var system),
         status: addr(var status),
     )
-    if status > 0 or system = 0 then return Err("unknown time zone '{name}'")
+    if status > 0 or system = 0 then return Err(unknown)
     let cal := ucalOpen(id, len: -1, locale: "en".toCString(), kind: CInt(Gregorian), status: addr(var status))
     if status > 0 then
         return Err("ICU can't open time zone '{name}' (error {status})")
     defer ucalClose(cal)
     let horizon := startOfYear(2200)
     let shifts := transitions(cal, limit: horizon)
-    ucalSetMillis(cal, millis: Real(now().epochSecond()) * 1000.0, status: addr(var status))
+    ucalSetMillis(cal, millis: Real(systemTime().epochSecond()) * 1000.0, status: addr(var status))
     let stdOffset := Integer(ucalGet(cal, field: CInt(ZoneOffsetField), status: addr(var status))) div 1000
     let savings := Integer(ucalGetDstSavings(id, status: addr(var status))) div 1000
     let names := Names(
@@ -158,7 +159,7 @@ export unsafe function zone(name: String): Result[Zone, String]
 
 { The first day of `year`, 00:00 UTC, in seconds since 1970. }
 function startOfYear(year: Integer): Integer
-    return localDateTime(localDate(year, 1, 1), time: midnight()).toInstant().epochSecond()
+    return localDate(year, month: 1, day: 1).toEpochDay() * 86_400
 
 { The zone's time before its first transition, then at each transition up to `limit`. }
 unsafe function transitions(cal: Pointer, limit: Integer): List[Shift]
@@ -301,23 +302,23 @@ function posixRule(this: List[Shift], names: Names): Option[String]
     for b in dayRules(dst.at, before: this[begins - 1].offset) do
         for e in dayRules(std.at, before: this[ends - 1].offset) do
             let rule := "{times},{b},{e}"
-            if posixZone(rule) is Ok(z) and z.follows(shifts: this, from: from) then
+            if posixZone(rule) is Ok(z) and z.rules().follows(shifts: this, from: from) then
                 return Some(rule)
     return None
 
 { Whether `this` gives the last of `shifts` before `from`, then each one from `from` on for
   `RuleYears` years, and nothing between them. }
-function follows(this: Zone, shifts: List[Shift], from: Integer): Boolean
+function follows(this: ZoneRules, shifts: List[Shift], from: Integer): Boolean
     let last := startOfYear(2038 + RuleYears)
     var k := from - 1
     var count := 0
     while k < shifts.length() and shifts[k].at < last do
         let s := shifts[k]
-        let i := ofEpochSecond(s.at)
-        if this.offsetAt(i: i) <> s.offset or this.isDstAt(i: i) <> s.dst then
+        let i := Instant.ofEpochSecond(s.at)
+        if this.offset(i).totalSeconds() <> s.offset or this.isDaylightSavings(i) <> s.dst then
             return false
         if k >= from then
-            if this.offsetAt(i: ofEpochSecond(s.at - 1)) <> shifts[k - 1].offset then
+            if this.offset(Instant.ofEpochSecond(s.at - 1)).totalSeconds() <> shifts[k - 1].offset then
                 return false
             inc(var count)
         inc(var k)
@@ -328,17 +329,18 @@ function follows(this: Zone, shifts: List[Shift], from: Integer): Boolean
   of a week of its month (week 5 being the month's last), or the day before at 24:00 and
   later, or the day after before 0:00, as some of tzdata's rules have it (`M10.5.4/24`). }
 function dayRules(at: Integer, before: Integer): List[String]
-    let t := ofEpochSecond(at).toLocalDateTime(offsetSeconds: before)
-    let seconds := t.hour() * 3600 + t.minute() * 60 + t.second()
+    let t := LocalDateTime.ofEpochSecond(at + before, nanosecond: 0, offset: utc())
+    let seconds := t.toLocalTime().toSecondOfDay()
     var rules: List[String] := []
     for days in [0, -1, 1] do
-        let d := t.date().plusDays(days: days)
-        let wd := (Integer(d.weekday()) + 1) mod 7
+        let d := t.toLocalDate().plusDays(days)
+        let wd := d.dayOfWeek().value() mod 7
+        let month := d.month().value()
         let time := posixTime(seconds - days * 86_400)
-        if d.day() <= 28 then
-            rules.add("M{d.month()}.{(d.day() - 1) div 7 + 1}.{wd}/{time}")
-        if d.day() + 7 > monthLength(d.year(), month: d.month()) then
-            rules.add("M{d.month()}.5.{wd}/{time}")
+        if d.dayOfMonth() <= 28 then
+            rules.add("M{month}.{(d.dayOfMonth() - 1) div 7 + 1}.{wd}/{time}")
+        if d.dayOfMonth() + 7 > d.lengthOfMonth() then
+            rules.add("M{month}.5.{wd}/{time}")
     return rules
 
 { A time or offset as a POSIX TZ rule writes it: `[-]h[:mm[:ss]]`. }
@@ -355,52 +357,33 @@ function posixTime(seconds: Integer): String
 { The system's time zone: the one `TZ` names (an IANA name, or a rule in the form the C
   runtime's `_tzset` reads, such as `PST8PDT`), or else Windows' own time zone, under the
   IANA name ICU gives it. }
-export unsafe function systemZone(): Result[Zone, String]
+export unsafe function zoneOfSystem(): Result[ZoneId, String]
     var tz := env("TZ").getOr(default: "")
     if tz.startsWith(prefix: ":") then
         tz := tz.slice(1, stop: tz.byteLength())
     if tz.byteLength() > 0 then
-        if zone(tz) is Ok(z) then return Ok(z)
+        if ZoneId.parse(tz, find: (n) => region(n)) is Ok(z) then return Ok(z)
         return posixZone(tz)
     var status := CInt(0)
     let buf := cast[Ptr[UInt16]](malloc(CSize(2 * NameSize)))
     let n := ucalGetDefaultTimeZone(buf, capacity: CInt(NameSize), status: addr(var status))
     let name := if status > 0 then "" else ofWide(buf, count: Integer(n))
     free(cast[Pointer](buf))
-    if name.byteLength() = 0 or name = "Etc/Unknown" then
+    if name.byteLength() = 0 or name = NoZone then
         return Err("Windows' time zone has no IANA name")
-    return zone(name)
+    return region(name)
 
-{ The current time in zone `z`. }
-export unsafe function now(z: Zone): DateTime
-    return now().inZone(z: z)
-
-{ Reads ISO-8601 text with an offset and an optional zone name in brackets, such as
-  `2026-11-10T09:30:00+01:00[Europe/Amsterdam]`, the name's zone read with `zone`
-  (`DateTime.parse` of `Time` with a `find`). }
-export unsafe function parse(s: String): Result[DateTime, String]
-    return DateTime.parse(s, find: (name) => zone(name))
-
-{ `zone`, under a name that a parameter called `zone` doesn't hide. }
-unsafe function icuZone(name: String): Result[Zone, String]
-    return zone(name)
-
-{ Reads `s` with `pattern`, as `DateTime.parse` of `Time` does, a zone name
-  (`ZZZ`) read with `zone`: `DateTime.parse("10-12-2026 23:42 Europe/Amsterdam",
-  pattern: "dd-MM-yyyy HH:mm ZZZ", zone: utc())`. Without a name or an offset in the
-  text, the time is in `zone`. }
-export unsafe function parse(
-    s: String,
-    pattern: String,
-    zone: Zone,
-    names: DateNames := English,
-    defaultYear: Integer := 2000,
-): Result[DateTime, String]
-    return DateTime.parse(
-        s,
-        pattern: pattern,
-        zone: zone,
-        find: (name) => icuZone(name),
-        names: names,
-        defaultYear: defaultYear,
-    )
+{ The names of the regions in ICU's copy of the tz database. }
+export unsafe function regionNames(): List[String]
+    var status := CInt(0)
+    var names: List[String] := []
+    let all := ucalOpenTimeZoneIdEnumeration(0, region: NullPointer, rawOffset: NullPointer, status: addr(var status))
+    if status > 0 then return names
+    defer uenumClose(all)
+    while true do
+        var length := CInt(0)
+        let next := uenumUnext(all, length: addr(var length), status: addr(var status))
+        if isNull(next) or status > 0 then break
+        let name := ofWide(next, count: Integer(length))
+        if isRegionName(name) and name <> NoZone then names.add(name)
+    return names

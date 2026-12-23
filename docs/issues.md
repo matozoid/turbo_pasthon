@@ -2590,6 +2590,50 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+### #454 A check looks into the routines of std that a program doesn't use
+
+compiler · speed · filed 2026-12-22, measured for #452
+
+`pst check` and `pst build` check the body of each routine of each unit that a program uses, directly or not, at some 35 µs a line. A program
+that uses only `Files` checks the 4700 lines of `Time` for one type: 0.17 of its 0.32 s. Release builds leave the code out, so what is made is the
+same.
+
+Proposed by Claude: for a unit of std or lib that the program doesn't have in its own directory, check the bodies only of what is called, from the
+program on. A fault in another body is then not reported, but those are std's own, and `pst check std` finds them. To look at first: what
+`Reflect`, hooks and the language server need of a body that nobody calls.
+
+### #453 Investigate: the date and time features of the JDK that ThreeTen-Backport doesn't have
+
+library · request · filed 2026-12-22, by the user
+
+`java.time` came with Java 8, and the backport, whose source #452 reads, has the features of then. The JDK has gone on since. To
+investigate: what is new in `java.time` and its subpackages in the later versions, up to the newest JDK and not only the installed
+Java 21, and what of it ours should have.
+
+Known so far, from comparing the public methods of the backport with Java 21 for #452:
+
+- `Duration`: `isPositive`, `truncatedTo`. `LocalDate`: `datesUntil`, `ofInstant`, `toEpochSecond`. `LocalTime`: `ofInstant`,
+  `toEpochSecond`. `OffsetTime`: `toEpochSecond`. `Clock`: `tickMillis`. The interface `InstantSource`.
+- `DateTimeFormatter`: `localizedBy`, `ofLocalizedPattern`. `DateTimeFormatterBuilder`: `appendDayPeriodText`, `appendGenericZoneText`.
+- Behaviour that changed without a new method, such as the rounding of `Duration.toMillis` and an `Instant` read with an offset: see
+  #452.
+
+To do: go through the release notes and the `@since` tags of the API documentation for each version after 8, complete this list, also
+with changed behaviour, and say for each whether #452 has it already, should take it in, or leaves it out and why. What is newer than
+Java 21 can't be compared with the installed Java; that needs a newer JDK, to be asked for first.
+
+## Closed
+
+### #455 A program with the name of a standard unit takes the place of that unit for `toString`
+
+compiler · filed 2026-12-22, found by the case build.ir while building #452
+
+`program Numbers` with a unit in `uses` that shows a `BigInt` was `E0421`, "BigInt can't be shown in a string: its unit, 'Numbers', has no 'function
+toString'", in the file of that unit: the compiler looked for the unit of a type by its name, and found the program. It came up as `Time` uses
+`Numbers` now.
+
+**Done 2026-12-22:** the unit of a type is found by its file.
+
 ### #452 All of date and time after `java.time`: the types of the JDK, and what they do
 
 library · request · filed 2026-12-22, by the user; split from #258
@@ -2648,30 +2692,63 @@ Proposed: port the tests of ThreeTen-Backport, with its notice, and its source i
 each method in Pasthon is in docs/java-time.md, agreed the same day. Where the JDK has
 gone on since, the installed Java 21 is asked, and its answers are kept as the expected ones, so that our tests don't need Java.
 
+**Done 2026-12-23**: all of it is built, and stands in the place of the old `Time` and `Clock`: `Time` has the types and their arithmetic, `Clock` the
+clocks, `now` and the system's zones, `TimeFormat` the formatter, its builder and `DateNames`, with English built in (`dateNames(locale)` of `lib/icu`
+gives other languages), and `Calendars` the Japanese, Minguo, Thai Buddhist and Hijrah calendars. What differs between Linux and
+Windows is in `ClockSystem`. The case std.java-time makes the same calls in Java and in Pasthon and compares the answers. What it found:
+
+- The JDK of now isn't ThreeTen-Backport in all: `Duration.toMillis` and `Instant.until` round toward zero, quarters are added as years
+  first, an `Instant` is read with an offset. Java 21 is followed.
+- **A fault of the JDK**: `LocalDateTime.plus(256, HALF_DAYS)` adds 1 day, where 128 is right, as its `Instant` does. Its newest source
+  has it too. The user, 2026-12-22: ours is correct, so it adds 128.
+- `until` is a word of the language, so `until(end, unit)` is `unitsUntil`, and `until(date)` is `periodUntil`.
+- `Period.parse` of the JDK lets an `ArithmeticException` out for some numbers that are too large. Ours is an `Err`, as for each text.
+- Two more faults of the JDK, which ours hasn't: `LocalDateTime.with` of a week-based year throws a `ClassCastException`, and `range` of a
+  week field throws for a date in the outermost weeks of the range.
+- `ofDays` and `ofHours` are of `Duration` alone. A `Period` of days is `period(days: n)`, an offset `zoneOffset(hours: 1, minutes: 30)`.
+- The calls that panic have the JDK's messages, with our names of the fields (`NanosecondOfSecond`).
+- The tests of ThreeTen-Backport are translated by a program, `port/port.sh` in the case std.java-time-tests: 1281 tests, and those that
+  expect an exception, which make 756 calls (std.java-time-mistakes). 1228 tests or rows are left out, each with its reason in
+  `port/skipped.txt`: most give a `null` or are about Java's serialized form. The tests of the calendars are translated by hand, 26 of
+  them (`JdkCalendars.pst`); the backport's tables of Hijrah dates are of another method than the JDK's, so they aren't. They found
+  two faults that the comparison hadn't: `Duration` plus an amount overflowed at the very edge where the result fits, and
+  `LocalTime.ofInstant` panicked for the first and the last instants. The tests of the formatter's inner classes are in
+  `port/parsers.pst`, written by hand through the public builder, and `Rows.java` adds the rows of the backport's own providers.
+- The formatter follows Java 21 where the backport is older: 12 patterns (`DD`, `F`, `A`, `n`, `N` and longer ones) and the offsets `+H` and
+  `+HMM`. `FormatDamage.pst` of the case std.java-time gives it patterns, texts and numbers at random. That found an instant whose
+  date in its zone is after the year 999999999, and numbers of 19 digits, which panicked; now they are an `Err`, as in Java.
+- Where the formatter differs from Java, on purpose: `z` reads `BST` as `Europe/London`, where Java makes it `Pacific/Bougainville`. The
+  long names of zones (`zzzz`, `Central European Time`) aren't built in: without `lib/icu` they are `GMT+01:00`. `ChronoField.DayOfMonth` has the
+  name `day`, where Java has forgotten it. Added, as a pattern can come from a user: `readPattern`, which is `ofPattern` with a `Result`.
+- The names of `lib/icu` are of a newer CLDR than Java 21's, so a text can differ (`n.Chr.` for `n. Chr.` in Dutch, `Monday 3 August` for
+  `Monday, 3 August` in British English); of 377 texts in 13 languages 31 do. For `ofLocalizedPattern` ICU gives the lengths that were asked
+  (`maandag 3 augustus` for `MMMMEEEEd`), where Java gives the nearest that it has (`ma 3 aug`).
+- The calendars, compared with Java 21: dates, date-times and fields (`CalendarDates.java`), calls that panic (`CalendarMistakes.java`), and 3152 texts written
+  and read (`CalendarText.java`). What differs are faults of Java's, listed in docs/java-time.md; the comparison leaves them out. With `lib/icu`, 924 texts in 11
+  languages: 12 differ, by the newer CLDR (`Hijri Calendar` for `Islamic Calendar`, and the spelling of a month in Persian).
+- Zones, compared for the 591 that Java 21 and the system both have, at tzdata 2026f. 477 have the same offsets at all times. The
+  others differ almost only before 1970, where Java's data gives one zone the history of another (Amsterdam that of Brussels).
+- A TZif file has less than Java's own data, so three things can differ. The **standard offset** has to be derived from the flag for
+  daylight saving time; it isn't Java's in Paris in 1945, in Montevideo in 1923 and 1942, in Rarotonga in 1978, in Dublin from
+  1968 to 1971, and in Windhoek since 2017. The time in a rule is always the one on the clock (`Wall`), where Java's may be in UTC. And
+  `transitions` goes on for a year more in 25 zones before the rules take over. The offsets are the same in each case.
+- Two `Clock`s are equal as in the JDK: the same kind, instant or step, and zone. One made from a function of your own equals only itself. `tick` of the JDK divides by zero in `millis` for a step under a
+  millisecond, which ours doesn't.
+- Input of a user: every `parse` gives an `Err`, whatever the text. Numbers that are out of range (`localDate(2026, month: 2, day: 30)`,
+  `date.plusDays(999_999_999_999)`) panic, where a Java program can catch the exception; `isValidDate` and `isValidTime` ask first.
+  Proposed by Claude: `LocalDate.checked(...)`, `checkedPlus` and `checkedMinus`, each a `Result`. The user, 2026-12-22: no, keep it
+  like this for now.
+- The type that a formatter's `parse(text)` gives is called `ParsedFields`. `Parsed`, its name inside the JDK, is also a type of `Args`, so a program with
+  arguments that writes a date couldn't use both.
+- The Windows form of the zones was run on Linux, on the ICU here, against tzdata: of 597 zones 42 differ, as that ICU is of 2023. Wine has no
+  ICU, so there only the clock is run.
+- A check of a program that uses `Files` takes 0.32 s, where it was 0.15: `Time` is twice as long, and `Files` uses it for the time of a file
+  (#454).
+- `with` takes a `Month`, `DayOfWeek`, `Year`, `YearMonth`, `MonthDay` or an offset too, as in Java, and `Month`, `DayOfWeek` and
+  `ZoneOffset` have `get` of their field.
+
 It changes std's types, so programs that use them change: did, telegram_downloader, deflower and our own examples and libs. The
 release notes tell how.
-
-### #453 Investigate: the date and time features of the JDK that ThreeTen-Backport doesn't have
-
-library · request · filed 2026-12-22, by the user
-
-`java.time` came with Java 8, and the backport, whose source #452 reads, has the features of then. The JDK has gone on since. To
-investigate: what is new in `java.time` and its subpackages in the later versions, up to the newest JDK and not only the installed
-Java 21, and what of it ours should have.
-
-Known so far, from comparing the public methods of the backport with Java 21 for #452:
-
-- `Duration`: `isPositive`, `truncatedTo`. `LocalDate`: `datesUntil`, `ofInstant`, `toEpochSecond`. `LocalTime`: `ofInstant`,
-  `toEpochSecond`. `OffsetTime`: `toEpochSecond`. `Clock`: `tickMillis`. The interface `InstantSource`.
-- `DateTimeFormatter`: `localizedBy`, `ofLocalizedPattern`. `DateTimeFormatterBuilder`: `appendDayPeriodText`, `appendGenericZoneText`.
-- Behaviour that changed without a new method, such as the rounding of `Duration.toMillis` and an `Instant` read with an offset: see
-  the State of #452 on its branch.
-
-To do: go through the release notes and the `@since` tags of the API documentation for each version after 8, complete this list, also
-with changed behaviour, and say for each whether #452 has it already, should take it in, or leaves it out and why. What is newer than
-Java 21 can't be compared with the installed Java; that needs a newer JDK, to be asked for first.
-
-## Closed
 
 ### #456 `Gtk`: an icon of the program's own in the colour of the theme
 
@@ -2684,8 +2761,6 @@ directory of icons that are found by name.
 **Done 2026-12-23**, the second: `ui.addIconPath(directory)`. It serves whatever takes the name of an icon, so buttons, toggles, links and menus. A
 file gets the colour if its name ends in `-symbolic.svg`; GTK decides that by the name. The test compares pictures of the same red square under
 three names, and did's own icon was drawn in the dark theme.
-
-(#454 and #455 are on the branch `java-time`.)
 
 ### #451 What the AI trial of 2026-12-22 found: no way to find a unit, `pst query` as one line of JSON, gaps in the guide
 

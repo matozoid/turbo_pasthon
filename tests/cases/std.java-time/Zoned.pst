@@ -1,0 +1,167 @@
+program Zoned
+
+{ The same calls as Zoned.java, whose answers are in zoned.txt. }
+
+uses Files, IO, Clock, Time, Paths, Strings
+
+{ The zone from the case's own copy of tzdata, so that the answers don't depend on the system. }
+function find(name: String): Result[ZoneId, String]
+    return tzif(name, data: try path("zones").resolve(name.replace("/", replacement: "_")).readBytes())
+
+function zone(name: String): Result[ZoneId, String]
+    return ZoneId.parse(name, find: n => find(n))
+
+function parsed(s: String): String
+    return case ZonedDateTime.parse(s, find: n => find(n)) of
+        Ok(z): "{z}"
+        Err(e): e
+
+function strict(t: LocalDateTime, o: ZoneOffset, z: ZoneId): String
+    return case ofStrict(t, offset: o, zone: z) of
+        Ok(x): "{x}"
+        Err(e): e
+
+function sign(o: Order): Integer
+    return Integer(o) - 1
+
+procedure sayTransition(t: ZoneOffsetTransition)
+    writeln("{t} {t.instant()} {t.toEpochSecond()} {t.dateTimeBefore()} {t.dateTimeAfter()} {t.offsetBefore()} {t.offsetAfter()} {t.duration()} {t.isGap()} {t.isOverlap()} {t.isValidOffset(t.offsetAfter())}")
+
+let zones := (
+    for s in [
+        "Europe/Brussels",
+        "Australia/Lord_Howe",
+        "Asia/Gaza",
+        "America/Sao_Paulo",
+        "Africa/Casablanca",
+        "Etc/GMT-2",
+        "UTC",
+        "GMT+01:30",
+        "Z",
+    ]
+    do zone(s).value()
+)
+let home := zones[0]
+let seconds := [
+    -5_000_000_000,
+    100_000_000,
+    819_900_000,
+    1_780_000_000,
+    7_000_000_000,
+]
+var many: List[ZonedDateTime] := []
+for z in zones do
+    let r := z.rules()
+    writeln("{z} {z.normalize()} {r} {r.isFixedOffset()}")
+    var locals: List[LocalDateTime] := []
+    for s in seconds do
+        let i := Instant.ofEpochSecond(s, nanoseconds: 5_000_000)
+        writeln("{i} {i.atZone(z)} {LocalDateTime.ofInstant(i, zone: z)} {LocalDate.ofInstant(i, zone: z)} {LocalTime.ofInstant(i, zone: z)} {OffsetDateTime.ofInstant(i, zone: z)} {OffsetTime.ofInstant(i, zone: z)} {r.standardOffset(i)} {r.daylightSavings(i)} {r.isDaylightSavings(i)}")
+        locals.add(LocalDateTime.ofInstant(i, zone: z))
+        for near in [r.nextTransition(i), r.previousTransition(i)] do
+            if near is Some(t) then
+                sayTransition(t)
+                let a := if t.isGap() then t.dateTimeBefore() else t.dateTimeAfter()
+                let b := if t.isGap() then t.dateTimeAfter() else t.dateTimeBefore()
+                for x in [a.minusNanoseconds(1), a, a.plusMinutes(10), b.minusNanoseconds(1), b, b.plusSeconds(1)] do
+                    locals.add(x)
+    locals.sort()
+    let early := zoneOffset(hours: -18)
+    for k := 0 to locals.length() - 1 do
+        let l := locals[k]
+        if k > 0 and l = locals[k - 1] then continue
+        let o := r.offset(l)
+        let t := r.transition(l)
+        let later := if t is Some(x) then x.offsetAfter() else o
+        let valid := (for v in r.validOffsets(l) do "{v};").join()
+        let x := l.atZone(z)
+        let y := ofLocal(l, zone: z, preferred: Some(later))
+        writeln("{l} {o} {valid} {t is Some(_)} {r.isValidOffset(l, offset: later)} {x} {y} {x = y} {x.withLaterOffsetAtOverlap()} {y.withEarlierOffsetAtOverlap()} {l.atOffset(later).atZoneSimilarLocal(z)} {l.atOffset(later).atZoneSameInstant(z)} {strict(l, o: later, z: z)} {strict(l, o: early, z: z)} {l.toLocalDate().atStartOfDay(z)}")
+        writeln("{x.plusHours(1)} {x.minusHours(1)} {y.plusDays(1)} {y.minusDays(1)} {y.plusMonths(6)} {y.minusWeeks(3)} {y.plusYears(1)} {y.minusSeconds(1)} {y.plusMinutes(90)} {y.plusNanoseconds(1)} {y + ofDays(1)} {y - period(days: 1)} {y.plusUnits(3, unit: IsoUnit.QuarterYears)} {y.minusUnits(5, unit: IsoUnit.QuarterYears)} {y.plusUnits(1, unit: IsoUnit.WeekBasedYears)} {y.plusUnits(1, unit: ChronoUnit.HalfDays)} {y.minusUnits(1, unit: ChronoUnit.Decades)}")
+        writeln("{y.withHour(2)} {y.withMinute(30)} {y.withSecond(1)} {y.withNanosecond(1)} {y.withDayOfMonth(26)} {y.withMonth(3)} {y.withYear(2024)} {y.withDayOfYear(85)} {y.truncatedTo(ChronoUnit.Hours)} {y.truncatedTo(ChronoUnit.Days)} {y.with(localTime(2, minute: 30))} {y.with(localDate(2026, month: 3, day: 29))} {y.with(l)} {y.with(l.atOffset(early))} {y.with(Instant.ofEpochSecond(0))} {y.with(later)} {y.with(early)} {y.with(Month.October)} {y.with(DayOfWeek.Sunday)} {y.with(lastDayOfMonth())}")
+        writeln("{y.with(ChronoField.InstantSeconds, value: 1)} {y.with(ChronoField.OffsetSeconds, value: o.totalSeconds())} {y.with(ChronoField.MinuteOfDay, value: 150)} {y.with(IsoField.QuarterOfYear, value: 1)} {y.get(ChronoField.OffsetSeconds)} {y.get(ChronoField.InstantSeconds)} {y.get(ChronoField.HourOfDay)} {y.range(ChronoField.DayOfMonth)} {y.toEpochSecond()} {y.toInstant()} {y.toOffsetDateTime()} {y.withFixedOffsetZone()} {y.withZoneSameInstant(home)} {y.withZoneSameLocal(home)} {y.toLocalDate()} {y.toLocalTime()} {y.hour()}")
+        if many.length() < 25 and l.second() mod 7 = 0 then many.add(y)
+for a in many do
+    for b in many do
+        writeln("{sign(compare(a, b: b))} {a.isBefore(b)} {a.isAfter(b)} {a.isEqual(b)} {a = b} {Duration.between(a, b: b)} {a.unitsUntil(b, unit: ChronoUnit.Days)} {a.unitsUntil(b, unit: ChronoUnit.Months)} {a.unitsUntil(b, unit: ChronoUnit.Hours)} {a.unitsUntil(b, unit: ChronoUnit.HalfDays)} {a.unitsUntil(b, unit: IsoUnit.QuarterYears)} {a.unitsUntil(b, unit: IsoUnit.WeekBasedYears)}")
+for s in [
+    "Z", "z", "UTC", "GMT", "UT", "UTC+1", "UTC+01:00", "GMT-3", "UT+0", "UTC+0", "UTC+", "UTC+25", "A", "", "+01:00",
+    "-3", "Eur ope", "../etc/passwd", "/etc/localtime", "1ab", "UTC01:00", "GMT+18:30",
+] do
+    case zone(s) of
+        Ok(z): writeln("'{s}' {z}")
+        Err(e): writeln("'{s}' {e}")
+for s in [
+    "+02:00[Europe/Brussels]", "+01:00[Europe/Brussels]", "[Europe/Brussels]", "Z[UTC]", "Z", "+02:00",
+    "+02:00[+02:00]", "+02:00[+01:00]", "+02:00[UTC+02:00]", "+02:00[UTC+01:00]", "+02:00[GMT+2]",
+    "+02:00[europe/brussels]", "+02:00[Nowhere]", "+02:00[Europe/Brussels", "+02:00[]", "+02:00[Europe/Brussels]x",
+    "z[Z]", "+02:00[z]", "+02:00[Etc/GMT-2]", "+02:00[UTC]", "+02", "", "+02:00 [Europe/Brussels]", "+02:00[UTC+0200]",
+    "+02:00[UT+02]", "+02:00[Europe]", "+02:00[UTC+01:30:15]", "+02:00[+19:00]", "+19:00[Europe/Brussels]",
+] do
+    writeln("'{s}' {parsed("2026-07-15T12:00{s}")}")
+for s in [
+    "2026-03-29T02:30+01:00[Europe/Brussels]",
+    "2026-03-29T02:30+02:00[Europe/Brussels]",
+    "2026-10-25T02:30+02:00[Europe/Brussels]",
+    "2026-10-25T02:30+01:00[Europe/Brussels]",
+    "2026-10-25T02:30+05:00[Europe/Brussels]",
+    "2026-02-30T00:00+01:00[Europe/Brussels]",
+    "2026-07-15T24:00+02:00[Europe/Brussels]",
+] do
+    writeln("'{s}' {parsed(s)}")
+for z in [home, ZoneId.parse("Z", find: n => find(n)).value()] do
+    for n in [-100, 1_790_000_000] do
+        let f := fixedClock(Instant.ofEpochSecond(n, nanoseconds: 123_456_789), zone: z)
+        var clocks := [
+            f,
+            systemClock(z),
+            tickClock(systemClock(z), every: ofSeconds(1)),
+            tickClock(systemClock(z), every: ofMinutes(1)),
+        ]
+        for d in [
+            ofSeconds(0),
+            ofNanoseconds(1),
+            ofNanoseconds(500_000),
+            ofMilliseconds(1),
+            ofMilliseconds(1500),
+            ofSeconds(1),
+            ofMinutes(1),
+            ofHours(1),
+            ofDays(1),
+        ] do
+            clocks.add(tickClock(f, every: d))
+        for d in [ofSeconds(0), ofNanoseconds(-5), ofDays(400)] do clocks.add(offsetClock(f, by: d))
+        for c in clocks do
+            writeln("{c} {c.withZone(zoneOffset(hours: -5))} {c.zone()}")
+            if "{c}".find("SystemClock") is Some(_) then continue
+            if not ("{c}".find("PT0.0005S") is Some(_)) then writeln("{c.toEpochMillisecond()}")
+            writeln("{c.instant()} {Instant.now(c)} {ZonedDateTime.now(c)} {OffsetDateTime.now(c)} {OffsetTime.now(c)} {LocalDateTime.now(c)} {LocalDate.now(c)} {LocalTime.now(c)} {Year.now(c)} {YearMonth.now(c)} {MonthDay.now(c)}")
+let one := zoneOffset(hours: 1)
+let two := zoneOffset(hours: 2)
+for d in TimeDefinition do
+    for day in [-1, -8, 1, 25] do
+        for w in [None, Some(DayOfWeek.Sunday), Some(DayOfWeek.Thursday)] do
+            for isEnd in [false, true] do
+                let r := zoneOffsetTransitionRule(
+                    Month.March,
+                    dayOfMonthIndicator: day,
+                    dayOfWeek: w,
+                    time: if isEnd then midnight() else localTime(2, minute: 0),
+                    midnightEndOfDay: isEnd,
+                    timeDefinition: d,
+                    standardOffset: one,
+                    offsetBefore: if day > 0 then one else two,
+                    offsetAfter: if day > 0 then two else one,
+                )
+                writeln("{r} {r.isMidnightEndOfDay()} {r.createTransition(2024)} {r.createTransition(2026)}")
+{ the ends of the instants, where the rules have no year any more }
+for z in zones do
+    for i in [
+        Instant.max(),
+        Instant.max().minusSeconds(86_400 * 366),
+        Instant.max().minusSeconds(86_400 * 560),
+        Instant.min(),
+    ] do
+        let next := z.rules().nextTransition(i)
+        let previous := z.rules().previousTransition(i)
+        writeln("{z} {i} {z.rules().offset(i)} {if next is Some(t) then "{t}" else "null"} {if previous is Some(t) then "{t}" else "null"}")

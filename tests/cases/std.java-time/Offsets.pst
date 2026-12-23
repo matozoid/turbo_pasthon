@@ -1,0 +1,215 @@
+program Offsets
+
+{ The same calls as Offsets.java, whose answers are in offsets.txt. }
+
+uses IO, Time, Strings
+
+type
+    { What a date, a time and an instant have in common, by fields. }
+    Temporal = trait
+        function isSupported(this, field: TemporalField): Boolean
+        function get(this, field: TemporalField): Integer
+        function range(this, field: TemporalField): ValueRange
+        function with(this, field: TemporalField, value: Integer): This
+    { The same by units: a trait can't ask for two routines of one name. }
+    Counted = trait
+        function isSupported(this, unit: TemporalUnit): Boolean
+        function plusUnits(this, amount: Integer, unit: TemporalUnit): This
+        function minusUnits(this, amount: Integer, unit: TemporalUnit): This
+        function unitsUntil(this, stop: This, unit: TemporalUnit): Integer
+
+function allFields(): List[TemporalField]
+    var fields: List[TemporalField] := for f in ChronoField do f
+    for f in IsoField do fields.add(f)
+    for f in JulianField do fields.add(f)
+    return fields
+
+function allUnits(): List[TemporalUnit]
+    var units: List[TemporalUnit] := for u in ChronoUnit do u
+    for u in IsoUnit do units.add(u)
+    return units
+
+{ Whether every date takes `v` for `f`: some months have no day 29. }
+function isUsual(f: TemporalField, v: Integer): Boolean
+    if f = ChronoField.DayOfMonth and v > 28 or f = ChronoField.DayOfYear and v > 365 then return false
+    if f = IsoField.DayOfQuarter and v > 90 then return false
+    return v in f.range()
+
+procedure fields[T: Temporal + Printable](t: T, values: List[Integer])
+    for f in allFields() do
+        write("{t.isSupported(f)} ")
+        if t.isSupported(f) then
+            write("{t.get(f)} {t.range(f)} ")
+            for v in values do
+                if isUsual(f, v: v) then write("{t.with(f, value: v)} ")
+    writeln("")
+
+{ Without `with`, for a day of any year, which is no point in time. }
+procedure fields(d: MonthDay)
+    for f in allFields() do
+        write("{d.isSupported(f)} ")
+        if d.isSupported(f) then write("{d.get(f)} {d.range(f)} ")
+    writeln("")
+
+procedure units[T: Counted + Printable](t: T, others: List[T], nanoseconds: Boolean := false)
+    for u in allUnits() do
+        write("{t.isSupported(u)} ")
+        if t.isSupported(u) then
+            if u <> ChronoUnit.Eras then
+                for n in [0, 1, -1, 13, -25] do write("{t.plusUnits(n, unit: u)} {t.minusUnits(n, unit: u)} ")
+            for o in others do
+                if u <> ChronoUnit.Nanoseconds or nanoseconds then write("{t.unitsUntil(o, unit: u)} ")
+    writeln("")
+
+function sign(o: Order): Integer
+    return Integer(o) - 1
+
+function shown[T: Printable](r: Result[T, String]): String
+    return case r of
+        Ok(x): "{x}"
+        Err(e): e
+
+{ Without the reason, which for these the JDK gives as a dump of what it had read. }
+function cut[T: Printable](r: Result[T, String]): String
+    let s := shown(r)
+    return if s.find(" parsed: ") is Some(i) then s.slice(0, stop: i + 7) else s
+
+let os := (
+    for s in [0, 3600, -3600, 5400, -12_600, 20_700, 64_800, -64_800, 1, -1, 5415, -5415, 59, -60]
+    do ofTotalSeconds(s)
+)
+for o in os do
+    write("{o} {o.id()} {o.totalSeconds()} ")
+    for p in os do write("{sign(compare(o, b: p))} ")
+    writeln("")
+writeln("{zoneOffset(hours: -3)} {zoneOffset(hours: 5, minutes: 45)} {zoneOffset(hours: 0, minutes: -30)} {zoneOffset(hours: -1, minutes: -2, seconds: -3)} {ZoneOffset.min()} {ZoneOffset.max()} {utc()}")
+let ls := [
+    localDate(1970, month: 1, day: 1).atTime(0, minute: 0),
+    localDate(2024, month: 2, day: 29).atTime(23, minute: 30, second: 15),
+    localDate(2026, month: 12, day: 31).atTime(12, minute: 0, second: 0, nanosecond: 5_000_000),
+    localDate(0, month: 1, day: 1).atTime(0, minute: 0, second: 0, nanosecond: 1),
+    localDate(-5, month: 7, day: 8).atTime(9, minute: 10),
+    localDate(12_026, month: 5, day: 5).atTime(23, minute: 59, second: 59, nanosecond: 999_999_999),
+]
+var ds: List[OffsetDateTime] := []
+var ts: List[OffsetTime] := []
+for i, l in ls.indexed() do
+    for j, o in os.indexed() do
+        if j mod 3 = i mod 3 then
+            ds.add(l.atOffset(o))
+            ts.add(l.toLocalTime().atOffset(o))
+ds.add(offsetDateTime(ls[0], offset: zoneOffset(hours: 1)))
+ds.add(offsetDateTime(ls[0].minusHours(1), offset: utc()))
+ts.add(offsetTime(noon(), offset: zoneOffset(hours: 1)))
+ts.add(offsetTime(localTime(11, minute: 0), offset: utc()))
+let values := [0, 1, 2, 7, 12, 23, 53, 90, 365, 1234, 86_399, -3600, 20_700]
+let odd := ofSeconds(-100_000, nanoseconds: 7)
+let one := period(years: 1, months: 1, days: 1)
+let z := zoneOffset(hours: 5, minutes: 45)
+let day := localDate(2000, month: 2, day: 3)
+for d in ds do
+    fields(d, values)
+    units(d, others: ds.slice(0, stop: 9))
+    for u in ChronoUnit do
+        if u <= ChronoUnit.Days then write("{d.truncatedTo(u)} ")
+    writeln("{d} {d.toInstant()} {d.toEpochSecond()} {d.offset()} {d.toLocalDateTime()} {d.toLocalDate()} {d.toLocalTime()} {d.toOffsetTime()} {d.withOffsetSameLocal(z)} {d.withOffsetSameInstant(z)} {d.toInstant().atOffset(z)} {ofEpochSecond(d.toEpochSecond(), nanosecond: 7, offset: z)} {d.toLocalDate().atTime(d.toOffsetTime())}")
+    writeln("{d.year()} {d.monthValue()} {d.month().value()} {d.dayOfMonth()} {d.dayOfYear()} {d.dayOfWeek().value()} {d.hour()} {d.minute()} {d.second()} {d.nanosecond()}")
+    writeln("{d.withYear(2023)} {d.withMonth(2)} {d.withDayOfMonth(28)} {d.withDayOfYear(60)} {d.withHour(3)} {d.withMinute(3)} {d.withSecond(3)} {d.withNanosecond(3)} {d.with(day)} {d.with(noon())} {d.with(lastDayOfMonth())}")
+    writeln("{d.plusYears(1)} {d.plusMonths(1)} {d.plusWeeks(1)} {d.plusDays(1)} {d.plusHours(1)} {d.plusMinutes(1)} {d.plusSeconds(1)} {d.plusNanoseconds(1)} {d.minusYears(1)} {d.minusMonths(1)} {d.minusWeeks(1)} {d.minusDays(1)} {d.minusHours(1)} {d.minusMinutes(1)} {d.minusSeconds(1)} {d.minusNanoseconds(1)} {d + odd} {d - odd} {d + one} {d - one}")
+    for e in ds do
+        write("{sign(compare(d, b: e))} {d.isBefore(e)} {d.isAfter(e)} {d.isEqual(e)} {d = e} {Duration.between(d, b: e)} ")
+    writeln("")
+for t in ts do
+    fields(t, values)
+    units(t, others: ts, nanoseconds: true)
+    for u in ChronoUnit do
+        if u <= ChronoUnit.Days then write("{t.truncatedTo(u)} ")
+    writeln("{t} {t.offset()} {t.toLocalTime()} {t.withOffsetSameLocal(z)} {t.withOffsetSameInstant(z)} {t.atDate(day)} {t.toEpochSecond(day)} {t.hour()} {t.minute()} {t.second()} {t.nanosecond()}")
+    writeln("{t.withHour(3)} {t.withMinute(3)} {t.withSecond(3)} {t.withNanosecond(3)} {t.with(noon())} {t.plusHours(25)} {t.plusMinutes(1)} {t.plusSeconds(1)} {t.plusNanoseconds(1)} {t.minusHours(25)} {t.minusMinutes(1)} {t.minusSeconds(1)} {t.minusNanoseconds(1)} {t + odd} {t - odd}")
+    for e in ts do
+        write("{sign(compare(t, b: e))} {t.isBefore(e)} {t.isAfter(e)} {t.isEqual(e)} {t = e} {Duration.between(t, b: e)} ")
+    writeln("")
+let ys := for y in [2026, 2024, 1900, 2000, 1, 0, -1, -4, 12_026, 999, -999_999_999, 999_999_999] do year(y)
+var ms := for y, i in zip(ys.slice(0, stop: 10), b: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) do yearMonth(y.value(), month: i)
+ms.add(yearMonth(2024, month: 2))
+ms.add(yearMonth(2026, month: 12))
+let xs := [
+    monthDay(1, day: 1),
+    monthDay(2, day: 29),
+    monthDay(2, day: 28),
+    monthDay(4, day: 30),
+    monthDay(12, day: 31),
+    monthDay(Month.July, day: 9),
+]
+for y in ys do
+    let far := abs(y.value()) > 99_999  { the other era would be beyond the range }
+    fields(y, if far then [] else [0, 1, 1234])
+    if not far then units(y, others: ys)
+    write("{y} {y.value()} {y.isLeap()} {y.length()} {y.atDay(60)} {y.atMonth(2)} {y.atMonth(Month.May)} ")
+    writeln(if far then "" else "{y.plusYears(3)} {y.minusYears(3)}")
+    for x in xs do write("{y.isValidMonthDay(x)} {y.atMonthDay(x)} ")
+    for e in ys do write("{sign(compare(y, b: e))} ")
+    writeln("")
+let more := period(years: 1, months: 14)
+for m in ms do
+    fields(m, [0, 1, 2, 3, 12, 1234, -5])
+    units(m, others: ms)
+    writeln("{m} {m.year()} {m.monthValue()} {m.month().value()} {m.isLeapYear()} {m.lengthOfMonth()} {m.lengthOfYear()} {m.isValidDay(0)} {m.isValidDay(29)} {m.isValidDay(31)} {m.isValidDay(32)} {m.atDay(28)} {m.atEndOfMonth()} {m.withYear(2000)} {m.withMonth(5)} {m.plusMonths(20)} {m.plusYears(3)} {m.minusMonths(20)} {m.minusYears(3)} {m + more} {m - more} {m.plusUnits(5, unit: IsoUnit.QuarterYears)}")
+    for e in ms do write("{sign(compare(m, b: e))} ")
+    writeln("")
+for x in xs do
+    fields(x)
+    writeln("{x} {x.monthValue()} {x.month().value()} {x.dayOfMonth()} {x.isValidYear(2024)} {x.isValidYear(2026)} {x.atYear(2024)} {x.atYear(2026)} {x.withMonth(2)} {x.with(Month.June)} {x.withDayOfMonth(5)}")
+    for e in xs do write("{sign(compare(x, b: e))} ")
+    writeln("")
+let l := localDate(2024, month: 2, day: 29)
+writeln("{l.toYearMonth()} {l.toYear()} {l.toMonthDay()} {OffsetDateTime.min()} {OffsetDateTime.max()} {OffsetTime.min()} {OffsetTime.max()} {l.toEpochSecond(noon(), offset: z)} {noon().toEpochSecond(l, offset: z)}")
+for s in [
+    "Z", "z", "+1", "+01", "+0130", "+01:30", "+01:30:15", "+013015", "-18:00", "+18:01", "+19", "-00:00", "+1:30",
+    "+01:60", "+01:3", "01:00", "", "+01:30:60", "-01:30:15", "+0", "-1", "+aa", "x01", "+01x30", "+01:30x15",
+    "+01x30:15", "-18:00:01", "-0030", "12345678",
+] do
+    writeln("'{s}' {shown(ZoneOffset.parse(s))}")
+for s in [
+    "2026", "26", "2", "+2026", "+12026", "12026", "-0001", "-1", "2026 ", "", "+", "-", "+1000000000", "1000000000",
+    "abc", "-0", "0", "+0", "00002026", "99999999999", "20x", "+-5",
+] do
+    writeln("'{s}' {shown(Year.parse(s))}")
+for s in [
+    "2026-12", "2026-13", "2026-1", "+12026-12", "12026-12", "-0001-01", "2026", "2026-00", "+1000000000-01",
+    "2026-12-01", "", "2026/12", "+2026-12",
+] do
+    writeln("'{s}' {cut(YearMonth.parse(s))}")
+for s in [
+    "--12-22", "--02-29", "--02-30", "--13-01", "12-22", "--04-31", "--1-01", "--12-2", "--12-22x", "-12-22", "--", "",
+    "--12", "--12/22", "--00-01", "--01-00", "--01-32",
+] do
+    writeln("'{s}' {cut(MonthDay.parse(s))}")
+for o in [
+    "Z", "z", "+01:00", "+01", "+0100", "+1", "+01:30:15", "+013015", "+01:30:1", "+19:00", "-18:00", "+18:00:01", "",
+    "+", "-", "+01:", "+01:3", "+01:60", "+01:30:", "+01:30:60", "+01:30:61", "+60:00", "+61", "+99:00", "-00:00",
+    "+1:30", "Zx", "+01:00 ", "[UTC]",
+] do
+    writeln("'{o}' {shown(OffsetDateTime.parse("2026-12-22T09:30{o}"))} | {cut(OffsetTime.parse("09:30:15{o}"))} | {cut(Instant.parse("2026-12-22T09:30:00{o}"))}")
+for s in [
+    "2026-02-30T09:30Z",
+    "2026-12-22T24:00Z",
+    "2026-12-22 09:30Z",
+    "2026-12-22T09:30:15.5+01:00",
+    "2026-12-22T09:30:15.+01:00",
+    "2026-12-22T9:30Z",
+    "",
+    "2026-02-30T09:30+19:00",
+] do
+    writeln("'{s}' {shown(OffsetDateTime.parse(s))}")
+for s in ["24:00Z", "9:30Z", "09:30.5Z", "09:30:15.5Z", "09:30Z", ""] do writeln("'{s}' {cut(OffsetTime.parse(s))}")
+for s in [
+    "2026-12-22T24:00:00Z", "2026-12-31T24:00:00+01:00", "2026-12-22T24:00:01Z", "2026-12-22T24:00:00.1Z",
+    "2026-12-22T23:59:60Z", "2026-12-22T22:59:60Z", "2026-12-22T23:59:60.5Z", "2026-12-22T09:30:61Z",
+    "2026-13-01T00:00:00Z", "2026-12-22T09:30Z", "+2026-12-22T09:30:00Z", "+1000000001-01-01T00:00:00Z",
+    "+1000000000-02-29T00:00:00Z", "-1000000000-02-29T00:00:00Z", "+12026-01-01T00:00:00Z", "12026-01-01T00:00:00Z",
+    "-1000000000-01-01T00:00:00Z", "-1000000000-01-01T00:00:00+01:00", "-0001-02-28T00:00:00Z", "-0004-02-29T00:00:00Z",
+    "-0001-02-29T00:00:00Z", "2026-12-22T09:30:00.1234567891Z", "2026-12-22", "", "2026-02-30T00:00:00Zx",
+    "2026-12-22t09:30:00,5Z",
+] do
+    writeln("'{s}' {cut(Instant.parse(s))}")

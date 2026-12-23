@@ -376,7 +376,7 @@ Not a `let` for each step only to make lines short.
   ```pascal
   let count := try Integer.parse(text)                        { uses Strings; Real too }
   let mask := try Integer.parse("ff", base: 16)
-  let day := try LocalDate.parse("10-12-2026", pattern: "dd-MM-yyyy")     { uses Time }
+  let day := try LocalDate.parse("10-12-2026", pattern: "dd-MM-uuuu")     { uses Time, TimeFormat }
   let settings := try JsonValue.parse(try file.readText())    { uses Json }
   ```
 
@@ -387,6 +387,18 @@ Not a `let` for each step only to make lines short.
   isn't yours, as an `Integer` or a list? Then the name says what is read, `parsePort(text)`: a `parse`
   of your own for an `Integer` goes before that of std, so `Integer.parse(text)` in it calls itself (`W0822`). One of
   lib that gives a list is called with its unit, `Csv::parse(text)`.
+- Is it about dates or times? `Time` works as `java.time` of Java does, with the same names of types and routines, `of...` and `get...`
+  apart. What day it is comes from `Clock`, and a pattern from `TimeFormat`:
+
+  ```pascal
+  let due := LocalDate.now().plusWeeks(2).with(nextOrSameDayOfWeek(DayOfWeek.Monday))
+  writeln(due.format("EEEE d MMMM uuuu"))
+  let left := LocalDate.now().unitsUntil(due, unit: ChronoUnit.Days)
+  ```
+
+  Does something else read the text? Then give it a pattern: `"{time}"` is `09:30` where the seconds are 0. Is it a day that a user
+  types? Then `31-02-2026` has to be refused, which `ofPattern("dd-MM-uuuu").withResolverStyle(ResolverStyle.Strict)` does; without
+  that it is 28 February.
 - Do the arguments tell which function is meant? Then call it by its name: `ofSeconds(90)`,
   `localDate(2026, 12, 21)`. Do several of one name take the same, and differ only in what they give,
   as with `parse`? Then write the type before the dot, `List[Item].read(text)`, in a generic
