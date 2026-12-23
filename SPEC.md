@@ -5794,7 +5794,7 @@ if localTime(9, minute: 30) < noon() then
 | ask for a part | `d.year()`, `d.month()`, `d.dayOfMonth()`, `d.dayOfWeek()`, `d.dayOfYear()`, `t.hour()`, `t.minute()`, `t.second()`, `t.nanosecond()`, or `x.get(field)` for any field |
 | go to another type | `x.toLocalDate()`, `x.toLocalTime()`, `x.toLocalDateTime()`, `x.toInstant()`, `x.toYearMonth()` |
 | change a part | `d.withDayOfMonth(1)`, `t.withSecond(0)`, `x.with(field, value: n)`, `d.with(lastDayOfMonth())`, `t.truncatedTo(ChronoUnit.Minutes)` |
-| count on | `x + duration`, `x - duration`, `x + period`, `x - period`, `d.plusDays(n)`, `d.minusMonths(n)`, `x.plusUnits(n, unit: u)` |
+| count on | `x + duration`, `x - duration`, `x + period`, `x - period`, `d.plusDays(n)`, `d.minusMonths(n)`, `x.plusUnits(n, unit: u)`; `i.plusSaturating(duration)` stops at the first and last `Instant` |
 | compare | `<`, `<=`, `>`, `>=`, `=` between two of a kind |
 | know what lies between | `between(a, b)`, a `Duration`; `a.periodUntil(b)`, a `Period`; `a.unitsUntil(b, unit: ChronoUnit.Days)`, a number |
 | calculate with durations | `a + b`, `a - b`, `-d`, `d * 3`, `d.dividedBy(2)`, `abs(d)` |
@@ -5836,6 +5836,7 @@ Text by ISO 8601:
   an interval. Fractions have 3, 6 or 9 digits, and years past 9999 a `+`.
 - A `ZonedDateTime` is `2026-11-10T09:30+01:00[Europe/Amsterdam]`, without brackets where the zone is an
   offset, which is `Z` if it is 0.
+- An offset is read as `+01:00` or `+01`, and in an `Instant` also as `+0100`.
 - Reading gives a `Result`, whose error says where the text is wrong or what doesn't exist. An interval can be `start/end`,
   `start/duration` or `duration/end`.
 
@@ -5855,6 +5856,8 @@ writeln(localizedDate(FormatStyle.Long).format(day))         { December 18, 2026
 - `f.parse(s)` gives `ParsedFields`, for a text that can be one of several types: `p.toLocalDate()`, `p.toInstant()`, `p.get(field)`.
 - `dateTimeFormatterBuilder()` makes one in steps, with what no pattern can say: optional parts with a default, `parseCaseInsensitive`,
   a text for each value.
+- After `parseLenient()` of a builder, one space in the pattern is any one space of Unicode in the text, as the no-break space that is
+  often written before `PM`.
 - The names are English. `names` is a `DateNames`, and `dateNames("nl")` of `lib/icu` gives that of another language.
 
 | Letter | Is |

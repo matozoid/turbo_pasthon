@@ -4,7 +4,7 @@ What each public method of the JDK's `java.time` is called in Pasthon. Proposed 
 what #452 was built by. SPEC §14 describes the units; this is for who knows Java, and says where ours differs from it.
 
 The rule is the user's: it functions the same as in the JDK, in Pasthon's style, and no functionality is lost. The methods are
-those that `javap` gives for Java 21.
+those that `javap` gives for Java 27. It was built after Java 21; #453 added what came since.
 
 ## Units
 
@@ -53,13 +53,13 @@ and `isValidTime` stay, to ask first about numbers from outside.
 What the table above doesn't say already.
 
 **`Instant`**: `ofEpochSecond(s, nanoseconds: n)`, `ofEpochMillisecond(ms)` for `ofEpochMilli`; `epochSecond()`, `nanosecond()`,
-`toEpochMillisecond()` for `toEpochMilli`; `atOffset(o)`, `atZone(z)`.
+`toEpochMillisecond()` for `toEpochMilli`; `atOffset(o)`, `atZone(z)`; `plusSaturating(d)`. `Duration.between(a, b)` for the `until` that takes only an `Instant`.
 
 **`Duration`**: `ofDays` to `ofNanoseconds`, `ofUnits(n, unit: u)` for `of`; `Duration.between(a, b)`. `seconds()`, `nanosecond()` for
 `getSeconds` and `getNano`; `toDays()`, `toHours()`, `toMinutes()`, `toSeconds()`, `toMilliseconds()`, `toNanoseconds()`; `toDaysPart()`,
 `toHoursPart()`, `toMinutesPart()`, `toSecondsPart()`, `toMillisecondsPart()`, `toNanosecondsPart()`. `d * n` for `multipliedBy`, `d div n` and
 `d div other` for `dividedBy` if a routine can be `div`, else `dividedBy`; `-d` for `negated`, `abs(d)`. `isZero`, `isPositive`, `isNegative`,
-`withSeconds`, `withNanoseconds`. `getUnits` with `get(unit)`: `units()`.
+`withSeconds`, `withNanoseconds`. `Duration.min()` and `Duration.max()` for `MIN` and `MAX`. `getUnits` with `get(unit)`: `units()`.
 
 **`Period`**: `period(years: 1, months: 2)`, `ofYears(n)`, `ofMonths`, `ofWeeks`, and `period(days: n)` for `ofDays`, so that `ofDays(3)` stays
 a `Duration`; `Period.between(a, b)`; `years()`, `months()`, `days()`,

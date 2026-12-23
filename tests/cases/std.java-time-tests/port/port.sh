@@ -18,7 +18,9 @@ javac -nowarn -parameters -proc:none -d "$rows" -sourcepath "$1/src/main/java:$1
 java -cp "$rows:$1/src/main/resources" Rows "$out/JdkParsers.pst"
 rm -r "$rows"
 ../../../../build/pst fmt "$out" -r > /dev/null
-rm -f ../Jdk*.pst ../../std.java-time-mistakes/Jdk*.pst
+# JdkCalendars.pst is translated by hand, so it stays
+find .. -maxdepth 1 -name 'Jdk*.pst' ! -name JdkCalendars.pst -delete
+rm -f ../../std.java-time-mistakes/Jdk*.pst
 mv "$out"/*Mistakes.pst ../../std.java-time-mistakes/
 mv "$out"/*.pst ..
 mv "$out/skipped.txt" .

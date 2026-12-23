@@ -2590,6 +2590,33 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+### #458 `contains` on a `Map` is an error that doesn't say to write `key in m`
+
+diagnostics, or library · request · filed 2026-12-23, found by Claude while building a game
+
+```pascal
+program HasMap
+
+uses IO
+
+var m: Map[Integer, String] := [:]
+writeln("{m.contains(3)}")
+```
+
+`E0511`: "no overload of 'contains' takes (Map[Integer, String], integer literal); candidates: contains(Set[T], T) ...;
+contains(BitSet[T], T) ...". What is meant is `3 in m`, which works on a `Map` as it does on a `Set`. The message names only the other
+two types, so it reads as if a `Map` can't be asked for a key; the game got a helper with `m.get(key) is Some(_)` because of it.
+
+`"cottage".contains("cot")` and `indexOf` on a `String` get the same bare message with the same candidates, while `"cot" in "cottage"` has a good
+one: "search a string with Strings' 's.find(part: ...)'". The calls could say that too.
+
+Asked for, one of the two:
+
+- the message says it: "to ask whether a 'Map' has a key, write '3 in m'"; or
+- `contains` for a `Map` too, next to those of `Set` and `BitSet` in `System`, so that all three can be asked in the same two ways.
+
+## Closed
+
 ### #453 Investigate: the date and time features of the JDK that ThreeTen-Backport doesn't have
 
 library · request · filed 2026-12-22, by the user
@@ -2625,35 +2652,10 @@ From 9 to 21: the methods listed above are all in ours since #452, `InstantSourc
 
 Nothing else differs, also not in the zones, the calendars' dates and the messages of mistakes.
 
-Proposed by Claude: take in the first six, so that ours is Java 27's, with `until` as a name for `Duration.between` left out. Leave out the names,
-as `lib/icu` has the newest, and the provider. Open: which JDK is the measure from now on, 21 or the newest.
-
-### #458 `contains` on a `Map` is an error that doesn't say to write `key in m`
-
-diagnostics, or library · request · filed 2026-12-23, found by Claude while building a game
-
-```pascal
-program HasMap
-
-uses IO
-
-var m: Map[Integer, String] := [:]
-writeln("{m.contains(3)}")
-```
-
-`E0511`: "no overload of 'contains' takes (Map[Integer, String], integer literal); candidates: contains(Set[T], T) ...;
-contains(BitSet[T], T) ...". What is meant is `3 in m`, which works on a `Map` as it does on a `Set`. The message names only the other
-two types, so it reads as if a `Map` can't be asked for a key; the game got a helper with `m.get(key) is Some(_)` because of it.
-
-`"cottage".contains("cot")` and `indexOf` on a `String` get the same bare message with the same candidates, while `"cot" in "cottage"` has a good
-one: "search a string with Strings' 's.find(part: ...)'". The calls could say that too.
-
-Asked for, one of the two:
-
-- the message says it: "to ask whether a 'Map' has a key, write '3 in m'"; or
-- `contains` for a `Map` too, next to those of `Set` and `BitSet` in `System`, so that all three can be asked in the same two ways.
-
-## Closed
+**Done 2026-12-23**, proposed by Claude, with the user's yes: all of the table but `until`, the names and the provider, and Java 27 is the measure from now on.
+`Newer.java` of the case std.java-time makes 892 lines of calls in Java 27, and ours gives the same, as it does for the older programs of the case. It
+found a fault of ours: `isoInstant()` read an offset past 18 hours. Two things differ in words only: what an error says of an offset that there can't be,
+and the English names, which stay those of Java 21.
 
 ### #457 A `Real` constant with a conversion in it is 0.0 in a program that uses `Workers`
 

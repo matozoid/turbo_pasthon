@@ -355,7 +355,7 @@ export function duration(this: ChronoUnit): Duration
         Centuries: ofSeconds(SecondsPerYear * 100)
         Millennia: ofSeconds(SecondsPerYear * 1000)
         Eras: ofSeconds(SecondsPerYear * 1_000_000_000)
-        Forever: ofSeconds(MaxLong, nanoseconds: 999_999_999)
+        Forever: Duration.max()
 
 { Whether the length of `this` is an estimate: for all from `Days` on, as a day can have 23 or 25 hours. }
 export function isDurationEstimated(this: ChronoUnit): Boolean
@@ -467,6 +467,14 @@ export function withSeconds(this: Duration, seconds: Integer): Duration
 export function withNanoseconds(this: Duration, nanoseconds: Integer): Duration
     assert nanoseconds >= 0 and nanoseconds < NanosecondsPerSecond, "Invalid value for NanoOfSecond (valid values 0 - 999999999): {nanoseconds}"
     return Duration(secs: this.secs, ns: nanoseconds)
+
+{ The longest negative duration that there is. }
+export function min(): Duration
+    return Duration(secs: MinLong, ns: 0)
+
+{ The longest duration that there is, a nanosecond less than 2^63 seconds. }
+export function max(): Duration
+    return Duration(secs: MaxLong, ns: 999_999_999)
 
 export function isZero(this: Duration): Boolean
     return this.secs = 0 and this.ns = 0
@@ -972,7 +980,7 @@ export function range(this: ChronoField): ValueRange
         ProlepticMonth: valueRange(MinYear * 12, maximum: far)
         YearOfEra: valueRange(1, maximum: MaxYear + 1, smallestMaximum: Some(MaxYear))
         Year: valueRange(MinYear, maximum: MaxYear)
-        InstantSeconds: valueRange(MinLong, maximum: MaxLong)
+        InstantSeconds: valueRange(MinSecond, maximum: MaxSecond)
         OffsetSeconds: valueRange(-18 * 3600, maximum: 18 * 3600)
 
 export function range(this: IsoField): ValueRange
@@ -2086,6 +2094,13 @@ export function minus(i: Instant, d: Duration): Instant
     let r := Duration(secs: i.secs, ns: i.ns) - d
     return ofEpochSecond(r.secs, nanoseconds: r.ns)
 
+{ `this` moved by `d`, but not beyond the first and the last instant that there are: `Instant.now().plusSaturating(timeout)` for a
+  timeout that can be of any length. }
+export function plusSaturating(this: Instant, d: Duration): Instant
+    if d.isNegative() then
+        return if d < Duration.between(this, b: Instant.min()) then Instant.min() else this + d
+    return if d > Duration.between(this, b: Instant.max()) then Instant.max() else this + d
+
 export function plusSeconds(this: Instant, seconds: Integer): Instant
     return this + ofSeconds(seconds)
 
@@ -3159,21 +3174,24 @@ function takeMonthDay(var this: Scan): Result[List[Integer], Integer]
 
 { -------------------------------------------------- reading times with an offset }
 
-{ An offset, `Z` or a sign with hours, minutes and seconds between colons. The seconds may be left out, and with
-  `hoursAlone` the minutes too. What comes after a part that isn't whole is left. }
-function takeOffset(var this: Scan, hoursAlone: Boolean := false): Result[Integer, Integer]
+{ An offset, `Z` or a sign with hours, minutes and seconds between colons. The seconds may be left out, and the
+  minutes too. With `compact` the colons may be left out, all of them. What comes after a part that isn't whole is left. }
+function takeOffset(var this: Scan, compact: Boolean := false): Result[Integer, Integer]
     let start := this.pos
     if this.take('Z') then return Ok(0)
     let negative := this.take('-')
     if not negative and not this.take('+') then return Err(start)
     var parts := [0, 0, 0]
+    var colons := true
     for i := 0 to 2 do
         let before := this.pos
-        let there := i = 0 or this.take(':')
+        if i = 1 then
+            colons := not compact or this.at() = ':'
+        let there := i = 0 or not colons or this.take(':')
         let n := if there then this.digits(2).getOr(60) else 60
         if n > 59 then
             this.pos := before
-            if i = 0 or i = 1 and not hoursAlone then
+            if i = 0 then
                 this.pos := start
                 return Err(start)
             break
@@ -3184,7 +3202,7 @@ function takeOffset(var this: Scan, hoursAlone: Boolean := false): Result[Intege
 function isOffset(seconds: Integer): Boolean
     return seconds >= -64_800 and seconds <= 64_800
 
-{ Reads ISO 8601 text such as `2026-11-10T09:30:15+01:00` or `2026-11-10T09:30Z`. }
+{ Reads ISO 8601 text such as `2026-11-10T09:30:15+01:00`, `2026-11-10T09:30+01` or `2026-11-10T09:30Z`. }
 export function parse(text: String): Result[OffsetDateTime, String]
     var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
     let p := case s.takeOffsetDateTime() of
@@ -3199,10 +3217,10 @@ export function parse(text: String): Result[OffsetDateTime, String]
 
 function takeOffsetDateTime(var this: Scan): Result[List[Integer], Integer]
     var parts := try this.takeDateTime()
-    parts.add(try this.takeOffset(hoursAlone: true))
+    parts.add(try this.takeOffset())
     return Ok(parts)
 
-{ Reads ISO 8601 text such as `09:30:15+01:00` or `09:30Z`. }
+{ Reads ISO 8601 text such as `09:30:15+01:00`, `09:30+01` or `09:30Z`. }
 export function parse(text: String): Result[OffsetTime, String]
     var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
     let p := case s.takeOffsetTime() of
@@ -3228,10 +3246,11 @@ function takeInstant(var this: Scan): Result[List[Integer], Integer]
     try this.expect(':')
     parts.add(try this.digits(2))
     parts.add(this.takeFraction())
-    parts.add(try this.takeOffset())
+    parts.add(try this.takeOffset(compact: true))
     return Ok(parts)
 
-{ Reads ISO 8601 text with its seconds and an offset, such as `2026-11-10T09:30:15Z` or `2026-11-10T10:30:15+01:00`. `24:00:00` is
+{ Reads ISO 8601 text with its seconds and an offset, such as `2026-11-10T09:30:15Z` or `2026-11-10T10:30:15+01:00`, which may also be
+  written `+01` or `+0100`. `24:00:00` is
   midnight at the end of the day, and a leap second, `23:59:60`, the second before it. }
 export function parse(text: String): Result[Instant, String]
     var s := Scan(text: text, bytes: text.toBytes(), pos: 0)
