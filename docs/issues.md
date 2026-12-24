@@ -2496,16 +2496,6 @@ into `Stack` for the seeds that end in 4 or 9 and are odd. `pst lsp`, `pst mcp`,
 hover, definition, references and completion know such a label, and nothing had to change. Still to do: the trial on a
 new AI session (rule 4); the other points of this issue.
 
-### #440 After the next release: `plus`, `minus`, `times` and `negate` of the `Bits` types in System
-
-std · filed 2026-12-21, from #438
-
-System has the routines that the operators are (SPEC §4.4) for each number type, so a number meets a trait that asks
-for an operator. The `Bits` types (#438) have none yet: their bodies would be `a + b` on a `Bits8`, which v0.19, the
-seed that builds the compiler with System, refuses (`E0305`). So a generic routine whose trait asks for `plus` doesn't
-take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
-lose "but the `Bits` types".
-
 ### #446 Consider: a `Matrix` in std, and whether it should have to do with the GPU
 
 std · question · filed 2026-12-21, asked by the user
@@ -2560,6 +2550,23 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
 ## Closed
+
+### #440 After the next release: `plus`, `minus`, `times` and `negate` of the `Bits` types in System
+
+std · filed 2026-12-21, from #438
+
+System has the routines that the operators are (SPEC §4.4) for each number type, so a number meets a trait that asks
+for an operator. The `Bits` types (#438) have none yet: their bodies would be `a + b` on a `Bits8`, which v0.19, the
+seed that builds the compiler with System, refuses (`E0305`). So a generic routine whose trait asks for `plus` doesn't
+take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
+lose "but the `Bits` types".
+
+**Done 2026-12-24**, in another way than planned. The plan was `function plus(a, b: Bits8): Bits8` with the body `a + b`, as the other number types
+had it. The user pointed out that this is the wrong way around, as `+` is what stands for `plus`. So the arithmetic of all 14 number types is
+declared in `System`'s block `external "pst"`, without a body, and the compiler makes the same instructions for the routine and for the operator. The checker
+still types the operands of an operator on numbers by itself, and doesn't look `plus` up among its overloads: the rules and messages for operators stay
+what they were. The compiler, Ledger,
+Synth and TimeTour came out byte for byte the same, in debug and release.
 
 ### #444 After the next release: the compiler's routines that only pass on to the variants go
 

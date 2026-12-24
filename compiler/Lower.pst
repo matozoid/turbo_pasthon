@@ -451,7 +451,8 @@ function builtinOf(this: Lay, sym: ref Symbol, m: Match): String
     if n = "bitOf" or n = "ofBit" then
         return if this.env.ordinalRange(this.targ0(m)) is Some(_) then n else ""
     if not this.plain(t) then return ""
-    return if n in ["trunc", "round", "floor", "ceil", "inc", "dec", "popCount"] then n else ""
+    let numeric := ["trunc", "round", "floor", "ceil", "inc", "dec", "popCount"]
+    return if n in numeric or n in Arithmetic then n else ""
 
 { -------------------------------------------------------------------- blocks }
 
@@ -4490,7 +4491,7 @@ function isCalm(this: Lowering, e: Expr, calls: Boolean := false): Boolean
                 if m.sig.kind = "routine" then
                     let name := l.builtinOf(m.sig.sym.value(), m)
                     let quiet := name in ["abs", "min", "max", "length", "byteLength", "charCount", "sqrt", "popCount"]
-                    if not quiet and not (calls and this.calmBody(c)) then
+                    if not quiet and not (name in Arithmetic) and not (calls and this.calmBody(c)) then
                         return false
                 else if not calls or m.sig.kind <> "record" or not l.plainRecord(l.typeOfExpr(e)) then
                     return false  { a record with references may have a destroy hook, which runs where it goes }
@@ -5639,10 +5640,7 @@ function unary(this: ref Lowering, x: Unary, t: Type): Integer
         if f.op[v] = Op.Compare and not f.ty[f.xOf(v)].isReal() then
             return this.put(Op.Compare, Ty.Int, x: f.xOf(v), y: f.yOf(v), n: f.n[v] xor 1)
         return this.arith(Op.Xor, v, f.constant(1))
-    if t.isRealT() then return this.put(Op.Neg, tyOf(t), x: v)
-    if f.isConst(v) and small(f.n[v]) then return this.narrow(f.constant(-f.n[v]), bitsOf(t))
-    if this.l.strict then return this.exact(Op.Sub, f.constant(0), v, t, x.span)
-    return this.narrow(this.put(Op.Neg, Ty.Int, x: v), bitsOf(t))
+    return this.builtin("negate", [v], t, x.span)
 
 function binary(this: ref Lowering, x: Binary, t: Type): Integer
     let l := this.l
@@ -5677,17 +5675,8 @@ function binary(this: ref Lowering, x: Binary, t: Type): Integer
         let cond := conditionOf(op, unsigned)
         if lt.isRealT() then return this.put(Op.Compare, Ty.Int, x: a, y: b, n: cond)
         return this.compared(cond, a, b)
-    if lt.isRealT() then
-        let machine := case op of
-            "+": Op.Add
-            "-": Op.Sub
-            "*": Op.Mul
-            else: Op.Quotient
-        return this.put(machine, tyOf(lt), x: a, y: b)
+    if op in ["+", "-", "*", "/"] then return this.builtin(arithName(op), [a, b], t, x.opSpan)
     case op of
-        "+": return this.exact(Op.Add, a, b, t, x.opSpan)
-        "-": return this.exact(Op.Sub, a, b, t, x.opSpan)
-        "*": return this.exact(Op.Mul, a, b, t, x.opSpan)
         "and": return this.arith(Op.And, a, b)
         "or": return this.arith(Op.Or, a, b)
         "xor": return this.arith(Op.Xor, a, b)
@@ -8016,6 +8005,19 @@ function builtin(this: ref Lowering, name: String, args: List[Integer], t: Type,
     let x := args[0]
     let ty := f.ty[x]
     case name of
+        "plus", "minus", "times", "divide":
+            let op := case name of
+                "plus": Op.Add
+                "minus": Op.Sub
+                "times": Op.Mul
+                else: Op.Quotient
+            if t.isRealT() then return this.put(op, tyOf(t), x: x, y: args[1])
+            return this.exact(op, x, args[1], t, span)
+        "negate":
+            if t.isRealT() then return this.put(Op.Neg, tyOf(t), x: x)
+            if f.isConst(x) and small(f.n[x]) then return this.narrow(f.constant(-f.n[x]), bitsOf(t))
+            if this.l.strict then return this.exact(Op.Sub, f.constant(0), x, t, span)
+            return this.narrow(this.put(Op.Neg, Ty.Int, x: x), bitsOf(t))
         "sqrt":
             return this.put(Op.Sqrt, ty, x: x)
         "abs":

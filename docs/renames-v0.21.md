@@ -18,5 +18,9 @@ program's own directory. A program on an older release first goes to v0.20
 
 ## The libraries
 
+- **`+`, `-`, `*`, `/` and unary `-` on numbers stand for `plus`, `minus`, `times`, `divide` and `negate`** of `System` (SPEC §4.4),
+  as they do on records. The compiler provides those now, for the `Bits` types too, so a generic routine whose trait
+  asks for an operator takes a `List[Bits64]`. Nothing has to change. The panic of `plus(a, b)` that overflows names the
+  line of the call, where it named one of `System`.
 - **`Gtk`**: `ui.naturalWidth(widget)` is the width that a widget needs, and `ui.minimumWidth(widget)` the least that it can have. Nothing
   has to change.

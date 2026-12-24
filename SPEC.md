@@ -828,6 +828,7 @@ external "pst"
 |---|---|
 | the primitive types (§4.1) | `System` |
 | `List`, `Array`, `Weak` | `System` |
+| the arithmetic of the numbers: `plus`, `minus`, `times`, `divide`, `negate` (§4.4) | `System` |
 | the traits `Equatable`, `Ordered`, `Hashable`, `Ordinal`, `Sendable` | `System` |
 | `CString`, `Ptr`, `Pointer` | `C` |
 
@@ -1210,12 +1211,13 @@ Operator routines:
   being the record itself and not a `ref`. No other parameter is `var`, and none has a default.
 - Only a record has them, and a union `equals`, `compare` and `hash` (§4.7): any other, and one for
   an enum, is `E0730`.
-- The numbers, `Char`, `String` and enums have their operators from the compiler. `System`
-  declares the routines for them too, which the operators don't call: `compare(a, b)` gives the
-  `Order` of two integers, reals, characters, texts or members of an enum, and `plus`, `minus`,
-  `times` and `negate` are there for each number type but the `Bits` types, `divide` for `Real` and `Real32`. So the
-  `compare` of a record passes on to that of what it holds, and a number meets a trait that asks
-  for an operator (§4.10):
+- `+`, `-`, `*`, `/` and unary `-` stand for the same routines on numbers: `System` declares `plus`,
+  `minus`, `times` and `negate` for each number type, and `divide` for `Real` and `Real32`, which the
+  compiler provides (§3.6). So a number meets a trait that asks for an operator (§4.10), and `plus`
+  is a function value.
+- `=`, `<` and the others on numbers, `Char`, `String` and enums are the compiler's. `System` has a
+  `compare(a, b)` of them too, which gives their `Order`, so the `compare` of a record passes on to
+  that of what it holds:
   ```pascal
   function compare(a, b: Account): Order          { Account = distinct String }
       return compare(a.value, b.value)
