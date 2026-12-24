@@ -250,7 +250,8 @@ Not a `let` for each step only to make lines short.
   down). Not `elif`: write `else if`. An empty body is `pass`.
 - One call, assignment, `try`, `return`, `break` or `continue` can stay on that line:
   `if n = 0 then return 0`, `else f()`, `for x in xs do writeln(x)`. Anything else starts a
-  block, and `else` starts a line.
+  block. Are both branches that short? Then one line can have both: `if ok then save() else warn()`.
+  After a block, `else` starts a line.
 - `:=` assigns, `=` compares, `<>` is "not equal". `x = 1` on its own line is `E0047`.
 - No `+=` or `++`: `inc(var x)`, `inc(var x, n)`, `dec(var x)`. They work on any ordinal
   type, so `inc(var color)` moves an enum to its next member.

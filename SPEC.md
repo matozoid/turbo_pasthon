@@ -3262,6 +3262,12 @@ else if n = 0 then inc(var zeros)
 else rest.add(n)
 ```
 
+After such a body the `else` can also go on, on the same line:
+
+```pascal
+if n < 0 then writeln("negative") else writeln("positive")
+```
+
 The same goes for the body after the `do` of `while` (§7.3) and `for` (§7.5):
 
 ```pascal
@@ -3278,13 +3284,16 @@ another union: `if found is Some(e) then` (§9.1).
   `break` and `continue`. Any other there is `E0049`, and so is one that goes on in an
   indented block, as with a `case` expression.
 - `repeat`, `test` and routines always have their bodies on the lines below.
-- `else` starts a line, because a statement ends with its line. An `else` later on a line
-  belongs to an `if` expression there (§9.3).
+- `else` starts a line, or follows a body on the line of its `then`, also as `else if`. After a
+  block it starts a line.
+- An `else` on a line belongs to the nearest `if` before it that can have it, a statement or an
+  expression (§9.3): in `if a then x := if b then 1 else 2` it is that of `if b`, and a second
+  `else` there would be that of `if a`.
 - `else if` on one line goes on with the same chain and opens no block of its own. An `else`
   with an indented `if` on the next line is a nested `if`, which the formatter rewrites to
   `else if`.
 - After an `if` statement on the line of a `case` label, an `else:` on the next line belongs
-  to the `case`.
+  to the `case`. On the line of the `if` it is `E0040`.
 
 ### 7.3 while
 
@@ -6959,6 +6968,9 @@ Statements and comments:
 
 - A body on the line of its `then`, `else` or `do` (§7.2) stays there if the whole fits on one
   line, and otherwise gets a line of its own. One that is written below stays below.
+- An `else` on the line of its `if` stays there if the whole fits on one line. Otherwise each
+  `else` of that line starts a line of its own, and after a `case` label or `defer` the `if` goes
+  below that.
 - An `else` whose block is one `if` chain and nothing else becomes `else if`.
 - A `{ }` comment with code after it on its line stays in front of that code.
 - A comment on a line of its own is indented as the next line of code. If it was written
@@ -7525,6 +7537,7 @@ body         = simpleStmt | block ;                         (* after then, else 
 oneOrBlock   = stmt | block ;
 
 ifStmt       = "if" expr "then" body { "else" "if" expr "then" body } ["else" body] ;
+                                       (* no NEWLINE is needed between a simpleStmt and "else" *)
 whileStmt    = "while" expr "do" body ;
 repeatStmt   = "repeat" block "until" expr NEWLINE ;
 forStmt      = ["try"] forHead "do" body ;                                  (* try for, §7.5 *)

@@ -26,6 +26,8 @@ type
         export src: Text
         { The function types written anywhere in the file that give something. }
         export funcTypes: List[FuncType]
+        { Where the `else`s of `if` statements that stand on the line of their `then` start. }
+        export lineElses: Set[Integer]
 
     { A syntax error that unwinds to the nearest line list; it is already reported. }
     Failed = record
@@ -112,6 +114,11 @@ type
         { The `for` expressions so far that stand only as a whole right side; `placed` has the
           ids of those that do. }
         fors: List[PlacedFor] := []
+        { Whether the statement being read is the body on the line of an `if`'s `then`, which an
+          `else` on that line ends. }
+        afterThen: Boolean := false
+        { Where the `else`s of `if` statements that stand on the line of their `then` start. }
+        lineElses: Set[Integer] := []
 
 { Parses `text`, the contents of `file`. }
 export function parse(text: String, file: String := "<input>"): ParseResult
@@ -161,6 +168,7 @@ export function parse(text: String, file: String := "<input>"): ParseResult
         diagnostics: concat(lexed.diagnostics, p.diags).sorted().nestingNoted(comments: lexed.comments),
         src: lexed.src,
         funcTypes: p.funcTypes,
+        lineElses: p.lineElses,
     )
 
 { `this`, with a note on the first error that follows a comment over several lines with a
@@ -400,21 +408,27 @@ function finish(this: State, start: Span): Span
 function prevWasDedent(this: State): Boolean
     return this.i > 0 and this.toks[this.i - 1].kind = TokenKind.Dedent
 
-{ The end of a simple line: NEWLINE, or nothing right after an indented block. }
+{ Whether an `else` is next that ends the body on the line of its `if`'s `then`; not the
+  `else:` of a `case`. }
+function lineElseAhead(this: State): Boolean
+    return this.afterThen and this.at(TokenKind.KwElse) and this.peek(1).kind <> TokenKind.Colon
+
+{ The end of a simple line: NEWLINE, or nothing right after an indented block or before the
+  `else` of the `if` on the line. }
 function endLine(var this: State): Parsed[Boolean]
     if this.at(TokenKind.Newline) then
         this.step()
-    else if not this.prevWasDedent() then
-        let hint := (
-            if this.at(TokenKind.KwElse) then "; the 'else' of an 'if' statement starts a line of its own"
-            else ""
-        )
+    else if not this.prevWasDedent() and not this.lineElseAhead() then
         return this.fail(
             "E0040",
             this.peek().span,
-            message: "expected end of line, found {this.peek().describe()}{hint}",
+            message: "expected end of line, found {this.peek().describe()}",
         )
     return Ok(true)
+
+{ Whether the last consumed token ended a line. }
+function newLine(this: State): Boolean
+    return this.i > 0 and this.toks[this.i - 1].kind in [TokenKind.Newline, TokenKind.Dedent]
 
 function newId(this: ref State): Integer
     this.nextId := this.nextId + 1
@@ -508,7 +522,10 @@ function indented[T](
         let none: List[T] := []
         return Ok(none)
     let indent := this.advance()
+    let outer := this.afterThen
+    this.afterThen := false
     let out := this.lineList(how: how)
+    this.afterThen := outer
     this.skipOver(TokenKind.Dedent)
     if out.length() = 0 then
         this.report("E0042", indent.span, message: "expected an indented {what}")
@@ -2059,17 +2076,23 @@ function block(this: ref State): Parsed[Block]
     return Ok(Block(span: blockSpan(stmts, fallback: start), stmts: stmts))
 
 { The body after `then`, `else` or `do`: an indented block, or one simple statement on the
-  same line (SPEC §7.2). }
+  same line (SPEC §7.2), which after `then` an `else` may follow. }
 function stmtBody(this: ref State): Parsed[Block]
     if this.at(TokenKind.Newline) or this.prevWasDedent() then return this.block()
-    let word := this.toks[this.i - 1].text
+    let word := this.toks[this.i - 1]
     let start := this.peek().span
-    let s := try this.stmt()
+    let outer := this.afterThen
+    this.afterThen := word.kind = TokenKind.KwThen
+    let read := this.stmt()
+    if read is Ok(_) and this.lineElseAhead() and not this.newLine() then
+        this.lineElses.add(this.peek().span.start)
+    this.afterThen := outer
+    let s := try read
     if not s.isSimple() or this.prevWasDedent() then
         this.report(
             "E0049",
             start,
-            message: "only a call, an assignment, 'try', 'return', 'break' or 'continue' goes on the line of '{word}'; start a block on the next line, indented by 4 spaces",
+            message: "only a call, an assignment, 'try', 'return', 'break' or 'continue' goes on the line of '{word.text}'; start a block on the next line, indented by 4 spaces",
         )
     return Ok(Block(span: s.stmtSpan(), stmts: [s]))
 
@@ -2159,8 +2182,8 @@ function stmt(this: ref State): Parsed[Stmt]
         return Ok(Continue(span: start))
     if k = TokenKind.KwReturn then
         this.step()
-        if this.at(TokenKind.Newline) then
-            this.step()
+        if this.at(TokenKind.Newline) or this.lineElseAhead() then
+            _ := try this.endLine()
             return Ok(Return(span: start, value: None))
         let value := try this.rhs()
         return Ok(Return(span: this.finish(start), value: Some(value)))

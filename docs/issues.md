@@ -2468,19 +2468,6 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
-### #465 An `if` statement can't have its `else` on the same line, and an `if` expression can
-
-language · request · filed 2026-12-25, from the user, while looking at #464
-
-`let a := if n > 100 then "big" else "small"` is right, and `if n > 100 then writeln("big") else writeln("small")` is
-`E0040`: an `else` had to start a line, "because a statement ends with its line". The same words on one line are then allowed
-or not by whether they are a value, which is inconsistent.
-
-Decided with the user, 2026-12-25: the `else` of an `if` statement may stand on the line of its `then`, where the body before
-it is on that line too, also as `else if`. It may still start the next line. An `else` belongs to the nearest `if` that can
-have it, as before: in `if a then x := if b then 1 else 2` to `if b`. An `else:` stays an arm of the `case`. The formatter
-keeps the form that is written, and gives each `else` a line of its own where the whole doesn't fit on one.
-
 ### #466 Investigate: where Pasthon differs from Turbo Pascal and Free Pascal without need
 
 language · request · filed 2026-12-25, from the user
@@ -2499,6 +2486,27 @@ The result is a list for the user to decide on, not a change. Known to start wit
 the comparisons here (#463).
 
 ## Closed
+
+### #465 An `if` statement can't have its `else` on the same line, and an `if` expression can
+
+language · request · filed 2026-12-25, from the user, while looking at #464
+
+`let a := if n > 100 then "big" else "small"` is right, and `if n > 100 then writeln("big") else writeln("small")` is
+`E0040`: an `else` had to start a line, "because a statement ends with its line". The same words on one line are then allowed
+or not by whether they are a value, which is inconsistent.
+
+Decided with the user, 2026-12-25: the `else` of an `if` statement may stand on the line of its `then`, where the body before
+it is on that line too, also as `else if`. It may still start the next line. An `else` belongs to the nearest `if` that can
+have it, as before: in `if a then x := if b then 1 else 2` to `if b`. An `else:` stays an arm of the `case`. The formatter
+keeps the form that is written, and gives each `else` a line of its own where the whole doesn't fit on one.
+
+Done 2026-12-25: the parser takes such an `else` where the body before it is a simple statement on the line of its `then`
+(`afterThen` in `Parser`), and tells the formatter where those of statements are. Elsewhere, after `else f()`, `do f()` or a
+call, it stays `E0040`. The formatter had a bug here that is gone with it: a last line of a block with `if c then a else b`
+as its value, too long for a line, was `E0050`; its `else` now goes on the next line. SPEC §7.2 and §15.3 and the guide
+have it. The syntax tree is that of the form over two lines, so the random programs, `pst lsp`, `pst mcp`, `pst query` and
+`pst index` needed nothing. The compiler itself can write it after the next release. Not tried on a new AI: it is the form
+that they expect. Cases: build.else-on-line, fmt.else-on-line.
 
 ### #464 `else` after a one-line branch may start the next line
 

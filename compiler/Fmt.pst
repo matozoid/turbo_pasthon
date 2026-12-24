@@ -68,7 +68,7 @@ export function format(text: String, file: String := "<input>"): Result[String, 
     r.tokens := parsed.tokens  { where a keyword that is a field's name is an identifier }
     var items := r.itemsOf()
     items.elseIfs()
-    items := items.splitBodies()
+    items := items.splitElses(parsed.lineElses).splitBodies()
     let out := items.render()
     if out <> text and parsed.syntaxError() is None then
         if parse(out, file: file).syntaxError() is Some(d) then
@@ -306,6 +306,88 @@ procedure elseIfs(var this: List[Item])
                     continue
         i := i + 1
 
+{ Adds the atoms `from` up to `stop` of `it` to `this` as a line of its own at `depth`, after the
+  comments that stood before them. }
+procedure addPart(var this: List[Item], it: Item, from: Integer, stop: Integer, depth: Integer)
+    var part := it
+    part.depth := depth
+    part.atoms := []
+    for k := from to stop - 1 do  { `from` places back, as are its brackets' partners }
+        var a := it.atoms[k]
+        if a.close >= 0 then
+            a.close := a.close - from
+        if a.open >= 0 then
+            a.open := a.open - from
+        part.atoms.add(a)
+    if from > 0 then
+        part.first := part.atoms[0].line
+        let between := part.atoms[0].before
+        part.atoms[0].before := []
+        for c in between do
+            this.add(Item(
+                atoms: [],
+                comment: c,
+                depth: depth,
+                col: 0,
+                first: it.atoms[from - 1].endLine,
+                last: part.first,
+            ))
+    if stop < it.atoms.length() then
+        part.last := part.atoms[part.atoms.length() - 1].endLine
+    this.add(part)
+
+{ `this`, with each `else` on the line of its `if` moved to a line of its own where the whole
+  doesn't fit on one line (SPEC §15.3). `lineElses` has where those of `if` statements start: such
+  a statement after a `case` label or `defer` goes below that, as an `else` can't follow there. }
+function splitElses(this: List[Item], lineElses: Set[Integer]): List[Item]
+    var out: List[Item] := []
+    for it in this do
+        let n := it.atoms.length()
+        var from := it.atoms.ifAt(lineElses)
+        if from < 0 or it.atoms.elseAfter(from) < 0 or it.onOneLine() then
+            out.add(it)
+            continue
+        var depth := it.depth
+        if from > 0 then
+            out.addPart(it, from: 0, stop: from, depth: depth)
+            depth := depth + 1
+        while from < n do
+            let next := it.atoms.elseAfter(from)
+            let stop := if next < 0 then n else next
+            out.addPart(it, from: from, stop: stop, depth: depth)
+            from := stop
+    return out
+
+{ Where the `if`, `else` or `else if` is that the line `this` starts with, or that follows a `case`
+  label or `defer` and is a statement with an `else` in `lineElses`; -1 in other lines. }
+function ifAt(this: List[Atom], lineElses: Set[Integer]): Integer
+    if this.length() = 0 then return -1
+    if this[0].kind = TokenKind.KwIf or this[0].kind = TokenKind.KwElse and this.headEnd() >= 0 then return 0
+    if not this.any(a => a.kind = TokenKind.KwElse and a.start in lineElses) then return -1
+    var k := 0
+    while k < this.length() do
+        if this[k].kind = TokenKind.KwIf then return k
+        k := if this[k].close >= 0 then this[k].close + 1 else k + 1
+    return -1
+
+{ Where the next `else` is of the `if` whose `if`, `else if` or `else` is at `from`; -1 if it has
+  none on the line. }
+function elseAfter(this: List[Atom], from: Integer): Integer
+    var k := this.headEnd(from) + 1
+    if k = 0 then return -1
+    var nested := 0
+    while k < this.length() do
+        let t := this[k].kind
+        if this[k].close >= 0 then
+            k := this[k].close
+        else if t = TokenKind.KwIf then
+            nested := nested + 1
+        else if t = TokenKind.KwElse then
+            if nested = 0 then return k
+            nested := nested - 1
+        k := k + 1
+    return -1
+
 { `this`, with the body on the line of a `then`, `else` or `do` moved to a line of its
   own where the whole doesn't fit on one line (SPEC §15.3). }
 function splitBodies(this: List[Item]): List[Item]
@@ -316,50 +398,24 @@ function splitBodies(this: List[Item]): List[Item]
         if h < 0 or h = n - 1 or it.onOneLine() then
             out.add(it)
             continue
-        var head := it
-        head.atoms := for k := 0 to h do it.atoms[k]
-        head.last := it.atoms[h].endLine
-        var body := it
-        body.atoms := []
-        for k := h + 1 to n - 1 do  { `h + 1` places back, as are its brackets' partners }
-            var a := it.atoms[k]
-            if a.close >= 0 then
-                a.close := a.close - h - 1
-            if a.open >= 0 then
-                a.open := a.open - h - 1
-            body.atoms.add(a)
-        body.depth := it.depth + 1
-        body.first := body.atoms[0].line
-        { Comments between the two go on lines of their own before the body. }
-        let between := body.atoms[0].before
-        body.atoms[0].before := []
-        out.add(head)
-        for c in between do
-            out.add(Item(
-                atoms: [],
-                comment: c,
-                depth: body.depth,
-                col: 0,
-                first: head.last,
-                last: body.first,
-            ))
-        out.add(body)
+        out.addPart(it, from: 0, stop: h + 1, depth: it.depth)
+        out.addPart(it, from: h + 1, stop: n, depth: it.depth + 1)
     return out
 
-{ The place of the `then`, `else` or `do` that a body follows in the line of a statement;
-  -1 in other lines. }
-function headEnd(this: List[Atom]): Integer
+{ The place of the `then`, `else` or `do` that a body follows in the line of a statement, or
+  in the part of it that starts at `from`; -1 in other lines. }
+function headEnd(this: List[Atom], from: Integer := 0): Integer
     let n := this.length()
-    if n = 0 then return -1
-    var k := 0
-    if this[0].kind = TokenKind.KwElse then
-        if n > 1 and this[1].kind = TokenKind.Colon then
+    if n <= from then return -1
+    var k := from
+    if this[from].kind = TokenKind.KwElse then
+        if n > from + 1 and this[from + 1].kind = TokenKind.Colon then
             return -1  { an arm of a `case` }
-        if n = 1 or this[1].kind <> TokenKind.KwIf then return 0
-        k := 1
-    else if this.startsFor(0) then
-        k := if this[0].kind = TokenKind.KwTry then 1 else 0
-    else if this[0].kind <> TokenKind.KwIf and this[0].kind <> TokenKind.KwWhile then
+        if n = from + 1 or this[from + 1].kind <> TokenKind.KwIf then return from
+        k := from + 1
+    else if this.startsFor(from) then
+        k := if this[from].kind = TokenKind.KwTry then from + 1 else from
+    else if this[from].kind <> TokenKind.KwIf and this[from].kind <> TokenKind.KwWhile then
         return -1
     { The `if` and `for` expressions in the head have a `then` or `do` of their own. }
     var nested := 0
@@ -1023,7 +1079,8 @@ function wrapAt(this: List[Atom], k: Integer): Integer
     return this.conditionalAt(k)
 
 { Where the value of an arm of a `case` expression that is an `if` expression starts, if
-  `this` is such an arm: a statement after the colon has no `else` on its line. }
+  `this` is such an arm: a statement after the colon that has an `else` on its line fits on it, as
+  `splitElses` left it there. }
 function armValue(this: List[Atom]): Option[Integer]
     var value := -1
     var k := 0
