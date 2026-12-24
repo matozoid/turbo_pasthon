@@ -912,26 +912,6 @@ take the cause away, were looked into (#353) and decided against: they are green
 requests at once go by threads that share nothing (#355): a worker fetches and sends on what it made, so
 `Http` only has the part for one request at a time.
 
-### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
-
-language · filed 2026-12-18, from #306 and #305
-
-`this` no longer counts for `E0530` (#306), but v0.14, which builds the compiler, still asks
-for the name in `s.find(part: "x")`, `s.startsWith(prefix: "he")`, `s.split(separator: ",")`,
-`p.relativeTo(base: dir)` and the like. They keep it in compiler/ and in the standard units that
-the compiler loads: `Clock`, `Encoding`, `Files`, `Paths`, `Processes`, `Strings` and `Time` have
-such calls, also in their tests. When the seed is a release that has #306:
-
-- Take these names out there, where nothing else needs them: about 280 calls. `percentEncode(keep:
-  "/")`, `toHex(digits: 4)` and `join(separator: ", ")` keep theirs, as they tell something.
-  `p.resolve(rest: "a")` goes with them, though `rest` was never asked for with a text.
-- v0.14 takes a name before parentheses for the field, also one that can't be called (#305).
-  So `System` avoids `m.keys()` in `toList` and writes `keys[String, Integer](m)` in the test
-  of removing from a map, and the compiler calls its routines `runtime`, `labels`,
-  `operatorOf`, `embedded` and `fieldValues` without the dot. Those get the fix of `W0809`, and
-  the case check.repo stops leaving these warnings out.
-- tools/Rename.pst keeps the names as long as a program may have to run it with v0.14 or older.
-
 ### #311 After the next release: the compiler's procedures that can fail, and `W0811` becomes an error
 
 language · filed 2026-12-18, from #184
@@ -975,16 +955,6 @@ record. So `W0813` becomes an error for it too.
 2026-12-20: the five types of `Json` are written with `distinct` (#387): the seed is v0.17, which
 reads it, and builds `Json` for the compiler's `Lsp` and `Query`. Nothing changes for who uses
 them, and the case check.repo no longer leaves out its `W0812`. The rest is still to do.
-
-### #322 After the next release: `System` loops over an `Iterable` without `iter()`
-
-library · filed 2026-12-18, from #317
-
-v0.14 compiles `System`, and can't go over a `C: Iterable[J]` with a `for`. So `sum`, `any`,
-`all`, `find` and `collect` there say `for x in this.iter() do`. Once the seed is v0.15 they can
-say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop over a list is
-then the compiler's own also in a debug build. Until then the case check.repo leaves out their
-warnings `W0814` (#324); take that out of it too.
 
 ### #328 Two questions left by #327: `this: R` for a resource record, and a needless `ref`
 
@@ -2550,6 +2520,42 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
 ## Closed
+
+### #322 After the next release: `System` loops over an `Iterable` without `iter()`
+
+library · filed 2026-12-18, from #317
+
+v0.14 compiles `System`, and can't go over a `C: Iterable[J]` with a `for`. So `sum`, `any`,
+`all`, `find` and `collect` there say `for x in this.iter() do`. Once the seed is v0.15 they can
+say `for x in this do`, as SPEC §4.14 tells others to. Measure it first: a loop over a list is
+then the compiler's own also in a debug build. Until then the case check.repo leaves out their
+warnings `W0814` (#324); take that out of it too.
+
+**Done 2026-12-24**, also in `count` and `toList`. Measured over a list of 2 million numbers, in ms, before and after: in a debug build `sum` 8.1 and 1.3, `any` 11.0
+and 3.8, `all` 10.4 and 4.4, `count` 11.1 and 5.9, `find` 10.5 and 5.5, `collect` 18.1 and 12.8. A release build is as fast as it was.
+
+### #310 After the next release: the compiler's calls without names that aren't needed, and `m.keys()`
+
+language · filed 2026-12-18, from #306 and #305
+
+`this` no longer counts for `E0530` (#306), but v0.14, which builds the compiler, still asks
+for the name in `s.find(part: "x")`, `s.startsWith(prefix: "he")`, `s.split(separator: ",")`,
+`p.relativeTo(base: dir)` and the like. They keep it in compiler/ and in the standard units that
+the compiler loads: `Clock`, `Encoding`, `Files`, `Paths`, `Processes`, `Strings` and `Time` have
+such calls, also in their tests. When the seed is a release that has #306:
+
+- Take these names out there, where nothing else needs them: about 280 calls. `percentEncode(keep:
+  "/")`, `toHex(digits: 4)` and `join(separator: ", ")` keep theirs, as they tell something.
+  `p.resolve(rest: "a")` goes with them, though `rest` was never asked for with a text.
+- v0.14 takes a name before parentheses for the field, also one that can't be called (#305).
+  So `System` avoids `m.keys()` in `toList` and writes `keys[String, Integer](m)` in the test
+  of removing from a map, and the compiler calls its routines `runtime`, `labels`,
+  `operatorOf`, `embedded` and `fieldValues` without the dot. Those get the fix of `W0809`, and
+  the case check.repo stops leaving these warnings out.
+- tools/Rename.pst keeps the names as long as a program may have to run it with v0.14 or older.
+
+**Done 2026-12-24**: 318 names in the compiler, std and Json, of `find`, `startsWith`, `endsWith`, `split`, `relativeTo`, `resolve` and `globMatch`, and those of
+tools/Rename.pst. The routines that have the name of a field are called with the dot, and `m.keys()` is written so in System.
 
 ### #440 After the next release: `plus`, `minus`, `times` and `negate` of the `Bits` types in System
 
