@@ -2468,9 +2468,41 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+### #465 An `if` statement can't have its `else` on the same line, and an `if` expression can
+
+language · request · filed 2026-12-25, from the user, while looking at #464
+
+`let a := if n > 100 then "big" else "small"` is right, and `if n > 100 then writeln("big") else writeln("small")` is
+`E0040`: an `else` had to start a line, "because a statement ends with its line". The same words on one line are then allowed
+or not by whether they are a value, which is inconsistent.
+
+Decided with the user, 2026-12-25: the `else` of an `if` statement may stand on the line of its `then`, where the body before
+it is on that line too, also as `else if`. It may still start the next line. An `else` belongs to the nearest `if` that can
+have it, as before: in `if a then x := if b then 1 else 2` to `if b`. An `else:` stays an arm of the `case`. The formatter
+keeps the form that is written, and gives each `else` a line of its own where the whole doesn't fit on one.
+
+### #466 Investigate: where Pasthon differs from Turbo Pascal and Free Pascal without need
+
+language · request · filed 2026-12-25, from the user
+
+Pasthon has Pascal's words, but each rule was decided by itself, and none was held next to Pascal's as a whole. Asked for: a
+comparison of the language with Turbo Pascal (7.0) and Free Pascal (its own mode and `objfpc`), to find deviations that aren't
+needed. For each difference in words, operators and their priorities, declarations, statements, types, literals, and the names
+of the routines of `System` that Pascal has too:
+
+- what Pascal does, from the manuals of both, not from memory;
+- what Pasthon does, with its section of SPEC, and the reason, if SPEC §1 or an issue here gives one;
+- whether it is needed: it follows from indentation, from safety or from another decision; or it is a deviation without a
+  reason, with what it would take to go back to Pascal's way.
+
+The result is a list for the user to decide on, not a change. Known to start with: `not` binds tightest in Pascal, and above
+the comparisons here (#463).
+
+## Closed
+
 ### #464 `else` after a one-line branch may start the next line
 
-language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20
+language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20 · won't do: as decided with the user
 
 Lindeboom (#143) has a grammar of Pasthon, `pasthon/examples/pasthon/pasthon.ldb`, that accepts and rejects the same 1,593
 files of v0.20 as the compiler. What a grammar can't say, it asks a hook in Pasthon, which looks ahead at the tokens or their
@@ -2482,7 +2514,8 @@ branch's line, or only at the start of a line, would need none.
 
 Asked for: whether `else` keeps both places.
 
-## Closed
+Decided with the user, 2026-12-25: `else` keeps its places, and gets one more, on the line of an `if` statement (#465). Asked
+as well: `_:` instead of `else:` in a `case`, so that an `else` always belongs to an `if`. The user prefers Pascal's word.
 
 ### #463 `not` has two priorities
 
