@@ -3873,6 +3873,9 @@ let average := Real(total) / Real(count)   { both operands of one type }
 let blank := line.find("x") is None
 ```
 
+Right after an operator of level 4 to 7, `not` takes only the operand that follows it: `x = not y`
+is `x = (not y)`, and `a = not b and c` is `(a = (not b)) and c`.
+
 Both operands of an arithmetic operator have the same type; there is no conversion between
 number types unless it is written. Strings aren't joined with `+` but with interpolation
 (§2.8), and lists with `add` and `concat`. An operator on operands it isn't defined for is

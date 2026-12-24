@@ -2468,66 +2468,6 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
-### #460 Words that are keywords in one place only
-
-language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20
-
-Lindeboom (#143) has a grammar of Pasthon, `pasthon/examples/pasthon/pasthon.ldb`, that accepts and rejects the same 1,593
-files of v0.20 as the compiler. What a grammar can't say, it asks a hook in Pasthon, which looks ahead at the tokens or their
-text. A tool that reads Pasthon with a grammar of its own (an editor's highlighting, tree-sitter, Lindeboom) pays for it; the
-compiler barely does.
-Eight of its 23 hooks are for words that are keywords only where a declaration starts: `program` and `unit` in the header,
-`test`, `directive`, `operator`, `resource` before `record`, and `distinct`. As keywords, as `enum` and `wrapper` became,
-they would need none. A program could then no longer have a variable `test` or `unit`; #220 already lets keywords be field
-names and named arguments, which takes much of that cost.
-
-Asked for: whether these become keywords, all or some.
-
-### #461 A directive on the line above a declaration looks like a call
-
-language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20
-
-Lindeboom (#143) has a grammar of Pasthon, `pasthon/examples/pasthon/pasthon.ldb`, that accepts and rejects the same 1,593
-files of v0.20 as the compiler. What a grammar can't say, it asks a hook in Pasthon, which looks ahead at the tokens or their
-text. A tool that reads Pasthon with a grammar of its own (an editor's highlighting, tree-sitter, Lindeboom) pays for it; the
-compiler barely does.
-Six of its 23 hooks are for directives, and before the hooks they were most of the work in prediction. `route("GET", "/")`
-on the line above a routine is a directive in a unit and a statement in a program; `inline let x := ...` is told from a call
-only by the `let` further on; a header may have directives before it. #58 chose this so that the parser needs no names
-resolved, and decided against `@`. A grammar sees it differently: it has to read past the directive to see what follows.
-Directives only on the line of what they qualify would need no hook; #58 makes that exception already for a program's top
-level.
-
-Asked for: whether directives stay allowed on lines above a declaration.
-
-### #462 A pattern is told from a value by its capital
-
-language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20
-
-Lindeboom (#143) has a grammar of Pasthon, `pasthon/examples/pasthon/pasthon.ldb`, that accepts and rejects the same 1,593
-files of v0.20 as the compiler. What a grammar can't say, it asks a hook in Pasthon, which looks ahead at the tokens or their
-text. A tool that reads Pasthon with a grammar of its own (an editor's highlighting, tree-sitter, Lindeboom) pays for it; the
-compiler barely does.
-Four of its 23 hooks are for patterns: `Ok(v)` binds `v`, `Ok(Max)` compares with `Max`, and `Ok(Some(x))` is a pattern in a
-pattern, told apart by the capital and by what follows. Marking one of them, `Ok(var v)` or `Ok(= max)`, would need none,
-and would let a value in a pattern have a lower-case name.
-
-Asked for: whether a binding or a value in a pattern gets a mark.
-
-### #463 `not` has two priorities
-
-language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20
-
-Lindeboom (#143) has a grammar of Pasthon, `pasthon/examples/pasthon/pasthon.ldb`, that accepts and rejects the same 1,593
-files of v0.20 as the compiler. What a grammar can't say, it asks a hook in Pasthon, which looks ahead at the tokens or their
-text. A tool that reads Pasthon with a grammar of its own (an editor's highlighting, tree-sitter, Lindeboom) pays for it; the
-compiler barely does.
-Two of its 23 hooks are for `not`: after an operator it takes the next operand only (`x = not y`), elsewhere all of
-`not a = b`. One priority would need none; `x = not y` would then need its parentheses, as Python wants them too. (Pascal
-also has one priority, but there `not` binds tightest.) The table of SPEC §9.1 has only the one above comparisons.
-
-Asked for: whether `not` keeps its second priority.
-
 ### #464 `else` after a one-line branch may start the next line
 
 language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20
@@ -2543,6 +2483,78 @@ branch's line, or only at the start of a line, would need none.
 Asked for: whether `else` keeps both places.
 
 ## Closed
+
+### #463 `not` has two priorities
+
+language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20 · won't do: it keeps both, now in SPEC §9.1
+
+Lindeboom (#143) has a grammar of Pasthon, `pasthon/examples/pasthon/pasthon.ldb`, that accepts and rejects the same 1,593
+files of v0.20 as the compiler. What a grammar can't say, it asks a hook in Pasthon, which looks ahead at the tokens or their
+text. A tool that reads Pasthon with a grammar of its own (an editor's highlighting, tree-sitter, Lindeboom) pays for it; the
+compiler barely does.
+Two of its 23 hooks are for `not`: after an operator it takes the next operand only (`x = not y`), elsewhere all of
+`not a = b`. One priority would need none; `x = not y` would then need its parentheses, as Python wants them too. (Pascal
+also has one priority, but there `not` binds tightest.) The table of SPEC §9.1 has only the one above comparisons.
+
+Asked for: whether `not` keeps its second priority.
+
+Decided with the user, 2026-12-25: `not` keeps both places, as `x = not y` makes sense as it is read. SPEC §9.1 didn't
+mention the second; it does now.
+
+### #462 A pattern is told from a value by its capital
+
+language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20 · won't do: as decided with the user
+
+Lindeboom (#143) has a grammar of Pasthon, `pasthon/examples/pasthon/pasthon.ldb`, that accepts and rejects the same 1,593
+files of v0.20 as the compiler. What a grammar can't say, it asks a hook in Pasthon, which looks ahead at the tokens or their
+text. A tool that reads Pasthon with a grammar of its own (an editor's highlighting, tree-sitter, Lindeboom) pays for it; the
+compiler barely does.
+Four of its 23 hooks are for patterns: `Ok(v)` binds `v`, `Ok(Max)` compares with `Max`, and `Ok(Some(x))` is a pattern in a
+pattern, told apart by the capital and by what follows. Marking one of them, `Ok(var v)` or `Ok(= max)`, would need none,
+and would let a value in a pattern have a lower-case name.
+
+Asked for: whether a binding or a value in a pattern gets a mark.
+
+Decided with the user, 2026-12-25: no mark. The capital decides it, as no variable can have one (`E0020`), a pattern
+tests variants only, never values, and `var` in a pattern already means a name that can be changed.
+
+### #461 A directive on the line above a declaration looks like a call
+
+language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20 · won't do: as decided with the user
+
+Lindeboom (#143) has a grammar of Pasthon, `pasthon/examples/pasthon/pasthon.ldb`, that accepts and rejects the same 1,593
+files of v0.20 as the compiler. What a grammar can't say, it asks a hook in Pasthon, which looks ahead at the tokens or their
+text. A tool that reads Pasthon with a grammar of its own (an editor's highlighting, tree-sitter, Lindeboom) pays for it; the
+compiler barely does.
+Six of its 23 hooks are for directives, and before the hooks they were most of the work in prediction. `route("GET", "/")`
+on the line above a routine is a directive in a unit and a statement in a program; `inline let x := ...` is told from a call
+only by the `let` further on; a header may have directives before it. #58 chose this so that the parser needs no names
+resolved, and decided against `@`. A grammar sees it differently: it has to read past the directive to see what follows.
+Directives only on the line of what they qualify would need no hook; #58 makes that exception already for a program's top
+level.
+
+Asked for: whether directives stay allowed on lines above a declaration.
+
+Decided with the user, 2026-12-25: they stay allowed. Several directives, or one with long arguments, keep short lines
+that way, and the compiler has no trouble reading them.
+
+### #460 Words that are keywords in one place only
+
+language · request · low · filed 2026-12-25, from the user, by Claude while bringing Lindeboom's grammar of Pasthon to v0.20 · won't do: as decided with the user
+
+Lindeboom (#143) has a grammar of Pasthon, `pasthon/examples/pasthon/pasthon.ldb`, that accepts and rejects the same 1,593
+files of v0.20 as the compiler. What a grammar can't say, it asks a hook in Pasthon, which looks ahead at the tokens or their
+text. A tool that reads Pasthon with a grammar of its own (an editor's highlighting, tree-sitter, Lindeboom) pays for it; the
+compiler barely does.
+Eight of its 23 hooks are for words that are keywords only where a declaration starts: `program` and `unit` in the header,
+`test`, `directive`, `operator`, `resource` before `record`, and `distinct`. As keywords, as `enum` and `wrapper` became,
+they would need none. A program could then no longer have a variable `test` or `unit`; #220 already lets keywords be field
+names and named arguments, which takes much of that cost.
+
+Asked for: whether these become keywords, all or some.
+
+Decided with the user, 2026-12-25: they stay names. They are good names for variables (`unit` in `Time` and
+`TimeFormat`, `distinct` in the compiler's `Lower`), and only a tool with a grammar of its own would gain.
 
 ### #315 After the next release: `wrapper` goes, and a `destroy` needs a `resource record`
 
