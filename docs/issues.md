@@ -2485,6 +2485,18 @@ of the routines of `System` that Pascal has too:
 The result is a list for the user to decide on, not a change. Known to start with: `not` binds tightest in Pascal, and above
 the comparisons here (#463).
 
+2026-12-25: compared, in [pascal.md](pascal.md). Most differences follow from SPEC §1 or an issue. To decide:
+
+1. A whole number is a `Real` where one is expected, or beside one: `let r: Real := 5`, `r * 2`. Proposed: yes. A variable
+   still isn't converted.
+2. `1e20` is a real number. Proposed: yes.
+3. `i + 2 and 3` and `a or b xor c` need parentheses, as Pascal gives them another value. Proposed: yes; compiler/, std, lib,
+   tools and examples have none.
+4. Pascal's words and forms get a message that names Pasthon's: `ord`, `chr`, `succ`, `nil`, `exit`, `longint`, `//`, `(*`,
+   `+=`, `#13`, `writeln(a, b)`, `'text'`. Proposed: yes.
+5. `self` and `Self` instead of `this` and `This`. Proposed: only if Pascal's word is to go first here; nothing else is gained.
+6. `;` between groups of parameters. Proposed: no.
+
 ## Closed
 
 ### #465 An `if` statement can't have its `else` on the same line, and an `if` expression can
