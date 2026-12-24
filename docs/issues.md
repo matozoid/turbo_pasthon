@@ -2592,6 +2592,17 @@ agree. After the fix, see whether those can become aliases (std is built by the 
 
 ## Closed
 
+### #459 `Gtk`: the width that a widget needs
+
+library · request · high · filed 2026-12-24, by did
+
+iD hides the labels of its toolbar when the bar doesn't fit. did can't see that: it knows only the width that a widget has (`width`). did
+proposed `ui.naturalWidth(widget)`, and the minimum too.
+
+**Done 2026-12-24**, both: `naturalWidth` and `minimumWidth`. They aren't enough alone: a button never gets narrower than its label, so a window
+with the bar in it doesn't either, and nothing overflows. The bar goes in a `scroller(1, fixedWidth: true)`, and its natural width is compared
+with the width of the scroller. The test does so.
+
 ### #458 `contains` on a `Map` is an error that doesn't say to write `key in m`
 
 diagnostics, or library · request · filed 2026-12-23, found by Claude while building a game

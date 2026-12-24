@@ -84,6 +84,8 @@ external "libgtk-3.so.0"
     symbol("gtk_widget_queue_draw") procedure gtkWidgetQueueDraw(w: Pointer)
     symbol("gtk_widget_get_allocated_width") function gtkWidgetGetAllocatedWidth(w: Pointer): CInt
     symbol("gtk_widget_get_allocated_height") function gtkWidgetGetAllocatedHeight(w: Pointer): CInt
+    symbol("gtk_widget_get_preferred_width")
+    procedure gtkWidgetGetPreferredWidth(w: Pointer, var minimum: CInt, var natural: CInt)
     symbol("gtk_widget_get_has_window") function gtkWidgetGetHasWindow(w: Pointer): CInt
     symbol("gtk_widget_get_visible") function gtkWidgetGetVisible(w: Pointer): CInt
     symbol("gtk_widget_get_scale_factor") function gtkWidgetGetScaleFactor(w: Pointer): CInt
@@ -3443,6 +3445,22 @@ export function width(this: Ui, widget: Integer): Integer
 export function height(this: Ui, widget: Integer): Integer
     return Integer(gtkWidgetGetAllocatedHeight(this.widgets.outer[widget]))
 
+{ The width that `widget` needs to show all that is in it, whatever it has now; 0 for one that isn't visible. A bar that leaves out its
+  labels where they don't fit stands in a `scroller(1, fixedWidth: true)`, which can be narrower than the bar, and compares this of the
+  bar with the `width` of the scroller. }
+export function naturalWidth(this: Ui, widget: Integer): Integer
+    var minimum: CInt := 0
+    var natural: CInt := 0
+    gtkWidgetGetPreferredWidth(this.widgets.outer[widget], var minimum, var natural)
+    return Integer(natural)
+
+{ The least width that `widget` can have. A window can't be made narrower than that of what is in it, unless that is in a `scroller`. }
+export function minimumWidth(this: Ui, widget: Integer): Integer
+    var minimum: CInt := 0
+    var natural: CInt := 0
+    gtkWidgetGetPreferredWidth(this.widgets.outer[widget], var minimum, var natural)
+    return Integer(minimum)
+
 { The number of pixels per unit of size on the widget's screen. }
 export function scaleFactor(this: Ui, widget: Integer): Integer
     return Integer(gtkWidgetGetScaleFactor(this.widgets.outer[widget]))
@@ -4696,6 +4714,30 @@ test "icons of the program's own by name"
             try ui.snapshot(win, shot)
             try shot.readBytes()
         assert shots[0] = shots[1] and shots[0] <> shots[2]
+
+test "the width that a bar needs, more than it has"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := ui.window("Bar", 100, 60)
+        let bar := ui.row()
+        let buttons := for text in ["Add a point", "Add a line", "Add an area"] do
+            let b := ui.button(text)
+            ui.put(bar, child: b)
+            b
+        { without the scroller the window would be as wide as the buttons }
+        let scroller := ui.scroller(1, fixedWidth: true)
+        ui.put(scroller, child: bar)
+        ui.put(win, child: scroller)
+        ui.show(win)
+        for _ in [1, 2, 3, 4] do _ := ui.settle()
+        assert ui.width(scroller) = 100
+        assert ui.minimumWidth(scroller) = 1
+        let whole := ui.naturalWidth(bar)
+        assert whole > 100 and ui.minimumWidth(bar) = whole
+        let last := ui.naturalWidth(buttons[2])
+        ui.setVisible(buttons[2], false)
+        assert ui.naturalWidth(bar) = whole - last
+        assert ui.naturalWidth(buttons[2]) = 0
 
 test "an entry can look wrong, and no longer"
     if ui(offscreen: true) is Ok(u) then

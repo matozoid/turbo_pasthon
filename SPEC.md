@@ -6467,6 +6467,9 @@ All are called on the `ref Ui`. The fine points:
   `DoubleClick`; `position` and `setPosition` read and set it. `scroller` takes a `height` that
   can be `None`, and `fixedWidth`. An `overlay` is a canvas over the whole window that takes
   all input but in its hole (`setHole`).
+- *Sizes.* `width` and `height` are what a widget has, `naturalWidth` what it needs to show all, and `minimumWidth` the least it can
+  have. A window doesn't get narrower than what is in it. For a bar that leaves out its labels where they don't fit, put
+  it in a `scroller(1, fixedWidth: true)`, and compare the `naturalWidth` of the bar with the `width` of the scroller.
 - *Drawing.* `ui.present(canvas, surface)` shows a `Surface` of `Cairo`. `decodeImage(data)`
   and `loadImage(path)` read pictures.
 - *Threads.* Only the main thread has windows: `ui` in a job or a worker panics (§11.2). But a job
