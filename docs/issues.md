@@ -2516,17 +2516,6 @@ seed that builds the compiler with System, refuses (`E0305`). So a generic routi
 take a `List[Bits64]`. After the release: the four routines for each `Bits` type, and SPEC §4.4 and System's comment
 lose "but the `Bits` types".
 
-### #443 After the next release: `try` in the tests of the units that the compiler uses
-
-cleanup · filed 2026-12-21, from #431
-
-v0.19 builds the compiler and checks the tests of the units that it uses, and refuses `try` in a test (#431). So the
-tests of those units keep taking the values of their setups with `.value()` on a `Result`, which fails without the
-error, where std, lib and examples now write `let x := try f()`: System, Files, Paths, Env, Processes, Time and Clock
-of std, lib/json, and the others that the seed compiles with the compiler. After the release: their
-`let x := ....value()` of a `Result` in a test become `try`, as `pst check` tells which `.value()` are of an `Option`
-(`E0508`).
-
 ### #444 After the next release: the compiler's routines that only pass on to the variants go
 
 cleanup · filed 2026-12-21, from #433
@@ -2591,6 +2580,19 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
 ## Closed
+
+### #443 After the next release: `try` in the tests of the units that the compiler uses
+
+cleanup · filed 2026-12-21, from #431
+
+v0.19 builds the compiler and checks the tests of the units that it uses, and refuses `try` in a test (#431). So the
+tests of those units keep taking the values of their setups with `.value()` on a `Result`, which fails without the
+error, where std, lib and examples now write `let x := try f()`: System, Files, Paths, Env, Processes, Time and Clock
+of std, lib/json, and the others that the seed compiles with the compiler. After the release: their
+`let x := ....value()` of a `Result` in a test become `try`, as `pst check` tells which `.value()` are of an `Option`
+(`E0508`).
+
+**Done 2026-12-24**: 29 setups, in Files, Clock, Processes and Json. The other `let x := ....value()` in tests take the value of an `Option`.
 
 ### #459 `Gtk`: the width that a widget needs
 
