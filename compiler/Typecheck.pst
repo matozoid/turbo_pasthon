@@ -87,7 +87,7 @@ type
         export members: List[String]
         { A C record (SPEC §10.5). }
         export c: Boolean
-        { A distinct type (§4.4), a record with one field; also one written `wrapper`. }
+        { A distinct type (§4.4), a record with one field. }
         export isDistinct: Boolean
         { A `const record`: an unchangeable resource record (§11.1). }
         export isConst: Boolean := false
@@ -683,7 +683,7 @@ type
 
 { The expected type when there is none. }
 function noType(): Type
-    return SpecialT(name: "<none>")
+    return SpecialT("<none>")
 
 function known(this: Type): Boolean
     return not (this = noType())
@@ -1738,7 +1738,7 @@ function done(this: Env): Type
 function typeOfFull(this: ref Env, t: TypeExpr, file: String, thisOk, value: Boolean): Type
     case t of
         RefType(r):
-            return RefT(target: this.typeOfFull(r.target, file, thisOk, true))
+            return RefT(this.typeOfFull(r.target, file, thisOk, true))
         FuncType(f):
             let ps := for p in f.params do this.typeOfFull(p.ty, file, thisOk, true)
             var res := voidT()
@@ -2097,7 +2097,7 @@ function typeDecl(this: ref Env, sym: ref Symbol, node: TypeDecl): ref TypeInfo
         RecordType(rt):
             kind := "record"
             c := rt.c
-            isDistinct := rt.isWrapper or rt.isDistinct
+            isDistinct := rt.isDistinct
             isConst := rt.isConst
         TraitType(_):
             kind := "trait"
@@ -3095,7 +3095,6 @@ procedure run(this: ref TC)
     if this.env.hooks().length() > 0 then
         this.walkFile(this.home.parsed.file)
     _ := this.env.userOps()
-    this.wrappers()
 
 procedure runDecl(this: ref TC, d: Decl)
     case d of
@@ -4175,12 +4174,6 @@ procedure checkTypeDecl(this: ref TC, d: TypeDecl)
     this.besideSystem(sym, d.name.span)
     let info := this.env.decl(sym)
     this.constBounds(info.params)
-    if info.isDistinct and info.fields.length() <> 1 then  { only a `wrapper` can }
-        this.fail(
-            d.name.span,
-            "E0811",
-            "a wrapper has exactly one field, whose value 'case' and 'is' name; this one has {info.fields.length()}",
-        )
     if info.c then
         if d.body is RecordType(rt) then
             var i := 0
@@ -4248,8 +4241,8 @@ procedure makerForm(this: TC, m: ref Symbol)
     )
 
 { The declaration says that a record is a resource record, `rt` of `sym` (SPEC §11.1): E1107
-  for a `resource record` without a destroy hook, E1108 for a distinct type with one, and
-  W0813 for another record with one. }
+  for a `resource record` without a destroy hook, and E1108 for a distinct type or another
+  record with one. }
 procedure resourceMark(this: TC, d: TypeDecl, sym: ref Symbol, rt: RecordType)
     let hooked := sym.id in this.env.hooks()
     if rt.isResource and not hooked then
@@ -4269,97 +4262,20 @@ procedure resourceMark(this: TC, d: TypeDecl, sym: ref Symbol, rt: RecordType)
             "E1108",
             "'{sym.name}' has a destroy hook, and a distinct type can't have one: write a 'resource record' with a field",
         )
-    else if this.c.isAsked(this.home) then
-        this.warn(
+    else
+        this.fail(
             d.name.span,
-            "W0813",
+            "E1108",
             (
                 if rt.c
-                then "'{sym.name}' is a C record, which shouldn't have a destroy hook: keep it in a field of a 'resource record'"
+                then "'{sym.name}' is a C record, which can't have a destroy hook: keep it in a field of a 'resource record'"
                 else "'{sym.name}' has a destroy hook, so it is declared as one: 'resource record'"
             ),
-            fixes: (if rt.isWrapper or rt.c then [] else [Fix(
+            fixes: (if rt.c then [] else [Fix(
                 description: "write 'resource record'",
                 edits: [Edit(span: rt.span.point(), text: "resource ")],
             )]),
         )
-
-{ W0812 for each `wrapper` of this file, with the fix that makes it a distinct type and calls
-  its field `value` in the file. It runs after all the file was checked, for the uses. }
-procedure wrappers(this: TC)
-    if not this.c.isAsked(this.home) then return
-    for item in this.home.parsed.file.items do
-        if item is Decl(TypeSection(ts)) then
-            for d in ts.decls do
-                if d.body is RecordType(rt) and rt.isWrapper and rt.fields.length() = 1 then
-                    if this.symAt(d.name.span) is Some(sym) and not (sym.id in this.env.hooks()) then
-                        this.formerWrapper(d, rt)
-
-procedure formerWrapper(this: TC, d: TypeDecl, rt: RecordType)
-    let f := rt.fields[0]
-    let held := f.declType.wholeSpan()
-    let shown := "{this.src.sub(d.name.span.start, end: rt.span.start)}distinct {this.text(held)}".shortened()
-    if f.default is Some(_) or f.directives.length() > 0 then
-        let what := if f.default is Some(_) then "a default" else "a directive"
-        this.warn(
-            d.name.span,
-            "W0812",
-            "'wrapper' is the former way to write '{shown}'; here its field has {what}, which needs a 'record'",
-        )
-        return
-    var edits: List[Edit] := []
-    var above := ""
-    var after := ""
-    let indent := " ".repeated(count: d.span.col - 1)
-    { What the comments in it say is kept: above the declaration, or behind it if it has a
-      comment of its own. }
-    for c in this.home.parsed.comments do
-        if c.span.start > rt.span.start and c.span.end <= held.start then
-            if d.doc is None then
-                let lines := c.text.replace(target: "\n    ", replacement: "\n")
-                above := "{above}{lines}\n{indent}"
-            else
-                after := "{after} {c.text}"
-    if above <> "" then
-        edits.add(Edit(span: d.span.point(), text: above))
-    edits.add(Edit(
-        span: this.src.span(rt.span.start, end: held.end),
-        text: "distinct {this.text(held)}{after}",
-    ))
-    var named := ""
-    if f.name.name <> "value" then
-        named := "; what it holds is '.value' then, not '.{f.name.name}'"
-        if this.symAt(f.name.span) is Some(fs) then
-            edits := concat(edits, this.valueUses(fs))
-    if d.exported and not f.exported then
-        named := "{named}; '{f.name.name}' is private, and what a distinct type holds never is: write a 'record' if other units shouldn't see it"
-    this.warn(
-        d.name.span,
-        "W0812",
-        "'wrapper' is the former way to write '{shown}'{named}",
-        fixes: [Fix(description: "write '{shown}'", edits: edits)],
-    )
-
-{ The edits that write `.value` where this file reads or sets the field `fs` of a wrapper,
-  and leave its name out where it makes one, `Name(text: s)`. }
-function valueUses(this: TC, fs: ref Symbol): List[Edit]
-    var edits: List[Edit] := []
-    var seen: Set[Integer] := []
-    for r in this.env.index.references(fs) do
-        if r.isDef or r.file <> this.file or r.span.start in seen then continue
-        seen.add(r.span.start)
-        let cs := this.src.chars
-        var before := r.span.start - 1
-        while before > 0 and (cs[before] = ' ' or cs[before] = '\n') do
-            before := before - 1
-        if cs[before] = '.' then
-            edits.add(Edit(span: r.span, text: "value"))
-        else
-            var after := r.span.end + 1
-            while cs[after] = ' ' do
-                after := after + 1
-            edits.add(Edit(span: this.src.span(r.span.start, end: after), text: ""))
-    return edits
 
 { A `const record` (SPEC §11.1) is a resource record whose pointers go only to `const`
   parameters, and whose other fields are unchangeable (E1104). }
@@ -5449,7 +5365,7 @@ function onlyErrs(this: TC, v: Expr): Boolean
 { -------------------------------------------- procedures that can fail (SPEC §6.1) }
 
 { The type after the colon of a routine or function type that starts at `span`: after that of
-  a procedure only `Err[E]` (E0509), and a function doesn't give `Result[Done, E]` (W0811).
+  a procedure only `Err[E]` (E0509), and a function doesn't give `Result[Done, E]` (E0517).
   `exits` are the edits that the body needs to be a procedure's, None if they can't be made. }
 procedure failForm(
     this: TC,
@@ -5482,7 +5398,7 @@ procedure failForm(
             fixes: fixes,
         )
         return
-    if t.failure() is Some(e) and this.c.isAsked(this.home) then
+    if t.failure() is Some(e) then
         var fixes: List[Fix] := []
         if exits is Some(edits) and this.errorText(result, e) is Some(text) then
             let head := [
@@ -5490,9 +5406,9 @@ procedure failForm(
                 Edit(span: result.typeSpan(), text: "Err[{text}]"),
             ]
             fixes.add(Fix(description: "make it a procedure", edits: concat(head, edits)))
-        this.warn(
+        this.fail(
             result.typeSpan(),
-            "W0811",
+            "E0517",
             "what can fail but gives nothing is a procedure: 'procedure ...: Err[{e.show()}]'",
             fixes: fixes,
         )
@@ -7665,14 +7581,14 @@ function symValue(this: ref TC, syms: List[ref Symbol], span: Span, expected: Ty
         if d.kind = "alias" then
             if this.fieldless(d.alias) then  { an alias is its type, so this one is a value too }
                 return d.alias
-            return TypeValueT(inner: d.alias)
-        return TypeValueT(inner: this.env.typeNamed(s, d.params.paramTypes()))
+            return TypeValueT(d.alias)
+        return TypeValueT(this.env.typeNamed(s, d.params.paramTypes()))
     if k = Kind.BuiltinType then
-        if arityOf(s.name) = 0 then return TypeValueT(inner: prim(s.name))
-        return TypeValueT(inner: builtin(s.name, []))
+        if arityOf(s.name) = 0 then return TypeValueT(prim(s.name))
+        return TypeValueT(builtin(s.name, []))
     if k = Kind.TypeParamSym then
         if this.env.isConstParam(s) then return this.env.constParamType(s)
-        return TypeValueT(inner: s.param())
+        return TypeValueT(s.param())
     this.fail(span, "E0306", "{s.describe()} is not a value")
     return errorT()
 
@@ -7774,7 +7690,7 @@ function routineValue(
         this.fail(span, "E0314", "'{syms[0].name}' can't be used as a value here")
         return errorT()
     let os := for g in sigs do g.sym.value()
-    return OverloadsT(syms: os)
+    return OverloadsT(os)
 
 { The unit or enum that `e` names, if it names one (the left of `Unit::x`). }
 function staticOwner(this: TC, e: Expr): Option[ref Symbol]
@@ -7820,7 +7736,7 @@ function heldElsewhere(this: TC, name: Name, sep: Separator, member: Ident): Boo
 { The type of `e`, before a dot: of a value, or itself a type, as `List[Integer]` is. }
 function typeBefore(this: ref TC, e: Expr): Type
     if e is Index(ix) and this.isTypeName(ix.target) and e.exprToType() is Some(x) then
-        return TypeValueT(inner: this.env.typeOf(x, this.file))
+        return TypeValueT(this.env.typeOf(x, this.file))
     return this.expr(e, noType())
 
 { ---------------------------------------------------------- a call on a type }
@@ -9091,7 +9007,7 @@ function index(this: ref TC, ix: Index, expected: Type): Type
                 d.params.length(),
                 ta.length(),
             )
-        return TypeValueT(inner: this.env.typeNamed(syms[0], ta))
+        return TypeValueT(this.env.typeNamed(syms[0], ta))
     let t := this.value(ix.target, noType())
     let b := t.unref()
     var name := "elementAt"
@@ -9702,7 +9618,7 @@ function flex(this: TC, v: Expr): Type
                 if not s.kind.isRoutine() then
                     all := false
             if all then
-                return OverloadsT(syms: for s in r.targets do if not s.isSignatureNode() then s)
+                return OverloadsT(for s in r.targets do if not s.isSignatureNode() then s)
     return noType()
 
 { For a call with one candidate, the type each of `args` (after `pos` others) is
@@ -9845,10 +9761,12 @@ function hasBranches(this: Expr): Boolean
         else:
             return false
 
-{ Whether an error was reported since there were `n` diagnostics. }
+{ Whether an error was reported since there were `n` diagnostics; not a call in the other form
+  (E0516), which has its type all the same, so that a trial goes as if it were right. }
 function failedSince(this: TC, n: Integer): Boolean
     for i := n to this.c.diagnostics.length() - 1 do
-        if this.c.diagnostics[i].severity = Severity.Error then return true
+        let d := this.c.diagnostics[i]
+        if d.severity = Severity.Error and d.code <> "E0516" then return true
     return false
 
 { Whether an item of `this` is an `if` expression. }
@@ -11407,7 +11325,7 @@ export function passed(this: Map[Integer, Match], c: Call): List[Arg]
             return concat([first], c.args)
     return c.args
 
-{ W0809: a routine of `this` called plainly, `name(p)`, or another one called with the
+{ E0516: a routine of `this` called plainly, `name(p)`, or another one called with the
   dot, `xs.length()` (SPEC §6.6). }
 procedure callForm(this: ref TC, e: Call, m: Match)
     { With type arguments, `pick[Integer](xs)`, only the plain form is possible. }
@@ -11432,9 +11350,9 @@ procedure callForm(this: ref TC, e: Call, m: Match)
             text: target,
         )
         if local and sym.unitName = this.home.name then
-            this.warn(
+            this.fail(
                 e.span,
-                "W0809",
+                "E0516",
                 "'{sym.name}' has no 'this', so it isn't called with the dot; here a local variable has its name: call its first parameter 'this'",
             )
             return
@@ -11448,9 +11366,9 @@ procedure callForm(this: ref TC, e: Call, m: Match)
                 inside,
             ],
         )
-        this.warn(
+        this.fail(
             e.span,
-            "W0809",
+            "E0516",
             "'{sym.name}' has no 'this', so it is called without the dot: '{shown}'",
             fixes: [fix],
         )
@@ -11461,9 +11379,9 @@ procedure callForm(this: ref TC, e: Call, m: Match)
         return
     if e.callee is FieldAccess(_) and this.alsoElsewhere(sym, first.ty) then return
     let dotted := this.dotForm(e, sym.name, this.withoutDeref(e, m))
-    this.warn(
+    this.fail(
         e.span,
-        "W0809",
+        "E0516",
         "'{sym.name}' takes 'this', so it is called with the dot: '{dotted.first}'",
         fixes: [Fix(description: "write '{dotted.first}'", edits: dotted.second)],
     )
@@ -11602,7 +11520,7 @@ procedure loopedIter(this: ref TC, s: ForIn, t: Type)
     this.needlessIter(x, "'for' goes over any Iterable", dotted: false)
 
 { `e` as a call of the `iter` by which what is before the dot is an `Iterable`; or what is in
-  the parentheses, `iter(x)`, where W0809 leaves it there: a literal, or anything if this
+  the parentheses, `iter(x)`, where E0516 leaves it there: a literal, or anything if this
   `iter` has no `this`. }
 function iterCall(this: ref TC, e: Expr): Option[IterCall]
     if e.unparen() is Call(c) and this.calls.get(c.id) is Some(m) then
@@ -11617,7 +11535,7 @@ function iterCall(this: ref TC, e: Expr): Option[IterCall]
         var call := IterCall(call: c, source: a.expr, ty: a.ty, iter: sym, through: m.through)
         if m.through and a.expr is Deref(d) then
             call.source := d.target
-            call.ty := RefT(target: a.ty)
+            call.ty := RefT(a.ty)
         let found := Some(call)
         if this.boundIterator(a.ty) is Some(it) and it <> a.ty then
             let asked := if this.env.owner.get(sym.id) is Some(o) then this.env.isSys(o, "Iterable") else false
@@ -12136,12 +12054,12 @@ function satisfies(
   trait `tr`, for some arguments of the trait, as seen from `this`'s unit: the routine
   that provides each of the trait's routines. None if it doesn't satisfy it. }
 export function implementation(this: ref TC, typeSym, tr: ref Symbol): Option[List[ref Symbol]]
-    let targs: List[Type] := for p in this.env.decl(typeSym).params do ParamT(sym: p)
+    let targs: List[Type] := for p in this.env.decl(typeSym).params do ParamT(p)
     let t := this.env.typeNamed(typeSym, targs)
     var vars: Vars := []
     var wargs: List[Type] := []
     for p in this.env.decl(tr).params do
-        wargs.add(ParamT(sym: p))
+        wargs.add(ParamT(p))
         vars.add(p.id)
     let wanted := TraitT(sym: tr, args: wargs)
     var s: Subst := [:]

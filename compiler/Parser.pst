@@ -342,7 +342,7 @@ function nameType(t: TypeName): TypeExpr
     return t
 
 function textPart(s: String): InterpPart
-    return TextPart(text: s)
+    return TextPart(s)
 
 function exprPart(e: Expr): InterpPart
     return e
@@ -741,7 +741,6 @@ function wordUses(): Map[String, Pair[String, String]]
         "uses": Pair(first: "uses IO", second: "units"),
         "var": Pair(first: "var x := 1", second: "variable"),
         "while": Pair(first: "while c do", second: "during"),
-        "wrapper": Pair(first: "", second: "wrapped"),
         "xor": Pair(first: "a xor b", second: "either"),
     ]
 
@@ -1192,7 +1191,7 @@ function typeDecl(this: ref State): Parsed[TypeDecl]
             exported: exported,
             name: name,
             params: params,
-            body: RecordType(span: name.span, fields: [], c: false, isWrapper: false),
+            body: RecordType(span: name.span, fields: [], c: false),
             doc: this.doc(start),
             directives: list,
             provided: true,
@@ -1233,7 +1232,6 @@ function distinctType(this: ref State): Parsed[RecordType]
         span: value.span,
         fields: [value],
         c: false,
-        isWrapper: false,
         isDistinct: true,
     ))
 
@@ -1250,6 +1248,47 @@ function startsType(this: State, k: Integer): Boolean
         or tok.isWordOp(word: "distinct")
         and next in [TokenKind.Ident, TokenKind.KwRef]
     )
+
+{ Whether `wrapper` with a list of fields starts here, which once declared a distinct type. }
+function atWrapper(this: State): Boolean
+    let isAlone := this.peek(1).kind = TokenKind.Newline and this.peek(2).kind = TokenKind.Indent
+    return isAlone and this.peek().isWordOp("wrapper")
+
+{ E0051, and the distinct type that is meant. The fix leaves the comments where they are. }
+function formerWrapper(this: ref State): Parsed[RecordType]
+    let word := this.advance().span
+    let members := try this.indented(how: memberLines(false), what: "list of fields", optional: true)
+    let fields := fieldsOf(members)
+    if fields.length() <> 1 then
+        this.report("E0051", word, message: "'wrapper' is no longer written: what has several fields is a 'record'")
+        return Ok(RecordType(span: this.finish(word), fields: fields, c: false))
+    let f := fields[0]
+    let held := f.declType
+    var fixes: List[Fix] := []
+    if f.default is Some(_) or f.directives.length() > 0 then
+        let what := if f.default is Some(_) then "a default" else "a directive"
+        this.report(
+            "E0051",
+            word,
+            message: "'wrapper' is no longer written: with {what} for its field it is a 'record'",
+        )
+    else
+        let at := held.wholeSpan()
+        let text := "distinct {this.src.sub(at.start, end: at.end)}"
+        fixes.add(Fix(description: "write '{text}'", edits: [
+            Edit(span: word, text: text),
+            Edit(span: f.span, text: ""),
+        ]))
+    this.reportWith(
+        "E0051",
+        word,
+        message: "'wrapper' is no longer written: a distinct type is 'Name = distinct String' on one line, and what it holds is its '.value' (SPEC §4.4)",
+        fixes: fixes,
+    )
+    var value := f
+    value.exported := true
+    value.name.name := "value"
+    return Ok(RecordType(span: this.finish(word), fields: [value], c: false, isDistinct: true))
 
 function typeBody(this: ref State): Parsed[TypeBody]
     let start := this.peek().span
@@ -1270,8 +1309,8 @@ function typeBody(this: ref State): Parsed[TypeBody]
     let isConst := this.at(TokenKind.KwConst) and this.peek(1).kind = TokenKind.KwRecord
     if isConst then
         this.step()
-    if this.at(TokenKind.KwRecord) or this.at(TokenKind.KwWrapper) then
-        let isWrapper := this.advance().kind = TokenKind.KwWrapper
+    if this.atWrapper() then return Ok(try this.formerWrapper())
+    if this.accept(TokenKind.KwRecord) then
         let members := try this.indented(
             how: memberLines(false),
             what: "list of fields",
@@ -1281,7 +1320,6 @@ function typeBody(this: ref State): Parsed[TypeBody]
             span: this.finish(start),
             fields: fieldsOf(members),
             c: false,
-            isWrapper: isWrapper,
             isConst: isConst,
             isResource: isResource,
         ))
@@ -1975,8 +2013,6 @@ function cRecords(this: ref State): Parsed[TypeSection]
                         )
                     fields.add(g)
                 var c := d
-                if r.isWrapper then
-                    this.report("E0903", r.span, message: "a C record can't be a wrapper")
                 if r.isDistinct then
                     this.report(
                         "E0903",
@@ -1990,7 +2026,7 @@ function cRecords(this: ref State): Parsed[TypeSection]
                         r.span,
                         message: "a C record can't be a '{word} record', which has a destroy hook",
                     )
-                c.body := RecordType(span: r.span, fields: fields, c: true, isWrapper: false)
+                c.body := RecordType(span: r.span, fields: fields, c: true)
                 decls.add(c)
             else:
                 this.report(

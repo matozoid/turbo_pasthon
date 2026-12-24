@@ -8,7 +8,7 @@ uses C, Strings, LibC, Time, Paths
 type
     { An open file. Closed automatically when the last reference goes away, unless it is
       standard input, output or error. }
-    export File = record
+    export File = resource record
         fd: Integer
         { Standard input, output or error, which only `close` closes. }
         standard: Boolean
@@ -128,10 +128,9 @@ export function openToWrite(path: Path, mode: Integer := $1A4): Result[ref File,
 
 { Moves the position in `this`, where the next read or write starts, to `position` bytes
   from the start. Past the end is allowed: writing there leaves a gap of zero bytes. }
-export unsafe function seek(this: ref File, position: Integer): Result[Done, String]
+export unsafe procedure seek(this: ref File, position: Integer): Err[String]
     if lseek(CInt(this.fd), CLong(position), whence: CInt(SeekSet)) < 0 then
         return Err(lastError())
-    return Ok(Done)
 
 { The position in `this`, in bytes from the start. }
 export unsafe function position(this: ref File): Result[Integer, String]
@@ -140,14 +139,12 @@ export unsafe function position(this: ref File): Result[Integer, String]
     return Ok(Integer(p))
 
 { Makes `this` `size` bytes long, cutting it or adding zero bytes. The position stays. }
-export unsafe function truncate(this: ref File, size: Integer): Result[Done, String]
+export unsafe procedure truncate(this: ref File, size: Integer): Err[String]
     if ftruncate(CInt(this.fd), CLong(size)) <> 0 then return Err(lastError())
-    return Ok(Done)
 
 { Waits until what was written to `this` is on the disk (`fsync`). }
-export unsafe function sync(this: ref File): Result[Done, String]
+export unsafe procedure sync(this: ref File): Err[String]
     if fsync(CInt(this.fd)) <> 0 then return Err(lastError())
-    return Ok(Done)
 
 { Locks `this` for this process, if no other process has it locked: true if it got the
   lock, false if another has it. Doesn't wait. The lock goes when the file is closed or
@@ -159,18 +156,16 @@ export unsafe function tryLock(this: ref File): Result[Boolean, String]
     return Err(lastError())
 
 { Gives up the lock `tryLock` took. }
-export unsafe function unlock(this: ref File): Result[Done, String]
+export unsafe procedure unlock(this: ref File): Err[String]
     if flock(CInt(this.fd), operation: CInt(LockUn)) <> 0 then
         return Err(lastError())
-    return Ok(Done)
 
 { Closes the file now, instead of when the last reference goes away. }
-export unsafe function close(this: ref File): Result[Done, String]
+export unsafe procedure close(this: ref File): Err[String]
     if this.fd < 0 then return Err("the file is already closed")
     let r := cClose(CInt(this.fd))
     this.fd := -1
     if r < 0 then return Err(lastError())
-    return Ok(Done)
 
 { Reads the rest of file descriptor `fd` into a buffer from `malloc`, to be freed by the
   caller, and sets `n` to the number of bytes read. }
@@ -191,13 +186,12 @@ unsafe function readFd(fd: Integer, var n: Integer): Result[Ptr[Byte], String]
         n := n + Integer(got)
 
 { Writes the `n` bytes at `p` to file descriptor `fd`. }
-unsafe function writeFd(fd: Integer, p: Ptr[Byte], n: Integer): Result[Done, String]
+unsafe procedure writeFd(fd: Integer, p: Ptr[Byte], n: Integer): Err[String]
     var done := 0
     while done < n do
         let w := cWrite(CInt(fd), cast[Pointer](p + done), CSize(n - done))
         if w < 0 then return Err(lastError())
         done := done + Integer(w)
-    return Ok(Done)
 
 { The rest of the file as text. Invalid UTF-8 is replaced with U+FFFD. }
 export unsafe function readAll(this: ref File): Result[String, String]
@@ -220,12 +214,12 @@ export unsafe function readAllBytes(this: ref File): Result[List[Byte], String]
     return Ok(bytes)
 
 { Writes all of `text`, in UTF-8, to the file. }
-export unsafe function writeAll(this: ref File, text: String): Result[Done, String]
-    return writeFd(this.fd, cast[Ptr[Byte]](text.toCString()), n: text.byteLength())
+export unsafe procedure writeAll(this: ref File, text: String): Err[String]
+    try writeFd(this.fd, cast[Ptr[Byte]](text.toCString()), n: text.byteLength())
 
 { Writes the `count` bytes at `data`, memory that C gave, to the file. }
-export unsafe function writeRaw(this: ref File, data: Pointer, count: Integer): Result[Done, String]
-    return writeFd(this.fd, cast[Ptr[Byte]](data), n: count)
+export unsafe procedure writeRaw(this: ref File, data: Pointer, count: Integer): Err[String]
+    try writeFd(this.fd, cast[Ptr[Byte]](data), n: count)
 
 { Reads at most `count` bytes of the file into `data`, memory that C gave. The result is
   the number read: 0 at the end of the file. }
@@ -235,9 +229,9 @@ export unsafe function readRaw(this: ref File, data: Pointer, count: Integer): R
     return Ok(Integer(got))
 
 { Writes all of `data` to the file. }
-export unsafe function writeBytes(this: ref File, data: List[Byte]): Result[Done, String]
+export unsafe procedure writeBytes(this: ref File, data: List[Byte]): Err[String]
     let n := data.length()
-    return data.lend(p => writeFd(this.fd, p, n: n))
+    try data.lend(p => writeFd(this.fd, p, n: n))
 
 { Makes `this` the `count` bytes at `p`, in the block `this` has. }
 unsafe procedure fillFrom(var this: List[Byte], p: Ptr[Byte], count: Integer)
@@ -267,8 +261,8 @@ export unsafe function read(this: ref File, var into: List[Byte], max: Integer):
     return Ok(Integer(got))
 
 { Writes all of `data` to the file: `writeBytes` as `Streams` wants it. }
-export function write(this: ref File, data: List[Byte]): Result[Done, String]
-    return this.writeBytes(data)
+export procedure write(this: ref File, data: List[Byte]): Err[String]
+    try this.writeBytes(data)
 
 { The whole text of the file at `this`, as `readAll` gives it; the error names the file. }
 export function readText(this: Path): Result[String, String]
@@ -405,54 +399,48 @@ export unsafe function tempDirectory(): Result[Path, String]
     return Ok(path(dir))
 
 { Makes `path` the current directory. }
-export unsafe function changeDirectory(path: Path): Result[Done, String]
+export unsafe procedure changeDirectory(path: Path): Err[String]
     if chdir(path.toString().toCString()) <> 0 then
         return Err("{path}: {lastError()}")
-    return Ok(Done)
 
 { Deletes the file at `this`. }
-export unsafe function removeFile(this: Path): Result[Done, String]
+export unsafe procedure removeFile(this: Path): Err[String]
     if unlink(this.toString().toCString()) <> 0 then
         return Err("{this}: {lastError()}")
-    return Ok(Done)
 
 { Creates the directory `path`, with permissions `mode` less the umask. }
-export unsafe function makeDirectory(path: Path, mode: Integer := $1ED): Result[Done, String]
+export unsafe procedure makeDirectory(path: Path, mode: Integer := $1ED): Err[String]
     if mkdir(path.toString().toCString(), CInt(mode)) <> 0 then
         return Err("{path}: {lastError()}")
-    return Ok(Done)
 
 { Creates the directory `path` and every missing directory above it, each with
   permissions `mode` less the umask. One that exists already is fine. }
-export unsafe function makeDirectories(path: Path, mode: Integer := $1ED): Result[Done, String]
+export unsafe procedure makeDirectories(path: Path, mode: Integer := $1ED): Err[String]
     var at := Paths::path(path.root())
     for name in path.names() do
         at := at.resolve(name)
         if mkdir(at.toString().toCString(), CInt(mode)) <> 0 then
             if Integer(deref(errnoLocation())) <> EExist or not at.isDirectory() then
                 return Err("{at}: {lastError()}")
-    return Ok(Done)
 
 { Gives the file or directory at `this` the name `newPath`, replacing a file there. The
   change is atomic: another process sees either name, never neither. Both must be on one
   file system. }
-export unsafe function rename(this: Path, newPath: Path): Result[Done, String]
+export unsafe procedure rename(this: Path, newPath: Path): Err[String]
     if cRename(this.toString().toCString(), new: newPath.toString().toCString()) <> 0 then
         if Integer(deref(errnoLocation())) = EXDev then
             return Err("{this}: not on the same file system as {newPath}")
         return Err("{this}: {lastError()}")
-    return Ok(Done)
 
 { Sets the permission bits of `this` (`chmod`): `$180` (octal 600) for a file only its
   owner may read and write, `$1C0` (octal 700) for such a directory. }
-export unsafe function setPermissions(this: Path, mode: Integer): Result[Done, String]
+export unsafe procedure setPermissions(this: Path, mode: Integer): Err[String]
     if chmod(this.toString().toCString(), CUInt(mode)) <> 0 then
         return Err("{this}: {lastError()}")
-    return Ok(Done)
 
 { Copies the file at `this` to `newPath`, replacing a file there, with the same
   permissions and the same time of the last change. }
-export unsafe function copyFile(this: Path, newPath: Path): Result[Done, String]
+export unsafe procedure copyFile(this: Path, newPath: Path): Err[String]
     let source := try open(this)
     let info := try this.fileInfo()
     let target := try create(newPath, mode: info.permissions)
@@ -468,7 +456,6 @@ export unsafe function copyFile(this: Path, newPath: Path): Result[Done, String]
     if target.close() is Err(e) then return Err("{newPath}: {e}")
     try newPath.setPermissions(mode: info.permissions)
     try newPath.setModified(info.modified)
-    return Ok(Done)
 
 { The text that the symbolic link `this` holds: the path it points to, as it was written
   (`readlink`). An `Err` if `this` isn't a link. }
@@ -539,7 +526,7 @@ export unsafe function currentUser(): String
 
 { Deletes `this` and, if it is a directory, all it holds. A symbolic link is deleted, not
   what it points to. }
-export unsafe function removeTree(this: Path): Result[Done, String]
+export unsafe procedure removeTree(this: Path): Err[String]
     let info := try this.fileInfo()
     if info.kind = FileKind.Directory then
         for name in try this.listDirectory() do
@@ -547,13 +534,11 @@ export unsafe function removeTree(this: Path): Result[Done, String]
         try this.removeDirectory()
     else
         try this.removeFile()
-    return Ok(Done)
 
 { Deletes the empty directory at `this`. }
-export unsafe function removeDirectory(this: Path): Result[Done, String]
+export unsafe procedure removeDirectory(this: Path): Err[String]
     if rmdir(this.toString().toCString()) <> 0 then
         return Err("{this}: {lastError()}")
-    return Ok(Done)
 
 { Each entry below the directory `this`, however deep, one at a time; the directory itself
   isn't one. Read it with `try for entry in root.walk() do`, or with `next` in a `while` to go

@@ -282,7 +282,7 @@ Not a `let` for each step only to make lines short.
   (SPEC §2.5): what makes something (`open(path("a"))`, `deque()`), what
   takes equals (`max(a, b)`, `swap(var a, var b)`), printing (`writeln(x)`), mathematics
   (`sqrt(x)`, `abs(n)`, `inc(var n)`) and C. The declaration says which it is: a first
-  parameter named `this` is called with the dot. The other way round is `W0809`, with a
+  parameter named `this` is called with the dot. The other way round is `E0516`, with a
   fix.
 - Write your own routines so too: `function name(this: Person): String`, called `p.name()`.
   One that changes its object takes `var this`:
@@ -509,7 +509,7 @@ Not a `let` for each step only to make lines short.
   `for unit in units do` are fine.
 - A type of its own for one value is `Meters = distinct Real`, made as `Meters(3.0)`; `m.value`
   is the `Real`, and a `case` arm or an `is` gives it too. `Meters = Real` is only another name
-  for `Real`. `wrapper` is the former form (`W0812`).
+  for `Real`.
 - A record that has to give something back when it goes (a file, what a C library made) is a
   `File = resource record`, with `procedure destroy(var this: File)` in its unit (`E1107`
   without). It exists only behind `ref`: `new(File(...))`.
@@ -651,7 +651,7 @@ Not a `let` for each step only to make lines short.
   success, `return Err("...")` and `try` failure; it never returns `Ok(Done)`, and for a
   `Result` it has it writes `try r`, not `return r`. `try c.save()` alone calls it; a call is a
   `Result[Done, String]`, which can be kept first: `let saved := c.save()`, later `try saved`.
-  A function that gives `Result[Done, E]` is `W0811`. Where `try` leaves something, such as an
+  A function that gives `Result[Done, E]` is `E0517`. Where `try` leaves something, such as an
   `Integer`, ignoring that is `E0502`, as for a call: `_ := try f()`.
 - A lambda for a function is one expression, its value: one that also does something, as writing
   a line, is a routine of its own, given by its name.

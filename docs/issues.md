@@ -809,17 +809,6 @@ what it does. Left of the plan:
   checked again, if what it exports changed. `checkAll` in `Lsp` checks every open document
   from the start.
 
-### #304 The release after v0.15: `W0809` becomes an error
-
-language · filed 2026-12-18, by the agent of #286, as decided there
-
-Since #286 the rule of the dot holds for every routine: one whose first parameter is `this` is
-called with the dot, and any other isn't. In v0.15 the other form is a warning with a fix, so
-that programs can apply it (docs/renames-v0.15.md). After that release it becomes an error
-with a code of its own in chapter 16's E05xx, and `W0809` goes. The compiler, std, lib and
-tools have none. To look at then: the calls where both forms stay possible (SPEC §6.6), and
-a local variable with the name of a routine without `this`, which has no fix.
-
 ### #308 `uses X from "https://..."` can't fetch on Windows
 
 tooling · filed 2026-12-18, by the agent of #205, from reading the code
@@ -911,50 +900,6 @@ libcurl's names, and `Http` is built on it there. Its docs and the guide point t
 take the cause away, were looked into (#353) and decided against: they are green threads. Several
 requests at once go by threads that share nothing (#355): a worker fetches and sends on what it made, so
 `Http` only has the part for one request at a time.
-
-### #311 After the next release: the compiler's procedures that can fail, and `W0811` becomes an error
-
-language · filed 2026-12-18, from #184
-
-v0.14, which builds the compiler, can't read `procedure save(...): Err[String]` (SPEC §6.1). So
-compiler/ and the standard units that it loads still write functions that give
-`Result[Done, String]`: seven in `Resolve`, `Link`, `Mcp` and `Query`, and 49 in `Binary`,
-`Files`, `Processes` and `Time`, with their Windows files. When the seed is a release that has
-#184:
-
-- `pst run tools/ApplyFixes.pst` on those files makes them procedures. A call of one gives the
-  same type, so no caller changes. The case check.repo then stops leaving out their `W0811`,
-  and check.done-functions counts them in `Files` (19 now).
-- `W0811` becomes an error with a code of its own in chapter 16, as the user decided in #184,
-  and the docs/renames file of that release says so. To look at then: the function that the
-  fix leaves alone, with a `return f()` inside an expression.
-
-### #315 After the next release: `wrapper` goes, and a `destroy` needs a `resource record`
-
-language · filed 2026-12-18, from #254 and #175
-
-v0.14, which builds the compiler, can't read `distinct T` (SPEC §4.4) or `resource record`
-(§11.1). So what it has to build still has the old forms: `wrapper` for `Some`, `Ok` and `Err` in
-`System`, five types in lib/json (`Json`) and eleven in `Ast`, `Tokens` and `Types`; and `File` in
-`Files` and `Files.windows` isn't marked. When the seed is a release that has #254 and #175:
-
-- `pst run tools/ApplyFixes.pst` on those files rewrites them. The case check.repo then stops
-  leaving out their `W0812` and `W0813`. In `System` and `Json` the field is called `value`
-  already, so nothing changes for who uses them.
-- `wrapper` goes, as the user decided in #254: the keyword, `W0812`, `E0811`, `isWrapper` in
-  `Ast`, and `"wrapper"` as a `typeKind` of `pst index`, in `PasthonSource` too. SPEC §2.6, §4.4,
-  §15.5, §16 and the grammar name it, and the case check.is-errors has one. To look at then:
-  whether to say how to write it, for who still has one.
-- A `destroy` for a record that isn't marked becomes an error, as the user decided in #175.
-  `E1108` says that of a distinct type already; `W0813` goes.
-
-Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`, and can't be a
-`resource record`: it says what memory looks like to C. It goes in a field of a resource
-record. So `W0813` becomes an error for it too.
-
-2026-12-20: the five types of `Json` are written with `distinct` (#387): the seed is v0.17, which
-reads it, and builds `Json` for the compiler's `Lsp` and `Query`. Nothing changes for who uses
-them, and the case check.repo no longer leaves out its `W0812`. The rest is still to do.
 
 ### #328 Two questions left by #327: `this: R` for a resource record, and a needless `ref`
 
@@ -1360,6 +1305,10 @@ The names of what the language calls only take the form that it calls, but the c
 `System` by their names, so the seed needs them: `contains[T](x: T, xs: List[T])` for `x in xs`, and the external
 `hash[T](x: T)`. The check leaves them alone. Once the seed has #378, rename them here and in compiler/Lower.pst, and take
 the exception out of `misuse` in compiler/Typecheck.pst.
+
+2026-12-24: the seed is v0.20, but its code generator looks for both by these names too: #378 only changed which forms the check takes. So it takes
+two steps. The compiler of v0.21 looks for `isAmong(x, xs)`, which `System` has beside `contains(x, xs)`, and knows an external `hashOf(x)`. Once the seed
+is v0.21: `contains(x, xs)` goes, `hash(x)` becomes `hashOf(x)` in `System`, and the exception goes out of `misuse`.
 
 ### #387 What the AI trials of 2026-12-20 found: gaps in the guide, and messages that don't name the repair
 
@@ -2520,6 +2469,71 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
 ## Closed
+
+### #315 After the next release: `wrapper` goes, and a `destroy` needs a `resource record`
+
+language · filed 2026-12-18, from #254 and #175
+
+v0.14, which builds the compiler, can't read `distinct T` (SPEC §4.4) or `resource record`
+(§11.1). So what it has to build still has the old forms: `wrapper` for `Some`, `Ok` and `Err` in
+`System`, five types in lib/json (`Json`) and eleven in `Ast`, `Tokens` and `Types`; and `File` in
+`Files` and `Files.windows` isn't marked. When the seed is a release that has #254 and #175:
+
+- `pst run tools/ApplyFixes.pst` on those files rewrites them. The case check.repo then stops
+  leaving out their `W0812` and `W0813`. In `System` and `Json` the field is called `value`
+  already, so nothing changes for who uses them.
+- `wrapper` goes, as the user decided in #254: the keyword, `W0812`, `E0811`, `isWrapper` in
+  `Ast`, and `"wrapper"` as a `typeKind` of `pst index`, in `PasthonSource` too. SPEC §2.6, §4.4,
+  §15.5, §16 and the grammar name it, and the case check.is-errors has one. To look at then:
+  whether to say how to write it, for who still has one.
+- A `destroy` for a record that isn't marked becomes an error, as the user decided in #175.
+  `E1108` says that of a distinct type already; `W0813` goes.
+
+Decided with the user, 2026-12-18: a C record (§10.5) may not have a `destroy`, and can't be a
+`resource record`: it says what memory looks like to C. It goes in a field of a resource
+record. So `W0813` becomes an error for it too.
+
+2026-12-20: the five types of `Json` are written with `distinct` (#387): the seed is v0.17, which
+reads it, and builds `Json` for the compiler's `Lsp` and `Query`. Nothing changes for who uses
+them, and the case check.repo no longer leaves out its `W0812`. The rest is still to do.
+
+**Done 2026-12-24**, for v0.21. `wrapper` is a name like any other. Where a list of fields follows it, it is `E0051`, the error for a word that is no longer
+written, which says how to write it and has a fix; proposed by Claude and agreed with the user, for who knows only the old form. `W0813` is `E1108`,
+for a C record too. `E0811` is gone.
+
+### #311 After the next release: the compiler's procedures that can fail, and `W0811` becomes an error
+
+language · filed 2026-12-18, from #184
+
+v0.14, which builds the compiler, can't read `procedure save(...): Err[String]` (SPEC §6.1). So
+compiler/ and the standard units that it loads still write functions that give
+`Result[Done, String]`: seven in `Resolve`, `Link`, `Mcp` and `Query`, and 49 in `Binary`,
+`Files`, `Processes` and `Time`, with their Windows files. When the seed is a release that has
+#184:
+
+- `pst run tools/ApplyFixes.pst` on those files makes them procedures. A call of one gives the
+  same type, so no caller changes. The case check.repo then stops leaving out their `W0811`,
+  and check.done-functions counts them in `Files` (19 now).
+- `W0811` becomes an error with a code of its own in chapter 16, as the user decided in #184,
+  and the docs/renames file of that release says so. To look at then: the function that the
+  fix leaves alone, with a `return f()` inside an expression.
+
+**Done 2026-12-24**, for v0.21: the compiler and std have such procedures now, and `W0811` is `E0517`, with the same fix. A function
+with a `return f()` inside an expression has no fix: it is written anew by hand.
+
+### #304 The release after v0.15: `W0809` becomes an error
+
+language · filed 2026-12-18, by the agent of #286, as decided there
+
+Since #286 the rule of the dot holds for every routine: one whose first parameter is `this` is
+called with the dot, and any other isn't. In v0.15 the other form is a warning with a fix, so
+that programs can apply it (docs/renames-v0.15.md). After that release it becomes an error
+with a code of its own in chapter 16's E05xx, and `W0809` goes. The compiler, std, lib and
+tools have none. To look at then: the calls where both forms stay possible (SPEC §6.6), and
+a local variable with the name of a routine without `this`, which has no fix.
+
+**Done 2026-12-24**, for v0.21: `E0516`, with the same fixes. It counts for the units of a library too, where the warning was only for who checks it.
+While the compiler tries which overload a literal fits, it doesn't count, as the call has its type all the same.
 
 ### #322 After the next release: `System` loops over an `Iterable` without `iter()`
 

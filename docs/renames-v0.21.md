@@ -16,6 +16,27 @@ program's own directory. A program on an older release first goes to v0.20
    means.
 4. `NEW fmt -r .`, and run the program's tests.
 
+## The language
+
+What was a warning since v0.15 is an error now. Do this before anything else, with v0.20: `OLD check -r .` names what is left of
+it as `W0809`, `W0811`, `W0812` and `W0813`, and `OLD run TP20/tools/ApplyFixes.pst -- --pst OLD .` applies the fixes,
+where `TP20` is a checkout of v0.20. The program still runs then, so its tests tell whether it is right. In v0.21 the errors have the same fixes.
+
+| Was | Is | v0.20 | v0.21 |
+|---|---|---|---|
+| `add(var xs, 3)`, `name(p)`, `n.half()` where the routine has no `this` | `xs.add(3)`, `p.name()`, `half(n)` | `W0809` | `E0516` |
+| `function save(d: Doc): Result[Done, String]` | `procedure save(d: Doc): Err[String]` | `W0811` | `E0517` |
+| `Name = wrapper` with one field under it | `Name = distinct String`, and `n.value` for the field | `W0812` | `E0051` |
+| `File = record` with a `destroy` | `File = resource record` | `W0813` | `E1108` |
+
+By hand:
+
+- A function that gives `Result[Done, E]` and has a `return f()` inside an expression has no fix.
+- A `wrapper` whose field has a default or a directive is a `record`.
+- A C record with a `destroy` goes in a field of a `resource record`, which has the `destroy`.
+
+`wrapper` is no keyword any more, so it can be a name.
+
 ## The libraries
 
 - **`+`, `-`, `*`, `/` and unary `-` on numbers stand for `plus`, `minus`, `times`, `divide` and `negate`** of `System` (SPEC §4.4),
