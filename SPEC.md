@@ -2572,6 +2572,11 @@ What a constant can hold:
 - Nothing in it may be a `ref`, `Weak`, `Ptr` or `Pointer` through which a value could be
   changed (`E0819`), because every routine would then share and change it. A `ref` to a
   `const record` (§11.1) is allowed, as its fields never change.
+- A function in it is written there, as a routine's name or a lambda: `[twice, x => x + 1]`. What a
+  function keeps doesn't show in its type, so one that a call gives, as `counter()`, is `E0819` too: it
+  could keep a `ref`. So is a lambda that keeps such a thing. The call itself is free to do anything
+  and use any function: only what it gives counts, so data from a file is fine.
+- So a constant never changes, with all that is in it, however deep.
 - A cache is therefore not a constant, but a value that its caller makes and passes.
 
 Errors with `embed`:
@@ -7854,7 +7859,7 @@ Directives, constants, enums and platform files.
 | `E0816` | a directive on something that it isn't for (§5.3), such as `linkStatic` on a unit, `symbol` on a routine that isn't external (§10.1) or `frozen` on a `var` |
 | `E0817` | the argument of a directive, or the value of an enum member, isn't known when the program is compiled (§5.3, §4.3) |
 | `E0818` | `linkStatic` names a library that no unit in use declares (§10.1) |
-| `E0819` | a constant that holds a `ref`, `Weak`, `Ptr` or `Pointer`, through which every routine could change it (§5.1) |
+| `E0819` | a constant that holds a `ref`, `Weak`, `Ptr` or `Pointer`, through which every routine could change it, or a function that isn't written in it as a routine's name or a lambda, as it could keep one (§5.1) |
 | `E0820` | the file of an `embed` constant can't be read, or isn't UTF-8 for a `String` (§5.1) |
 | `E0821` | the platform files of a unit don't export the same (§3.5) |
 | `E0822` | an enum written with `enum` that has no fields: write `(A, B)` (§4.3) |

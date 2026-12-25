@@ -2481,12 +2481,14 @@ export function constType(this: ref Env, sym: ref Symbol): Type
                 tc.inUnsafe := this.c.isNullPointer(sym)  { its value is the cast that makes one }
                 _ := tc.check(cd.value, t)
                 tc.inUnsafe := false
+                tc.ownFunctions(cd.name.name, cd.value, t)
         else
             let tc := this.constChecker(sym.file)
             tc.untyped := sym.name
             tc.untypedAt := cd.value.exprSpan()
             t := tc.value(cd.value, noType())
             tc.untyped := ""
+            tc.ownFunctions(cd.name.name, cd.value, t)
     this.busy.remove(sym.id)
     this.constCache[sym.id] := t
     return t
@@ -3314,6 +3316,117 @@ procedure sendableFunction(this: ref TC, e: Expr)
         "E0840",
         "write the lambda or the name of the routine here: what the function in '{this.text(e.exprSpan())}' keeps can't be seen",
     )
+
+{ E0819 for each function in the constant `name`, whose value `e` is of type `t`, that could keep
+  something that changes, as a `ref` (SPEC §5.1): a function is written in the constant, as a routine's
+  name or a lambda that keeps nothing of the kind, or comes from another constant. What a call
+  gives can keep anything, and its type doesn't tell (#474). }
+procedure ownFunctions(this: ref TC, name: String, e: Expr, t: Type)
+    var seen: Set[String] := []
+    if t.hasError() or not this.holdsFunction(t, var seen) then return
+    let at := e.unparen()
+    case at of
+        Lambda(l):
+            for s in this.capturing.getOr(l.id, default: []) do
+                let kept := this.env.symTypes.getOr(s.id, default: errorT())
+                var met: Set[String] := []
+                if kept.hasError() then continue
+                if this.builtinTrait(kept, "Unchangeable") and not this.holdsFunction(kept, var met) then continue
+                this.fail(
+                    l.span,
+                    "E0819",
+                    "this lambda in constant '{name}' keeps '{s.name}', {kept.withArticle()}, which could change: every routine would share it",
+                )
+        ListLit(l):
+            for item in l.items do this.ownFunctions(name, item, this.typeIn(item))
+        MapLit(m):
+            for entry in m.entries do this.ownFunctions(name, entry.value, this.typeIn(entry.value))
+        IfExpr(x):
+            for b in x.branches do this.ownFunctions(name, b.value, this.typeIn(b.value))
+            if x.hasElse then
+                this.ownFunctions(name, x.elseValue, this.typeIn(x.elseValue))
+        CaseExpr(x):
+            for arm in x.arms do this.ownFunctions(name, arm.value, this.typeIn(arm.value))
+        BlockValue(b):
+            this.ownFunctions(name, b.value, this.typeIn(b.value))
+        ForExpr(x):
+            for v in x.loop.forValues() do this.ownFunctions(name, v, this.typeIn(v))
+        else:
+            if this.isFixedFunction(at) then return
+            if at is Call(c) and this.makesValue(c.callee) then
+                for a in c.args do this.ownFunctions(name, a.value, this.typeIn(a.value))
+                this.defaultFunctions(name, c)
+                return
+            this.fail(
+                e.exprSpan(),
+                "E0819",
+                "constant '{name}' gets a function from '{this.text(e.exprSpan()).inOneLine()}', and what that keeps can't be seen: it could be a ref, which every routine would share. Write the routine's name or a lambda here, or make the value where it is used",
+            )
+
+{ The type that `e` was found to have. }
+function typeIn(this: TC, e: Expr): Type
+    return this.types.getOr(e.unparen().exprId(), default: noType())
+
+{ Whether `e` names a routine, or a constant or a part of one, whose functions were checked there. }
+function isFixedFunction(this: TC, e: Expr): Boolean
+    let at := e.unparen()
+    let span := if at is FieldAccess(f) then f.name.span else at.exprSpan()
+    if this.refAt(span) is Some(r) and r.targets.length() > 0 then
+        if r.targets.all(s => s.kind.isRoutine() or s.kind = Kind.ConstSym) then return true
+    return case at of
+        FieldAccess(f): this.isFixedFunction(f.target)
+        Index(x): this.isFixedFunction(x.target)
+        else: false
+
+{ Whether `callee(...)` makes a value of a type, and calls no routine. }
+function makesValue(this: TC, callee: Expr): Boolean
+    let at := if callee is Index(x) then x.target else callee
+    let span := if at is FieldAccess(f) then f.name.span else at.exprSpan()
+    if this.refAt(span) is Some(r) then return r.targets.length() > 0 and r.targets.all(s => s.kind.isType())
+    return false
+
+{ The same for the fields that `c`, which makes a record, leaves to their defaults. }
+procedure defaultFunctions(this: ref TC, name: String, c: Call)
+    let t := this.types.getOr(c.id, default: noType())
+    if this.env.kindOf(t) <> "record" then return
+    for f in this.env.decl(t.namedSym().value()).fields do
+        if c.args.any(a => if a.name is Some(n) then n.name = f.name else false) then continue
+        if f.default is None or c.args.length() = 1 and c.args[0].name is None then continue
+        var seen: Set[String] := []
+        if not this.holdsFunction(f.ty, var seen) then continue
+        if f.default.value().isWrittenOut() then continue
+        this.fail(
+            c.span,
+            "E0819",
+            "constant '{name}' leaves '{f.name}' to its default, a function that a call gives, and what that keeps can't be seen: give it here, as a routine's name or a lambda",
+        )
+
+{ Whether `this`, a field's default, has no call in it that could give a function. }
+function isWrittenOut(this: Expr): Boolean
+    return case this.unparen() of
+        Lambda(_), Name(_), FieldAccess(_): true
+        ListLit(l): l.items.all(item => item.isWrittenOut())
+        else: false
+
+{ Whether a value of type `t` has a function in it, at any depth. `seen`: the types met already. }
+function holdsFunction(this: ref TC, t: Type, var seen: Set[String]): Boolean
+    if t.isFuncT() then return true
+    if t.key() in seen then return false
+    seen.add(t.key())
+    if t is RefT(r) then return this.holdsFunction(r, var seen)
+    let kind := this.env.kindOf(t)
+    var parts: List[Type] := []
+    if kind = "record" then
+        let d := this.env.decl(t.namedSym().value())
+        let s := d.params.zipSubst(t.argsOf())
+        parts := for f in d.fields do f.ty.subst(s)
+    else if kind = "union" then
+        parts := this.env.variants(t)
+    else if t is BuiltinT(b) then
+        parts := for p in b.args do if not this.env.isNumberArg(p) then p
+    for p in parts do
+        if this.holdsFunction(p, var seen) then return true
+    return false
 
 { Why `t` isn't `Sendable`, naming the field of a record that is the reason, also deep in `t`;
   `subject` is the type that the message is about already. }

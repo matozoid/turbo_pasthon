@@ -41,6 +41,9 @@ By hand:
 `NEW run TP/tools/ApplyFixes.pst -- --pst NEW .` writes the new ones. A name `self` of the program's own is a keyword now: give it
 another name first (a field can keep it).
 
+A constant can't get a function from a call (`E0819`, SPEC §5.1): `Next = counter()`. Write the routine's name or a lambda in the
+constant, or make the value where it is used.
+
 A mix of operators that Pascal reads otherwise needs parentheses (`E0325`, SPEC §9.1): `i + 2 and 3`, `x and y shl 2`,
 `x or y - 1`, `a or b xor c`. The fix writes those that keep what the program does: `NEW run TP/tools/ApplyFixes.pst -- --pst NEW .`.
 

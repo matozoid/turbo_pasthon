@@ -2479,6 +2479,19 @@ warning an error with the same fix, and let tests/cases/check.repo show `W0823` 
 
 ## Closed
 
+### #474 A function in a constant can keep a `ref`, so that the constant changes
+
+language · bug · closed · found 2026-12-25, when the user asked whether a constant is read only all the way
+
+`Next = counter()`, where `counter` gives `() => bumped(n)` with `n` a `ref`, gave 1, 2, 3 for three calls of `Next()`: a hidden
+global variable, which #165 was to rule out. `E0819` looked at the types in a constant, and what a function keeps isn't
+in its type. All else held: no part of a list, map, record or union in a constant can be changed, and a copy is a copy.
+
+Decided with the user, 2026-12-25 (proposed by Claude): a function in a constant is written there, as a routine's name or a
+lambda, as for a `sendable` parameter (`E0840`). Done, at any depth: in lists, maps, records with their defaults, unions, branches and
+`for` expressions; a lambda there keeps nothing that can change. A call that gives data can do what it likes. No constant in
+compiler/, std, lib, examples, tools, did or Lindeboom breaks the rule.
+
 ### #473 An error for a word or form of Pascal should name Pasthon's own
 
 language · request · closed · filed 2026-12-25, from #466 (decided with the user)
