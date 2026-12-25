@@ -2476,9 +2476,24 @@ The compiler still says `this`, as v0.20 has to build it, and so do the units th
 `ClockSystem`, `Encoding`, `Env`, `Files`, `IO`, `LibC`, `Numbers`, `PathSystem`, `Paths`, `Processes`, `Sources`, `Strings`, `Time`,
 `UnicodeData` and `Win32`, and `lib/json/Json.pst`. (`pst check` names each with `W0823`.) Once the seed reads `self`: apply
 the fix of `W0823` to them, take `formerKeywords` out of `Tokens` and the two words out of `PasthonSource`, make the
-warning an error with the same fix, and let tests/cases/check.repo show `W0823` again.
+warning an error with the same fix, take the sentence on `this` in std out of docs/writing-pasthon.md, and let tests/cases/check.repo show `W0823` again.
 
 ## Closed
+
+### #475 What the AI trial of 2026-12-25 found: gaps in the guide
+
+docs · closed · filed 2026-12-25, from the trial of #468 to #474 (docs/language-changes.md, rule 4)
+
+A new AI session (Sonnet) with the guide and the compiler only wrote four programs. All four were checked without an error or a
+warning at the first attempt, and their tests pass. Chosen right at once: data loaded once as a `const` whose value calls the loader,
+with `is Err(e)` at start (#468), `self` (#471), whole numbers as reals (#469), parentheses where `or`, `and` and `shl` meet (#470),
+a table of lambdas in a `const`, and a counting command made in a routine with a `ref` (#474). It then tried the wrong ways
+on purpose, and called the messages of `E0103` and `E0819` clear. Not met: the messages for Pascal's words (#473), as it wrote none.
+
+The guide lacked, and says now: that a constant can hold functions, and which (it had guessed); that a count needs a parameter in every
+routine on the way (asked to count behind a fixed signature, it printed a number that it derived); that `this` in the declarations of
+std is `self`; that a program can have tests; that `pst test FILE` leaves out the units it uses; where a relative path
+starts under `pst test` and `pst run`; `m.get(k)`.
 
 ### #474 A function in a constant can keep a `ref`, so that the constant changes
 

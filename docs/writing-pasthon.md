@@ -96,8 +96,9 @@ reference; `pst query explain CODE` explains an error code.
   ```
 
 - What a unit declares is private to it. `export` goes before each type, field, constant and routine
-  that others may use, not before `type` or `const` (`E0054`). Tests stand in the unit itself, and
-  `pst test FILE` runs them; `assert` is a statement, and never on the line of a `do` or `then`:
+  that others may use, not before `type` or `const` (`E0054`). Tests stand in the unit or program itself, and
+  `pst test FILE` runs them, but not those of the units it uses: `pst test DIRECTORY` runs those of every file in it. A relative
+  path in a test starts at the file's directory, and under `pst run` at the current one. `assert` is a statement, and never on the line of a `do` or `then`:
 
   ```pascal
   unit Rooms
@@ -162,11 +163,16 @@ reference; `pst query explain CODE` explains an error code.
 
   A `var` or `let` at the top level isn't seen in a routine (`E0103`): there are no global variables. Do several
   routines add to one thing, as a count of problems? Then it is a record that each takes as `var self`:
-  `report.checkAge(entry)`. A value that never changes is a `const`, which every routine sees.
+  `report.checkAge(entry)`. So the routines between pass it on too: a count can't be kept behind their backs.
+  A value that never changes is a `const`, which every routine sees.
 - Is data loaded once at start and then only read, in many places? Then it is a `const` too, whose value calls the
   routine that loads it: `LoadedPresets = loadPresets()` and `AllPresets = LoadedPresets.value()`, in the unit it is about. It is
   loaded at its first use, once for all threads. Let the program ask `if LoadedPresets is Err(e)` at start. Should a test
   give other data? Then the routine takes it as a parameter.
+- Is there a fixed table of functions, as commands by name? Then it is a `const` with the functions written in it, each as a
+  routine's name or a lambda: `Commands: Map[String, function(Integer): Integer] = ["double": twice, "negate": n => -n]`. Does one
+  of them keep something that changes, as a counter? Then a routine makes the table where it is used, with the counter in a
+  `ref`: a constant holds no `ref`, and no function that a call gives, as `counter()` (`E0819`).
 - A unit in another directory: `uses Sprites from "gfx"`, a path relative to the file it is
   written in (`"../gfx"` from a sibling directory). There is no search through
   subdirectories: every file names where its units are.
@@ -287,7 +293,7 @@ Not a `let` for each step only to make lines short.
   (SPEC §2.5): what makes something (`open(path("a"))`, `deque()`), what
   takes equals (`max(a, b)`, `swap(var a, var b)`), printing (`writeln(x)`), mathematics
   (`sqrt(x)`, `abs(n)`, `inc(var n)`) and C. The declaration says which it is: a first
-  parameter named `self` is called with the dot. The other way round is `E0516`, with a
+  parameter named `self` is called with the dot. (`this` in the declarations of std is the old word for it.) The other way round is `E0516`, with a
   fix.
 - Write your own routines so too: `function name(self: Person): String`, called `p.name()`.
   One that changes its object takes `var self`:
@@ -700,7 +706,7 @@ Not a `let` for each step only to make lines short.
   `let names := xs.toSet()`, `let cities := (for p in people do p.city).toSet()`, or
   `seen.add(x)` on a `var seen: Set[String] := []`. `xs.toSet().toList()` gives a list
   without repeats.
-- To count, `m[k] := m.getOr(k, 0) + 1`; to group, `m.putIfAbsent(k, [])` and then
+- `m.get(k)` gives an `Option`: `if m.get(k) is Some(v) then`. To count, `m[k] := m.getOr(k, 0) + 1`; to group, `m.putIfAbsent(k, [])` and then
   `m[k].add(x)`. Each statement searches the map once.
 - Are the keys wanted in order, as totals by month? Then a `SortedMap` (`uses Collections`), made with `sortedMap()`
   and its type: `var totals: SortedMap[LocalDate, Decimal] := sortedMap()`. A loop goes over it by key. A `Map` keeps
