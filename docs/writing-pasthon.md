@@ -833,12 +833,13 @@ Not a `let` for each step only to make lines short.
   then? A job gives what it found, and the main code changes its own state. It gets a `Path`, not an
   open file or `Database`, and opens it itself. For a tree of `ref`s it gets the part it needs, as a
   list of records. For a picture it gives `Pixels` (`decodePixels` of `Gtk`).
-- Do many jobs read the same large data, which is loaded once and never changes? Then write
-  `frozen let`: all of them read the one value. Without it each job gets a copy, which is fine
-  for what is small.
+- Do many jobs read the same large data, which never changes? Is it the same for the whole program? Then it is a
+  `const`, whose value can call the routine that loads it. Does it depend on what a routine is given, as
+  the document that the user opened? Then write `frozen let`: all of them read the one value. Without it
+  each job gets a copy, which is fine for what is small.
 
   ```pascal
-  frozen let words := loadWords()
+  frozen let words := wordsOf(dictionary)
   for text in texts do checks.add(() => misspelt(text, words: words))
   ```
 

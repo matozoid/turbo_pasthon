@@ -2468,15 +2468,6 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
-### #473 An error for a word or form of Pascal should name Pasthon's own
-
-language · request · filed 2026-12-25, from #466 (decided with the user)
-
-`ord(c)`, `nil`, `exit` and `longint` are only an unknown name, and `//`, `(*`, `+=`, `#13` and `'text'` "expected an expression"
-or an unexpected character. Each gets a message that names what Pasthon has: `Integer(c)`, `None`, `return`, `Int32`, `{ text }`,
-`x := x + 1`, `'\r'`, `"text"`. So do `chr`, `succ`, `pred`, `writeln(a, b)`, `begin`, `array[0..9] of T`, `(* *)` and
-`var x: T = 5`. A fix only where one repair is surely right. The language doesn't change.
-
 ### #472 After the next release: `this` and `This` go
 
 language · request · filed 2026-12-25, from #471
@@ -2487,6 +2478,18 @@ the fix of `W0823` to them, take `formerKeywords` out of `Tokens` and the two wo
 warning an error with the same fix, and let tests/cases/check.repo show `W0823` again.
 
 ## Closed
+
+### #473 An error for a word or form of Pascal should name Pasthon's own
+
+language · request · closed · filed 2026-12-25, from #466 (decided with the user)
+
+`ord(c)`, `nil`, `exit` and `longint` are only an unknown name, and `//`, `(*`, `+=`, `#13` and `'text'` "expected an expression"
+or an unexpected character. Each gets a message that names what Pasthon has: `Integer(c)`, `None`, `return`, `Int32`, `{ text }`,
+`x := x + 1`, `'\r'`, `"text"`. So do `chr`, `succ`, `pred`, `writeln(a, b)`, `begin`, `array[0..9] of T`, `(* *)` and
+`var x: T = 5`. A fix only where one repair is surely right. The language doesn't change.
+
+Done, for all of these and for `sizeof`, `dispose`, `IntToStr`, `StrToInt`, `set of T` and Pascal's names of number types, in any
+case of letters. A likely name of the program's own, as `result`, `word`, `low` or `copy`, gets none: the hint would mostly be wrong.
 
 ### #466 Investigate: where Pasthon differs from Turbo Pascal and Free Pascal without need
 
@@ -2578,6 +2581,8 @@ Decided with the user, 2026-12-25: a global is fine as long as it is a `const`, 
 runs with the program. That is how constants work already: the value can call any routine, is made at its first use, once for
 all threads, and never changes (SPEC §5.1). Tried with a file, from another unit, in three jobs at once, and with a file
 that isn't there. SPEC §3.3 and §5.1 and the guide say so now; before, only a detail of §5.1 did.
+`frozen let` stays (the user asked): it is for what depends on what a routine is given, as the world that Lumen is told to draw and
+the names that the wiki's `Export` gets.
 
 ### #471 `self` and `Self` instead of `this` and `This`
 

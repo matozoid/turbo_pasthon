@@ -1605,6 +1605,16 @@ function typeAtom(this: ref State): Parsed[TypeExpr]
         let isRange := this.peek(1).kind = TokenKind.Dotdot
         let hint := if isRange then "; no type is a range: use 'Integer', and check it where the value is made" else ""
         return this.fail("E0040", start, message: "expected a type, found {this.peek().describe()}{hint}")
+    if this.peek(1).kind = TokenKind.KwOf or this.peek(1).kind = TokenKind.Lbracket and this.peek().text = "array" then
+        let word := this.peek().text.toLowerCase()  { Pascal's (#473) }
+        if word = "array" then
+            return this.fail(
+                "E0040",
+                start,
+                message: "an array is written 'Array[T, N]', with N elements counted from 0; one that grows is a 'List[T]'",
+            )
+        if word = "set" then
+            return this.fail("E0040", start, message: "a set is written 'BitSet[T]', or 'Set[T]' for any values")
     let first := this.advance()
     var parts: List[String] := [first.text]
     var spans: List[Span] := [first.span]
@@ -2232,6 +2242,21 @@ function stmt(this: ref State): Parsed[Stmt]
             message: "'{tok.text} = ...' declares a type, which goes in a 'type' section: 'type' on a line of its own, then the declaration indented under it",
         )
 
+    if k = TokenKind.Ident and this.peek(1).kind = TokenKind.Newline then  { Pascal's (#473) }
+        let word := tok.text.toLowerCase()
+        if word = "begin" or word = "end" then
+            return this.fail(
+                "E0047",
+                start,
+                message: "there is no '{tok.text}': the lines of a block are indented by 4 spaces",
+            )
+        if word = "exit" then
+            return this.fail(
+                "E0047",
+                start,
+                message: "there is no '{tok.text}': a routine is left with 'return', and the program with 'halt(0)'",
+            )
+
     let e := try this.expr()
     if this.at(TokenKind.Assign) then
         if not e.isAssignable() then
@@ -2554,6 +2579,15 @@ function varDecl(this: ref State): Parsed[VarDecl]
         declType := Some(try this.typeExpr())
     if not this.at(TokenKind.Assign) then
         let kw := if mutable then "var" else "let"
+        if this.at(TokenKind.Eq) then
+            let sign := this.peek().span
+            this.reportWith(
+                "E0201",
+                sign,
+                message: "'{name.name}' gets its value with ':=': '{kw} {name.name} := value'",
+                fixes: [Fix(description: "write ':='", edits: [Edit(span: sign, text: ":=")])],
+            )
+            return Err(Failed)
         return this.fail(
             "E0201",
             this.peek().span.point(),

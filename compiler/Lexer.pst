@@ -220,6 +220,8 @@ procedure run(var this: State)
             this.word()
         else if c = '{' then
             this.braceComment()
+        else if c = '(' and this.charAt(this.pos + 1) = '*' then
+            _ := this.pascalForm()
         else if c = '(' or c = '[' then
             let closer := if c = '(' then ')' else ']'
             this.brackets.add(Bracket(closer: closer, offset: this.pos))
@@ -795,11 +797,18 @@ procedure charLiteral(var this: State)
     else
         this.error("E0008", start, end: this.pos, message: "unterminated char literal")
     if chars.length() <> 1 then
-        this.error(
+        let inside := this.text(start + 1, end: max(this.pos - 1, start + 1))
+        let closed := this.pos > start + 1 and this.at(this.pos - 1) = '\''
+        let sure := closed and inside.find("\"") is None and inside.find("\{") is None
+        this.errorWith(
             "E0008",
             start,
             end: this.pos,
-            message: "char literal must contain exactly one character, found {chars.length()}",
+            message: "char literal must contain exactly one character, found {chars.length()}{if closed then "; a text stands in double quotes" else ""}",
+            fixes: (for t in ["\"{inside}\""] do if sure then Fix(
+                description: "write '{t}'",
+                edits: [Edit(span: this.src.span(start, end: this.pos), text: t)],
+            )),
         )
     { An escape may decode to no character: `'\` at the end of a line. }
     var value := '\0'
@@ -947,7 +956,79 @@ function charAt(this: State, i: Integer): Char
 function isNamePart(this: Char): Boolean
     return this.isLetterOrDigit() or this = '_'
 
+{ Reports what Pascal has and Pasthon writes otherwise, and moves past it: a comment `// ...` or
+  `(* ... *)`, `+=` and its like, and a character `#13`. None of them can stand in Pasthon (#473). }
+function pascalForm(var this: State): Boolean
+    let start := this.pos
+    let c := this.at(start)
+    let next := this.charAt(start + 1)
+    if c = '/' and next = '/' or c = '(' and next = '*' then
+        var stop := start + 2
+        var close := 0
+        if c = '/' then
+            while stop < this.n and this.at(stop) <> '\n' do inc(var stop)
+        else
+            while stop < this.n and not (this.at(stop) = '*' and this.charAt(stop + 1) = ')') do inc(var stop)
+            close := if stop < this.n then 2 else 0
+        let inside := this.text(start + 2, end: stop).trim()
+        this.pos := stop + close
+        this.pascalError(
+            start,
+            "a comment stands in braces: '\{ ... }'",
+            (
+                if inside.find("\{") is Some(_) or inside.find("}") is Some(_) or c = '(' and close = 0 then ""
+                else "\{ {inside} }"
+            ),
+        )
+        return true
+    if (c = '+' or c = '-' or c = '*' or c = '/') and next = '=' then
+        this.pos := start + 2
+        var from := start
+        while from > 0 and this.at(from - 1) = ' ' do dec(var from)
+        let behind := from
+        while from > 0 and (this.at(from - 1).isNamePart() or this.at(from - 1) = '.') do dec(var from)
+        let target := this.text(from, end: behind)
+        let shown := if target = "" then "x" else target
+        { `x *= a + b` needs parentheses, so there is a fix for a name or a number alone. }
+        var stop := this.pos
+        while stop < this.n and this.at(stop) = ' ' do inc(var stop)
+        while stop < this.n and (this.at(stop).isNamePart() or this.at(stop) = '.') do inc(var stop)
+        let alone := stop >= this.n or this.at(stop) = '\n'
+        this.pascalError(
+            start,
+            "there is no '{c}=': write '{shown} := {shown} {c} ...'",
+            if alone and target <> "" then ":= {target} {c}" else "",
+        )
+        return true
+    if c = '#' and next.isDigitIn(10) then
+        let stop := this.digitsEnd(start + 1, base: 10)
+        let digits := this.text(start + 1, end: stop)
+        this.pos := stop
+        let written := case digits of
+            "9": "'\\t'"
+            "10": "'\\n'"
+            "13": "'\\r'"
+            else: "Char({digits})"
+        this.pascalError(start, "that character is written {written}", written)
+        return true
+    return false
+
+{ E0006 for the text from `start` to here, whose fix writes `meant`, if that isn't "". }
+procedure pascalError(var this: State, start: Integer, message, meant: String)
+    let shown := this.text(start, end: min(start + 2, this.n))
+    this.errorWith(
+        "E0006",
+        start,
+        end: this.pos,
+        message: "unexpected '{shown}'; {message}",
+        fixes: for t in [meant] do if t <> "" then Fix(
+            description: "write '{t}'",
+            edits: [Edit(span: this.src.span(start, end: this.pos), text: t)],
+        ),
+    )
+
 procedure operatorOrError(var this: State)
+    if this.pascalForm() then return
     for k := 0 to this.operators.length() - 1 do
         if this.hasCharsAt(this.opChars[k], this.pos) then
             let op := this.operators[k]

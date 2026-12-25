@@ -4969,10 +4969,11 @@ let seen := new(0)
 start(() => writeln(deref(seen)))     { E0839: this lambda keeps 'seen', a ref Integer }
 ```
 
-What a program loads once and many workers read can be a `frozen let`:
+What many workers read is a constant if it is the same for the whole program (§5.1): it is made once for all of them. If
+it depends on what a routine is given, it can be a `frozen let`:
 
 ```pascal
-frozen let presets := loadPresets()
+frozen let world := loadWorld(file)
 ```
 
 It goes to each worker without a copy. It is never freed, so it isn't for what is made again and
