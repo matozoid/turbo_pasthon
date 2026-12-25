@@ -901,16 +901,6 @@ take the cause away, were looked into (#353) and decided against: they are green
 requests at once go by threads that share nothing (#355): a worker fetches and sends on what it made, so
 `Http` only has the part for one request at a time.
 
-### #331 Try what is new in v0.15 on an AI that doesn't know it
-
-documentation · decided with the user, 2026-12-19: docs/language-changes.md goes for every change
-
-Rule 4 of docs/language-changes.md for what came before the rule was there, before v0.15 is
-tagged: procedures that can fail (`: Err[E]`), `distinct`, `resource record`, `Iterable` and no
-needless `iter()`, `indexed`, `indexOf`, `count`, `toSet`, `var` in function types, routines
-through a `ref` (when `this: T`, when `ref T`), `try` before a kept result, and makers (#329).
-Rules 1 to 3 are to be checked for each as well.
-
 ### #346 What could still make release builds faster
 
 code generator · request · filed 2026-12-19, from #183
@@ -1241,93 +1231,6 @@ touch of a block, its `dec`. Tried without effect: asking for the memory of the 
 Left: a routine for each type (#346), and the order. A dead block's children are all touched, and later each again
 when it is freed itself; Nim frees a child at once, while it is still in the cache. That needs a way back to the parent
 without the stack, such as the slot that was just emptied.
-
-### #387 What the AI trials of 2026-12-20 found: gaps in the guide, and messages that don't name the repair
-
-docs · compiler · lib · filed 2026-12-20, from the trials of #378, #374, #362, #335 and #330 (docs/language-changes.md, rule 4)
-
-Two new AI sessions with the guide and the compiler only wrote eight programs (sources in the trial's scratchpad, copied
-below where needed). All eight work. Chosen right at once: `toString`, `iter` and `equals` in the unit of the type and
-unexported (#378), `toTable(this: List[Order], width)` under a name of its own (#378), the own `describe` beside
-`Shapes::describe` (#374), a `Weak` parent in a tree, and after a leak made on purpose the report was called excellent (#335),
-`Json::parse` for JSON of unknown form (#330), and no `printf` as a value (#362). Not tried by them: a routine of the
-compiler as a value, as they wrote `for x in xs do sqrt(x)`, which is right too.
-
-What went wrong, to repair:
-
-The guide lacks:
-- **JSON by type** (#330): the one sentence promises `JsonCodec::decode[List[Item]](text)`, and nothing says that the record
-  stands in a unit with exported fields, that `procedure reflection()` with `reflect[Item]()` asks for the codecs, the command
-  of `tools/Reflect.pst` with `--pst`, and `uses JsonCodec, Items, ItemsReflect`. The AI had to read `std/Reflect.pst`. And one
-  line for which unit: `Json` and `parse` for an unknown form, `JsonCodec` for a known one.
-- **C**: no example of an `external "libc.so.6"` block, of `...`, of `uses C` and `"text".toCString()`.
-- Small: a real literal needs a `.` (`1.0e20`); a list, option and so on print with `writeln` as `[a, b]`; `sort(less:)` and
-  `sort(key:)`; `{x:-8}` pads after; `x.toRoundedString(maxDecimals: 2)` beside `{x:0:2}`; a program that ends with an error
-  (`writelnError`, `halt(1)`, `try` only in a routine); the body of an own `iter` (`return this.items.iter()`); that a list
-  assigned is a copy; that a parameter can be assigned (W0803 asks for it).
-- The guide's example record `Order` is also a type of `System`: in a unit each use is `E0110`. Another name in the guide.
-
-Messages that don't lead to the repair:
-- `E0700` for `Decodable` or `Encodable` says to write a `decode`; it should name `reflect[T]()` and `tools/Reflect.pst`.
-- `E0300` "expected CString, found String" doesn't name `.toCString()`.
-- `E0300` "expected procedure(Integer), found overloaded function" for `each(writeln)` doesn't say `x => writeln(x)`.
-- `E0320` "no function 'join' is visible" for a `List[Item]` doesn't say that `join` is in `Strings`, for a `List[String]`.
-- `E0300` "found Integer; convert with Real(...)" after `E0007` for `1e20`: a follow-on with wrong advice.
-- A label `Ok(Some(line)):` gives `E0040`, and `Ok(None):` gives `E0020` "'none', not 'None'", which would bind anything.
-  Patterns don't nest yet (#348): both should say so.
-- A lambda for a `procedure(T)` whose body calls a function: "expected no value, found Int32" names no repair, and
-  `x => _ := f(x)` is `E0104` "'_' is a discard and can't be read" with `E0040`. See the question below.
-- Every check of a program that uses `Json` prints five `W0812` of `lib/json/Json.pst` (`wrapper`). The seed is v0.17 now,
-  so `Json` can be written with `distinct` (#315), and a program shouldn't see warnings of a library at all.
-
-Questions for the user:
-- How a lambda drops the result of a function where a procedure is expected: allow `x => _ := f(x)`, or let such a lambda
-  drop it. The AI declared C's `printf` as a procedure to get on.
-  Decided with the user 2026-12-20: `x => _ := f(x)` is allowed as the body of a lambda where a procedure is expected, and
-  nothing else of statements; the message for a body that gives a value there names it. To build after #348, which changes
-  the parser too.
-- `pst query symbols` as text (#372): both AIs wrote a script to read its JSON.
-- A debug build that finds no leak says nothing, so one can't see that it looked.
-
-2026-12-20: done, but for the questions above, which are left for the user, and the lambda that calls a function, which
-waits for the first of them.
-2026-12-20, the lambda: `x => _ := f(x)` is the body of a lambda where a procedure is expected, also one that can fail
-(SPEC §4.11); the value is dropped as by the statement. `_ :=` stands only before the whole body: in a branch, or anywhere
-else in an expression, it is `E0040`, which says so, where it was `E0104` with a second error. For a function type it is
-`E0300`. The `E0300` "expected no value (the lambda is a procedure)" names `_ := ...` and has the fix, if the body is a
-call; a branch gets neither, as `_ :=` can't stand there. The guide has the rule, `pst ast` shows `drops=true`, `pst fmt`
-keeps it, and tests/RandomPrograms.pst writes such lambdas for the seeds that end in 4 or 9, with `var` parameters and
-values that are counted. No routine of std, lib, tools or examples only dropped a value for a lambda. The language server
-and the MCP tools (rule 6): the fix is a code action as any other, and hover, definition, references and completion in such
-a body work as in any expression; nothing in `Lsp` or `Mcp` had to change. Cases build.dropping-lambdas and
-check.dropping-lambdas; 500 random programs (seeds 2000 to 2499) agree in all their builds. Still to do: the trial on a new
-AI session.
-- The guide has a section *JSON* with both ways and when (`JsonCodec` with `tools/Reflect.pst` for a known form, `Json` and
-  `parse` for an unknown one), an `external` block with `...` and `toCString()` and when to write one, the program that
-  ends on an error, and the small things. Its example record is `Purchase` of a unit `Orders`, as in examples/reflect,
-  also in the SPEC and the doc comments of `Reflect`, `JsonCodec`, `XmlCodec` and tools/Reflect.pst. Its examples were
-  compiled and run. Nothing else in them clashes with `System`: the own `filled` goes before that of `System`.
-- `E0700` for `Decodable` and `Encodable` of `Reflect` says what is still to do: `reflect[T]()` in `reflection()`, the
-  command of `tools/Reflect.pst`, the generated unit in `uses`; for a type of a program, that it has to be in a unit. The
-  compiler knows the two traits by their unit and name, as it knows `toCString` of `C`.
-- `E0300` for a `String` where a `CString` is expected says `.toCString()`, with a fix if the file uses `C`. For a routine
-  with several of its name where a function type is expected it gives the lambda, `item => writeln(item)`, with a fix,
-  if one of them can be called so: as many parameters, `var` at the same ones, a procedure for a procedure. The names
-  of the lambda's parameters are ones that the file doesn't have.
-- `E0320` names the unit that the file doesn't use and the program has loaded, if its routine takes the value
-  ("it is in unit Strings"), or takes the same generic type of something else ("the 'join' of unit Strings ... takes
-  List[String]"). A program without `uses IO` has not loaded `Strings`, and gets no hint.
-- A malformed number has no type, so nothing follows from it; `1e20`, `0x1F` and `0b101` have a fix.
-- `Ok(Some(line)):`, `Ok(None):` and the same after `is` are the new `E0055`, which shows the form in two steps (SPEC §7.6).
-- Warnings in units of std and lib are left out of the check of a program (SPEC §15.1). They were already, but for a unit
-  that only another unit of its library uses, as `Json` through `JsonCodec`: it wasn't known as one of the library. `Json`
-  has `distinct` now (#315).
-The language server and the MCP tools (docs/language-changes.md, rule 6): the new fixes are code actions and are applied
-by `pst_apply_fix`, and `pst_check` leaves out the same warnings; the two cases have that. Nothing in `Lsp` or `Mcp` had to
-change. Checked by hand: hover, completion, `pst query symbols` and `pst index` show the types of `Json` as
-`JsonNumber = distinct String`, with `distinct` as their `typeKind` where it was `wrapper`.
-Cases check.repair-hints, check.library-warnings and reflect.codecs. Still to do: the trial on a new AI session
-(docs/language-changes.md, rule 4).
 
 ### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
 
@@ -2342,7 +2245,124 @@ file; `Terminal` 3, `Workers` 1). To look at then:
   a trait could ask for keeps its `ref`, or a `ref R` satisfies a trait by a routine of `R`.
 - The two files of a platform unit need the same `self`: `RawMode` and `Signals` change it on one platform only.
 
+### #484 Questions left by the AI trials: `query symbols` as text, a leak check that says it looked, `lend` for a procedure
+
+language · std · tools · questions for the user · filed 2026-12-25, from #387
+
+- `pst query symbols` as text (#372): both AIs of 2026-12-20 wrote a script to read its JSON.
+- A debug build that finds no leak says nothing, so one can't see that it looked.
+- `lend` of `C` takes a `function(Ptr[T]): R`, and a C procedure such as `qsort` gives nothing: `xs.lend(p => qsort(p, ...))` is `E0306`, whose advice (a
+  procedure type) leads nowhere there. The AI wrote a function around `qsort` that returns `Done`. A `lend` with `procedure(Ptr[T])` beside each would do.
+
 ## Closed
+
+### #331 Try what is new in v0.15 on an AI that doesn't know it
+
+documentation · closed · decided with the user, 2026-12-19: docs/language-changes.md goes for every change
+
+Rule 4 of docs/language-changes.md for what came before the rule was there, before v0.15 is
+tagged: procedures that can fail (`: Err[E]`), `distinct`, `resource record`, `Iterable` and no
+needless `iter()`, `indexed`, `indexOf`, `count`, `toSet`, `var` in function types, routines
+through a `ref` (when `this: T`, when `ref T`), `try` before a kept result, and makers (#329).
+Rules 1 to 3 are to be checked for each as well.
+
+2026-12-25: tried, with the trials of #328 and #387: seven programs of new AI sessions with the guide and the compiler only, all of which work. Right
+at the first attempt: procedures with `: Err[E]`, `procedure(var State)` as a type and a maker of such routines, `resource record`, a loop over
+an own collection through its `iter` (no needless `iter()`), `toSet`, `indexed`, `count`, `try` in tests and before a result, and which `self` a routine takes. Two
+currencies that must not be added became two records with a `plus` each, not `distinct`, which keeps them apart as well. What the guide lacked is in #387.
+
+### #387 What the AI trials of 2026-12-20 found: gaps in the guide, and messages that don't name the repair
+
+docs · compiler · lib · closed · filed 2026-12-20, from the trials of #378, #374, #362, #335 and #330 (docs/language-changes.md, rule 4)
+
+Two new AI sessions with the guide and the compiler only wrote eight programs (sources in the trial's scratchpad, copied
+below where needed). All eight work. Chosen right at once: `toString`, `iter` and `equals` in the unit of the type and
+unexported (#378), `toTable(this: List[Order], width)` under a name of its own (#378), the own `describe` beside
+`Shapes::describe` (#374), a `Weak` parent in a tree, and after a leak made on purpose the report was called excellent (#335),
+`Json::parse` for JSON of unknown form (#330), and no `printf` as a value (#362). Not tried by them: a routine of the
+compiler as a value, as they wrote `for x in xs do sqrt(x)`, which is right too.
+
+What went wrong, to repair:
+
+The guide lacks:
+- **JSON by type** (#330): the one sentence promises `JsonCodec::decode[List[Item]](text)`, and nothing says that the record
+  stands in a unit with exported fields, that `procedure reflection()` with `reflect[Item]()` asks for the codecs, the command
+  of `tools/Reflect.pst` with `--pst`, and `uses JsonCodec, Items, ItemsReflect`. The AI had to read `std/Reflect.pst`. And one
+  line for which unit: `Json` and `parse` for an unknown form, `JsonCodec` for a known one.
+- **C**: no example of an `external "libc.so.6"` block, of `...`, of `uses C` and `"text".toCString()`.
+- Small: a real literal needs a `.` (`1.0e20`); a list, option and so on print with `writeln` as `[a, b]`; `sort(less:)` and
+  `sort(key:)`; `{x:-8}` pads after; `x.toRoundedString(maxDecimals: 2)` beside `{x:0:2}`; a program that ends with an error
+  (`writelnError`, `halt(1)`, `try` only in a routine); the body of an own `iter` (`return this.items.iter()`); that a list
+  assigned is a copy; that a parameter can be assigned (W0803 asks for it).
+- The guide's example record `Order` is also a type of `System`: in a unit each use is `E0110`. Another name in the guide.
+
+Messages that don't lead to the repair:
+- `E0700` for `Decodable` or `Encodable` says to write a `decode`; it should name `reflect[T]()` and `tools/Reflect.pst`.
+- `E0300` "expected CString, found String" doesn't name `.toCString()`.
+- `E0300` "expected procedure(Integer), found overloaded function" for `each(writeln)` doesn't say `x => writeln(x)`.
+- `E0320` "no function 'join' is visible" for a `List[Item]` doesn't say that `join` is in `Strings`, for a `List[String]`.
+- `E0300` "found Integer; convert with Real(...)" after `E0007` for `1e20`: a follow-on with wrong advice.
+- A label `Ok(Some(line)):` gives `E0040`, and `Ok(None):` gives `E0020` "'none', not 'None'", which would bind anything.
+  Patterns don't nest yet (#348): both should say so.
+- A lambda for a `procedure(T)` whose body calls a function: "expected no value, found Int32" names no repair, and
+  `x => _ := f(x)` is `E0104` "'_' is a discard and can't be read" with `E0040`. See the question below.
+- Every check of a program that uses `Json` prints five `W0812` of `lib/json/Json.pst` (`wrapper`). The seed is v0.17 now,
+  so `Json` can be written with `distinct` (#315), and a program shouldn't see warnings of a library at all.
+
+Questions for the user:
+- How a lambda drops the result of a function where a procedure is expected: allow `x => _ := f(x)`, or let such a lambda
+  drop it. The AI declared C's `printf` as a procedure to get on.
+  Decided with the user 2026-12-20: `x => _ := f(x)` is allowed as the body of a lambda where a procedure is expected, and
+  nothing else of statements; the message for a body that gives a value there names it. To build after #348, which changes
+  the parser too.
+- `pst query symbols` as text (#372): both AIs wrote a script to read its JSON.
+- A debug build that finds no leak says nothing, so one can't see that it looked.
+
+2026-12-20: done, but for the questions above, which are left for the user, and the lambda that calls a function, which
+waits for the first of them.
+2026-12-20, the lambda: `x => _ := f(x)` is the body of a lambda where a procedure is expected, also one that can fail
+(SPEC §4.11); the value is dropped as by the statement. `_ :=` stands only before the whole body: in a branch, or anywhere
+else in an expression, it is `E0040`, which says so, where it was `E0104` with a second error. For a function type it is
+`E0300`. The `E0300` "expected no value (the lambda is a procedure)" names `_ := ...` and has the fix, if the body is a
+call; a branch gets neither, as `_ :=` can't stand there. The guide has the rule, `pst ast` shows `drops=true`, `pst fmt`
+keeps it, and tests/RandomPrograms.pst writes such lambdas for the seeds that end in 4 or 9, with `var` parameters and
+values that are counted. No routine of std, lib, tools or examples only dropped a value for a lambda. The language server
+and the MCP tools (rule 6): the fix is a code action as any other, and hover, definition, references and completion in such
+a body work as in any expression; nothing in `Lsp` or `Mcp` had to change. Cases build.dropping-lambdas and
+check.dropping-lambdas; 500 random programs (seeds 2000 to 2499) agree in all their builds. Still to do: the trial on a new
+AI session.
+- The guide has a section *JSON* with both ways and when (`JsonCodec` with `tools/Reflect.pst` for a known form, `Json` and
+  `parse` for an unknown one), an `external` block with `...` and `toCString()` and when to write one, the program that
+  ends on an error, and the small things. Its example record is `Purchase` of a unit `Orders`, as in examples/reflect,
+  also in the SPEC and the doc comments of `Reflect`, `JsonCodec`, `XmlCodec` and tools/Reflect.pst. Its examples were
+  compiled and run. Nothing else in them clashes with `System`: the own `filled` goes before that of `System`.
+- `E0700` for `Decodable` and `Encodable` of `Reflect` says what is still to do: `reflect[T]()` in `reflection()`, the
+  command of `tools/Reflect.pst`, the generated unit in `uses`; for a type of a program, that it has to be in a unit. The
+  compiler knows the two traits by their unit and name, as it knows `toCString` of `C`.
+- `E0300` for a `String` where a `CString` is expected says `.toCString()`, with a fix if the file uses `C`. For a routine
+  with several of its name where a function type is expected it gives the lambda, `item => writeln(item)`, with a fix,
+  if one of them can be called so: as many parameters, `var` at the same ones, a procedure for a procedure. The names
+  of the lambda's parameters are ones that the file doesn't have.
+- `E0320` names the unit that the file doesn't use and the program has loaded, if its routine takes the value
+  ("it is in unit Strings"), or takes the same generic type of something else ("the 'join' of unit Strings ... takes
+  List[String]"). A program without `uses IO` has not loaded `Strings`, and gets no hint.
+- A malformed number has no type, so nothing follows from it; `1e20`, `0x1F` and `0b101` have a fix.
+- `Ok(Some(line)):`, `Ok(None):` and the same after `is` are the new `E0055`, which shows the form in two steps (SPEC §7.6).
+- Warnings in units of std and lib are left out of the check of a program (SPEC §15.1). They were already, but for a unit
+  that only another unit of its library uses, as `Json` through `JsonCodec`: it wasn't known as one of the library. `Json`
+  has `distinct` now (#315).
+The language server and the MCP tools (docs/language-changes.md, rule 6): the new fixes are code actions and are applied
+by `pst_apply_fix`, and `pst_check` leaves out the same warnings; the two cases have that. Nothing in `Lsp` or `Mcp` had to
+change. Checked by hand: hover, completion, `pst query symbols` and `pst index` show the types of `Json` as
+`JsonNumber = distinct String`, with `distinct` as their `typeKind` where it was `wrapper`.
+Cases check.repair-hints, check.library-warnings and reflect.codecs. Still to do: the trial on a new AI session
+(docs/language-changes.md, rule 4).
+
+2026-12-25: the trial (four programs: orders, steps that may fail, settings in JSON, C's `qsort`). `_ := ...` as the body of a lambda was used at once,
+and right. Repaired of what it found: the guide says that a lambda has its own copy of what is around it, that each record in one needs its own
+`reflect[T]()`, that tools/Reflect.pst takes `--pst`, and how a test looks at the text of an `Err`; `E0341` for a captured
+variable names a `ref` or a `var` parameter; `E0809` names the `if` expression that takes the value first; and a text block on one line is one
+error (`E0012`), not three. The questions that are left are #484.
 
 ### #328 Two questions left by #327: `this: R` for a resource record, and a needless `ref`
 

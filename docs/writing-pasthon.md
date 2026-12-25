@@ -126,6 +126,8 @@ reference; `pst query explain CODE` explains an error code.
   takes it with `try`, as a procedure that can fail does, whatever the error's type: an `Err` fails
   the test there and shows the error. Is the failing, or not, what is tested? Then `assert`:
   `assert level(9) is Err(_)`. Not `assert x is Ok(v)` only to have `v`, which `assert` can't name.
+  Which error it is, is `assert level(9) = Err("too high")`; of a part of its text, take it first:
+  `let text := if level(9) is Err(e) then e else ""`.
   A test that needs files gets a new, empty directory of its own from `tempDirectory()` of `Files`:
 
   ```pascal
@@ -678,6 +680,8 @@ Not a `let` for each step only to make lines short.
   `Integer`, ignoring that is `E0502`, as for a call: `_ := try f()`.
 - A lambda for a function is one expression, its value: one that also does something, as writing
   a line, is a routine of its own, given by its name.
+- A lambda has its own copy of the variables around it, and can't change them (`E0341`). Is something to be collected or counted
+  in one? Then a `for` loop does it, or the lambda changes what a `ref` that it holds refers to.
 - A lambda for a procedure is one call, or an `if` or `case` with a call in each branch:
   `visit(xs, x => if x > 0 then writeln(x) else writeln(-x))`. Always write the `else`. Where a
   `procedure(T): Err[E]` is expected, the calls may be of procedures that can fail and of ones
@@ -771,10 +775,10 @@ Not a `let` for each step only to make lines short.
       reflect[Purchase]()
   ```
 
-  `pst run tools/Reflect.pst -- Orders.pst`, with the `tools` of the Pasthon checkout, writes
+  `pst run tools/Reflect.pst -- --pst PST Orders.pst`, with `PST` the path of `pst` and the `tools` of the Pasthon checkout, writes
   `OrdersReflect.pst` beside it; run it again after a change of the types. The program has
   `uses JsonCodec, Orders, OrdersReflect`, and then `try decode[List[Purchase]](text)` and
-  `encode(purchase)`. A field that may be missing is an `Option`.
+  `encode(purchase)`. A field that may be missing is an `Option`. Each record in it needs its own `reflect[T]()` too.
 - Is the form not known, or are only the keys of interest? Then `uses Json`: `try JsonValue.parse(text)`
   gives a `JsonValue`, taken apart with `case`: `JsonObject(members):` (each has a `key` and a
   `value`), `JsonArray(items):`, `JsonString(s):`, `JsonNumber(digits):` (as written:
