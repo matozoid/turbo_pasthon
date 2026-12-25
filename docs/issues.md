@@ -2479,25 +2479,36 @@ of the text, about 700 of some 1,700 uses of `.value()` in compiler/, lib, examp
 Decided with the user, 2026-12-25 (proposed by Claude): `.value()` stays, for what is always there unless the program has a bug, and
 this, #478 and #479 take away the uses that aren't that. The warning has a fix where it surely does the same. Then count again.
 
-### #478 `try` of an `Option` in a test fails the test on `None`
+### #480 After the next release: `try` of an `Option` in the tests of std and Json
 
-language · request · filed 2026-12-25, with #477
+cleanup · filed 2026-12-25, from #478
 
-`let x := try [1].first()` in a test is `E0508`, whose message says to write `.value()`. A `try` of a `Result` there fails the test with
-the `Err` (#443). On an `Option` it is to fail the test too, and say that the value was `None`, and of what. About 600 uses of `.value()` are in tests.
+v0.21 refuses `try` of an `Option` in a test (`E0508`), and it builds the compiler with the units of std and `lib/json/Json.pst` that that
+uses. So their tests keep `let x := ....value()` until the release after it.
 
-Decided with the user, 2026-12-25 (proposed by Claude).
+## Closed
 
 ### #479 The panic of `.value()` on an `Err` doesn't say what the error was
 
-std · bug · filed 2026-12-25, with #477
+std · bug · closed · filed 2026-12-25, with #477
 
 `Integer.parse("abc").value()` stops with `panic P0005: value on Err`. The text of the error is what one needs to know. It is to be in
 the message where the error has a text.
 
 Decided with the user, 2026-12-25 (proposed by Claude).
 
-## Closed
+Done, 2026-12-25: `panic P0005: value on Err: 'abc' is not an integer`, by the error's `toString`, else as a failed `assert` shows a value. The compiler is no larger for it.
+
+### #478 `try` of an `Option` in a test fails the test on `None`
+
+language · request · closed · filed 2026-12-25, with #477
+
+`let x := try [1].first()` in a test is `E0508`, whose message says to write `.value()`. A `try` of a `Result` there fails the test with
+the `Err` (#443). On an `Option` it is to fail the test too, and say that the value was `None`, and of what. About 600 uses of `.value()` are in tests.
+
+Decided with the user, 2026-12-25 (proposed by Claude).
+
+Done, 2026-12-25: the test says `try failed: names.first()` and `it is None`. 13 lines in the tests of lib and examples say `try` now.
 
 ### #476 W0821 for what an Option or a union variant holds
 
