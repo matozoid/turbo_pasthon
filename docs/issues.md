@@ -2264,11 +2264,14 @@ file; `Terminal` 3, `Workers` 1). To look at then:
 language · std · tools · questions for the user · filed 2026-12-25, from #387
 
 - `pst query symbols` as text (#372): both AIs of 2026-12-20 wrote a script to read its JSON. Decided with the user, 2026-12-25: `--text`, a declaration
-  on each line with the first line of its doc; JSON stays the default.
+  on each line with the first line of its doc; JSON stays the default. It was there already: since #451 the answers of `pst query` are text, and
+  `--json` gives JSON. Nothing to do.
 - A debug build that finds no leak says nothing, so one can't see that it looked. Decided with the user, 2026-12-25: it stays silent.
 - `lend` of `C` takes a `function(Ptr[T]): R`, and a C procedure such as `qsort` gives nothing: `xs.lend(p => qsort(p, ...))` is `E0306`, whose advice (a
   procedure type) leads nowhere there. The AI wrote a function around `qsort` that returns `Done`. Decided with the user, 2026-12-25 (Claude's
-  proposal): a `lend` with `procedure(Ptr[T])` beside each.
+  proposal): a `lend` with `procedure(Ptr[T])` beside each. Tried the same day and taken back: with both, each `xs.lend(p => f(p))` of today
+  goes to the procedure and is `E0300`, "expected no value (the lambda is a procedure)". Of two routines of one name that take a lambda, what the
+  lambda gives doesn't choose. So it needs a rule for overloads (SPEC §6.7), or a name of its own. To decide with the user.
 
 ## Closed
 
