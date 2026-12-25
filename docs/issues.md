@@ -901,6 +901,9 @@ take the cause away, were looked into (#353) and decided against: they are green
 requests at once go by threads that share nothing (#355): a worker fetches and sends on what it made, so
 `Http` only has the part for one request at a time.
 
+2026-12-25: the user wants to design the unit `Http` themselves with Claude, from the start: the form sketched above is a proposal of the research
+and not decided. No single points of it are to be asked before that.
+
 ### #346 What could still make release builds faster
 
 code generator · request · filed 2026-12-19, from #183
@@ -2230,7 +2233,11 @@ To look at first:
 - The seed builds the compiler with this checkout's std, and v0.21 has only `System` without `uses`. So this may need two steps: a release
   that can have several such units, and the split after it.
 
-To decide with the user: the units and their names, and whether `System::name` goes on for what moves.
+Decided with the user, 2026-12-25 (Claude's proposal): a unit for each type: `Lists`, `Maps`, `Sets` (with bit sets), `Options` (`Option` and
+`Result`), `Iterators` (with the consumers), and `System` for the rest: the operators, refs, directives and values in a failed `assert`.
+The user adds: look at the unit `Collections` too.
+
+To decide with the user: what becomes of `Collections`, and whether `System::name` goes on for what moves.
 
 ### #483 After the next release: `W0815` for resource records, and `self: File` in std
 
