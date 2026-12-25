@@ -2300,6 +2300,9 @@ How to work with Pasthon stood only in the user's own settings, which every proj
 belongs in `docs`, with a name like the others there, is the user's): `skills/pasthon` has a `SKILL.md` of a page with the steps, and `writing-pasthon.md`, a
 symbolic link to the one in `docs`, so that there is one copy. `SPEC.md` is `docs/spec.md` now. "SPEC §4.5" stays the way to name a section of it.
 
+Tried on a new session (Sonnet), asked for a program without a word about the skill: it took the skill first, read the guide, looked units up with
+`pst query`, and had a right program with tests in half a minute.
+
 ### #485 What markup a comment has: backticks around code, and indented examples
 
 language · language server · closed · filed 2026-12-25, when the user saw Markdown in the comments of `Workers`

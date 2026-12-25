@@ -18,7 +18,7 @@ Read [writing-pasthon.md](writing-pasthon.md), all of it. It says what goes wron
 
 1. **Look up, don't guess.** `pst query find WORD...` searches the standard units and the libraries by words. `pst query symbols UNIT`
    lists what a unit has, with its comments. `pst query units` lists the units.
-2. **Write**, and then `pst check FILE`. It gives all errors at once. `pst query explain CODE` explains a code, with an example.
+2. **Write**, and then `pst check FILE`. It gives all errors at once. `pst query explain CODE` says what a code means and how it is fixed.
 3. **Solve the warnings too.** Each names a better form.
 4. **Test.** `test "name"` blocks stand in the file itself: `pst test FILE`. Run a program with `pst run FILE -- ARGS`.
 5. **Format** as the last step: `pst fmt FILE`.
