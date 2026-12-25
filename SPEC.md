@@ -540,7 +540,8 @@ writeln("{Greeting}, count = {count}")
 ```
 
 There are no global variables. A `var` or `let` at the top level is seen by the statements
-after it, but not in a routine: `bump` gets `count` as an argument.
+after it, but not in a routine: `bump` gets `count` as an argument. What never changes can be a constant,
+which every routine sees, also when it is only known once the program runs, as data read from a file (§5.1).
 
 **Details**
 
@@ -2514,6 +2515,21 @@ A written type is the type that the value is expected to have, as that of a para
 argument. So it is for a value that isn't of that type by itself: a number of another width, a
 list of them, a `Set`, an empty `Map`, a `BitSet` with its ranges, and a variant where the
 constant is of its union (§4.7). A value of another type is `E0300`.
+
+**Data that is loaded once.** As the value can call a routine, a constant can hold what the program reads
+when it runs. It is loaded at its first use, once, and every routine and every worker reads that one value:
+
+```pascal
+const
+    { The presets, or why they can't be read. }
+    export LoadedPresets = loadPresets()          { a Result[Presets, String] }
+    export AllPresets = LoadedPresets.value()
+
+function loadPresets(): Result[Presets, String]
+```
+
+A program that has to know at start whether that went well asks there, before anything uses `AllPresets`:
+`if LoadedPresets is Err(e) then ...`. That also loads it then.
 
 **A file as a constant.** With the directive `embed(path)` (§5.3), a constant holds the
 contents of a file, read when the program is compiled. It is written with its type and without

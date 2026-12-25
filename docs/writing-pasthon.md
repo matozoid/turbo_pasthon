@@ -163,6 +163,10 @@ reference; `pst query explain CODE` explains an error code.
   A `var` or `let` at the top level isn't seen in a routine (`E0103`): there are no global variables. Do several
   routines add to one thing, as a count of problems? Then it is a record that each takes as `var self`:
   `report.checkAge(entry)`. A value that never changes is a `const`, which every routine sees.
+- Is data loaded once at start and then only read, in many places? Then it is a `const` too, whose value calls the
+  routine that loads it: `LoadedPresets = loadPresets()` and `AllPresets = LoadedPresets.value()`, in the unit it is about. It is
+  loaded at its first use, once for all threads. Let the program ask `if LoadedPresets is Err(e)` at start. Should a test
+  give other data? Then the routine takes it as a parameter.
 - A unit in another directory: `uses Sprites from "gfx"`, a path relative to the file it is
   written in (`"../gfx"` from a sibling directory). There is no search through
   subdirectories: every file names where its units are.

@@ -2468,9 +2468,29 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+### #473 An error for a word or form of Pascal should name Pasthon's own
+
+language · request · filed 2026-12-25, from #466 (decided with the user)
+
+`ord(c)`, `nil`, `exit` and `longint` are only an unknown name, and `//`, `(*`, `+=`, `#13` and `'text'` "expected an expression"
+or an unexpected character. Each gets a message that names what Pasthon has: `Integer(c)`, `None`, `return`, `Int32`, `{ text }`,
+`x := x + 1`, `'\r'`, `"text"`. So do `chr`, `succ`, `pred`, `writeln(a, b)`, `begin`, `array[0..9] of T`, `(* *)` and
+`var x: T = 5`. A fix only where one repair is surely right. The language doesn't change.
+
+### #472 After the next release: `this` and `This` go
+
+language · request · filed 2026-12-25, from #471
+
+The compiler, and the units of std that it uses (`System`, `C`, `Encoding`, `Env`, `Files`, `IO`, `LibC`, `Numbers`, `PathSystem`,
+`Paths`, `Strings`, `Time`, `UnicodeData`, `Win32`), still say `this`, as v0.20 has to build them. Once the seed reads `self`: apply
+the fix of `W0823` to them, take `formerKeywords` out of `Tokens` and the two words out of `PasthonSource`, make the
+warning an error with the same fix, and let tests/cases/check.repo show `W0823` again.
+
+## Closed
+
 ### #466 Investigate: where Pasthon differs from Turbo Pascal and Free Pascal without need
 
-language · request · filed 2026-12-25, from the user
+language · request · closed · filed 2026-12-25, from the user
 
 Pasthon has Pascal's words, but each rule was decided by itself, and none was held next to Pascal's as a whole. Asked for: a
 comparison of the language with Turbo Pascal (7.0) and Free Pascal (its own mode and `objfpc`), to find deviations that aren't
@@ -2505,11 +2525,11 @@ Decided with the user, 2026-12-25:
 - 1 and 2: yes. The user asked what the rule that a real has a point is good for: for an AI, or for inferring types. It is
   in the first lexer (2026-11-08) without a reason. What it gives is that the text alone tells the type; inferring doesn't need
   it, as a literal already takes another integer type, and an AI writes `r * 2`. Built as #469.
-- 3 is #470, 5 is #471. 4 isn't decided yet.
+- 3 is #470, 5 is #471, 4 is #473 (yes, for all of them). 6: no.
 
 ### #468 Data loaded once at start can't be read where it is needed without passing it through every caller
 
-language · request · reported 2026-12-25, from did (the user asks to consider a new mechanism)
+language · request · closed · reported 2026-12-25, from did (the user asks to consider a new mechanism)
 
 There are no global variables (SPEC §3.3), and a `const` can't hold data that is read from a file
 when the program runs, nor a `ref` (E0819). So data that is loaded once at start and never
@@ -2554,16 +2574,10 @@ Some forms to weigh:
 
 The result is a decision for the user, not yet a change.
 
-### #472 After the next release: `this` and `This` go
-
-language · request · filed 2026-12-25, from #471
-
-The compiler, and the units of std that it uses (`System`, `C`, `Encoding`, `Env`, `Files`, `IO`, `LibC`, `Numbers`, `PathSystem`,
-`Paths`, `Strings`, `Time`, `UnicodeData`, `Win32`), still say `this`, as v0.20 has to build them. Once the seed reads `self`: apply
-the fix of `W0823` to them, take `formerKeywords` out of `Tokens` and the two words out of `PasthonSource`, make the
-warning an error with the same fix, and let tests/cases/check.repo show `W0823` again.
-
-## Closed
+Decided with the user, 2026-12-25: a global is fine as long as it is a `const`, whose value can then come from code that
+runs with the program. That is how constants work already: the value can call any routine, is made at its first use, once for
+all threads, and never changes (SPEC §5.1). Tried with a file, from another unit, in three jobs at once, and with a file
+that isn't there. SPEC §3.3 and §5.1 and the guide say so now; before, only a detail of §5.1 did.
 
 ### #471 `self` and `Self` instead of `this` and `This`
 
