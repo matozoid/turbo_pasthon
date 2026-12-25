@@ -2495,6 +2495,24 @@ cleanup · filed 2026-12-25, from #478
 v0.21 refuses `try` of an `Option` in a test (`E0508`), and it builds the compiler with the units of std and `lib/json/Json.pst` that that
 uses. So their tests keep `let x := ....value()` until the release after it.
 
+### #482 Split `System.pst` into smaller units, imported everywhere as `System` is
+
+std · compiler · request · filed 2026-12-25, by the user
+
+`std/System.pst` has 1,795 lines about many things. It is to become several units, each about one, that every file has without `uses`, as
+it has `System` now. The parts it has today, by its own headings: lists, the operators as routines, maps, sets, bit sets, refs, `Option` and
+`Result`, iterators, consumers, parts of collections, directives, and values in a failed `assert`.
+
+To look at first:
+- The compiler knows `System` by name: 51 lines with `"System"`, in Typecheck (26), Layout (8), Resolve (7), Lower (4), Fmt, Types, Query and Emit.
+  Among them are which unit is always there, and where the types and routines that the compiler provides are declared (`external "pst"`).
+- What the parts use of each other that isn't exported, and whether they use each other in a circle.
+- `System::name` in programs, and what a routine that the language calls by itself needs: it stands in the unit of its type (`E0734`).
+- The seed builds the compiler with this checkout's std, and v0.21 has only `System` without `uses`. So this may need two steps: a release
+  that can have several such units, and the split after it.
+
+To decide with the user: the units and their names, and whether `System::name` goes on for what moves.
+
 ## Closed
 
 ### #481 `try` of an `Option` gives `Err(None)` where the routine's error can be `None`
