@@ -2499,6 +2499,20 @@ the comparisons here (#463).
 
 ## Closed
 
+### #467 Gtk: a click in a `completingEntry` as an event, and filling its list without opening it
+
+library · request · high · filed 2026-12-25, from did (its #122), porting iD's `combobox.js`
+
+iD opens the whole list on a click in the field (its `mouseup`: the left button, no text selected), and fetches the options
+when the field gets the focus, without showing them. `completingEntry` gives no event for a click, and `setSuggestions` always
+opens the list of an entry with the focus. So a field such as Surface shows no choices until one types, and did keeps `combo`
+there, which has a button.
+
+Done 2026-12-25: such a click gives a `Click` event; the entry opens nothing by itself, as iD first fetches all options for an
+empty text, which only the program can. `setSuggestions(widget, options, complete:, open: false)` leaves a closed list
+closed, for Up, Down or a click to open, and an open one open. `simulateClick` clicks in a `completingEntry` too. Checked for
+rule 6 of language-changes.md: nothing to change. In release v0.21.
+
 ### #465 An `if` statement can't have its `else` on the same line, and an `if` expression can
 
 language · request · filed 2026-12-25, from the user, while looking at #464

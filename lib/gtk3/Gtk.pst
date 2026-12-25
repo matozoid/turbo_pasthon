@@ -537,7 +537,8 @@ type
 
     { What happened:
       `Click`: a button was pressed, at (`x`, `y`) from the button's top left corner; both
-      are 0 when no pointer pressed it but a key or `simulateClick`.
+      are 0 when no pointer pressed it but a key or `simulateClick`. Also a click in the
+      text of a `completingEntry`, with the left button and without selecting any of it.
       `Change`: the text of an entry changed while typing.
       `Commit`: the user finished a field: Enter, leaving it, or picking an option.
       `Row`: row `index` of a list was chosen.
@@ -3046,7 +3047,8 @@ function shownText(this: Ui, widget: Integer): String
   highlights a suggestion (a `Highlight` event); Enter, Tab or a click chooses the
   highlighted one: the entry then holds it, and a `Commit` gives its `index`. Enter
   without a highlighted suggestion is the entry's own `Commit`, with `index` -1. Escape
-  gives a `Cancel`, whether the list was open or not. }
+  gives a `Cancel`, whether the list was open or not. A click in the entry gives a `Click`,
+  on which a program can offer all there is to choose from; it opens no list by itself. }
 export function completingEntry(this: Ui, text: String, placeholder: String := ""): Integer
     let id := this.entry(text, placeholder: placeholder)
     let e := this.widgets.inner[id]
@@ -3079,12 +3081,13 @@ export function completingEntry(this: Ui, text: String, placeholder: String := "
     this.on2(e, "changed", onCompletionChanged, id)
     _ := this.onEvent(e, "key-press-event", onCompletionKey, id)
     _ := this.onEvent(e, "focus-out-event", onCompletionFocusOut, id)
+    _ := this.onEvent(e, "button-release-event", onCompletionRelease, id)
     _ := this.onEvent(list, "motion-notify-event", onCompletionMotion, id)
     this.on3(list, "row-activated", onCompletionRow, id)
     return id
 
 { Fills the list of a `completingEntry` (see `setSuggestions`). }
-unsafe procedure fillCompletion(this: Ui, widget: Integer, items: List[String], complete: Boolean)
+unsafe procedure fillCompletion(this: Ui, widget: Integer, items: List[String], complete, open: Boolean)
     var c := this.queue.completions[widget]
     var row := gtkListBoxGetRowAtIndex(c.list, 0)
     while not isNull(row) do
@@ -3099,14 +3102,7 @@ unsafe procedure fillCompletion(this: Ui, widget: Integer, items: List[String], 
     c.highlighted := -1
     if complete and c.grew then
         let typed := ofCString(gtkEntryGetText(c.entry))
-        var start: CInt := 0
-        var stop: CInt := 0
-        let selected := gtkEditableGetSelectionBounds(
-            c.entry,
-            addr(var start),
-            stop: addr(var stop),
-        ) <> 0
-        if not selected and Integer(gtkEditableGetPosition(c.entry)) = typed.charCount() and typed <> "" then
+        if not hasSelection(c.entry) and Integer(gtkEditableGetPosition(c.entry)) = typed.charCount() and typed <> "" then
             for i := 0 to items.length() - 1 do
                 if items[i].charCount() > typed.charCount() and items[i].toLowerCase().startsWith(typed.toLowerCase()) then
                     var rest: List[String] := []
@@ -3128,8 +3124,14 @@ unsafe procedure fillCompletion(this: Ui, widget: Integer, items: List[String], 
     this.queue.completions[widget].showHighlight()
     if items.length() = 0 then
         this.queue.completions[widget].closeList()
-    else if gtkWidgetIsFocus(c.entry) <> 0 then
+    else if open and gtkWidgetIsFocus(c.entry) <> 0 then
         this.queue.completions[widget].openList()
+
+{ Whether some of the text of `entry` is selected. }
+unsafe function hasSelection(entry: Pointer): Boolean
+    var start: CInt := 0
+    var stop: CInt := 0
+    return gtkEditableGetSelectionBounds(entry, addr(var start), stop: addr(var stop)) <> 0
 
 { The suggestion highlighted in a `completingEntry`, -1 for none. }
 export function highlighted(this: Ui, widget: Integer): Integer
@@ -3250,6 +3252,14 @@ unsafe function onCompletionFocusOut(widget: Pointer, event: Pointer, hook: Poin
     h.queue.completions[h.widget].closeList()
     return 0
 
+{ The left button let go in the entry: a `Click`, but not at the end of selecting text. }
+unsafe function onCompletionRelease(widget: Pointer, event: Pointer, hook: Pointer): CInt
+    var button: CUInt := 0
+    _ := gdkEventGetButton(event, addr(var button))
+    if button = 1 and gtkWidgetIsFocus(widget) <> 0 and not hasSelection(widget) then
+        pushPointer(hook, event, EventKind.Click, 1, 0.0)
+    return 0
+
 unsafe function onCompletionMotion(widget: Pointer, event: Pointer, hook: Pointer): CInt
     var x := 0.0
     var y := 0.0
@@ -3364,15 +3374,17 @@ export procedure setOptions(this: Ui, widget: Integer, options: List[String], in
   when the user's last change was typing at the end of the text, the first option that
   starts with what was typed (in either case) completes it: the entry shows that option
   with the added part selected, so typing on replaces it, and the option is
-  highlighted. }
+  highlighted. With `open` false a closed list stays closed, for options that are fetched
+  before the user asks for them: Up or Down then opens it. }
 export procedure setSuggestions(
     this: Ui,
     widget: Integer,
     options: List[String],
     complete: Boolean := true,
+    open: Boolean := true,
 )
     if widget in this.queue.completions then
-        this.fillCompletion(widget, items: options, complete: complete)
+        this.fillCompletion(widget, items: options, complete: complete, open: open)
         return
     if this.widgets.options.getOr(widget, []) = options then
         return
@@ -3864,12 +3876,27 @@ export procedure snapshot(this: Ui, window: Integer, path: Path): Err[String]
 
 { For tests: what the user would do }
 
-{ Presses a button. }
+{ Presses a button, chooses an item of a menu, or clicks in a `completingEntry`, which gets the
+  focus and loses its selection. }
 export procedure simulateClick(this: Ui, widget: Integer)
     if this.widgets.kinds[widget] = WidgetKind.MenuItem then
         gtkMenuItemActivate(this.widgets.inner[widget])
+    else if widget in this.queue.completions then
+        let e := this.widgets.inner[widget]
+        gtkWidgetGrabFocus(e)
+        gtkEditableSetPosition(e, -1)
+        e.releaseButton()
     else
         gtkButtonClicked(this.widgets.inner[widget])
+
+{ Lets the left button of the mouse go over widget `this`, at its top left corner. }
+unsafe procedure releaseButton(this: Pointer)
+    let event := gdkEventNew(7)  { GDK_BUTTON_RELEASE }
+    deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(gtkWidgetGetWindow(this))  { the event's window }
+    deref(cast[Ptr[CUInt]](event) + 13) := 1  { its button, at byte 52 }
+    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
+    _ := gtkWidgetEvent(this, event)
+    gdkEventFree(event)
 
 { Clicks a button with the mouse at (`x`, `y`) from its top left corner. The button must
   be shown. }
@@ -4160,6 +4187,35 @@ test "a completing entry completes, highlights and chooses its suggestions"
         assert ui.suggestionsOpen(field)
         ui.setSuggestions(field, [])
         assert not ui.suggestionsOpen(field)
+
+test "a click in a completing entry is an event, and its list can be filled while it stays closed"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := ui.window("test", width: 300, height: 200)
+        let box := ui.column()
+        ui.put(win, child: box)
+        let field := ui.completingEntry("as")
+        ui.put(box, child: field)
+        ui.show(win)
+        gtkWidgetGrabFocus(ui.widgets.inner[field])
+        _ := ui.settle()
+        ui.setSuggestions(field, ["asphalt", "grass"], complete: false, open: false)
+        assert not ui.suggestionsOpen(field)
+        ui.simulateKey(win, keyval: $FF54)  { Down opens it }
+        assert ui.suggestionsOpen(field)
+        ui.setSuggestions(field, ["asphalt"], complete: false, open: false)
+        assert ui.suggestionsOpen(field), "an open list stays open"
+        ui.setSuggestions(field, [], open: false)
+        assert not ui.suggestionsOpen(field)
+        ui.simulateClick(field)
+        let clicks := for e in ui.settle() do if e.kind = EventKind.Click then e.widget
+        assert clicks = [field] and not ui.suggestionsOpen(field)
+        ui.setSuggestions(field, ["asphalt", "grass", "gravel"], complete: false)
+        assert ui.suggestionsOpen(field) and ui.text(field) = "as"
+        { the end of selecting text is no click }
+        gtkEditableSelectRegion(ui.widgets.inner[field], 0, stop: -1)
+        ui.widgets.inner[field].releaseButton()
+        assert not ui.settle().has(EventKind.Click, widget: field)
 
 test "an overlay over the window, a widget's bounds, scrolling into view, a dialog window"
     if ui(offscreen: true) is Ok(u) then

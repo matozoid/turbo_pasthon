@@ -6493,7 +6493,8 @@ All are called on the `ref Ui`. The fine points:
   the month before or after, `Browse` for another month or year, and `Commit` for a double
   click (`calendarDate`, `setCalendarDate`).
 - *Typing.* The program fills the list of a `completingEntry` with
-  `ui.setSuggestions(widget, options, complete)`. The arrow keys and the pointer give
+  `ui.setSuggestions(widget, options, complete, open)`, which opens it unless `open` is false. A
+  click in the entry gives a `Click`, to offer all options on. The arrow keys and the pointer give
   `Highlight`, and Enter, Tab or a click a `Commit` with its `index` (`highlighted`,
   `suggestionsOpen`). A `placeholder` is shown while a text is empty (`setPlaceholder`), and
   `setMaxLength` limits it. `hasSelectedText(window)` is whether the focus has a selection.
