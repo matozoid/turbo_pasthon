@@ -4102,8 +4102,7 @@ Deferred statements (§7.8) run before the function returns.
 
 So a function with a `try` of a `Result` gives a `Result` itself, or is a procedure that can
 fail (§6.1), and one with a `try` of an `Option` gives an `Option`. A `test` (§13) is a procedure
-that can fail with any error: an `Err` ends it as failed. It has no `None`, so a `try` of an
-`Option` there is `E0508`.
+that can fail with any error: an `Err` ends it as failed, and so does the `None` of an `Option`.
 
 **Different errors.** The error must be one that the function can return: of the same type, a
 variant of the function's error type, a union whose variants that type all has, or a variant of
