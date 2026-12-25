@@ -460,6 +460,7 @@ Not a `let` for each step only to make lines short.
   let written := samples.lend(p => sfWritefFloat(sound, p, frames: frames))
   ```
 
+  Does the call give nothing, as C's `qsort`? Then `xs.lendTo(p => qsort(p, ...))`.
   Does C keep the pointer after the call, as a buffer it fills later? Then it gets memory of its
   own (`malloc`), as the list's may move once the lambda has returned.
 

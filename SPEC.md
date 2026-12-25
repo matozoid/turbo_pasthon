@@ -2255,6 +2255,7 @@ The unit `C` has the types that C has, for calling C libraries (§10):
 | `isNull(p)` | whether a `Ptr[T]`, `Pointer` or `CString` is null | no |
 | `sizeOf[T]()` | the bytes of a `T` in C, as `sizeof` | no |
 | `xs.lend(p => f(p))` | the elements of a list of numbers as a `Ptr[T]`, while the lambda runs | no |
+| `xs.lendTo(p => f(p))` | the same, for an `f` that gives nothing | no |
 | `deref(p)` | what a pointer points to, to read and to write | yes |
 | `addr(var x)` | the address of a variable, a `Ptr[T]` | yes |
 | `cast[T](x)` | a pointer or an integer as another type | yes |

@@ -2259,9 +2259,11 @@ file; `Terminal` 3, `Workers` 1). To look at then:
   a trait could ask for keeps its `ref`, or a `ref R` satisfies a trait by a routine of `R`.
 - The two files of a platform unit need the same `self`: `RawMode` and `Signals` change it on one platform only.
 
+## Closed
+
 ### #484 Questions left by the AI trials: `query symbols` as text, a leak check that says it looked, `lend` for a procedure
 
-language · std · tools · questions for the user · filed 2026-12-25, from #387
+language · std · tools · questions for the user · closed · filed 2026-12-25, from #387
 
 - `pst query symbols` as text (#372): both AIs of 2026-12-20 wrote a script to read its JSON. Decided with the user, 2026-12-25: `--text`, a declaration
   on each line with the first line of its doc; JSON stays the default. It was there already: since #451 the answers of `pst query` are text, and
@@ -2273,7 +2275,8 @@ language · std · tools · questions for the user · filed 2026-12-25, from #38
   goes to the procedure and is `E0300`, "expected no value (the lambda is a procedure)". Of two routines of one name that take a lambda, what the
   lambda gives doesn't choose. So it needs a rule for overloads (SPEC §6.7), or a name of its own. To decide with the user.
 
-## Closed
+2026-12-25: done. Decided with the user (Claude's proposal): the one for a call that gives nothing has a name of its own, `xs.lendTo(p => qsort(p, ...))`,
+for the same ten kinds of list as `lend` (SPEC §4.13), on both platforms.
 
 ### #331 Try what is new in v0.15 on an AI that doesn't know it
 
