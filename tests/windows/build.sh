@@ -14,6 +14,8 @@ done
 build/pst build "$cases/../build.threads/Main.pst" --target windows -o "$out/threads.exe" 2>/dev/null
 build/pst build "$cases/../build.threads/Ends.pst" --target windows -o "$out/ends.exe" 2>/dev/null
 build/pst build "$cases/../build.messages/Windows.pst" --target windows -o "$out/messages.exe" 2>/dev/null
+# A connection in two threads (#355).
+build/pst build "$cases/../build.duplicate/Server.pst" --target windows -o "$out/server.exe" 2>/dev/null
 for p in Jobs Messages Waits Ends Stuck Long; do
     build/pst build "$cases/../build.workers/$p.pst" --target windows -o "$out/workers-$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
 done

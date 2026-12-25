@@ -28,6 +28,8 @@ run ./ends.exe overflow 2>&1; echo "exit $?"
 run ./threads.exe; echo "exit $?"
 for how in panic leak foreign fine never each; do run ./ends.exe $how 2>&1; echo "exit $?"; done
 run ./messages.exe; echo "exit $?"
+# A server whose clients go to a worker, and a connection in two threads.
+run ./server.exe 2>&1; echo "exit $?"
 # Jobs and workers.
 run ./workers-jobs.exe 2>&1; echo "exit $?"
 run ./workers-messages.exe 2>&1; echo "exit $?"
