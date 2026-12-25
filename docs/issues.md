@@ -2237,7 +2237,12 @@ Decided with the user, 2026-12-25 (Claude's proposal): a unit for each type: `Li
 `Result`), `Iterators` (with the consumers), and `System` for the rest: the operators, refs, directives and values in a failed `assert`.
 The user adds: look at the unit `Collections` too.
 
-To decide with the user: what becomes of `Collections`, and whether `System::name` goes on for what moves.
+Decided with the user, 2026-12-25 (Claude's proposals): what moves has one full name, that of its new unit; `System::toSet` is an error that names
+`Lists::toSet`, with a fix. `Collections` is divided in the same way: binary search goes to `Lists`; `Deques`, `PriorityQueues` and
+`SortedMaps` (with sorted sets) are units that need `uses`.
+
+To decide with the user: where the four traits of `Collections` go. The user doubts that a unit of that name should stay, as it would have no
+collection in it.
 
 ### #483 After the next release: `W0815` for resource records, and `self: File` in std
 
@@ -2259,7 +2264,8 @@ language · std · tools · questions for the user · filed 2026-12-25, from #38
 - `pst query symbols` as text (#372): both AIs of 2026-12-20 wrote a script to read its JSON.
 - A debug build that finds no leak says nothing, so one can't see that it looked.
 - `lend` of `C` takes a `function(Ptr[T]): R`, and a C procedure such as `qsort` gives nothing: `xs.lend(p => qsort(p, ...))` is `E0306`, whose advice (a
-  procedure type) leads nowhere there. The AI wrote a function around `qsort` that returns `Done`. A `lend` with `procedure(Ptr[T])` beside each would do.
+  procedure type) leads nowhere there. The AI wrote a function around `qsort` that returns `Done`. Decided with the user, 2026-12-25 (Claude's
+  proposal): a `lend` with `procedure(Ptr[T])` beside each.
 
 ## Closed
 
