@@ -722,9 +722,10 @@ Not a `let` for each step only to make lines short.
   without repeats.
 - `m.get(k)` gives an `Option`: `if m.get(k) is Some(v) then`. To count, `m[k] := m.getOr(k, 0) + 1`; to group, `m.putIfAbsent(k, [])` and then
   `m[k].add(x)`. Each statement searches the map once.
-- Are the keys wanted in order, as totals by month? Then a `SortedMap` (`uses Collections`), made with `sortedMap()`
+- Are the keys wanted in order, as totals by month? Then a `SortedMap` (`uses SortedMaps`), made with `sortedMap()`
   and its type: `var totals: SortedMap[LocalDate, Decimal] := sortedMap()`. A loop goes over it by key. A `Map` keeps
-  the order in which the keys came.
+  the order in which the keys came. A `Deque` (`uses Deques`) takes and gives at both ends, a `PriorityQueue` (`uses PriorityQueues`)
+  gives the smallest first. A sorted `List` has `binarySearch`, without `uses`.
 - `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a
   `String`.
 - With the position: `for i, x in xs.indexed() do`; two lists side by side:
@@ -748,7 +749,7 @@ Not a `let` for each step only to make lines short.
 - A routine of your own for anything with items is
   `function f[T, J: Iterator[T], C: Iterable[J]](self: C)`, with `for x in self do` in it. For a
   `List` only, write `self: List[T]`.
-- A routine for any kind of list, map or set has a trait of `Collections` as its bound:
+- A routine for any kind of list, map or set has a trait as its bound, which needs no `uses`:
   `[T, S: Sequence[T]]`, `[K, V, M: Keyed[K, V]]`, `[T, S: Distinct[T]]`. In it the trait's
   routines are called as any other, and `s[i]` and `x in s` work where the trait has
   `elementAt` or `contains`.

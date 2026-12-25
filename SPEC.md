@@ -1310,8 +1310,8 @@ if "bob" in ages then
     ages.remove("bob")
 ```
 
-What does the same has the same name on each of them, and on the collections of `Collections`
-(§14):
+What does the same has the same name on each of them, and on those of `Deques`,
+`PriorityQueues` and `SortedMaps` (§14):
 
 | Call | Gives or does | On |
 |---|---|---|
@@ -1379,8 +1379,8 @@ Indexes:
 - They start at 0 and are checked in every build (`P0001`). `insert` takes one from 0 up to and
   including `xs.length()`.
 - For code that is generic over a collection, where the operators aren't known, `xs[i]` is
-  `xs.elementAt(i)` and `x in s` is `s.contains(x)`. The traits in `Collections` (§14) say what
-  each kind of collection has.
+  `xs.elementAt(i)` and `x in s` is `s.contains(x)`. The traits `Sequence`, `Keyed` and
+  `Distinct` (§14) say what each kind of collection has.
 - `x in xs` and `xs.indexOf(x)` compare the elements of a `List` or `Array` one by one, from the
   first on: O(n). They need `Equatable` elements (§4.10), as `=` does: `x in xs` of functions is
   `E0305`, and of a `T` without that bound `E0710`.
@@ -5248,7 +5248,7 @@ comment on each routine, and the editor and `pst query` show them (§15).
 | `Files`, `Paths`, `Streams` | files and directories, their names, data in pieces |
 | `Env`, `Args`, `Processes`, `Signals` | the arguments and environment of the program, other programs, being told to stop |
 | `Strings`, `Encoding`, `Unicode`, `UnicodeProperties`, `Url` | text |
-| `Collections` | deques, priority queues, sorted maps and sets |
+| `Deques`, `PriorityQueues`, `SortedMaps` | collections beside those of the language: a row with two ends, a queue by order, a sorted map and set |
 | `Math`, `Numbers`, `Random` | functions on reals, big and decimal numbers, chance |
 | `Time`, `Clock` | dates and times, and what time it is |
 | `TimeFormat`, `Calendars` | dates and times as text by a pattern, and dates of other calendars |
@@ -5729,7 +5729,7 @@ let next := try u.resolve("../about")
   `u.queryValue(key)`, `u.withQuery(parameters)`, and for the text alone `parseQuery(query)`
   and `buildQuery(parameters)`. They are encoded as form data: `+` for a space, `%7E` for `~`.
 
-**`Collections`** has what `System` hasn't.
+**`Deques`, `PriorityQueues` and `SortedMaps`** have the collections that `System` hasn't.
 
 ```pascal
 var jobs: Deque[String] := deque()
@@ -5741,12 +5741,12 @@ while jobs.popFront() is Some(job) do
 var queue: PriorityQueue[Task] := priorityQueue((a, b) => a.due < b.due)
 ```
 
-| Type | Is | Made with |
-|---|---|---|
-| `Deque[T]` | a row that grows and shrinks at both ends | `deque()` |
-| `PriorityQueue[T]` | gives the smallest first | `priorityQueue()`, or `priorityQueue(less)` |
-| `SortedMap[K, V]` | a map in the order of its keys, which are `Ordered` | `sortedMap()` |
-| `SortedSet[T]` | a set in order | `sortedSet()` |
+| Type | Is | Made with | Unit |
+|---|---|---|---|
+| `Deque[T]` | a row that grows and shrinks at both ends | `deque()` | `Deques` |
+| `PriorityQueue[T]` | gives the smallest first | `priorityQueue()`, or `priorityQueue(less)` | `PriorityQueues` |
+| `SortedMap[K, V]` | a map in the order of its keys, which are `Ordered` | `sortedMap()` | `SortedMaps` |
+| `SortedSet[T]` | a set in order | `sortedSet()` | `SortedMaps` |
 
 - `Deque`: `pushFront`, `pushBack`, `popFront`, `popBack`, `first` and `last` (`Option[T]`),
   `length`, `d[i]` from the front (`P0001`), `in`, `indexOf`, `for`, `=` and hashing. What
@@ -5762,12 +5762,12 @@ var queue: PriorityQueue[Task] := priorityQueue((a, b) => a.due < b.due)
 - Both are two-level B-trees with up to 128 entries in a chunk. Looking up takes O(log n),
   changing O(log n + 128) and `indexOf` O(log n + n / 128). They have `=` and hashing by
   contents, and print as `[k: v]` and `[a, b]`.
-- In a sorted `List`, `xs.binarySearch(x)` gives the place of `x` as an `Option[Integer]`,
+- In a sorted `List`, which needs none of these units, `xs.binarySearch(x)` gives the place of `x` as an `Option[Integer]`,
   `xs.lowerBound(x)` the first place whose element isn't below `x`, and `xs.upperBound(x)` the
   first whose element is above it.
 
-The traits are for code that is generic over the kind of collection. Those of `System` have
-them too. All but `PriorityQueue`, whose elements only come in order by taking them out, are an
+The traits are in `System`, for code that is generic over the kind of collection, those of the language
+too. All but `PriorityQueue`, whose elements only come in order by taking them out, are an
 `Iterable` (§4.14) as well:
 
 | Trait | Asks for | Had by |

@@ -2271,7 +2271,11 @@ Std, lib and the compiler needed no change, and the compiler built with it build
 and lines, and four programs that write `System::None` or `System::Ok` need `Options::`.
 
 To do after the release: the division on master, SPEC §3.5 and what names `System` in SPEC and the guide, docs/renames, the cases again, and the binary search and
-the traits of `Collections` in their units. Dividing the rest of `Collections` doesn't have to wait.
+the traits, which are in `System` until then, in `Lists`, `Maps` and `Sets`.
+
+2026-12-26, **`Collections` is divided**: `Deques`, `PriorityQueues` and `SortedMaps`, with the binary search and the traits in `System`, where they need no
+`uses`, as in the units they go to later. So a program changes its `uses` once. The test of the traits on every collection is the case
+build.collection-traits, as no unit has them all. An unknown type says its unit now, as an unknown routine did: "unknown name 'Deque'; it is in unit Deques".
 
 ### #483 After the next release: `W0815` for resource records, and `self: File` in std
 

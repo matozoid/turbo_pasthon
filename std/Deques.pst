@@ -1,0 +1,183 @@
+unit Deques
+
+{ A `Deque`: a row that grows and shrinks at both ends. }
+
+type
+    { A ring buffer: element `i` is at `items[(head + i) mod items.length()]`, for `i` below
+      `count`. The slots after the last element hold old values until they're reused. }
+    export Deque[T] = record
+        items: List[T]
+        head: Integer
+        count: Integer
+
+    export DequeIterator[T] = record
+        source: Deque[T]
+        pos: Integer
+
+{ An empty deque. }
+export function deque[T](): Deque[T]
+    return Deque(items: [], head: 0, count: 0)
+
+{ Number of elements. }
+export function length[T](self: Deque[T]): Integer
+    return self.count
+
+{ Where element `i` is in `self.items`; -1, which panics `P0001` as an index, if there's no
+  such element. }
+function slot[T](self: Deque[T], i: Integer): Integer
+    if i < 0 or i >= self.count then return -1
+    return (self.head + i) mod self.items.length()
+
+{ The elements in order, from `items[0]`, when the buffer is full. }
+procedure unwrap[T](var self: Deque[T])
+    var items: List[T] := []
+    for i := 0 to self.count - 1 do
+        items.add(self.items[self.slot(i)])
+    self.items := items
+    self.head := 0
+
+{ Adds `x` after the last element. O(1), amortized. }
+export procedure pushBack[T](var self: Deque[T], x: T)
+    if self.count = self.items.length() then
+        self.unwrap()
+        self.items.add(x)
+    else
+        self.items[(self.head + self.count) mod self.items.length()] := x
+    inc(var self.count)
+
+{ Adds `x` before the first element. O(1), amortized. }
+export procedure pushFront[T](var self: Deque[T], x: T)
+    if self.count = self.items.length() then
+        self.unwrap()
+        self.items.add(x)
+        self.head := self.count
+    else
+        self.head := (self.head + self.items.length() - 1) mod self.items.length()
+        self.items[self.head] := x
+    inc(var self.count)
+
+{ Takes out the first element, if any. O(1). }
+export function popFront[T](var self: Deque[T]): Option[T]
+    if self.count = 0 then return None
+    let x := self.items[self.head]
+    self.head := (self.head + 1) mod self.items.length()
+    dec(var self.count)
+    return Some(x)
+
+{ Takes out the last element, if any. O(1). }
+export function popBack[T](var self: Deque[T]): Option[T]
+    if self.count = 0 then return None
+    let x := self.items[self.slot(self.count - 1)]
+    dec(var self.count)
+    return Some(x)
+
+{ The first element, if any. }
+export function first[T](self: Deque[T]): Option[T]
+    if self.count = 0 then return None
+    return Some(self.items[self.head])
+
+{ The last element, if any. }
+export function last[T](self: Deque[T]): Option[T]
+    if self.count = 0 then return None
+    return Some(self.items[self.slot(self.count - 1)])
+
+{ `self[i]`: element `i`, counting from the front (`P0001` if there's no such element). }
+export function elementAt[T](self: Deque[T], i: Integer): T
+    return self.items[self.slot(i)]
+
+{ `self[i] := x` (`P0001` if there's no element `i`). }
+procedure setElementAt[T](var self: Deque[T], i: Integer, x: T)
+    self.items[self.slot(i)] := x
+
+{ `x in d`: whether an element of `self` is `x`. O(n). }
+function contains[T: Equatable](self: Deque[T], x: T): Boolean
+    for i := 0 to self.count - 1 do
+        if self.items[self.slot(i)] = x then return true
+    return false
+
+{ The index of the first element that is `x`, if any. O(n). }
+export function indexOf[T: Equatable](self: Deque[T], x: T): Option[Integer]
+    for i := 0 to self.count - 1 do
+        if self.items[self.slot(i)] = x then return Some(i)
+    return None
+
+{ `a = b`: the same elements in the same order. }
+function equals[T: Equatable](a, b: Deque[T]): Boolean
+    if a.count <> b.count then return false
+    for i := 0 to a.count - 1 do
+        if a.items[a.slot(i)] <> b.items[b.slot(i)] then return false
+    return true
+
+procedure hash[T: Hashable](var h: Hasher, d: Deque[T])
+    h.combine(d.count)
+    for i := 0 to d.count - 1 do
+        h.combine(d.items[d.slot(i)])
+
+{ The elements, front to back: `for x in d`. }
+export function iter[T](self: Deque[T]): DequeIterator[T]
+    return DequeIterator(source: self, pos: 0)
+
+export function next[T](var self: DequeIterator[T]): Option[T]
+    if self.pos >= self.source.count then return None
+    inc(var self.pos)
+    return Some(self.source[self.pos - 1])
+
+{ The elements as `[a, b]`, front to back. }
+export function toString[T: Printable](self: Deque[T]): String
+    var out := "["
+    for i := 0 to self.count - 1 do
+        if i > 0 then
+            out := "{out}, "
+        out := "{out}{self.items[self.slot(i)]}"
+    return "{out}]"
+
+test "a deque takes elements at both ends"
+    var d := deque[Integer]()
+    for i := 1 to 5 do
+        d.pushBack(i)
+    d.pushFront(0)
+    d.pushFront(-1)
+    assert d.length() = 7
+    assert d.toString() = "[-1, 0, 1, 2, 3, 4, 5]"
+    assert d.popFront() = Some(-1)
+    assert d.popBack() = Some(5)
+    assert d.first() = Some(0)
+    assert d.last() = Some(4)
+    assert d[1] = 1
+    d[1] := 10
+    assert 10 in d and not (1 in d)
+    assert d.indexOf(10) = Some(1) and d.indexOf(4) = Some(4) and d.indexOf(1) is None
+    let out := for x in d do x
+    assert out = [0, 10, 2, 3, 4]
+
+test "a deque wraps around its buffer"
+    var d := deque[String]()
+    for i := 1 to 4 do
+        d.pushBack("{i}")
+    for i := 1 to 3 do
+        assert d.popFront() = Some("{i}")
+    for i := 5 to 9 do
+        d.pushBack("{i}")
+    d.pushFront("3")
+    assert d.toString() = "[3, 4, 5, 6, 7, 8, 9]"
+    assert d.indexOf("3") = Some(0) and d.indexOf("9") = Some(6) and d.indexOf("1") is None
+    while d.length() > 0 do
+        _ := d.popBack()
+    assert d.popBack() is None
+    assert d.popFront() is None
+    assert d.first() is None
+
+test "deques with the same elements are equal"
+    var a := deque[Integer]()
+    var b := deque[Integer]()
+    for i := 1 to 3 do
+        a.pushBack(i)
+    b.pushBack(0)
+    for i := 1 to 3 do
+        b.pushBack(i)
+    _ := b.popFront()
+    assert a = b
+    let s: Set[Deque[Integer]] := [a, b]
+    assert s.length() = 1
+    b.pushBack(4)
+    assert a <> b

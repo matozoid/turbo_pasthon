@@ -27,3 +27,12 @@ run in the program's own directory. A program on an older release first goes to 
   A resource record of the program's own can too, with `function duplicate(self: R): ref R` in its unit. Nothing has to change, but for a
   `frozen let` in a generic routine whose type is a type parameter: that is `E0700` now.
 - **`C` has `lendTo`**, `lend` for a call of C that gives nothing, as `qsort`.
+
+## The standard units
+
+- **`Collections` is gone** (#482): `Deque` is in `Deques`, `PriorityQueue` in `PriorityQueues`, `SortedMap` and `SortedSet` in `SortedMaps`. Put the
+  units a file needs in its `uses` in place of `Collections`: `NEW check` names them for each name it doesn't know. What was in it for a list
+  (`binarySearch`, `lowerBound`, `upperBound`) and the traits `Collection`, `Sequence`, `Keyed` and `Distinct` need no `uses` any more, so a file that only
+  used those takes `Collections` out.
+- A type of the program's own called `Collection`, `Sequence`, `Keyed` or `Distinct` that a unit exports gets `W0819` now, and another unit writes it with
+  its unit, `Tiles::Sequence`. Another name saves that.
