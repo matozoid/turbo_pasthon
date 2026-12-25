@@ -2468,30 +2468,6 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
-### #476 W0821 for what an Option or a union variant holds
-
-compiler · request · high · filed 2026-12-25, from did (its #85)
-
-W0821 sees a `var` that copies a field, is changed and is put back. It doesn't see the same done
-with what a `Some` or another variant holds, where `Some(var x)` (§9.5) changes it in place:
-
-```pascal
-if loco is Some(l) then
-    var registered := l
-    register(var registered, set)
-    loco := Some(registered)       { fix: if loco is Some(var l) then register(var l, set) }
-```
-
-The Option still holds the old value while the copy is changed, so each change copies all of it.
-did had this in four places on its location store (maps of thousands of entries): while a data
-set loaded in slices, every slice copied the whole store (did eedae62 fixed them with `Some(var
-l)`). Also wanted for `var x := o.value()` that is changed and put back with `o := Some(x)`, and
-for a `case` arm `Variant(v):` whose copy goes back as `Variant(changed)`. The fix the warning
-gives: the `var` pattern.
-
-Tried on 2026-12-25, a release build: adding 20,000 numbers one by one to a list in a record in an `Option` takes 53 ms with the copy
-and 1 ms with `Some(var l)`; `pst check` says nothing of the first. `fieldCopy` in compiler/Typecheck.pst is what sees a field.
-
 ### #477 A warning for `.value()` after a check that could have given the value
 
 compiler · request · filed 2026-12-25, when the user asked whether `.value()` can go altogether
@@ -2522,6 +2498,34 @@ the message where the error has a text.
 Decided with the user, 2026-12-25 (proposed by Claude).
 
 ## Closed
+
+### #476 W0821 for what an Option or a union variant holds
+
+compiler · request · high · closed · filed 2026-12-25, from did (its #85)
+
+W0821 sees a `var` that copies a field, is changed and is put back. It doesn't see the same done
+with what a `Some` or another variant holds, where `Some(var x)` (§9.5) changes it in place:
+
+```pascal
+if loco is Some(l) then
+    var registered := l
+    register(var registered, set)
+    loco := Some(registered)       { fix: if loco is Some(var l) then register(var l, set) }
+```
+
+The Option still holds the old value while the copy is changed, so each change copies all of it.
+did had this in four places on its location store (maps of thousands of entries): while a data
+set loaded in slices, every slice copied the whole store (did eedae62 fixed them with `Some(var
+l)`). Also wanted for `var x := o.value()` that is changed and put back with `o := Some(x)`, and
+for a `case` arm `Variant(v):` whose copy goes back as `Variant(changed)`. The fix the warning
+gives: the `var` pattern.
+
+Tried on 2026-12-25, a release build: adding 20,000 numbers one by one to a list in a record in an `Option` takes 53 ms with the copy
+and 1 ms with `Some(var l)`; `pst check` says nothing of the first. `fieldCopy` in compiler/Typecheck.pst is what sees a field.
+
+Done, 2026-12-25: `heldCopies` in compiler/Typecheck.pst. The fix is there for a label's name, in an `if`, a `while` or a `case`, also in a
+pattern inside another; not for `value()`, which panics on `None`. Not said where something else of the same variable changes in the branch, as
+`var l` doesn't allow that there (`E0610`). did still has 38 such places, as a check of a copy of it shows: 31 with the fix, after which the copy still checks.
 
 ### #472 After the next release: `this` and `This` go
 

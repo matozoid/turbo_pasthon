@@ -4602,6 +4602,7 @@ procedure routine(self: ref TC, r: Routine)
         if st is VarDecl(v) then
             self.paramCopy(r, v)
             self.fieldCopy(r, i)
+    self.heldCopies(r, r.body.stmts)
     if not self.failedSince(before) then self.endless(sym, r)
     self.tparams := []
     self.inRoutine := false
@@ -6378,15 +6379,7 @@ procedure fieldCopy(self: TC, r: Routine, i: Integer)
         VarDecl(d): d.mutable
         else: false
     if not changes or self.env.symTypes.getOr(p.id, default: errorT()).isRefT() then return
-    { A value that a change copies while another holds it: a list, map, set or record. }
-    let held := self.env.symTypes.getOr(y.id, default: errorT())
-    if not (
-        held.isBuiltin("List")
-        or self.env.isMap(held)
-        or self.env.isAnySet(held)
-        or self.env.kindOf(held) = "record"
-    ) then
-        return
+    if not self.isCopiedByChange(self.env.symTypes.getOr(y.id, default: errorT())) then return
     { The statement that puts it back, alone on its line. }
     var back: Option[Assign] := None
     for j := i + 1 to r.body.stmts.length() - 1 do
@@ -6398,30 +6391,12 @@ procedure fieldCopy(self: TC, r: Routine, i: Integer)
     let from := v.span.end
     let upTo := a.span.start
     if self.changed.getOr(y.id, default: -1) < from or self.changed.getOr(y.id, default: -1) > upTo then return
-    if self.src.sub(v.span.end, end: v.span.end + 1) <> "\n" or self.src.sub(a.span.end, end: a.span.end + 1) <> "\n" then
-        return
-    { Nothing in between leaves, which would leave `p.f` as it was. }
-    let between := self.src.sub(from, end: upTo)
-    for word in ["return", "try", "break", "continue", "halt"] do
-        if between.holdsWord(word) then return
-    var reads: List[Span] := []
-    for k := self.c.index.fresh to self.c.index.refs.length() - 1 do
-        let rf := self.c.index.refs[k]
-        if rf.file <> self.file or rf.span.start < from or rf.span.start > r.span.end or rf.targets.length() <> 1 then
-            continue
-        let t := rf.targets[0]
-        if t.id = y.id and not rf.isDef then
-            if rf.span.start > a.span.end then return  { read after it is put back }
-            if rf.span.start < upTo then
-                reads.add(rf.span)
-        if t.id = p.id and rf.span.start < upTo then
-            { Only through another field: `p.g`. }
-            let after := self.src.sub(rf.span.end, end: min(
-                rf.span.end + fa.name.name.charCount() + 2,
-                b: self.src.chars.length(),
-            ))
-            if not after.startsWith(".") then return
-            if after.startsWith(".{fa.name.name}") and not after.endsWithNameChar() then return
+    if not self.isStraight(v.span, a.span) then return
+    let reads := (
+        if self.readsBetween(r, y, [], p, fa.name.name, from: from, upTo: upTo, putBack: a.span.end) is Some(found)
+        then found
+        else return
+    )
     if reads.length() = 0 then return
     var edits := [self.lineOf(v.span), self.lineOf(a.span)]
     for u in reads do
@@ -6432,6 +6407,194 @@ procedure fieldCopy(self: TC, r: Routine, i: Integer)
         "'{y.name}' only copies '{place}', which it is put back into: while '{y.name}' changes, the value has two holders, so a change copies it; change '{place}' itself, as 'var {place}' where it is passed",
         fixes: [Fix(description: "change '{place}' instead of '{y.name}'", edits: edits)],
     )
+
+{ Where `y`, a copy of `p.field` or of what that holds, is used from `from` to `upTo`, or None if that can't be
+  changed in its place: `y` is read after it is put back, one of `held` is used from `from` on, or
+  `p` is used between otherwise than through another field. With `field` "" the place is `p`. }
+function readsBetween(
+    self: TC,
+    r: Routine,
+    y: ref Symbol,
+    held: List[ref Symbol],
+    p: ref Symbol,
+    field: String,
+    from,
+    upTo,
+    putBack: Integer,
+): Option[List[Span]]
+    var reads: List[Span] := []
+    for k := self.c.index.fresh to self.c.index.refs.length() - 1 do
+        let rf := self.c.index.refs[k]
+        if rf.file <> self.file or rf.span.start < from or rf.span.start > r.span.end or rf.targets.length() <> 1 then
+            continue
+        let t := rf.targets[0]
+        if t.id = y.id and not rf.isDef then
+            if rf.span.start > putBack then return None
+            if rf.span.start < upTo then
+                reads.add(rf.span)
+        if held.any(h => h.id = t.id) then return None
+        if t.id = p.id and rf.span.start < upTo then
+            { Only through another field: `p.g`. }
+            let after := self.src.sub(rf.span.end, end: min(
+                rf.span.end + field.charCount() + 2,
+                b: self.src.chars.length(),
+            ))
+            if field = "" or not after.startsWith(".") then return None
+            if after.startsWith(".{field}") and not after.endsWithNameChar() then return None
+    return Some(reads)
+
+{ W0821 for what a variant holds, in `stmts` and the blocks in them (#476): `var y := l`, where `l` is the
+  name in the label of the branch or arm that has it as a statement, `if o is Some(l) then`, and later
+  there `o := Some(y)`; and `var y := o.value()` with the same. `Some(var l)` changes it where it
+  is. The first has a fix. In a loop inside the branch `l` would start again as it was, so there it isn't said. }
+procedure heldCopies(self: ref TC, r: Routine, stmts: List[Stmt])
+    for i, st in stmts.indexed() do
+        case st of
+            VarDecl(v):
+                self.valueCopy(r, stmts, i, v)
+            If(x):
+                for b in x.branches do
+                    self.labelCopies(r, b.cond.labelsOf(), b.body)
+                    self.heldCopies(r, b.body.stmts)
+                if x.elseBody is Some(b) then self.heldCopies(r, b.stmts)
+            While(x):
+                self.labelCopies(r, x.cond.labelsOf(), x.body)
+                self.heldCopies(r, x.body.stmts)
+            Repeat(x): self.heldCopies(r, x.body.stmts)
+            ForRange(x): self.heldCopies(r, x.body.stmts)
+            ForIn(x): self.heldCopies(r, x.body.stmts)
+            Case(x):
+                for arm in x.arms do
+                    if arm.body is Block(b) then
+                        self.labelCopies(r, arm.labels, b)
+                        self.heldCopies(r, b.stmts)
+            else: pass
+
+{ The labels of `x is Some(l)` in the condition `self`, also of several with `and`. }
+function labelsOf(self: Expr): List[Label]
+    return case self.unparen() of
+        IsExpr(x): [x.label]
+        Binary(b): if b.op = "and" then concat(b.left.labelsOf(), b.right.labelsOf()) else []
+        else: []
+
+{ W0821 for each statement `var y := l` of `body` where `l` is the name in one of `labels`. }
+procedure labelCopies(self: ref TC, r: Routine, labels: List[Label], body: Block)
+    for i, st in body.stmts.indexed() do
+        let v := (if st is VarDecl(d) then d else continue)
+        let from := (if v.value is Name(n) then n else continue)
+        for lb in labels do
+            let whole := (if lb is VariantLabel(x) then x.span else continue)
+            let name := (if lb.bindingOf() is Some(b) then b else continue)
+            if name.name <> from.name or lb.varBindingOf() is Some(_) then continue
+            let l := (if self.symAt(name.span) is Some(found) then found else continue)
+            if self.refAt(from.span) is Some(rf) and rf.targets.length() = 1 and rf.targets[0].id = l.id then
+                let subject := (if self.labelSubjects.get(l.id) is Some(e) then e else continue)
+                let start := self.src.sub(whole.start, end: name.span.start)
+                let stop := self.src.sub(name.span.end, end: whole.end)
+                self.heldCopy(r, body.stmts, i, v, subject, start, stop, Some(l), body.span)
+
+{ W0821 for `var y := o.value()`, the statement `v` at `i` of `stmts`. }
+procedure valueCopy(self: ref TC, r: Routine, stmts: List[Stmt], i: Integer, v: VarDecl)
+    let c := (if v.value is Call(x) and x.args.length() = 0 then x else return)
+    let f := (if c.callee is FieldAccess(x) and x.name.name = "value" then x else return)
+    let t := self.types.getOr(f.target.exprId(), default: noType())
+    let variant := (
+        if self.env.isSysType(t, "Option") then "Some"
+        else if self.env.isSysType(t, "Result") then "Ok"
+        else return
+    )
+    self.heldCopy(r, stmts, i, v, f.target, "{variant}(", ")", None, v.span)
+
+{ W0821 if `v`, the statement at `i` of `stmts`, copies what `subject` holds, is changed, and is put back
+  later in `stmts` as `start`, its name and `stop`, in the span `branch`. `l`: the label's name for it, which the fix makes a `var`. }
+procedure heldCopy(
+    self: ref TC,
+    r: Routine,
+    stmts: List[Stmt],
+    i: Integer,
+    v: VarDecl,
+    subject: Expr,
+    start,
+    stop: String,
+    l: Option[ref Symbol],
+    branch: Span,
+)
+    if not v.mutable or v.declType is Some(_) then return
+    let y := (if self.symAt(v.name.span) is Some(found) then found else return)
+    if not self.isCopiedByChange(self.env.symTypes.getOr(y.id, default: errorT())) then return
+    let place := self.text(subject.exprSpan())
+    let back := (if self.putBack(stmts, i, place, ["{start}{y.name}{stop}", y.name]) is Some(a) then a else return)
+    let from := v.span.end
+    let upTo := back.span.start
+    let last := self.changed.getOr(y.id, default: -1)
+    if last < from or last > upTo or not self.isStraight(v.span, back.span) then return
+    let root := (if subject.rootName() is Name(n) then n else return)
+    let p := (if self.refAt(root.span) is Some(rf) and rf.targets.length() = 1 then rf.targets[0] else return)
+    let field := if subject.unparen() is Name(_) then "" else (if subject.firstField() is Some(f) then f else return)
+    let before := self.changed
+    let count := self.changes.length()
+    let why := self.notInPlace(subject)
+    self.changed := before
+    while self.changes.length() > count do
+        self.changes.removeLast()
+    if why <> "" then return
+    { In a branch with `var l` nothing else of `p` may change (`E0610`). }
+    let first := min(branch.start, v.span.start)
+    let stopAt := max(branch.end, upTo)
+    for c in self.changes do
+        let at := c.second
+        if c.first.id = p.id and at >= first and at < stopAt and (at < upTo or at > back.span.end) then return
+    let held := if l is Some(s) then [s] else []
+    { The `l` of `var y := l` itself ends at `from`. }
+    let reads := (
+        if self.readsBetween(r, y, held, p, field, from: from, upTo: upTo, putBack: back.span.end) is Some(found)
+        then found
+        else return
+    )
+    if reads.length() = 0 then return
+    var fixes: List[Fix] := []
+    let named := if l is Some(s) then s.name else y.name
+    if l is Some(s) and s.span is Some(at) then
+        var edits := [Edit(span: at, text: "var {s.name}"), self.lineOf(v.span), self.lineOf(back.span)]
+        for u in reads do
+            edits.add(Edit(span: u, text: s.name))
+        fixes.add(Fix(
+            description: "write '{start}var {s.name}{stop}', and change '{s.name}' instead of '{y.name}'",
+            edits: edits,
+        ))
+    self.warn(
+        v.span,
+        "W0821",
+        "'{y.name}' only copies what '{place}' holds, and is put back into it: while '{y.name}' changes, the value has two holders, so a change copies it; name its place with 'var', '{place} is {start}var {named}{stop}', and change '{named}' itself",
+        fixes: fixes,
+    )
+
+{ The first field in the path `self`: `a` of `p.a.b`; None if the path has something else than fields. }
+function firstField(self: Expr): Option[String]
+    return case self.unparen() of
+        FieldAccess(f): if f.target.unparen() is Name(_) then Some(f.name.name) else f.target.firstField()
+        else: None
+
+{ Whether a change to a value of type `t` copies it while another holds it. }
+function isCopiedByChange(self: TC, t: Type): Boolean
+    return t.isBuiltin("List") or self.env.isMap(t) or self.env.isAnySet(t) or self.env.kindOf(t) = "record"
+
+{ The last statement of `stmts` after `i` that gives `place` one of `values`, as written. A record that is a
+  variant of a union goes back by its name alone. }
+function putBack(self: TC, stmts: List[Stmt], i: Integer, place: String, values: List[String]): Option[Assign]
+    var back: Option[Assign] := None
+    for j := i + 1 to stmts.length() - 1 do
+        if stmts[j] is Assign(a) and self.text(a.target.exprSpan()) = place and self.text(a.value.exprSpan()) in values then
+            back := Some(a)
+    return back
+
+{ Whether the statements at `copy` and `back` are each alone on their line, and nothing between them leaves, which
+  would keep the change from being put back. }
+function isStraight(self: TC, copy, back: Span): Boolean
+    if self.src.sub(copy.end, end: copy.end + 1) <> "\n" or self.src.sub(back.end, end: back.end + 1) <> "\n" then
+        return false
+    let between := self.src.sub(copy.end, end: back.start)
+    return not ["return", "try", "break", "continue", "halt"].any(word => between.holdsWord(word))
 
 { W0822: every way through the routine `r` calls `own`, its symbol, again before it leaves, so that
   it never ends (SPEC §6.7). Where a unit in use has a routine that the name fits too, that one was

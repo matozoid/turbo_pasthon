@@ -2844,6 +2844,9 @@ function withVertex(self: Graph, way: Way): Graph
   lines away and writes `self.buffer` for `buffer`. Only where the routine's body itself has both
   statements, nothing between them leaves (`return`, `try`, `break`, `continue`, `halt`) or uses
   the variable whole or the field otherwise, and the copy isn't read after it is put back.
+  `W0821` also says it of what a variant holds: `if o is Some(l) then`, `var x := l`, and later in that branch
+  `o := Some(x)`. `Some(var l)` names its place (§7.6), and the fix writes that. Of `var x := o.value()`, put back in the same way, it
+  has no fix, as that panics on `None`.
 
 ### 6.3 Call-site `var`
 
@@ -7937,7 +7940,7 @@ run` or `pst test`.
 | `W0818` | a routine of `self` with the name of a field that holds a function, of a record of another unit (§6.6): the call with the dot is the field's, and the routine is only reached as `name(b, ...)` |
 | `W0819` | an exported type with the name of a type of `System` (§3.5): each file that uses its unit has to write the unit before it |
 | `W0820` | a branch of an `if` or `case` expression, or the body of a `for` expression, written as a block of more than 10 lines (§9.3, §9.4): a routine of its own reads better |
-| `W0821` | a `var` that only copies a field, is changed and is put back into it (§6.2); fix: change the field itself, `var self.buffer` |
+| `W0821` | a `var` that only copies a field, or what an `Option` or another variant holds, is changed and is put back into it (§6.2); fix: change the field itself, `var self.buffer`, or name its place, `o is Some(var l)` |
 | `W0822` | a routine that calls itself on every way through it, so that it never ends (§6.7), often as its name hides one of a unit in `uses` that was meant: another name for it, or the unit before the call |
 
 ---

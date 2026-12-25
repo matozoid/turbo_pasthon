@@ -272,7 +272,8 @@ Not a `let` for each step only to make lines short.
   assigned too, and the caller's value stays: `n := n div 2`, not a `var` that copies it (`W0803`).
   Is a field to be changed, as a list in `self`? Then change it there, and pass `var self.buffer`, also
   to a routine of another field, `self.history.apply(var self.buffer, key)`: not a `var` that copies
-  it and is put back, which copies the whole list at each change while both hold it (`W0821`).
+  it and is put back, which copies the whole list at each change while both hold it (`W0821`). The same goes for what an
+  `Option` holds: `if self.store is Some(var l) then l.add(x)`, not a copy that goes back with `self.store := Some(copy)`.
 - An unused `let`, `var` or loop variable is an error (`E0206`): name it `_`, as in
   `for _ in xs do`. A counting loop is the exception: it always names its variable, used or
   not (`for i := 1 to 3 do`). An ignored function result is an error too (`E0502`):
