@@ -901,61 +901,6 @@ take the cause away, were looked into (#353) and decided against: they are green
 requests at once go by threads that share nothing (#355): a worker fetches and sends on what it made, so
 `Http` only has the part for one request at a time.
 
-### #328 Two questions left by #327: `this: R` for a resource record, and a needless `ref`
-
-language · questions for the user · filed 2026-12-19, by the agent of #327
-
-- Since #327 `r.up()` finds a routine for a `T` through a `ref T`. A resource record exists only
-  behind `ref`, and a parameter of type `R` is `E1103`, so its routines still take `this: ref R`,
-  while `destroy` takes `var this: R`. Should `this: R` and `var this: R` be allowed for it? It
-  can't be copied, so such a routine always works in place, also where it can reach the same
-  record another way.
-- Should a routine that takes a `ref T` and needs only its fields get a warning? Counted over
-  `pst ast`, routines whose first parameter is a `ref` to no resource record, and those of
-  them that use only fields, or call only others that do: std 27 of 27, lib 106 of 106,
-  compiler 779 of 1194, the ports about 109 of 165. Not each of them can change: where another
-  reference changes the same value during the call, `var this: T` gives another result.
-
-Decided with the user, 2026-12-19, on the first: yes, for every resource record, if it doesn't
-mislead an AI. `this: R` and `var this: R` are allowed, for `this` only; a variable, another
-parameter, a field, a result or a list of type `R` stays `E1103`, whose message says `ref R` and
-has the fix. The condition is tested by rule 4 of docs/language-changes.md before it is merged,
-on a new AI session: a task that writes a resource record with routines that read it and that
-change it; one that keeps one in a field and passes one to a routine as an ordinary argument
-(where `R` without `ref` would be the mistake to expect); and one that changes an existing
-unit in which some routines take `ref R`. If the sessions go wrong more often than with
-`ref R` for all, or need more rounds with the compiler, it isn't merged, and the user hears why.
-
-On the second, measured 2026-12-19 for the user's question whether `ref` is faster (release
-build, a record of 16 numbers and 4 strings, 100 million calls, ms): reading `this: Big` 336,
-`this: ref Big` 360, `this: Big` through a `ref` 359; changing 456, 397, 397; putting a copy in
-a list 512, a `ref` 413. So a routine isn't faster for taking a `ref`; keeping or sharing large
-values is where it pays.
-
-Decided with the user, 2026-12-19, on the second: yes, where the compiler is sure: the routine
-uses only fields of `this`, and nothing it does can reach the same value another way, so that
-`this: T` or `var this: T` gives the same result. With a fix. Where it isn't sure it says
-nothing. Not for resource records, as long as the first isn't settled.
-
-2026-12-19: the second is done: warning `W0815`, with a fix that writes `this: T` or
-`var this: T` (SPEC §6.6). "Sure" is worked out over the program that is checked: how `this` is
-used, what the routine and all it calls can reach through arguments, fields, functions and C
-that calls back, and at each call whether it stays allowed and works on the same value. The fix
-takes the routines along that are called for the same `this`; ApplyFixes does fixes that share an
-edit at once. Found: std 2, lib 34, all changed; compiler 669 of its 1194, applied to a copy that
-then builds the same compiler byte for byte, as fast (#334). In copies of the ports, moved to
-v0.15 and with their first parameters named `this`, of the routines of a `ref`:
-telegram_downloader 16 of 72, lindeboom 10 of 10, deflower 10 of 11, widgetlink 0 of 1, batchpad
-has none, did 21 of 63 (counted with the errors that moving it leaves to do by hand). Most of the
-others are for resource records, or a trait asks for them. Still to do: the first question, and
-rule 4 of docs/language-changes.md for the warning and the guide's question.
-
-The warning was tried on two new AI sessions, 2026-12-19: an account that two customers share had
-`ref Account` in the customer and `var this: Account` in the routines, right in one go. A tree of
-folders had `this: ref Folder` only where the reference is kept, after one `W0815`. It leaked at
-first, as it followed the guide's own example, which had a strong `parent`; the guide has `weak`
-now. See #335.
-
 ### #331 Try what is new in v0.15 on an AI that doesn't know it
 
 documentation · decided with the user, 2026-12-19: docs/language-changes.md goes for every change
@@ -2384,7 +2329,86 @@ To look at first:
 
 To decide with the user: the units and their names, and whether `System::name` goes on for what moves.
 
+### #483 After the next release: `W0815` for resource records, and `self: File` in std
+
+compiler · std · cleanup · filed 2026-12-25, from #328
+
+`W0815` still says nothing of a needless `ref` to a resource record, as v0.21 refuses `self: File` (`E1103`) and builds the compiler with `Files`.
+Tried by leaving out the exception in `refRoutine` (compiler/Typecheck.pst): 76 in std (`Files` 14, `Net` 20, `Signals` 2, each also in its Windows
+file; `Terminal` 3, `Workers` 1). To look at then:
+
+- A `ref File` is an `InStream` or `OutStream` only by a `read` or `write` that takes the `ref`. For a unit checked alone the warning said to change
+  `Net`'s `read`, after which a `ref Connection` was no `InStream`, and `write` of examples/vault/SafeFiles.pst. Either a routine that
+  a trait could ask for keeps its `ref`, or a `ref R` satisfies a trait by a routine of `R`.
+- The two files of a platform unit need the same `self`: `RawMode` and `Signals` change it on one platform only.
+
 ## Closed
+
+### #328 Two questions left by #327: `this: R` for a resource record, and a needless `ref`
+
+language · questions for the user · closed · filed 2026-12-19, by the agent of #327
+
+- Since #327 `r.up()` finds a routine for a `T` through a `ref T`. A resource record exists only
+  behind `ref`, and a parameter of type `R` is `E1103`, so its routines still take `this: ref R`,
+  while `destroy` takes `var this: R`. Should `this: R` and `var this: R` be allowed for it? It
+  can't be copied, so such a routine always works in place, also where it can reach the same
+  record another way.
+- Should a routine that takes a `ref T` and needs only its fields get a warning? Counted over
+  `pst ast`, routines whose first parameter is a `ref` to no resource record, and those of
+  them that use only fields, or call only others that do: std 27 of 27, lib 106 of 106,
+  compiler 779 of 1194, the ports about 109 of 165. Not each of them can change: where another
+  reference changes the same value during the call, `var this: T` gives another result.
+
+Decided with the user, 2026-12-19, on the first: yes, for every resource record, if it doesn't
+mislead an AI. `this: R` and `var this: R` are allowed, for `this` only; a variable, another
+parameter, a field, a result or a list of type `R` stays `E1103`, whose message says `ref R` and
+has the fix. The condition is tested by rule 4 of docs/language-changes.md before it is merged,
+on a new AI session: a task that writes a resource record with routines that read it and that
+change it; one that keeps one in a field and passes one to a routine as an ordinary argument
+(where `R` without `ref` would be the mistake to expect); and one that changes an existing
+unit in which some routines take `ref R`. If the sessions go wrong more often than with
+`ref R` for all, or need more rounds with the compiler, it isn't merged, and the user hears why.
+
+On the second, measured 2026-12-19 for the user's question whether `ref` is faster (release
+build, a record of 16 numbers and 4 strings, 100 million calls, ms): reading `this: Big` 336,
+`this: ref Big` 360, `this: Big` through a `ref` 359; changing 456, 397, 397; putting a copy in
+a list 512, a `ref` 413. So a routine isn't faster for taking a `ref`; keeping or sharing large
+values is where it pays.
+
+Decided with the user, 2026-12-19, on the second: yes, where the compiler is sure: the routine
+uses only fields of `this`, and nothing it does can reach the same value another way, so that
+`this: T` or `var this: T` gives the same result. With a fix. Where it isn't sure it says
+nothing. Not for resource records, as long as the first isn't settled.
+
+2026-12-19: the second is done: warning `W0815`, with a fix that writes `this: T` or
+`var this: T` (SPEC §6.6). "Sure" is worked out over the program that is checked: how `this` is
+used, what the routine and all it calls can reach through arguments, fields, functions and C
+that calls back, and at each call whether it stays allowed and works on the same value. The fix
+takes the routines along that are called for the same `this`; ApplyFixes does fixes that share an
+edit at once. Found: std 2, lib 34, all changed; compiler 669 of its 1194, applied to a copy that
+then builds the same compiler byte for byte, as fast (#334). In copies of the ports, moved to
+v0.15 and with their first parameters named `this`, of the routines of a `ref`:
+telegram_downloader 16 of 72, lindeboom 10 of 10, deflower 10 of 11, widgetlink 0 of 1, batchpad
+has none, did 21 of 63 (counted with the errors that moving it leaves to do by hand). Most of the
+others are for resource records, or a trait asks for them. Still to do: the first question, and
+rule 4 of docs/language-changes.md for the warning and the guide's question.
+
+The warning was tried on two new AI sessions, 2026-12-19: an account that two customers share had
+`ref Account` in the customer and `var this: Account` in the routines, right in one go. A tree of
+folders had `this: ref Folder` only where the reference is kept, after one `W0815`. It leaked at
+first, as it followed the guide's own example, which had a strong `parent`; the guide has `weak`
+now. See #335.
+
+2026-12-25: the first question is done: `self: R` and `var self: R` (SPEC §11.1). The trial came first, with two new AI sessions, the same three
+tasks (those above) and each a guide and compiler of its own. With the new form no error was about a resource record, and each routine had the
+`self` that fits it: `add(var self: Log, ...)`, `lineCount(self: Log)`, `shareWith(self: ref Pool, other: ref Pool)`, which keeps it. With
+`ref R` for all, the session wrote `procedure flush(var self: Log)` anyway, got `E1103`, and had to move what `destroy` and `flush` share to a routine
+that takes the fields, as `destroy` could call neither. Both found the sentence of the guide by which every other parameter is a `ref R`.
+
+A `self: R` can't be changed, as it says which routines do; nor captured by a lambda, which would copy it (`E1103`, names `self: ref R`). The guide
+has the two gaps they met: the value of a `return` is no condition for `is`, and when a resource of a top-level `let` goes. `lib` and the samples
+take the new form; `std` and `W0815` for resource records wait for the release (#483). Cases build.resource-self and
+check.resource-self; tests/RandomPrograms.pst writes both forms.
 
 ### #477 A warning for `.value()` after a check that could have given the value
 

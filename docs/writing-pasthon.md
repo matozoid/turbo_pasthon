@@ -319,8 +319,9 @@ Not a `let` for each step only to make lines short.
   root.rename("top")                  { also through a field: `customer.account.deposit(5)` }
   ```
 
-  A `ref` that isn't needed is `W0815`, with a fix. A resource record always has
-  `self: ref File`. In the parentheses a `ref T` isn't a `T`: write `deref(r)`, or
+  A `ref` that isn't needed is `W0815`, with a fix. A resource record is no exception: its
+  routines take `self: File` or `var self: File`, and `self: ref File` only to keep the reference,
+  or where a trait asks for it: a `ref File` is an `OutStream` by a `write(self: ref File, ...)`. In the parentheses a `ref T` isn't a `T`: write `deref(r)`, or
   `var deref(r)`.
 - Is a value to be seen by more than one place when it changes, as a node of a graph or the state
   of a window? Then it is a `ref T`. Else it is a `T`: a `ref` doesn't make a call faster, as a
@@ -529,7 +530,10 @@ Not a `let` for each step only to make lines short.
   for `Real`.
 - A record that has to give something back when it goes (a file, what a C library made) is a
   `File = resource record`, with `procedure destroy(var self: File)` in its unit (`E1107`
-  without). It exists only behind `ref`: `new(File(...))`.
+  without). It exists only behind `ref`: `new(File(...))`,
+  and `ref File` as the type of every variable, field, result and other parameter. Only `self` can be a `File`
+  without it: `function size(self: File): Integer`, `procedure write(var self: File, s: String)`, called as `file.size()`.
+  `destroy` can call those too. One that a top-level `let` holds goes at the end of the program.
 - `=` on records compares every field. When that's wrong (a cache field, a circular
   buffer), give the record `function equals(a, b: R): Boolean` in its unit, or
   `function compare(a, b: R): Order` for `<` too, plus
@@ -571,7 +575,8 @@ Not a `let` for each step only to make lines short.
 - An `Option` or `Result` isn't its value. Unwrap it with `if`: `if o is Some(v) then`,
   `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch only,
   and `and` can add more (`if a is Some(x) and b is Some(y) then`). A `while` does so for
-  its body: `while q.pop() is Some(job) do`, not a `while true` with a `break`. To only
+  its body: `while q.pop() is Some(job) do`, not a `while true` with a `break`. The value of a `return`, `let` or `:=` is no such
+  condition (`E0809`): `return if o is Some(v) then v.ok() else false`. To only
   test, `o is None`, `o is Some(_)`, `r is Err(_)`: not `o = None` (`E0608`). Or use
   `try f()` (in a routine that returns an `Option` or `Result`), `r.getOr(default)`,
   `case`. A check that leaves gives the value at once: `let n := if o is Some(v) then v else return 0`, not `if o is None then return 0` and

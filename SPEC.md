@@ -222,7 +222,7 @@ compiler doesn't check:
 - **`self: T`, `var self: T` or `self: ref T`.** A routine that reads its object takes
   `self: T`, and one that changes it `var self: T`. Both are also called on a `ref T` (§6.6), so
   a routine takes `self: ref T` only where it needs the reference: to keep it, to pass it on or
-  to compare it (`W0815`). It isn't faster for that. For a resource record there is nothing else
+  to compare it (`W0815`). It isn't faster for that. The same goes for a resource record
   (§11.1).
 - **Reading a text.** A routine that reads a text as one type is called `parse`, whatever the type:
   `Instant.parse(text)`, `Decimal.parse(text)`. So there is one name to know, and a trait can ask
@@ -3108,8 +3108,7 @@ Through a `ref`:
   as with any `var` argument that isn't a whole variable (§6.3).
 - The value stays alive until the call is done, also if the routine lets the last other reference
   to it go: `h.c.up()`, where `up` empties `h.c`.
-- It is for one `ref`, as with fields (§4.9). A `Weak` is asked for its `ref` first, and a routine
-  for a resource record takes a `ref` to it (§11.1).
+- It is for one `ref`, as with fields (§4.9). A `Weak` is asked for its `ref` first.
 
 A `ref` that isn't needed (`W0815`): a routine of `self: ref T` gets the warning where `self: T`,
 or `var self: T` if it changes it, gives the same program, as far as it is checked together:
@@ -4906,7 +4905,8 @@ last one goes.
 | `new(R(...))` | makes one |
 | `ref R`, `Weak[R]`, `List[ref R]` | are types to use |
 | `r.fd` | reads a field |
-| a variable, parameter, field, result or list of type `R` | is an error (`E1103`) |
+| `self: R`, `var self: R` | the first parameter of a routine, which works on the record itself |
+| a variable, another parameter, a field, result or list of type `R` | is an error (`E1103`) |
 | `R(...)` outside `new(...)`, `deref(r)` | is an error (`E1103`), as either gives an `R` without `ref` |
 
 **`const record`** makes a resource record unchangeable. It is for what a C library made and
@@ -4937,6 +4937,9 @@ Destroy hooks:
 - Releasing a record releases the `ref`s in it, which can run their hooks in turn.
 - It doesn't run on a panic or `halt`: the process ends, and the system takes everything back.
 - A `ref` isn't moved from one owner to another: only the count says who owns a value.
+- `self: R` and `var self: R` make no copy: `file.size()` through a `ref File` hands over the record that it refers to (§6.6),
+  and the `ref` before the dot keeps it alive during the call. A `self: R` can't be assigned to, kept, given back or captured by a
+  lambda; a routine that does one of the last three takes `self: ref R`.
 - `R` can't be a type argument, except of `Weak`, whose argument is the type referred to, as
   with `ref`.
 
@@ -7917,7 +7920,7 @@ Destroy hooks and resource records (§11.1).
 | Code | Meaning |
 |---|---|
 | `E1101` | a destroy hook called, or used as a value: it runs by itself (§11.1) |
-| `E1103` | a resource record without a `ref` around it: as the type of something, made outside `new`, or copied with `deref` (§11.1) |
+| `E1103` | a resource record without a `ref` around it: as the type of something other than `self`, captured by a lambda, made outside `new`, or copied with `deref` (§11.1) |
 | `E1104` | a `const record` without a destroy hook or a `Pointer` or `Ptr` field, or with a field that can change (§11.1) |
 | `E1105` | a field of a `const record` changed outside its destroy hook (§11.1) |
 | `E1106` | the pointer in a `const record` used otherwise than as the argument of a `const` parameter, outside its destroy hook (§11.1) |

@@ -1595,9 +1595,9 @@ export function isResource(self: ref Env, t: Type): Boolean
             return false
 
 { What `t`, the type of what is before a dot, refers to if it is a `ref`: the routines for
-  that can be called too (SPEC §6.6). Not a resource record, which no routine takes. }
-export function referred(self: ref Env, t: Type): Option[Type]
-    return if t is RefT(r) and not r.hasError() and not self.isResource(r) then Some(r) else None
+  that can be called too (SPEC §6.6). }
+export function referred(self: Env, t: Type): Option[Type]
+    return if t is RefT(r) and not r.hasError() then Some(r) else None
 
 { The record of `t`, or of the `ref` `t` is, if it is a `const record`: an unchangeable
   resource record (SPEC §11.1). }
@@ -4693,7 +4693,7 @@ procedure walkTypeParams(self: ref TC, ps: List[TypeParam])
 procedure walkSignature(self: ref TC, g: Signature)
     self.walkTypeParams(g.typeParams)
     for p in g.params do
-        let parent := Parent(kind: "Param", span: p.span, id: -1)
+        let parent := Parent(kind: if p.isThis then "Self" else "Param", span: p.span, id: -1)
         if p.declType is Some(t) then
             self.walkType(t, parent)
         if p.default is Some(x) then
@@ -4827,7 +4827,8 @@ function isOwnParam(self: TC, parent: Parent, hook: ref Symbol): Boolean
             return false
 
 procedure walkTypeName(self: ref TC, n: TypeName, parent: Parent)
-    if parent.kind <> "RefType" and parent.kind <> "Weak" then
+    { `self: R` stands for what the `ref` before the dot refers to, and is no copy (#328). }
+    if parent.kind <> "RefType" and parent.kind <> "Weak" and parent.kind <> "Self" then
         if self.typeSym(n) is Some(s) then
             let sym := s
             if self.env.hooks().get(sym.id) is Some(hook) then
@@ -4869,6 +4870,15 @@ procedure walkExpr(self: ref TC, e: Expr, parent: Parent)
                 if a.isVar then
                     if self.fixedField(a.value, how: "passed as 'var'") then
                         self.pointerOk.add(a.value.exprId())
+        Lambda(l):
+            for s in self.capturing.getOr(l.id, default: []) do
+                let t := self.env.symTypes.getOr(s.id, default: noType())
+                if self.env.isResource(t) then
+                    self.fail(
+                        l.span,
+                        "E1103",
+                        "a lambda has its own copy of '{s.name}', and a resource record has no copies: take 'self: ref {t.namedSym().value().name}' in this routine",
+                    )
         Name(n):
             if self.refAt(n.span) is Some(r) then
                 var all := r.targets.length() > 0
@@ -12574,6 +12584,8 @@ function immutable(self: ref TC, e: Expr): String
                 self.changed[s.id] := max(self.changed.getOr(s.id, default: 0), n.span.start)
                 return ""
             if s.kind = Kind.ParamSym then
+                if s.node is Param(p) and p.isThis and not p.isVar and self.env.isResource(self.env.symTypes.getOr(s.id, default: noType())) then
+                    return "'self' of a resource record, which has no copies (declare it 'var self')"
                 if own then  { a lambda's, which its type has to say (SPEC §4.11) }
                     return "lambda parameter '{s.name}'"
                 return ""  { a routine's value parameter is one of its variables (SPEC §6.2) }
