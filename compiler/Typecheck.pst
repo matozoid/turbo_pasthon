@@ -8608,6 +8608,54 @@ function setHint(op: String): String
     if op = "and" then return "the intersection of two sets is 'a * b'"
     return "the elements in one of two sets but not both are '(a - b) + (b - a)'"
 
+{ E0325 if Pascal reads `b`, an `and`, `or` or `xor`, otherwise: `and` is as strong as `*` there, and `or`
+  and `xor` as `+`, each from left to right (SPEC §9.1). }
+procedure readsOtherwise(this: TC, b: Binary)
+    let above := b.left.lastOperand(b.op)
+    let below := b.right.firstOperand(b.op)
+    if above is None and below is None then return
+    { What Pasthon reads, which is what the fix writes, and what Pascal reads. }
+    var here := ["", ""]
+    var edits: List[Edit] := []
+    for i, side in [b.left, b.right].indexed() do
+        let wrapped := if i = 0 then above is Some(_) else below is Some(_)
+        let span := side.exprSpan()
+        here[i] := if wrapped then "({this.text(span)})" else this.text(span)
+        if wrapped then
+            edits.add(Edit(span: span.point(), text: "("))
+            edits.add(Edit(span: span.pointAfter(), text: ")"))
+    let left := b.left.exprSpan()
+    let right := b.right.exprSpan()
+    let from := if above is Some(x) then x.exprSpan().start else left.start
+    let upTo := if below is Some(x) then x.exprSpan().end else right.end
+    let pascal := "{this.src.sub(left.start, end: from)}({this.src.sub(from, end: upTo)}){this.src.sub(upTo, end: right.end)}"
+    let written := "{here[0]} {b.op} {here[1]}".inOneLine()
+    this.fail(
+        b.opSpan,
+        "E0325",
+        "'{this.text(b.span).inOneLine()}' needs parentheses: here it means '{written}', and in Pascal '{pascal.inOneLine()}'",
+        fixes: [Fix(description: "write '{written}'", edits: edits)],
+    )
+
+{ The operand of `this`, on the left of `op`, that Pascal gives to `op`: `b` of `a + b and c`. }
+function lastOperand(this: Expr, op: String): Option[Expr]
+    if op = "and" and this is Binary(x) and (x.op = "+" or x.op = "-") then return Some(x.right)
+    return None
+
+{ The operand of `this`, on the right of `op`, that Pascal gives to `op`: `b` of `a and b * c - d`. }
+function firstOperand(this: Expr, op: String): Option[Expr]
+    if this is Binary(x) then
+        let first := x.op = "+" or x.op = "-" or (
+            if op = "and" then x.op in ["*", "/", "div", "mod", "shl", "shr"]
+            else op = "or" and x.op = "xor"
+        )
+        if first then return Some(x.left.firstOperand(op).getOr(x.left))
+    return None
+
+{ `this`, a piece of a program, with one space for each line break and what is around it. }
+function inOneLine(this: String): String
+    return (for line in this.split("\n") do line.trim()).join(separator: " ")
+
 { `and`, `or` and `xor`: logical on Booleans, bitwise on two integers of one type. }
 function logical(this: ref TC, b: Binary, expected: Type): Type
     let ts := this.operands(b, hint: expected.unlessReal())
@@ -8615,7 +8663,9 @@ function logical(this: ref TC, b: Binary, expected: Type): Type
     let rb := ts[1]
     if lb.hasError() or rb.hasError() then
         return if lb = booleanT() or rb = booleanT() then booleanT() else errorT()
-    if lb = rb and (lb = booleanT() or lb.isInteger()) then return lb
+    if lb = rb and (lb = booleanT() or lb.isInteger()) then
+        this.readsOtherwise(b)
+        return lb
     var msg := "'{b.op}' needs two Booleans or two integers of one type, not {ts[0].show()} and {ts[1].show()}"
     if this.env.isAnySet(ts[0]) or this.env.isAnySet(ts[1]) then
         msg := "{msg}; {setHint(b.op)}"

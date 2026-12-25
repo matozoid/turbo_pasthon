@@ -484,6 +484,9 @@ Not a `let` for each step only to make lines short.
 - Is a real expected, or is the other operand one? Then a whole number is written as it is:
   `let r: Real := 5`, `r * 2`, `r > 0`, `sqrt(2)`. Write the point where nothing else tells that it is
   a real: `var sum := 0.0`, `5.0 / 2`. An `Integer` variable is converted: `r * Real(n)`.
+- Put parentheses around `+`, `-`, `*` and shifts beside `and`, `or` and `xor` on integers: `(i + 2) and 3`,
+  `x and (y shl 2)`. Without them a mix that Pascal reads otherwise is `E0325`. Comparisons need none:
+  `x >= 0 and x < width`.
 - A real number has a digit on both sides of its point: `2.0`, `0.5`, not `2.` or `.5`. `1e20` is one too.
 - Enum members are qualified, `Color.Red`, except where the enum is known: `case` labels
   (`Red:`) and `BitSet` literals (`[Red, Blue]`), where `Color.Red` is an error (`E0604`).

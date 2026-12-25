@@ -3900,6 +3900,19 @@ let blank := line.find("x") is None
 Right after an operator of level 4 to 7, `not` takes only the operand that follows it: `x = not y`
 is `x = (not y)`, and `a = not b and c` is `(a = (not b)) and c`.
 
+In Pascal the comparisons are lowest, so that each one beside an `and` needs parentheses. Here they bind tighter, as
+that is what is nearly always meant. `and` is as strong as `*` in Pascal, and `or` and `xor` as `+`. A mix
+that has another value because of that is an error (`E0325`) until parentheses say which is meant:
+
+| Not allowed | Write | or, as Pascal reads it |
+|---|---|---|
+| `i + 2 and 3` | `(i + 2) and 3` | `i + (2 and 3)` |
+| `x and y shl 2` | `x and (y shl 2)` | `(x and y) shl 2` |
+| `x or y - 1` | `x or (y - 1)` | `(x or y) - 1` |
+| `a or b xor c` | `a or (b xor c)` | `(a or b) xor c` |
+
+What is the same in both needs none: `c shr 8 and $FF`, `bits or x shl 4`, `h * 31 xor x`, `a and b or c`.
+
 Both operands of an arithmetic operator have the same type; there is no conversion between
 number types unless it is written. Strings aren't joined with `+` but with interpolation
 (§2.8), and lists with `add` and `concat`. An operator on operands it isn't defined for is
@@ -7742,6 +7755,7 @@ CODE` gives the same line.
 | `E0322` | an exported declaration shows a type that the unit doesn't export (§3.5) |
 | `E0323` | `export` on a field of a record or enum that isn't exported itself (§3.5) |
 | `E0324` | a number in a type that isn't an integer known when the program is compiled, that has no value or that doesn't fit; a constant parameter that isn't an integer; an `Array` of fewer than 0 elements (§4.12) |
+| `E0325` | operators mixed in a way that Pascal reads otherwise, such as `a + b and c`: write the parentheses (§9.1); fix that keeps what it means here |
 | `E0330` | making a record of another unit that has a private field without a default (§4.4) |
 | `E0340` | an assignment to something that can't change: a `let`, a loop variable, the name in a label without `var` (§7.6), a constant, or the field of an enum (§5.2) |
 | `E0341` | something that can't change where a call changes it, as a `var` argument or before the dot (§5.2, §6.6); fix for a `let`: make it a `var` |

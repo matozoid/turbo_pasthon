@@ -2528,44 +2528,31 @@ actions, fields, the sidebar, labels. In iD it reads the shared object. In did t
 - put a copy in each structure that is already passed around (the preset index, the
   name-suggestion matcher, the community index), so three copies are built from the same
   data (what did does now: src/Did.pst:396-397, src/lib/CommunityIndex.pst:86);
-- build one value at start and copy it into those structures, relying on copy-on-write to
-  share it. That works, but the language doesn't say the copies are shared, and each
-  structure still has to carry the value.
+- build one value at start as a `frozen let` (#355, SPEC §11.2) and put it into those
+  structures: one value, never copied, readable by every worker. That settles the cost,
+  but each structure, and so each routine that reaches `match`, still has to carry it.
 
 Other data of the same kind in did: the presets themselves, the translations (did's
 `CoreLocalizer` gets around this with a `MainLocalizer` default parameter), the country
 borders, the icon directory, and the preferences directory.
 
-Asked for: consider a mechanism for read-only data that is set once at start and then
-read anywhere, keeping what "no globals" protects: no hidden changing state, routines that
+`frozen let` (#355) already makes such data one shared value for all threads; what it
+doesn't change is where the value can be read: it is a top-level `let`, which routines don't
+see (§3.3), so it still goes down as a parameter. This issue is only about that reach.
+
+Asked for: consider a mechanism for reading such a `frozen` value anywhere, keeping what "no globals" protects: no hidden changing state, routines that
 can be tested alone, and work that can run beside the main thread (#217's jobs in did).
 Some forms to weigh:
 
-- a unit-level value given once by the program before first use and frozen after that
-  (an error to read it before or to set it twice), immutable and so safe to share between
-  threads;
+- a `frozen` unit-level value, given once by the program before first use (an error to
+  read it before or to set it twice); being `frozen`, it is immutable and already safe to
+  share between threads;
 - an implicit or context parameter: declared on a routine, filled from the caller's own
   context parameter or from a value the program puts in scope, as Scala's `using`, Odin's
   `context` or Haskell's implicit parameters do;
-- a guarantee in the language that copying a value shares its data (copy-on-write), so a
-  value built once can be copied into many structures cheaply, as the third choice above
-  does, with that written in SPEC rather than left to the implementation.
+- or nothing new: passing the `frozen` value down stays the way, and SPEC says so.
 
 The result is a decision for the user, not yet a change.
-
-### #470 A mix of operators that Pascal reads differently should need parentheses
-
-language · request · filed 2026-12-25, from #466 (decided with the user)
-
-`i + 2 and 3` is `(i + 2) and 3` here and `i + (2 and 3)` in Pascal, where `and` is as strong as `*`, and `or` and `xor` as
-strong as `+`. An error that shows both readings, for:
-
-- `and`, `or`, `xor` with a direct operand `+` or `-` that gives another value in Pascal;
-- `and` with `*`, `/`, `div`, `mod`, `shl` or `shr` on its right: `x and y shl 2` is `(x and y) shl 2` in Pascal;
-- `or` mixed with `xor`.
-
-What stays: comparisons (`x >= 0 and x < width`), `a and b or c`, and mixes that mean the same in both (`c shr 8 and $FF`,
-`bits or x shl 4`). compiler/, std, lib, tools and examples have none of those that become errors.
 
 ### #471 `self` and `Self` instead of `this` and `This`
 
@@ -2575,6 +2562,22 @@ Turbo Pascal's word is `Self`. The seed, v0.20, only reads `this`, so in two ste
 a fix on the old ones, and compiler/ and the units of std that it uses keep `this`; after the next release the old words go.
 
 ## Closed
+
+### #470 A mix of operators that Pascal reads differently should need parentheses
+
+language · request · closed · filed 2026-12-25, from #466 (decided with the user)
+
+`i + 2 and 3` is `(i + 2) and 3` here and `i + (2 and 3)` in Pascal, where `and` is as strong as `*`, and `or` and `xor` as
+strong as `+`. An error that shows both readings, for:
+
+- `and` with `+` or `-` on either side, and `or` and `xor` with one on their right: `a + b or c` is the same in both;
+- `and` with `*`, `/`, `div`, `mod`, `shl` or `shr` on its right: `x and y shl 2` is `(x and y) shl 2` in Pascal;
+- `or` with `xor` on its right: `a xor b or c` is the same in both.
+
+What stays: comparisons (`x >= 0 and x < width`), `a and b or c`, and mixes that mean the same in both (`c shr 8 and $FF`,
+`bits or x shl 4`). compiler/, std, lib, tools and examples have none of those that become errors.
+
+Done: `E0325`, on Booleans and on integers, with a fix that keeps what the program does (SPEC §9.1, docs/renames-v0.21.md).
 
 ### #469 A whole number should be a real where one is expected, and `1e20` is a real number
 

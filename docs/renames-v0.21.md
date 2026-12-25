@@ -37,6 +37,9 @@ By hand:
 
 `wrapper` is no keyword any more, so it can be a name.
 
+A mix of operators that Pascal reads otherwise needs parentheses (`E0325`, SPEC §9.1): `i + 2 and 3`, `x and y shl 2`,
+`x or y - 1`, `a or b xor c`. The fix writes those that keep what the program does: `NEW run TP/tools/ApplyFixes.pst -- --pst NEW .`.
+
 ## The libraries
 
 - **`+`, `-`, `*`, `/` and unary `-` on numbers stand for `plus`, `minus`, `times`, `divide` and `negate`** of `System` (SPEC §4.4),

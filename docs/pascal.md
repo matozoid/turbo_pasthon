@@ -16,19 +16,19 @@ Free Pascal's imitation of it. "No reason on record" means that neither SPEC nor
 
 ## The same text, another value
 
-Both compile the text, and it means something else. In Pascal `not` binds tightest, `and` is on the level of `*`, `or` and
+Where both compile the text, it means something else. In Pascal `not` binds tightest, `and` is on the level of `*`, `or` and
 `xor` on that of `+`, and the comparisons are lowest. In Pasthon (SPEC §9.1) `or`, `xor`, `and` and `not` stand below the
 comparisons, in that order.
 
 | Text | Pascal *(run)* | Pasthon |
 |---|---|---|
-| `i + 2 and 3`, `i` is 6 | `i + (2 and 3)`, 8 | `(i + 2) and 3`, 0 |
-| `1 or 2 xor 3` | `(1 or 2) xor 3`, 0 | `1 or (2 xor 3)`, 1 |
+| `i + 2 and 3`, `i` is 6 | `i + (2 and 3)`, 8 | `E0325`: write the parentheses |
+| `1 or 2 xor 3` | `(1 or 2) xor 3`, 0 | `E0325`: write the parentheses |
 | `a or b = c`, `true`, `false`, `false` | `(a or b) = c`, false | `a or (b = c)`, true |
 
-- The order itself has a reason: `x >= 0 and x < width` needs no parentheses, which it does in Pascal. SPEC doesn't say so.
-- The first two lines are written nowhere in compiler/, std, lib, tools and examples (254 files). They could need parentheses.
-  The third can't: it is how `and` and `or` are always written.
+- The order itself has a reason: `x >= 0 and x < width` needs no parentheses, which it does in Pascal.
+- The first two lines had another value here until #470. The third can't be an error: it is how `and` and `or` are always
+  written.
 - `shr` of a negative number brings in zeros in both, `div` and `mod` truncate toward zero in both, and `(flags and 1) = 0`
   means one thing in both.
 - `round(2.5)` is 3 here and in Turbo Pascal (half away from zero), and 2 in Free Pascal *(run)*.
