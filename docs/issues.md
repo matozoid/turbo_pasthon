@@ -2468,17 +2468,15 @@ alias and its type can be used for each other everywhere, and #194 mended the sa
 `std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
 agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
 
+## Closed
+
 ### #472 After the next release: `this` and `This` go
 
-language · request · filed 2026-12-25, from #471
+language · request · closed · filed 2026-12-25, from #471
 
-The compiler still says `this`, as v0.20 has to build it, and so do the units that it uses: of std `System`, `Binary`, `C`, `Clock`,
-`ClockSystem`, `Encoding`, `Env`, `Files`, `IO`, `LibC`, `Numbers`, `PathSystem`, `Paths`, `Processes`, `Sources`, `Strings`, `Time`,
-`UnicodeData` and `Win32`, and `lib/json/Json.pst`. (`pst check` names each with `W0823`.) Once the seed reads `self`: apply
-the fix of `W0823` to them, take `formerKeywords` out of `Tokens` and the two words out of `PasthonSource`, make the
-warning an error with the same fix, take the sentence on `this` in std out of docs/writing-pasthon.md, and let tests/cases/check.repo show `W0823` again.
-
-## Closed
+v0.21 reads `self`, so the compiler and the units that it uses say `self` too. `this` and `This` are names like any other. A routine
+whose first parameter is called `this` is `E0055`, once for a file, with the fix that `W0823` had; an unknown `this` or `This`
+elsewhere is told the new word. `W0823` is gone. A program that still has the old words follows docs/renames-v0.22.md.
 
 ### #475 What the AI trial of 2026-12-25 found: gaps in the guide
 

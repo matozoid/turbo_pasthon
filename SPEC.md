@@ -295,8 +295,8 @@ writeln(s.type)
 
 **Details**
 
-- `this` and `This` are `self` and `Self` too: they were called so up to v0.20. A file that has them
-  gets warning `W0823`, whose fix writes the new ones. They go after v0.21.
+- `self` and `Self` were `this` and `This` up to v0.20. Those are names like any other now, but a
+  routine whose first parameter is called `this` is `E0055`, whose fix writes the new words.
 - A keyword is a name in three places, where nothing but a name can come: a field of a record,
   an enum or a trait before its `:`, after a dot, and as the name of an argument before its
   `:`.
@@ -7703,6 +7703,7 @@ CODE` gives the same line.
 | `E0052` | a parameter `self` that isn't the first or has no type, or one in a trait that has a type (§6.6); fix: for `plus(self, other: Money)`, the type of the parameter after it |
 | `E0053` | `try` before an `if` or `case` statement, which has no value (§9.2) |
 | `E0054` | `export` before a `type` or `const` section instead of on its declarations, or on a member of a trait, which is exported with the trait (§3.5) |
+| `E0055` | the first parameter of a routine called `this`, as `self` was up to v0.20, and `Self` was `This` (§6.6), once for a file; fix: the new words in the whole file |
 
 **Details**
 
@@ -7938,7 +7939,6 @@ run` or `pst test`.
 | `W0820` | a branch of an `if` or `case` expression, or the body of a `for` expression, written as a block of more than 10 lines (§9.3, §9.4): a routine of its own reads better |
 | `W0821` | a `var` that only copies a field, is changed and is put back into it (§6.2); fix: change the field itself, `var self.buffer` |
 | `W0822` | a routine that calls itself on every way through it, so that it never ends (§6.7), often as its name hides one of a unit in `uses` that was meant: another name for it, or the unit before the call |
-| `W0823` | `this` or `This`, as `self` and `Self` were called up to v0.20 (§6.6), once for a file; fix: the new words in the whole file |
 
 ---
 

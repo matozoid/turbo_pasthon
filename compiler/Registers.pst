@@ -112,11 +112,11 @@ function isSlow(op: Op): Boolean
     return op >= Op.Drop and op <= Op.Append
 
 { What instruction `v` destroys. }
-function destroys(this: Fun, v: Integer): Destroyed
-    let op := this.op[v]
-    if op >= Op.Shl and op <= Op.Rotate and not this.isConst(this.yOf(v)) then
+function destroys(self: Fun, v: Integer): Destroyed
+    let op := self.op[v]
+    if op >= Op.Shl and op <= Op.Rotate and not self.isConst(self.yOf(v)) then
         return Destroyed.AtShift
-    if op = Op.MulExact and this.isUnsigned(v) then return Destroyed.AtDivision
+    if op = Op.MulExact and self.isUnsigned(v) then return Destroyed.AtDivision
     return destroyed(op)
 
 { Whether the place `at` is lost by `what`. }
@@ -128,26 +128,26 @@ function isLost(at: Integer, what: Destroyed): Boolean
         AtShift: return at = Rcx
 
 { When `v` reads its operand `y` last (`k` 1) or `z` (2); `x` is always read early. }
-function reading(this: Fun, v, k: Integer): Reading
-    let real := this.ty[v].isReal()
-    case this.op[v] of
+function reading(self: Fun, v, k: Integer): Reading
+    let real := self.ty[v].isReal()
+    case self.op[v] of
         Div, Mod, MulHigh, Append, DivExact:
             return Reading.Late
         MulExact:
-            return if this.isUnsigned(v) then Reading.Late else Reading.Early
+            return if self.isUnsigned(v) then Reading.Late else Reading.Early
         Sub, SubExact:
             return Reading.Over
         Add, Mul, Quotient, Min, Max:
             return if real then Reading.Over else Reading.Early
         Select:
-            return if k = (if this.selectsOther(v) then 2 else 1) then Reading.Over else Reading.Early
+            return if k = (if self.selectsOther(v) then 2 else 1) then Reading.Over else Reading.Early
         else:
             return Reading.Early
 
 { Whether the `Select` `v` first loads `y`, which is a constant, and then `z` if the condition
   doesn't hold, instead of the other way round. }
-export function selectsOther(this: Fun, v: Integer): Boolean
-    return this.isConst(this.yOf(v)) and not this.isConst(this.zOf(v))
+export function selectsOther(self: Fun, v: Integer): Boolean
+    return self.isConst(self.yOf(v)) and not self.isConst(self.zOf(v))
 
 { Whether a real comparison with condition `n` is one condition of the processor: `=` and
   `<>` are two, because of NaNs. }
@@ -155,56 +155,56 @@ export function isSingle(n: Integer): Boolean
     return n <> IfEqual and n <> IfNotEqual
 
 { The values that are best computed where they are used. }
-function fusedValues(this: Fun): List[Boolean]
-    var reads := for _ in this.op do Int32(0)
+function fusedValues(self: Fun): List[Boolean]
+    var reads := for _ in self.op do Int32(0)
     { How many of them can take the value computed there. }
-    var there := for _ in this.op do Int32(0)
+    var there := for _ in self.op do Int32(0)
     var vs: List[Integer] := []
-    for v32 in this.code do
+    for v32 in self.code do
         let v := Integer(v32)
-        this.operands(v, var vs)
+        self.operands(v, var vs)
         for u in vs do
             reads[u] := reads[u] + Int32(1)
-        let op := this.op[v]
+        let op := self.op[v]
         if op = Op.If or op = Op.Check or op = Op.Select then
-            let c := this.xOf(v)
-            if this.op[c] = Op.Compare then
-                let real := this.ty[this.xOf(c)].isReal()
-                if op <> Op.Select or not real or isSingle(this.n[c]) then
+            let c := self.xOf(v)
+            if self.op[c] = Op.Compare then
+                let real := self.ty[self.xOf(c)].isReal()
+                if op <> Op.Select or not real or isSingle(self.n[c]) then
                     there[c] := there[c] + Int32(1)
         else if op = Op.Compare then
-            let a := this.xOf(v)
-            if this.op[a] = Op.And and this.isZero(this.yOf(v)) and this.n[v] <= IfNotEqual and this.n[v] >= IfEqual then
+            let a := self.xOf(v)
+            if self.op[a] = Op.And and self.isZero(self.yOf(v)) and self.n[v] <= IfNotEqual and self.n[v] >= IfEqual then
                 there[a] := there[a] + Int32(1)
-        else if op = Op.Add and this.ty[v] = Ty.Int then
-            let shift := this.shiftIn(v)
+        else if op = Op.Add and self.ty[v] = Ty.Int then
+            let shift := self.shiftIn(v)
             if shift >= 0 then
                 there[shift] := there[shift] + Int32(1)
-    for b in this.order do
-        for e in this.edgesOf(Integer(b)) do
-            for i := 0 to Integer(this.count[e]) - 1 do
-                let u := Integer(this.args[Integer(this.given[e]) + i])
+    for b in self.order do
+        for e in self.edgesOf(Integer(b)) do
+            for i := 0 to Integer(self.count[e]) - 1 do
+                let u := Integer(self.args[Integer(self.given[e]) + i])
                 reads[u] := reads[u] + Int32(1)
     return (
         for v := 0 to reads.length() - 1
         do reads[v] > Int32(0)
         and reads[v] = there[v]
-        and (reads[v] = Int32(1) or this.op[v] = Op.Compare)
+        and (reads[v] = Int32(1) or self.op[v] = Op.Compare)
     )
 
-function isZero(this: Fun, v: Integer): Boolean
-    return this.isConst(v) and this.n[v] = 0
+function isZero(self: Fun, v: Integer): Boolean
+    return self.isConst(v) and self.n[v] = 0
 
 { The operand of the `Add` `v` that is a shift by 1 to 3 and could be the index of an address;
   -1 if neither is. }
-function shiftIn(this: Fun, v: Integer): Integer
-    let x := this.xOf(v)
-    let y := this.yOf(v)
-    if x = y or isFixed(this.op[x]) or isFixed(this.op[y]) then return -1
+function shiftIn(self: Fun, v: Integer): Integer
+    let x := self.xOf(v)
+    let y := self.yOf(v)
+    if x = y or isFixed(self.op[x]) or isFixed(self.op[y]) then return -1
     for u in [y, x] do
-        if this.op[u] = Op.Shl and this.isConst(this.yOf(u)) then
-            let n := this.n[this.yOf(u)]
-            if n >= 1 and n <= 3 and not isFixed(this.op[this.xOf(u)]) then return u
+        if self.op[u] = Op.Shl and self.isConst(self.yOf(u)) then
+            let n := self.n[self.yOf(u)]
+            if n >= 1 and n <= 3 and not isFixed(self.op[self.xOf(u)]) then return u
     return -1
 
 { ------------------------------------------------------------ giving out places }
@@ -233,8 +233,8 @@ export function places(f: ref Fun, few: Integer := EveryRegister): Allocation
     return s.frame(used)
 
 { Finds from where to where each value is needed. }
-procedure measure(var this: Scan)
-    let f := this.f
+procedure measure(var self: Scan)
+    let f := self.f
     { Where the loop that starts with each block ends. The blocks of a loop stand together, the
       one that leads into it first. }
     var ends := for _ in f.first do -1
@@ -247,135 +247,135 @@ procedure measure(var this: Scan)
         let b := Integer(b32)
         let first := Integer(f.first[b])
         let last := Integer(f.last[b])
-        this.loops := for l in this.loops do if l.second > 2 * first then l
+        self.loops := for l in self.loops do if l.second > 2 * first then l
         if ends[b] >= 0 then
-            this.loops.add(Pair(first: 2 * first, second: ends[b]))
-        this.depth := min(Integer(f.nested[b]), DepthMax)
+            self.loops.add(Pair(first: 2 * first, second: ends[b]))
+        self.depth := min(Integer(f.nested[b]), DepthMax)
         for i := first to last - 1 do
             let v := Integer(f.code[i])
             let op := f.op[v]
             let early := op = Op.Param or op = Op.Arg
-            this.from[v] := Int32(if early then 2 * first else 2 * i + 2)
-            this.weigh(v)
-            if not this.fused[v] then
-                this.reads(v, i)
+            self.from[v] := Int32(if early then 2 * first else 2 * i + 2)
+            self.weigh(v)
+            if not self.fused[v] then
+                self.reads(v, i)
             let lost := Integer(f.destroys(v))
             if lost > 0 then
-                this.points[lost].add(Int32(2 * i + 1))
-            this.wishes(v)
+                self.points[lost].add(Int32(2 * i + 1))
+            self.wishes(v)
         for e in f.edgesOf(b) do
             let goal := Integer(f.goal[e])
             for k := 0 to Integer(f.count[e]) - 1 do
                 let u := Integer(f.args[Integer(f.given[e]) + k])
                 let p := f.code[Integer(f.first[goal]) + k]
-                this.use(u, 2 * last - 2)
-                if this.like[u] = None32 or f.op[u] = Op.Param then
-                    this.like[u] := p
+                self.use(u, 2 * last - 2)
+                if self.like[u] = None32 or f.op[u] = Op.Param then
+                    self.like[u] := p
                 else
-                    this.also[u] := p
-                if this.like[Integer(p)] = None32 then
-                    this.like[Integer(p)] := Int32(u)
+                    self.also[u] := p
+                if self.like[Integer(p)] = None32 then
+                    self.like[Integer(p)] := Int32(u)
 
 { Instruction `v`, or one that it has in it, reads its operands at instruction `i`. }
-procedure reads(var this: Scan, v, i: Integer)
-    let f := this.f
+procedure reads(var self: Scan, v, i: Integer)
+    let f := self.f
     if isCall(f.op[v]) then
         for k := f.xOf(v) to f.xOf(v) + f.yOf(v) - 1 do
-            this.use(Integer(f.args[k]), 2 * i)
+            self.use(Integer(f.args[k]), 2 * i)
         { the address that it puts its result at, which nothing may read after it (#400) }
         if f.z[v] >= Int32(0) then
-            this.use(f.zOf(v), 2 * i)
+            self.use(f.zOf(v), 2 * i)
         return
     if f.x[v] >= Int32(0) then
-        this.readsOne(f.xOf(v), i, 2 * i)
+        self.readsOne(f.xOf(v), i, 2 * i)
     if isEnd(f.op[v]) then return
     if f.y[v] >= Int32(0) then
-        this.readsOne(f.yOf(v), i, 2 * i + Integer(f.reading(v, k: 1)))
+        self.readsOne(f.yOf(v), i, 2 * i + Integer(f.reading(v, k: 1)))
     if f.z[v] >= Int32(0) then
-        this.readsOne(f.zOf(v), i, 2 * i + Integer(f.reading(v, k: 2)))
+        self.readsOne(f.zOf(v), i, 2 * i + Integer(f.reading(v, k: 2)))
 
-procedure readsOne(var this: Scan, u, i, point: Integer)
-    if this.fused[u] then
-        this.reads(u, i)
+procedure readsOne(var self: Scan, u, i, point: Integer)
+    if self.fused[u] then
+        self.reads(u, i)
     else
-        this.use(u, point)
+        self.use(u, point)
 
 { `u` is needed until `point`, or if it comes from outside a loop, until the end of that. }
-procedure use(var this: Scan, u, point: Integer)
-    if isFixed(this.f.op[u]) then return
-    this.till[u] := max(this.till[u], Int32(point))
-    for l in this.loops do
-        if l.first > Integer(this.from[u]) then
-            this.till[u] := max(this.till[u], Int32(l.second))
-    this.weigh(u)
+procedure use(var self: Scan, u, point: Integer)
+    if isFixed(self.f.op[u]) then return
+    self.till[u] := max(self.till[u], Int32(point))
+    for l in self.loops do
+        if l.first > Integer(self.from[u]) then
+            self.till[u] := max(self.till[u], Int32(l.second))
+    self.weigh(u)
 
 { Counts a use of `v` here, or its definition. }
-procedure weigh(var this: Scan, v: Integer)
-    if this.weight[v] < Int32(1 shl 30) then
-        this.weight[v] := this.weight[v] + Int32(1 shl (3 * this.depth))
+procedure weigh(var self: Scan, v: Integer)
+    if self.weight[v] < Int32(1 shl 30) then
+        self.weight[v] := self.weight[v] + Int32(1 shl (3 * self.depth))
 
 { The places that would save a move before or after `v`. }
-procedure wishes(var this: Scan, v: Integer)
-    let f := this.f
+procedure wishes(var self: Scan, v: Integer)
+    let f := self.f
     case f.op[v] of
         Arg:
             if f.n[v] < ArgumentCount then
-                this.wish[v] := Int32(argumentAt(f.n[v]))
+                self.wish[v] := Int32(argumentAt(f.n[v]))
         CallC:
-            this.wish[v] := Int32(if f.ty[v].isReal() then XmmAt else Rax)
+            self.wish[v] := Int32(if f.ty[v].isReal() then XmmAt else Rax)
             let places := f.cFunction(v).places
             for k := 0 to f.yOf(v) - 1 do
                 let u := Integer(f.args[f.xOf(v) + k])
-                if this.wish[u] = None32 and argumentAtC(places[k]) >= 0 then
-                    this.wish[u] := Int32(argumentAtC(places[k]))
+                if self.wish[u] = None32 and argumentAtC(places[k]) >= 0 then
+                    self.wish[u] := Int32(argumentAtC(places[k]))
         Call, CallValue, CallRuntime:
-            this.wish[v] := Int32(Rax)
+            self.wish[v] := Int32(Rax)
             for k := 0 to min(f.passedCount(v), ArgumentCount) - 1 do
                 let u := Integer(f.args[f.passedFrom(v) + k])
-                if this.wish[u] = None32 then
-                    this.wish[u] := Int32(argumentAt(k))
+                if self.wish[u] = None32 then
+                    self.wish[u] := Int32(argumentAt(k))
         Return:
-            if f.x[v] >= Int32(0) and this.wish[f.xOf(v)] = None32 then
-                this.wish[f.xOf(v)] := Int32(Rax)
+            if f.x[v] >= Int32(0) and self.wish[f.xOf(v)] = None32 then
+                self.wish[f.xOf(v)] := Int32(Rax)
         Div, DivExact:
-            this.wish[v] := Int32(Rax)
+            self.wish[v] := Int32(Rax)
         Mod, MulHigh:
-            this.wish[v] := Int32(Rdx)
+            self.wish[v] := Int32(Rdx)
         New:
-            this.wish[v] := Int32(Rax)
+            self.wish[v] := Int32(Rax)
         else:
             if isPure(f.op[v]) or isExact(f.op[v]) or f.op[v] = Op.Copy or f.op[v] = Op.Unique or f.op[v] = Op.Append then
                 let x := if f.op[v] = Op.Select then f.zOf(v) else f.xOf(v)
-                if this.also[v] = None32 then
-                    this.also[v] := Int32(x)
+                if self.also[v] = None32 then
+                    self.also[v] := Int32(x)
 
 { Whether one of these, which are in order, is from `a` to `b`. }
-function between(this: List[Int32], a, b: Integer): Boolean
+function between(self: List[Int32], a, b: Integer): Boolean
     var lo := 0
-    var hi := this.length()
+    var hi := self.length()
     while lo < hi do
         let mid := (lo + hi) div 2
-        if Integer(this[mid]) < a then
+        if Integer(self[mid]) < a then
             lo := mid + 1
         else
             hi := mid
-    return lo < this.length() and Integer(this[lo]) <= b
+    return lo < self.length() and Integer(self[lo]) <= b
 
 { Gives each value a register or, as -1, a word of the frame; which of the registers that the
   routine has to keep are used. }
-function give(var this: Scan): List[Integer]
-    let f := this.f
+function give(var self: Scan): List[Integer]
+    let f := self.f
     { The value in each register. }
     var holder := [None32].repeated(count: 32)
     var kept: List[Integer] := []
-    let callerSaved := for i, r in CallerSaved.indexed() do if i < this.few then r
-    let calleeSaved := for i, r in CalleeSaved.indexed() do if i < this.few then r
-    let xmms := min(this.few, SpareXmm - XmmAt)
+    let callerSaved := for i, r in CallerSaved.indexed() do if i < self.few then r
+    let calleeSaved := for i, r in CalleeSaved.indexed() do if i < self.few then r
+    let xmms := min(self.few, SpareXmm - XmmAt)
     for v32 in f.code do
         let v := Integer(v32)
-        if f.ty[v] = Ty.Nothing or this.fused[v] or this.till[v] = None32 then continue
-        let a := Integer(this.from[v])
-        let b := Integer(this.till[v])
+        if f.ty[v] = Ty.Nothing or self.fused[v] or self.till[v] = None32 then continue
+        let a := Integer(self.from[v])
+        let b := Integer(self.till[v])
         var allowed: List[Integer] := []
         if f.ty[v].isReal() then
             for r := XmmAt to XmmAt + xmms - 1 do
@@ -385,17 +385,17 @@ function give(var this: Scan): List[Integer]
                 allowed.add(r)
             for r in kept do
                 allowed.add(r)
-            if this.weight[v] > Int32(SavingCost) then
+            if self.weight[v] > Int32(SavingCost) then
                 for r in calleeSaved do
                     if not (r in kept) then
                         allowed.add(r)
-        let lost := for ps in this.points do ps.between(a, b)
+        let lost := for ps in self.points do ps.between(a, b)
         var found := -1
-        let like := this.placeLike(this.like[v])
-        let wish := Integer(this.wish[v])
-        let also := this.placeLike(this.also[v])
+        let like := self.placeLike(self.like[v])
+        let wish := Integer(self.wish[v])
+        let also := self.placeLike(self.also[v])
         for w in if f.op[v] = Op.Param then [wish, like, also] else [like, wish, also] do
-            if w >= 0 and (w >= XmmAt) = f.ty[v].isReal() and this.isFree(holder[w], a) and not lost.loses(w) then
+            if w >= 0 and (w >= XmmAt) = f.ty[v].isReal() and self.isFree(holder[w], a) and not lost.loses(w) then
                 if w >= XmmAt + xmms or w < XmmAt and not (w in callerSaved or w in calleeSaved) then continue
                 found := w
                 break
@@ -404,44 +404,44 @@ function give(var this: Scan): List[Integer]
         if found < 0 then
             for r in allowed do
                 if lost.loses(r) then continue
-                if this.isFree(holder[r], a) then
+                if self.isFree(holder[r], a) then
                     found := r
                     break
                 let h := Integer(holder[r])
-                if this.weight[h] < this.weight[least] or this.weight[h] = this.weight[least] and this.till[h] > this.till[least] then
+                if self.weight[h] < self.weight[least] or self.weight[h] = self.weight[least] and self.till[h] > self.till[least] then
                     least := h
                     victim := r
         if found < 0 then
             if victim < 0 then
-                this.at[v] := None32
+                self.at[v] := None32
                 continue
-            this.at[least] := None32
+            self.at[least] := None32
             found := victim
         holder[found] := Int32(v)
-        this.at[v] := Int32(found)
+        self.at[v] := Int32(found)
         if found < XmmAt and (found = Rbx or found >= R12) and not (found in kept) then
             kept.add(found)
     return kept
 
-function loses(this: List[Boolean], r: Integer): Boolean
+function loses(self: List[Boolean], r: Integer): Boolean
     for what in Destroyed do
-        if this[Integer(what)] and isLost(r, what) then return true
+        if self[Integer(what)] and isLost(r, what) then return true
     return false
 
 { The register of value `v`, if it has one; -1 if not. }
-function placeLike(this: Scan, v: Int32): Integer
+function placeLike(self: Scan, v: Int32): Integer
     if v < Int32(0) then return -1
-    let at := Integer(this.at[Integer(v)])
+    let at := Integer(self.at[Integer(v)])
     return if at = Nowhere then -1 else at
 
 { Whether the register with value `h` is free at point `a`. }
-function isFree(this: Scan, h: Int32, a: Integer): Boolean
-    return h < Int32(0) or Integer(this.till[Integer(h)]) < a
+function isFree(self: Scan, h: Int32, a: Integer): Boolean
+    return h < Int32(0) or Integer(self.till[Integer(h)]) < a
 
 { Divides the frame, and gives the values without a register a word in it, which values that
   aren't needed at the same time share. }
-function frame(var this: Scan, kept: List[Integer]): Allocation
-    let f := this.f
+function frame(var self: Scan, kept: List[Integer]): Allocation
+    let f := self.f
     var size := 0
     var saved: List[Pair[Integer, Integer]] := []
     for r in kept do
@@ -461,24 +461,24 @@ function frame(var this: Scan, kept: List[Integer]): Allocation
         aligned := aligned or f.op[v] = Op.CallC
         if isCall(f.op[v]) then
             most := max(most, f.stackWords(v))
-        if this.at[v] <> None32 then continue
+        if self.at[v] <> None32 then continue
         var k := 0
-        while k < words.length() and till[k] >= this.from[v] do
+        while k < words.length() and till[k] >= self.from[v] do
             k := k + 1
         if k = words.length() then
             size := size + 8
             words.add(-size)
             till.add(None32)
-        till[k] := this.till[v]
-        this.at[v] := Int32(words[k])
-    let reals := this.realsKept()
+        till[k] := self.till[v]
+        self.at[v] := Int32(words[k])
+    let reals := self.realsKept()
     var room := 0
     for _, regs in reals do
         room := max(room, regs.length())
     size := size + 8 * room
     return Allocation(
-        at: this.at,
-        fused: this.fused,
+        at: self.at,
+        fused: self.fused,
         saved: saved,
         slots: slots,
         reals: reals,
@@ -489,18 +489,18 @@ function frame(var this: Scan, kept: List[Integer]): Allocation
 
 { The xmm registers with values that are needed after each instruction with a slow path, if
   there are any. }
-function realsKept(this: Scan): Map[Integer, List[Integer]]
-    let f := this.f
+function realsKept(self: Scan): Map[Integer, List[Integer]]
+    let f := self.f
     var out: Map[Integer, List[Integer]] := [:]
     var here: List[Integer] := []
     for i, v32 in f.code.indexed() do
         let v := Integer(v32)
         if isSlow(f.op[v]) and here.length() > 0 then
-            here := for u in here do if Integer(this.till[u]) > 2 * i then u
-            let regs := for u in here do if Integer(this.from[u]) <= 2 * i then Integer(this.at[u])
+            here := for u in here do if Integer(self.till[u]) > 2 * i then u
+            let regs := for u in here do if Integer(self.from[u]) <= 2 * i then Integer(self.at[u])
             if regs.length() > 0 then
                 out[v] := regs
-        if f.ty[v].isReal() and this.at[v] >= Int32(XmmAt) and this.at[v] < Int32(Nowhere) then
+        if f.ty[v].isReal() and self.at[v] >= Int32(XmmAt) and self.at[v] < Int32(Nowhere) then
             here.add(v)
     return out
 
@@ -547,57 +547,57 @@ export function checkPlaces(f: ref Fun, a: Allocation): List[String]
 function index(at: Integer): Integer
     return if at >= 0 then at else min(32 - at div 8, PlaceMax - 1)
 
-procedure step(var this: PlaceCheck, v: Integer)
-    let f := this.f
-    if this.a.fused[v] then return
-    this.readsAll(v, v)
+procedure step(var self: PlaceCheck, v: Integer)
+    let f := self.f
+    if self.a.fused[v] then return
+    self.readsAll(v, v)
     let lost := f.destroys(v)
     for i := 0 to 31 do
         if isLost(i, lost) then
-            this.has[i] := None32
+            self.has[i] := None32
     if f.ty[v] = Ty.Nothing then return
-    if this.a.at[v] <> Int32(Nowhere) and f.op[v] <> Op.Param then
-        this.has[index(Integer(this.a.at[v]))] := Int32(v)
+    if self.a.at[v] <> Int32(Nowhere) and f.op[v] <> Op.Param then
+        self.has[index(Integer(self.a.at[v]))] := Int32(v)
 
 { The operands of `u`, which is `v` or is computed in it, are where they should be. }
-procedure readsAll(var this: PlaceCheck, u, v: Integer)
-    let f := this.f
+procedure readsAll(var self: PlaceCheck, u, v: Integer)
+    let f := self.f
     if isCall(f.op[u]) then
         for k := f.xOf(u) to f.xOf(u) + f.yOf(u) - 1 do
-            this.isThere(Integer(f.args[k]), v)
+            self.isThere(Integer(f.args[k]), v)
         return
     for k, w in (if isEnd(f.op[u]) then [f.xOf(u)] else [f.xOf(u), f.yOf(u), f.zOf(u)]).indexed() do
         if w < 0 or isFixed(f.op[w]) then continue
-        if this.a.fused[w] then
-            this.readsAll(w, v)
+        if self.a.fused[w] then
+            self.readsAll(w, v)
             continue
-        this.isThere(w, v)
+        self.isThere(w, v)
         if k = 0 then continue
-        let at := this.a.at[w]
+        let at := self.a.at[w]
         let late := f.reading(u, k)
         if late <> Reading.Early and isLost(Integer(at), f.destroys(u)) then
-            this.faults.add("{f.name}: v{w} is destroyed before it is read: {f.line(u)}")
-        if late = Reading.Over and at = this.a.at[u] then
-            this.faults.add("{f.name}: v{w} is written over before it is read: {f.line(u)}")
+            self.faults.add("{f.name}: v{w} is destroyed before it is read: {f.line(u)}")
+        if late = Reading.Over and at = self.a.at[u] then
+            self.faults.add("{f.name}: v{w} is written over before it is read: {f.line(u)}")
 
-procedure isThere(var this: PlaceCheck, u, v: Integer)
-    if isFixed(this.f.op[u]) then return
-    let at := Integer(this.a.at[u])
-    if at = Nowhere or at = Spare or at = SpareXmm or this.has[index(at)] <> Int32(u) and index(at) < PlaceMax - 1 then
-        this.faults.add("{this.f.name}: v{u} isn't in its place {at}: {this.f.line(v)}")
+procedure isThere(var self: PlaceCheck, u, v: Integer)
+    if isFixed(self.f.op[u]) then return
+    let at := Integer(self.a.at[u])
+    if at = Nowhere or at = Spare or at = SpareXmm or self.has[index(at)] <> Int32(u) and index(at) < PlaceMax - 1 then
+        self.faults.add("{self.f.name}: v{u} isn't in its place {at}: {self.f.line(v)}")
 
 { What the places have after edge `e`. }
-function along(var this: PlaceCheck, e: Integer): List[Int32]
-    let f := this.f
-    var out := this.has
+function along(var self: PlaceCheck, e: Integer): List[Int32]
+    let f := self.f
+    var out := self.has
     let params := f.paramsOf(Integer(f.goal[e]))
     let end := Integer(f.code[Integer(f.last[Integer(f.source[e])]) - 1])
     for k, p in params.indexed() do
-        if this.a.at[p] <> Int32(Nowhere) then
-            this.isThere(Integer(f.args[Integer(f.given[e]) + k]), end)
+        if self.a.at[p] <> Int32(Nowhere) then
+            self.isThere(Integer(f.args[Integer(f.given[e]) + k]), end)
     for p in params do
-        if this.a.at[p] <> Int32(Nowhere) then
-            out[index(Integer(this.a.at[p]))] := Int32(p)
+        if self.a.at[p] <> Int32(Nowhere) then
+            out[index(Integer(self.a.at[p]))] := Int32(p)
     return out
 
 test "places that are taken are found"

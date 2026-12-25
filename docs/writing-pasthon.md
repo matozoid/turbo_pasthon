@@ -293,7 +293,7 @@ Not a `let` for each step only to make lines short.
   (SPEC §2.5): what makes something (`open(path("a"))`, `deque()`), what
   takes equals (`max(a, b)`, `swap(var a, var b)`), printing (`writeln(x)`), mathematics
   (`sqrt(x)`, `abs(n)`, `inc(var n)`) and C. The declaration says which it is: a first
-  parameter named `self` is called with the dot. (`this` in the declarations of std is the old word for it.) The other way round is `E0516`, with a
+  parameter named `self` is called with the dot. The other way round is `E0516`, with a
   fix.
 - Write your own routines so too: `function name(self: Person): String`, called `p.name()`.
   One that changes its object takes `var self`:

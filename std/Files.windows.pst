@@ -312,9 +312,9 @@ const
     LockHigh = CUInt($7FFFFFFF)
     LockLow = CUInt($FFFFFFFE)
 
-unsafe procedure destroy(var this: File)
-    if this.handle <> InvalidHandle and not this.standard then
-        _ := closeHandle(cast[Pointer](this.handle))
+unsafe procedure destroy(var self: File)
+    if self.handle <> InvalidHandle and not self.standard then
+        _ := closeHandle(cast[Pointer](self.handle))
 
 { Frees the wide string `w` and keeps the thread's last error. }
 unsafe procedure release(w: Ptr[UInt16])
@@ -395,28 +395,28 @@ export function openToAppend(path: Path, mode: Integer := $1A4): Result[ref File
 export function openToWrite(path: Path, mode: Integer := $1A4): Result[ref File, String]
     return openWith(path, GenericWrite, disposition: OpenAlways, mode: mode)
 
-{ Moves the position in `this`, where the next read or write starts, to `position` bytes
+{ Moves the position in `self`, where the next read or write starts, to `position` bytes
   from the start. Past the end is allowed: writing there leaves a gap of zero bytes. }
-export unsafe procedure seek(this: ref File, position: Integer): Err[String]
+export unsafe procedure seek(self: ref File, position: Integer): Err[String]
     if setFilePointerEx(
-        cast[Pointer](this.handle),
+        cast[Pointer](self.handle),
         Int64(position),
         position: NullPointer,
         method: FromStart,
     ) = 0 then
         return Err(lastError())
 
-{ The position in `this`, in bytes from the start. }
-export unsafe function position(this: ref File): Result[Integer, String]
+{ The position in `self`, in bytes from the start. }
+export unsafe function position(self: ref File): Result[Integer, String]
     var p: Int64 := 0
-    if setFilePointerEx(cast[Pointer](this.handle), 0, position: addr(var p), method: FromCurrent) = 0 then
+    if setFilePointerEx(cast[Pointer](self.handle), 0, position: addr(var p), method: FromCurrent) = 0 then
         return Err(lastError())
     return Ok(Integer(p))
 
-{ Makes `this` `size` bytes long, cutting it or adding zero bytes. The position stays. }
-export unsafe procedure truncate(this: ref File, size: Integer): Err[String]
+{ Makes `self` `size` bytes long, cutting it or adding zero bytes. The position stays. }
+export unsafe procedure truncate(self: ref File, size: Integer): Err[String]
     var end := Int64(size)
-    let h := cast[Pointer](this.handle)
+    let h := cast[Pointer](self.handle)
     if setFileInformationByHandle(h, FileEndOfFileInfo, info: cast[Pointer](addr(var end)), size: 8) <> 0 then
         return
     if Integer(getLastError()) <> ErrorAccessDenied then return Err(lastError())
@@ -429,24 +429,24 @@ export unsafe procedure truncate(this: ref File, size: Integer): Err[String]
     _ := closeHandle(other)
     if r = 0 then return Err(message)
 
-{ Waits until what was written to `this` is on the disk (`FlushFileBuffers`). }
-export unsafe procedure sync(this: ref File): Err[String]
-    if flushFileBuffers(cast[Pointer](this.handle)) = 0 then
+{ Waits until what was written to `self` is on the disk (`FlushFileBuffers`). }
+export unsafe procedure sync(self: ref File): Err[String]
+    if flushFileBuffers(cast[Pointer](self.handle)) = 0 then
         return Err(lastError())
 
 { The `OVERLAPPED` that places `tryLock`'s byte. }
 function lockPlace(): Overlapped
     return Overlapped(internal: 0, internalHigh: 0, offset: LockLow, offsetHigh: LockHigh, event: NullPointer)
 
-{ Locks `this`, if no other handle has it locked: true if it got the lock, false if another
+{ Locks `self`, if no other handle has it locked: true if it got the lock, false if another
   has it, in this process or another. Doesn't wait. The lock goes when the file is closed
   or with `unlock`. Windows' locks (`LockFileEx`) keep out reads and writes of the bytes
   they lock, so this locks one byte far past any file's data, the last but one a file
   can have: the lock keeps out only those that lock too, as on Linux. }
-export unsafe function tryLock(this: ref File): Result[Boolean, String]
+export unsafe function tryLock(self: ref File): Result[Boolean, String]
     var place := lockPlace()
     if lockFileEx(
-        cast[Pointer](this.handle),
+        cast[Pointer](self.handle),
         flags: LockNow + LockExclusive,
         reserved: 0,
         countLow: 1,
@@ -458,10 +458,10 @@ export unsafe function tryLock(this: ref File): Result[Boolean, String]
     return Err(lastError())
 
 { Gives up the lock `tryLock` took. }
-export unsafe procedure unlock(this: ref File): Err[String]
+export unsafe procedure unlock(self: ref File): Err[String]
     var place := lockPlace()
     if unlockFileEx(
-        cast[Pointer](this.handle),
+        cast[Pointer](self.handle),
         reserved: 0,
         countLow: 1,
         countHigh: 0,
@@ -470,10 +470,10 @@ export unsafe procedure unlock(this: ref File): Err[String]
         return Err(lastError())
 
 { Closes the file now, instead of when the last reference goes away. }
-export unsafe procedure close(this: ref File): Err[String]
-    if this.handle = InvalidHandle then return Err("the file is already closed")
-    let r := closeHandle(cast[Pointer](this.handle))
-    this.handle := InvalidHandle
+export unsafe procedure close(self: ref File): Err[String]
+    if self.handle = InvalidHandle then return Err("the file is already closed")
+    let r := closeHandle(cast[Pointer](self.handle))
+    self.handle := InvalidHandle
     if r = 0 then return Err(lastError())
 
 { `ReadFile` of at most `count` bytes into `buf`: the number read, 0 at the end, or -1.
@@ -524,69 +524,69 @@ unsafe procedure writeHandle(handle: Integer, p: Ptr[Byte], n: Integer): Err[Str
             return Err(lastError())
         done := done + Integer(wrote)
 
-{ Writes the `n` bytes at `p` to `this`: to a console as UTF-16. }
-unsafe procedure writeTo(this: ref File, p: Ptr[Byte], n: Integer): Err[String]
-    if this.console then
-        if not writeConsoleText(cast[Pointer](this.handle), text: cast[Pointer](p), count: n) then
+{ Writes the `n` bytes at `p` to `self`: to a console as UTF-16. }
+unsafe procedure writeTo(self: ref File, p: Ptr[Byte], n: Integer): Err[String]
+    if self.console then
+        if not writeConsoleText(cast[Pointer](self.handle), text: cast[Pointer](p), count: n) then
             return Err(lastError())
         return
-    try writeHandle(this.handle, p, n: n)
+    try writeHandle(self.handle, p, n: n)
 
 { The rest of the file as text. Invalid UTF-8 is replaced with U+FFFD. }
-export unsafe function readAll(this: ref File): Result[String, String]
+export unsafe function readAll(self: ref File): Result[String, String]
     var n := 0
-    let buf := try readHandle(this.handle, n: var n)
+    let buf := try readHandle(self.handle, n: var n)
     let text := ofCBytes(cast[Pointer](buf), n)
     free(cast[Pointer](buf))
     return Ok(text)
 
 { The rest of the file as bytes. }
-export unsafe function readAllBytes(this: ref File): Result[List[Byte], String]
+export unsafe function readAllBytes(self: ref File): Result[List[Byte], String]
     var n := 0
-    let buf := try readHandle(this.handle, n: var n)
+    let buf := try readHandle(self.handle, n: var n)
     let bytes := cast[Pointer](buf).toBytes(n)
     free(cast[Pointer](buf))
     return Ok(bytes)
 
 { Writes all of `text`, in UTF-8, to the file. }
-export unsafe procedure writeAll(this: ref File, text: String): Err[String]
-    try this.writeTo(cast[Ptr[Byte]](text.toCString()), n: text.byteLength())
+export unsafe procedure writeAll(self: ref File, text: String): Err[String]
+    try self.writeTo(cast[Ptr[Byte]](text.toCString()), n: text.byteLength())
 
 { Writes the `count` bytes at `data`, memory that C gave, to the file. }
-export unsafe procedure writeRaw(this: ref File, data: Pointer, count: Integer): Err[String]
-    try this.writeTo(cast[Ptr[Byte]](data), n: count)
+export unsafe procedure writeRaw(self: ref File, data: Pointer, count: Integer): Err[String]
+    try self.writeTo(cast[Ptr[Byte]](data), n: count)
 
 { Reads at most `count` bytes of the file into `data`, memory that C gave. The result is
   the number read: 0 at the end of the file. }
-export unsafe function readRaw(this: ref File, data: Pointer, count: Integer): Result[Integer, String]
-    let got := readSome(this.handle, data, count: count)
+export unsafe function readRaw(self: ref File, data: Pointer, count: Integer): Result[Integer, String]
+    let got := readSome(self.handle, data, count: count)
     if got < 0 then return Err(lastError())
     return Ok(got)
 
 { Writes all of `data` to the file. }
-export unsafe procedure writeBytes(this: ref File, data: List[Byte]): Err[String]
+export unsafe procedure writeBytes(self: ref File, data: List[Byte]): Err[String]
     let n := data.length()
-    try data.lend(p => this.writeTo(p, n: n))
+    try data.lend(p => self.writeTo(p, n: n))
 
-{ Makes `this` the `count` bytes at `p`, in the block `this` has. }
-unsafe procedure fillFrom(var this: List[Byte], p: Ptr[Byte], count: Integer)
-    let had := this.length()
+{ Makes `self` the `count` bytes at `p`, in the block `self` has. }
+unsafe procedure fillFrom(var self: List[Byte], p: Ptr[Byte], count: Integer)
+    let had := self.length()
     for i := 0 to count - 1 do
         if i < had then
-            this[i] := deref(p + i)
+            self[i] := deref(p + i)
         else
-            this.add(deref(p + i))
-    while this.length() > count do
-        this.removeLast()
+            self.add(deref(p + i))
+    while self.length() > count do
+        self.removeLast()
 
 { Reads the next bytes of the file, at most `max`, into `into`, reusing its block: the
   result is their number, 0 at the end of the file. With `write`, this makes a file a
   stream of `Streams` (its `InStream` and `OutStream`). }
-export unsafe function read(this: ref File, var into: List[Byte], max: Integer): Result[Integer, String]
+export unsafe function read(self: ref File, var into: List[Byte], max: Integer): Result[Integer, String]
     assert max > 0, "read: max is {max}"
     let buf := malloc(CSize(max))
     assert not isNull(buf), "out of memory"
-    let got := readSome(this.handle, buf, count: max)
+    let got := readSome(self.handle, buf, count: max)
     if got < 0 then
         let message := lastError()
         free(buf)
@@ -596,35 +596,35 @@ export unsafe function read(this: ref File, var into: List[Byte], max: Integer):
     return Ok(got)
 
 { Writes all of `data` to the file: `writeBytes` as `Streams` wants it. }
-export procedure write(this: ref File, data: List[Byte]): Err[String]
-    try this.writeBytes(data)
+export procedure write(self: ref File, data: List[Byte]): Err[String]
+    try self.writeBytes(data)
 
-{ The whole text of the file at `this`, as `readAll` gives it; the error names the file. }
-export function readText(this: Path): Result[String, String]
-    let f := try open(this)
+{ The whole text of the file at `self`, as `readAll` gives it; the error names the file. }
+export function readText(self: Path): Result[String, String]
+    let f := try open(self)
     return case f.readAll() of
         Ok(text): Ok(text)
-        Err(e): Err("{this}: {e}")
+        Err(e): Err("{self}: {e}")
 
-{ The whole file at `this` as bytes; the error names the file. }
-export function readBytes(this: Path): Result[List[Byte], String]
-    let f := try open(this)
+{ The whole file at `self` as bytes; the error names the file. }
+export function readBytes(self: Path): Result[List[Byte], String]
+    let f := try open(self)
     return case f.readAllBytes() of
         Ok(bytes): Ok(bytes)
-        Err(e): Err("{this}: {e}")
+        Err(e): Err("{self}: {e}")
 
-{ Makes the file at `this` hold `text`, in UTF-8: it is created, or emptied first, with the
+{ Makes the file at `self` hold `text`, in UTF-8: it is created, or emptied first, with the
   permissions of `create`. The error names the file. }
-export procedure writeText(this: Path, text: String): Err[String]
-    let f := try create(this)
-    if f.writeAll(text) is Err(e) then return Err("{this}: {e}")
-    if f.close() is Err(e) then return Err("{this}: {e}")
+export procedure writeText(self: Path, text: String): Err[String]
+    let f := try create(self)
+    if f.writeAll(text) is Err(e) then return Err("{self}: {e}")
+    if f.close() is Err(e) then return Err("{self}: {e}")
 
-{ Makes the file at `this` hold `data`, as `writeText` does for a text. }
-export procedure writeBytes(this: Path, data: List[Byte]): Err[String]
-    let f := try create(this)
-    if f.writeBytes(data) is Err(e) then return Err("{this}: {e}")
-    if f.close() is Err(e) then return Err("{this}: {e}")
+{ Makes the file at `self` hold `data`, as `writeText` does for a text. }
+export procedure writeBytes(self: Path, data: List[Byte]): Err[String]
+    let f := try create(self)
+    if f.writeBytes(data) is Err(e) then return Err("{self}: {e}")
+    if f.close() is Err(e) then return Err("{self}: {e}")
 
 { The current working directory (`GetCurrentDirectoryW`). }
 export unsafe function currentDirectory(): Path
@@ -636,21 +636,21 @@ export unsafe function currentDirectory(): Path
     free(cast[Pointer](buf))
     return path(dir)
 
-{ `this` without the `\\?\` that `GetFinalPathNameByHandleW` puts before it: `C:\x` for
+{ `self` without the `\\?\` that `GetFinalPathNameByHandleW` puts before it: `C:\x` for
   `\\?\C:\x`, `\\server\share` for `\\?\UNC\server\share`. }
-function withoutDevicePrefix(this: String): String
-    if this.startsWith("\\\\?\\UNC\\") then
-        return "\\\\{this.slice(8, this.byteLength())}"
-    if this.startsWith("\\\\?\\") and this.byteLength() >= 6 and this.slice(5, 6) = ":" then
-        return this.slice(4, this.byteLength())
-    return this
+function withoutDevicePrefix(self: String): String
+    if self.startsWith("\\\\?\\UNC\\") then
+        return "\\\\{self.slice(8, self.byteLength())}"
+    if self.startsWith("\\\\?\\") and self.byteLength() >= 6 and self.slice(5, 6) = ":" then
+        return self.slice(4, self.byteLength())
+    return self
 
-{ The absolute path of `this`, with symbolic links, `.` and `..` resolved: Windows' own
+{ The absolute path of `self`, with symbolic links, `.` and `..` resolved: Windows' own
   path of the file (`GetFinalPathNameByHandleW`), with each name as the file system
   writes it. The file must exist. }
-export unsafe function realPath(this: Path): Result[Path, String]
-    let h := openHandle(this, FileReadAttributes, disposition: OpenExisting, flags: BackupSemantics)
-    if h = InvalidHandle then return Err("{this}: {lastError()}")
+export unsafe function realPath(self: Path): Result[Path, String]
+    let h := openHandle(self, FileReadAttributes, disposition: OpenExisting, flags: BackupSemantics)
+    if h = InvalidHandle then return Err("{self}: {lastError()}")
     var size := 260
     var buf := cast[Ptr[UInt16]](malloc(CSize(2 * size)))
     var n := Integer(getFinalPathNameByHandleW(cast[Pointer](h), buf, size: CUInt(size), flags: 0))
@@ -662,7 +662,7 @@ export unsafe function realPath(this: Path): Result[Path, String]
     let real := ofWide(buf, count: n)
     free(cast[Pointer](buf))
     _ := closeHandle(cast[Pointer](h))
-    if n = 0 then return Err("{this}: {message}")
+    if n = 0 then return Err("{self}: {message}")
     return Ok(Paths::path(real.withoutDevicePrefix()))
 
 { What a handle on `path` says of it, following a link if `follow`, else the link
@@ -716,8 +716,8 @@ unsafe function entryOf(path: Path, follow: Boolean): Result[Entry, String]
   (octal 444) for a read-only file and `$1A4` (octal 644, `create`'s) for another. A
   directory's are `$1ED` (octal 755, `makeDirectory`'s): Windows doesn't honor the attribute on
   directories. }
-export unsafe function fileInfo(this: Path): Result[FileInfo, String]
-    let e := try entryOf(this, follow: false)
+export unsafe function fileInfo(self: Path): Result[FileInfo, String]
+    let e := try entryOf(self, follow: false)
     if e.attributes < 0 then
         return Ok(FileInfo(kind: FileKind.Other, size: 0, modified: Instant.ofEpochSecond(0), permissions: $1A4))
     let directory := (e.attributes and AttributeDirectory) <> 0
@@ -736,30 +736,30 @@ export unsafe function fileInfo(this: Path): Result[FileInfo, String]
         permissions: permissions,
     ))
 
-{ Whether `this` names a regular file (following symbolic links). }
-export function isFile(this: Path): Boolean
-    if entryOf(this, follow: true) is Ok(e) then
+{ Whether `self` names a regular file (following symbolic links). }
+export function isFile(self: Path): Boolean
+    if entryOf(self, follow: true) is Ok(e) then
         return e.attributes >= 0 and (e.attributes and AttributeDirectory) = 0
     return false
 
-{ Whether `this` names a directory (following symbolic links). }
-export function isDirectory(this: Path): Boolean
-    if entryOf(this, follow: true) is Ok(e) then
+{ Whether `self` names a directory (following symbolic links). }
+export function isDirectory(self: Path): Boolean
+    if entryOf(self, follow: true) is Ok(e) then
         return e.attributes >= 0 and (e.attributes and AttributeDirectory) <> 0
     return false
 
-{ The names of the entries of directory `this`, without `.` and `..`, in no particular
+{ The names of the entries of directory `self`, without `.` and `..`, in no particular
   order (`FindFirstFileW`). }
-export unsafe function listDirectory(this: Path): Result[List[String], String]
+export unsafe function listDirectory(self: Path): Result[List[String], String]
     let data := malloc(CSize(FindDataSize))
     defer free(data)
-    let w := toWide(this.resolve("*").toString())
+    let w := toWide(self.resolve("*").toString())
     let find := findFirstFileW(w, data: data)
     release(w)
     var names: List[String] := []
     if cast[Integer](find) = InvalidHandle then
         if Integer(getLastError()) = ErrorFileNotFound then return Ok(names)
-        return Err("{this}: {lastError()}")
+        return Err("{self}: {lastError()}")
     while true do
         let name := ofWide(cast[Ptr[UInt16]](cast[Ptr[Byte]](data) + FindDataName))
         if name <> "." and name <> ".." then
@@ -818,25 +818,25 @@ unsafe function attributesOf(path: Path): Integer
     release(w)
     return Integer(r)
 
-{ Deletes the file at `this`, or the symbolic link, of a file or a directory. A
+{ Deletes the file at `self`, or the symbolic link, of a file or a directory. A
   read-only file is deleted too, as on Linux, where only the directory's permissions
   matter: its read-only attribute is cleared first. }
-export unsafe procedure removeFile(this: Path): Err[String]
-    let w := toWide(this.toString())
+export unsafe procedure removeFile(self: Path): Err[String]
+    let w := toWide(self.toString())
     defer freeWide(w)
     if deleteFileW(w) <> 0 then return
     let code := getLastError()
-    let attributes := attributesOf(this)
+    let attributes := attributesOf(self)
     if Integer(code) = ErrorAccessDenied and attributes <> InvalidAttributes then
         if (attributes and AttributeDirectory) <> 0 and (attributes and AttributeReparsePoint) <> 0 then
             if removeDirectoryW(w) <> 0 then return
-            return Err("{this}: {lastError()}")
-        if (attributes and AttributeReadOnly) <> 0 and setAttributes(this, attributes - AttributeReadOnly) then
+            return Err("{self}: {lastError()}")
+        if (attributes and AttributeReadOnly) <> 0 and setAttributes(self, attributes - AttributeReadOnly) then
             if deleteFileW(w) <> 0 then return
             let again := getLastError()
-            _ := setAttributes(this, attributes)
-            return Err("{this}: {errorMessage(again)}")
-    return Err("{this}: {errorMessage(code)}")
+            _ := setAttributes(self, attributes)
+            return Err("{self}: {errorMessage(again)}")
+    return Err("{self}: {errorMessage(code)}")
 
 { Creates the directory `path`. Windows has no permission bits: `mode` is unused. }
 export procedure makeDirectory(path: Path, mode: Integer := $1ED): Err[String]
@@ -860,56 +860,56 @@ export procedure makeDirectories(path: Path, mode: Integer := $1ED): Err[String]
         if Integer(code) <> ErrorAlreadyExists or not path.isDirectory() then
             return Err("{path}: {errorMessage(code)}")
 
-{ Gives the file or directory at `this` the name `newPath`, replacing a file there
+{ Gives the file or directory at `self` the name `newPath`, replacing a file there
   (`MoveFileExW`). The change is atomic: another process sees either name, never neither.
   Both must be on one volume: Windows would copy the file and delete it, which isn't
   atomic. }
-export unsafe procedure rename(this: Path, newPath: Path): Err[String]
-    let w := toWide(this.toString())
+export unsafe procedure rename(self: Path, newPath: Path): Err[String]
+    let w := toWide(self.toString())
     let wNew := toWide(newPath.toString())
     let r := moveFileExW(w, newName: wNew, flags: ReplaceExisting)
     release(w)
     release(wNew)
     if r = 0 then
         if Integer(getLastError()) = ErrorNotSameDevice then
-            return Err("{this}: not on the same file system as {newPath}")
-        return Err("{this}: {lastError()}")
+            return Err("{self}: not on the same file system as {newPath}")
+        return Err("{self}: {lastError()}")
 
-{ Windows has no permission bits: this makes the file `this` read-only if `mode` lacks
+{ Windows has no permission bits: this makes the file `self` read-only if `mode` lacks
   the owner's write bit (`$80`), and writable if it has it. A directory is left as it
   is, as Windows doesn't honor the read-only attribute on directories. }
-export unsafe procedure setPermissions(this: Path, mode: Integer): Err[String]
-    let attributes := attributesOf(this)
-    if attributes = InvalidAttributes then return Err("{this}: {lastError()}")
+export unsafe procedure setPermissions(self: Path, mode: Integer): Err[String]
+    let attributes := attributesOf(self)
+    if attributes = InvalidAttributes then return Err("{self}: {lastError()}")
     if (attributes and AttributeDirectory) <> 0 then return
     let readOnly := (mode and $80) = 0
     let wanted := if readOnly then attributes or AttributeReadOnly else attributes and not AttributeReadOnly
-    if wanted <> attributes and not setAttributes(this, wanted) then
-        return Err("{this}: {lastError()}")
+    if wanted <> attributes and not setAttributes(self, wanted) then
+        return Err("{self}: {lastError()}")
 
-{ Copies the file at `this` to `newPath`, replacing a file there (`CopyFileW`): with the
+{ Copies the file at `self` to `newPath`, replacing a file there (`CopyFileW`): with the
   same attributes, so read-only if it is, and the same time of the last change. }
-export unsafe procedure copyFile(this: Path, newPath: Path): Err[String]
-    let w := toWide(this.toString())
+export unsafe procedure copyFile(self: Path, newPath: Path): Err[String]
+    let w := toWide(self.toString())
     let wNew := toWide(newPath.toString())
     let r := copyFileW(w, newName: wNew, failIfExists: 0)
     release(w)
     release(wNew)
     if r = 0 then
         let message := lastError()
-        if not this.isFile() then return Err("{this}: {message}")
+        if not self.isFile() then return Err("{self}: {message}")
         return Err("{newPath}: {message}")
 
-{ The 16-bit number at byte `at` of `this`. }
-unsafe function halfAt(this: Ptr[Byte], at: Integer): Integer
-    return Integer(deref(cast[Ptr[UInt16]](this + at)))
+{ The 16-bit number at byte `at` of `self`. }
+unsafe function halfAt(self: Ptr[Byte], at: Integer): Integer
+    return Integer(deref(cast[Ptr[UInt16]](self + at)))
 
-{ The text that the symbolic link or junction `this` holds: the path it points to, with `\`,
+{ The text that the symbolic link or junction `self` holds: the path it points to, with `\`,
   as it was made (the "print name" of its reparse point, `FSCTL_GET_REPARSE_POINT`). An `Err`
-  if `this` is neither. }
-export unsafe function linkTarget(this: Path): Result[String, String]
-    let h := openHandle(this, FileReadAttributes, disposition: OpenExisting, flags: BackupSemantics + OpenReparsePoint)
-    if h = InvalidHandle then return Err("{this}: {lastError()}")
+  if `self` is neither. }
+export unsafe function linkTarget(self: Path): Result[String, String]
+    let h := openHandle(self, FileReadAttributes, disposition: OpenExisting, flags: BackupSemantics + OpenReparsePoint)
+    if h = InvalidHandle then return Err("{self}: {lastError()}")
     defer _ := closeHandle(cast[Pointer](h))
     let buffer := cast[Ptr[Byte]](malloc(CSize(ReparseBufferSize)))
     defer free(cast[Pointer](buffer))
@@ -924,14 +924,14 @@ export unsafe function linkTarget(this: Path): Result[String, String]
         returned: addr(var returned),
         overlapped: NullPointer,
     ) = 0 then
-        if Integer(getLastError()) = ErrorNotAReparsePoint then return Err("{this}: not a symbolic link")
-        return Err("{this}: {lastError()}")
+        if Integer(getLastError()) = ErrorNotAReparsePoint then return Err("{self}: not a symbolic link")
+        return Err("{self}: {lastError()}")
     { `REPARSE_DATA_BUFFER` (`ntifs.h`): `ReparseTag` at 0, then for both kinds the offsets and
       lengths in bytes of the substitute and the print name (16-bit, at 8, 10, 12 and 14) in
       `PathBuffer`, which is at 20 for a link (after `Flags`) and at 16 for a junction. }
     let tag := Integer(deref(cast[Ptr[UInt32]](buffer)))
     if tag <> TagSymlink and tag <> TagMountPoint then
-        return Err("{this}: not a symbolic link")
+        return Err("{self}: not a symbolic link")
     let names := if tag = TagSymlink then 20 else 16
     var start := buffer.halfAt(12)
     var length := buffer.halfAt(14)
@@ -942,30 +942,30 @@ export unsafe function linkTarget(this: Path): Result[String, String]
     { a substitute name of an absolute path starts with `\??\` }
     return Ok(if text.startsWith("\\??\\") then text.slice(4, text.byteLength()) else text)
 
-{ Makes `this` a symbolic link that holds `target`, a path relative to the directory of the
+{ Makes `self` a symbolic link that holds `target`, a path relative to the directory of the
   link or an absolute one (`CreateSymbolicLinkW`). Windows has links to files and links to
   directories: it is one to a directory if `target` is one now. Without the right to make
   links, which Windows gives to administrators and in its developer mode, it is an `Err`. }
-export unsafe procedure makeSymlink(this: Path, target: String): Err[String]
-    let link := toWide(this.toString())
+export unsafe procedure makeSymlink(self: Path, target: String): Err[String]
+    let link := toWide(self.toString())
     let held := toWide(target)
     defer
         freeWide(link)
         freeWide(held)
-    let kind := if this.parent().resolve(target).isDirectory() then LinkToDirectory else 0
+    let kind := if self.parent().resolve(target).isDirectory() then LinkToDirectory else 0
     if createSymbolicLinkW(link, target: held, flags: CUInt(kind + LinkUnprivileged)) = 0 then
-        return Err("{this}: {lastError()}")
+        return Err("{self}: {lastError()}")
 
-{ Sets the time at which the contents of `this` last changed, the `modified` of its
+{ Sets the time at which the contents of `self` last changed, the `modified` of its
   `FileInfo` (`SetFileTime`), to a tenth of a microsecond, as Windows keeps it. Of a symbolic
   link it is the time of the link itself. }
-export unsafe procedure setModified(this: Path, time: Instant): Err[String]
-    let h := openHandle(this, FileWriteAttributes, disposition: OpenExisting, flags: BackupSemantics + OpenReparsePoint)
-    if h = InvalidHandle then return Err("{this}: {lastError()}")
+export unsafe procedure setModified(self: Path, time: Instant): Err[String]
+    let h := openHandle(self, FileWriteAttributes, disposition: OpenExisting, flags: BackupSemantics + OpenReparsePoint)
+    if h = InvalidHandle then return Err("{self}: {lastError()}")
     defer _ := closeHandle(cast[Pointer](h))
     var written: Int64 := (time.epochSecond() + SecondsTo1970) * 10_000_000 + time.nanosecond() div 100
     if setFileTime(cast[Pointer](h), created: NullPointer, accessed: NullPointer, written: addr(var written)) = 0 then
-        return Err("{this}: {lastError()}")
+        return Err("{self}: {lastError()}")
 
 { The account name of the security identifier `sid`, without its domain; the identifier as
   text (`S-1-5-21-...`) if Windows has no account for it, as for a file from another
@@ -995,12 +995,12 @@ unsafe function accountName(sid: Pointer): String
     _ := localFree(cast[Pointer](text))
     return s
 
-{ The name of the account that owns `this` (`GetNamedSecurityInfoW`), without its domain. An
+{ The name of the account that owns `self` (`GetNamedSecurityInfoW`), without its domain. An
   account that Windows doesn't know, as for a file from another machine, is its security
   identifier. What an administrator makes may be owned by the group `Administrators`, not by
   `currentUser()`. }
-export unsafe function owner(this: Path): Result[String, String]
-    let wide := toWide(this.toString())
+export unsafe function owner(self: Path): Result[String, String]
+    let wide := toWide(self.toString())
     defer freeWide(wide)
     var sid := NullPointer
     var descriptor := NullPointer
@@ -1014,7 +1014,7 @@ export unsafe function owner(this: Path): Result[String, String]
         sacl: NullPointer,
         descriptor: addr(var descriptor),
     )
-    if status <> 0 then return Err("{this}: {errorMessage(status)}")
+    if status <> 0 then return Err("{self}: {errorMessage(status)}")
     defer _ := localFree(descriptor)
     return Ok(accountName(sid))
 
@@ -1025,62 +1025,62 @@ export unsafe function currentUser(): String
     var length := CUInt(NameLength)
     return if getUserNameW(name, length: addr(var length)) <> 0 then ofWide(name) else "?"
 
-{ Deletes `this` and, if it is a directory, all it holds. A symbolic link is deleted, not
+{ Deletes `self` and, if it is a directory, all it holds. A symbolic link is deleted, not
   what it points to. }
-export unsafe procedure removeTree(this: Path): Err[String]
-    let info := try this.fileInfo()
+export unsafe procedure removeTree(self: Path): Err[String]
+    let info := try self.fileInfo()
     if info.kind = FileKind.Directory then
-        for name in try this.listDirectory() do
-            try this.resolve(name).removeTree()
-        try this.removeDirectory()
+        for name in try self.listDirectory() do
+            try self.resolve(name).removeTree()
+        try self.removeDirectory()
     else
-        try this.removeFile()
+        try self.removeFile()
 
-{ Deletes the empty directory at `this`. }
-export unsafe procedure removeDirectory(this: Path): Err[String]
-    let w := toWide(this.toString())
+{ Deletes the empty directory at `self`. }
+export unsafe procedure removeDirectory(self: Path): Err[String]
+    let w := toWide(self.toString())
     let r := removeDirectoryW(w)
     release(w)
-    if r = 0 then return Err("{this}: {lastError()}")
+    if r = 0 then return Err("{self}: {lastError()}")
 
-{ Each entry below the directory `this`, however deep, one at a time; the directory itself
+{ Each entry below the directory `self`, however deep, one at a time; the directory itself
   isn't one. Read it with `try for entry in root.walk() do`, or with `next` in a `while` to go
   on after an error. A directory comes before what is in it, and the entries of one directory
   in the order of their names, so that two walks of one tree give the same order. A symbolic
   link is given as a link and never followed, so a link to a directory above makes no circle.
   Nothing is read until the first `next`. }
-export function walk(this: Path): TreeWalk
-    return TreeWalk(root: this, levels: [], entered: Some(Paths::path("")))
+export function walk(self: Path): TreeWalk
+    return TreeWalk(root: self, levels: [], entered: Some(Paths::path("")))
 
 { The names in the directory at `relative`, in order. }
-function level(this: TreeWalk, relative: Path): Result[TreeLevel, String]
-    var names := try this.root.resolve(relative).listDirectory()
+function level(self: TreeWalk, relative: Path): Result[TreeLevel, String]
+    var names := try self.root.resolve(relative).listDirectory()
     names.sort()
     return Ok(TreeLevel(relative: relative, names: names, at: 0))
 
 { The next entry of the walk, `None` after the last. After an `Err`, for a directory that
   can't be listed or an entry that went while the walk was at it, `next` can be called again:
   the walk goes on with what follows. }
-export function next(var this: TreeWalk): Result[Option[TreeEntry], String]
-    if this.entered is Some(directory) then
-        this.entered := None
-        this.levels.add(try this.level(directory))
-    while this.levels.length() > 0 do
-        let deepest := this.levels.length() - 1
-        let from := this.levels[deepest]
+export function next(var self: TreeWalk): Result[Option[TreeEntry], String]
+    if self.entered is Some(directory) then
+        self.entered := None
+        self.levels.add(try self.level(directory))
+    while self.levels.length() > 0 do
+        let deepest := self.levels.length() - 1
+        let from := self.levels[deepest]
         if from.at = from.names.length() then
-            this.levels.removeLast()
+            self.levels.removeLast()
             continue
-        inc(var this.levels[deepest].at)
+        inc(var self.levels[deepest].at)
         let relative := from.relative.resolve(from.names[from.at])
-        let found := this.root.resolve(relative)
+        let found := self.root.resolve(relative)
         let info := try found.fileInfo()
         if info.kind = FileKind.Directory then
-            this.entered := Some(relative)
+            self.entered := Some(relative)
         return Ok(Some(TreeEntry(path: found, relative: relative, depth: deepest + 1, info: info)))
     return Ok(None)
 
 { Leaves out what is in the directory that `next` gave last: `.git`, `node_modules`. After
   another entry it does nothing. }
-export procedure skip(var this: TreeWalk)
-    this.entered := None
+export procedure skip(var self: TreeWalk)
+    self.entered := None
