@@ -1297,19 +1297,6 @@ Left: a routine for each type (#346), and the order. A dead block's children are
 when it is freed itself; Nim frees a child at once, while it is still in the cache. That needs a way back to the parent
 without the stack, such as the slot that was just emptied.
 
-### #385 After the next release: `System`'s `contains(x, xs)` and the external `hash` get other names
-
-library · filed 2026-12-20, from #378
-
-The names of what the language calls only take the form that it calls, but the code generator of v0.17 calls these two of
-`System` by their names, so the seed needs them: `contains[T](x: T, xs: List[T])` for `x in xs`, and the external
-`hash[T](x: T)`. The check leaves them alone. Once the seed has #378, rename them here and in compiler/Lower.pst, and take
-the exception out of `misuse` in compiler/Typecheck.pst.
-
-2026-12-24: the seed is v0.20, but its code generator looks for both by these names too: #378 only changed which forms the check takes. So it takes
-two steps. The compiler of v0.21 looks for `isAmong(x, xs)`, which `System` has beside `contains(x, xs)`, and knows an external `hashOf(x)`. Once the seed
-is v0.21: `contains(x, xs)` goes, `hash(x)` becomes `hashOf(x)` in `System`, and the exception goes out of `misuse`.
-
 ### #387 What the AI trials of 2026-12-20 found: gaps in the guide, and messages that don't name the repair
 
 docs · compiler · lib · filed 2026-12-20, from the trials of #378, #374, #362, #335 and #330 (docs/language-changes.md, rule 4)
@@ -2005,93 +1992,6 @@ them out. `pst lsp`, `pst mcp`, `pst query` and `pst index` checked: hover, defi
 references and completion know the names of a block, and nothing had to change. Still to do: the trial on a new AI
 session (rule 4); the other points of this issue.
 
-### #411 `Processes`: a program that runs beside this one, its output as text, and stopping all that it started
-
-library · request · filed 2026-12-20, from the sample Runner (#388)
-
-`run` starts a program, waits for it and gives its status. That is all there is, and a task runner, a test runner (as
-`tests/Run.pst`), an editor that calls a compiler and a server that starts helpers each need a little more:
-
-- **Stopping reaches one process.** A worker that is asked to stop ends the program that its `run` waits for, with
-  SIGTERM. For `run(path("/bin/sh"), args: ["-c", "sleep 20; echo done"])` that is the shell: the `sleep` goes on for
-  its 20 seconds, with the output file open. The tests of examples/runner left four of them behind before their commands
-  became `exec sleep 20`, and the README of the sample says that a stopped task may leave what its shell started. Asked:
-  the child in a process group of its own (`setpgid` between `fork` and `exec`), and the signal to the group, as an
-  option of `run` or always. The same goes for `timeout`.
-- **The output only goes to a file.** Runner wants what a command wrote as a text, to print it whole. It names a file
-  in a temporary directory for each task, reads it back and removes it (`carryOut` and `caught` in
-  examples/runner/Execution.pst), and so does `tests/Run.pst`. Asked: a `run` that gives the output with the status,
-  through a pipe, perhaps with a limit on its size.
-- **No program that runs on while the caller does something else.** A child is waited for in a job or a worker, which
-  is fine for Runner, as it wants several at once anyway. A handle for a started child, with a `source()` for its end,
-  `stop()` and its status, would let one `wait` watch a child beside a window or a socket without a thread for it.
-  To weigh: with jobs and workers there it may not be needed.
-- **`path` is a file, not a name.** `run` calls `execv`, so `run(path("touch"), ...)` fails with status 127 unless the
-  program is in the current directory. Runner writes `/bin/sh` and its tests `/usr/bin/touch`, which is `/bin/touch` on
-  another system. Asked: a name without a `/` looked for in `PATH` (`execvp`), or a `findProgram(name): Option[Path]`.
-
-Measured with it, `examples/runner/bench.sh`: 300 tasks that each run `true`, in 10 layers of 30, release build, i5-6500,
-best of five, against `make` on a Makefile of the same graph:
-
-| | runner | `make` |
-|---|---|---|
-| one at a time | 465 ms | 252 ms |
-| 4 at once | 116 ms | 65 ms |
-| `runner --dry-run` (reads the file, makes the graph, a job for each task that asks its files) | 5 ms | |
-
-1.5 ms a task against 0.8 ms. `strace -c -f` of the run with one worker: 300 `clone` and 300 `execve` (0.07 ms each),
-600 `wait4`, 600 `poll` of which 300 are broken off by the end of the child and started again, 300 `pidfd_open`, and 1,500 `openat`; 0.15 s in the program and its
-children, 0.21 s in the kernel. `make` starts its children with `vfork` or `posix_spawn`; `run` forks a program with
-threads, and waits with `poll` on a pidfd and two `wait4`. Low priority: it is half a millisecond for each program
-started, which no task that does anything notices.
-
-**Decided with the user, 2026-12-20, the first point:** `run` puts the child in a group of its own, and a stop or a timeout
-ends the whole group, the child and all that it started; a job object on Windows; always, no option.
-
-**Decided the same day, the last point:** `run` looks for a name without a `/` (or a `\` on Windows) in the directories of
-`PATH`, on Windows also with `.exe` behind it; a name with a separator is a file, as it was, so a `tool` in the current
-directory is `path("./tool")`. Not found is an `Err` that says so, in place of the status 127. 
-**Decided the same day, the second point:** `runForOutput` takes what `run` takes but `output` and `errors`, and gives a
-record with `status`, `output` and `errors`, the last two as `String`; output that isn't UTF-8 is an `Err`. `run` stays as
-it is.
-
-**Decided the same day, the third point: no handle.** A program that runs beside this one is a `run` or `runForOutput`
-inside a job or worker, which gives the `source()`, the `stop()` (of the whole group) and the result. One way, not two.
-
-2026-12-20: the last point and the second are done: `run` and `runForOutput` look for a name in `PATH`
-(`programFor` in std/Processes.pst and Processes.windows.pst), and `runForOutput` gives a `ProgramOutput`, read
-through two pipes at once (`poll` on Linux; on Windows `PeekNamedPipe`, as anonymous pipes can't be waited for).
-Runner's `Execution` and tests/Run.pst use it in place of their files; `compilerPath` of `PasthonSource` no longer
-searches `PATH` itself. Left: the first point, the process group, which waits for the user's answer on what a
-child that reads the terminal and Ctrl-C at the terminal should do (with it, Runner's tests can drop
-`exec sleep 20`), and the handle for a running child.
-
-**The first point again, decided with the user 2026-12-20** after the builder found that a group of its own, always, stops a
-child that reads the terminal (SIGTTIN: `pst run` of a program with `readln()` would hang) and keeps Ctrl-C from the child
-and all it started: as shells do. A child that reads this program's terminal while this program has it in the foreground
-gets a group of its own and the terminal with it (`tcsetpgrp`), and `run` takes the terminal back when the child ends;
-Ctrl-C then reaches the child and its children, and this program goes on with the status. A second `run` at the same time
-doesn't get the terminal, and waits on it if it reads it. A child that doesn't read the terminal gets a group of its own and
-nothing more. A stop or a timeout ends the whole group in both cases. To build; then Runner's `exec` workaround goes.
-
-2026-12-20: the first point is done. `launch` in std/Processes.pst puts the child in a group of its own
-(`setpgid` in the child and in this program, whichever comes first), and gives it the terminal with
-`tcsetpgrp`, SIGTTOU blocked in that thread alone, when it has no `input`, the standard input is a terminal
-and this program's group has it in the foreground; it takes it back when the child ends, also after a stop
-or a failure. A timeout is now this program's: SIGALRM to the group at the deadline (`kill(-pid, ...)`), in
-the place of the child's `setitimer`, which reached the child alone; a stop sends SIGTERM and SIGCONT to the
-group. Decided by the builder: a child with the terminal that is stopped (Ctrl-Z) stops this program's group
-too (`kill(0, SIGTSTP)`), and after `fg` gets the terminal back and SIGCONT, as without that the terminal
-hung with this program waiting for a stopped child; it is noticed by asking each 20 ms, as a pidfd doesn't
-wake for a stop. On Windows the child starts suspended, goes into a job object with
-`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and a timeout or a stop is `TerminateJobObject`; when the child ends
-by itself the limit is taken off before the job is closed, so what it left running goes on, as on Linux. Tests:
-the unit's "a timeout ends what the program started too" (`run` and `runForOutput`, by a marker in `ps`),
-and the case processes.groups: a worker that is stopped leaves no `sleep`, `pst run` of a program that reads
-a line under script(1), and Ctrl-C there. Runner's tests and examples.runner no longer write `exec`. `pst
-lsp`, `pst mcp`, `query` and `index` were checked: nothing to change, as nothing of the language changed and
-hover shows the new text of `run`. Left: the handle for a running child, still a question.
-
 ### #412 `Toml`: a value doesn't know where it was written
 
 library · request · declined · filed 2026-12-20, from the sample Runner (#388)
@@ -2459,15 +2359,6 @@ The rest of that list waits, as decided there, until a program asks for one of t
 `tools/UnicodeTables.pst` reads the files of the Unicode Character Database; each of these needs others of them, and UTS #39
 and UTS #10 have files outside it.
 
-### #448 A member of an enum can't be named through an alias of the enum
-
-compiler · bug · filed 2026-12-21, found while building #403
-
-With `export Script = Inner::Script`, `Script.Greek` is `E0306`, "'Script' is a type, not a value". SPEC §4.2 says that an
-alias and its type can be used for each other everywhere, and #194 mended the same for records without fields. So
-`std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
-agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
-
 ### #477 A warning for `.value()` after a check that could have given the value
 
 compiler · request · filed 2026-12-25, when the user asked whether `.value()` can go altogether
@@ -2514,6 +2405,124 @@ To look at first:
 To decide with the user: the units and their names, and whether `System::name` goes on for what moves.
 
 ## Closed
+
+### #411 `Processes`: a program that runs beside this one, its output as text, and stopping all that it started
+
+library · request · closed · filed 2026-12-20, from the sample Runner (#388)
+
+`run` starts a program, waits for it and gives its status. That is all there is, and a task runner, a test runner (as
+`tests/Run.pst`), an editor that calls a compiler and a server that starts helpers each need a little more:
+
+- **Stopping reaches one process.** A worker that is asked to stop ends the program that its `run` waits for, with
+  SIGTERM. For `run(path("/bin/sh"), args: ["-c", "sleep 20; echo done"])` that is the shell: the `sleep` goes on for
+  its 20 seconds, with the output file open. The tests of examples/runner left four of them behind before their commands
+  became `exec sleep 20`, and the README of the sample says that a stopped task may leave what its shell started. Asked:
+  the child in a process group of its own (`setpgid` between `fork` and `exec`), and the signal to the group, as an
+  option of `run` or always. The same goes for `timeout`.
+- **The output only goes to a file.** Runner wants what a command wrote as a text, to print it whole. It names a file
+  in a temporary directory for each task, reads it back and removes it (`carryOut` and `caught` in
+  examples/runner/Execution.pst), and so does `tests/Run.pst`. Asked: a `run` that gives the output with the status,
+  through a pipe, perhaps with a limit on its size.
+- **No program that runs on while the caller does something else.** A child is waited for in a job or a worker, which
+  is fine for Runner, as it wants several at once anyway. A handle for a started child, with a `source()` for its end,
+  `stop()` and its status, would let one `wait` watch a child beside a window or a socket without a thread for it.
+  To weigh: with jobs and workers there it may not be needed.
+- **`path` is a file, not a name.** `run` calls `execv`, so `run(path("touch"), ...)` fails with status 127 unless the
+  program is in the current directory. Runner writes `/bin/sh` and its tests `/usr/bin/touch`, which is `/bin/touch` on
+  another system. Asked: a name without a `/` looked for in `PATH` (`execvp`), or a `findProgram(name): Option[Path]`.
+
+Measured with it, `examples/runner/bench.sh`: 300 tasks that each run `true`, in 10 layers of 30, release build, i5-6500,
+best of five, against `make` on a Makefile of the same graph:
+
+| | runner | `make` |
+|---|---|---|
+| one at a time | 465 ms | 252 ms |
+| 4 at once | 116 ms | 65 ms |
+| `runner --dry-run` (reads the file, makes the graph, a job for each task that asks its files) | 5 ms | |
+
+1.5 ms a task against 0.8 ms. `strace -c -f` of the run with one worker: 300 `clone` and 300 `execve` (0.07 ms each),
+600 `wait4`, 600 `poll` of which 300 are broken off by the end of the child and started again, 300 `pidfd_open`, and 1,500 `openat`; 0.15 s in the program and its
+children, 0.21 s in the kernel. `make` starts its children with `vfork` or `posix_spawn`; `run` forks a program with
+threads, and waits with `poll` on a pidfd and two `wait4`. Low priority: it is half a millisecond for each program
+started, which no task that does anything notices.
+
+**Decided with the user, 2026-12-20, the first point:** `run` puts the child in a group of its own, and a stop or a timeout
+ends the whole group, the child and all that it started; a job object on Windows; always, no option.
+
+**Decided the same day, the last point:** `run` looks for a name without a `/` (or a `\` on Windows) in the directories of
+`PATH`, on Windows also with `.exe` behind it; a name with a separator is a file, as it was, so a `tool` in the current
+directory is `path("./tool")`. Not found is an `Err` that says so, in place of the status 127. 
+**Decided the same day, the second point:** `runForOutput` takes what `run` takes but `output` and `errors`, and gives a
+record with `status`, `output` and `errors`, the last two as `String`; output that isn't UTF-8 is an `Err`. `run` stays as
+it is.
+
+**Decided the same day, the third point: no handle.** A program that runs beside this one is a `run` or `runForOutput`
+inside a job or worker, which gives the `source()`, the `stop()` (of the whole group) and the result. One way, not two.
+
+2026-12-20: the last point and the second are done: `run` and `runForOutput` look for a name in `PATH`
+(`programFor` in std/Processes.pst and Processes.windows.pst), and `runForOutput` gives a `ProgramOutput`, read
+through two pipes at once (`poll` on Linux; on Windows `PeekNamedPipe`, as anonymous pipes can't be waited for).
+Runner's `Execution` and tests/Run.pst use it in place of their files; `compilerPath` of `PasthonSource` no longer
+searches `PATH` itself. Left: the first point, the process group, which waits for the user's answer on what a
+child that reads the terminal and Ctrl-C at the terminal should do (with it, Runner's tests can drop
+`exec sleep 20`), and the handle for a running child.
+
+**The first point again, decided with the user 2026-12-20** after the builder found that a group of its own, always, stops a
+child that reads the terminal (SIGTTIN: `pst run` of a program with `readln()` would hang) and keeps Ctrl-C from the child
+and all it started: as shells do. A child that reads this program's terminal while this program has it in the foreground
+gets a group of its own and the terminal with it (`tcsetpgrp`), and `run` takes the terminal back when the child ends;
+Ctrl-C then reaches the child and its children, and this program goes on with the status. A second `run` at the same time
+doesn't get the terminal, and waits on it if it reads it. A child that doesn't read the terminal gets a group of its own and
+nothing more. A stop or a timeout ends the whole group in both cases. To build; then Runner's `exec` workaround goes.
+
+2026-12-20: the first point is done. `launch` in std/Processes.pst puts the child in a group of its own
+(`setpgid` in the child and in this program, whichever comes first), and gives it the terminal with
+`tcsetpgrp`, SIGTTOU blocked in that thread alone, when it has no `input`, the standard input is a terminal
+and this program's group has it in the foreground; it takes it back when the child ends, also after a stop
+or a failure. A timeout is now this program's: SIGALRM to the group at the deadline (`kill(-pid, ...)`), in
+the place of the child's `setitimer`, which reached the child alone; a stop sends SIGTERM and SIGCONT to the
+group. Decided by the builder: a child with the terminal that is stopped (Ctrl-Z) stops this program's group
+too (`kill(0, SIGTSTP)`), and after `fg` gets the terminal back and SIGCONT, as without that the terminal
+hung with this program waiting for a stopped child; it is noticed by asking each 20 ms, as a pidfd doesn't
+wake for a stop. On Windows the child starts suspended, goes into a job object with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and a timeout or a stop is `TerminateJobObject`; when the child ends
+by itself the limit is taken off before the job is closed, so what it left running goes on, as on Linux. Tests:
+the unit's "a timeout ends what the program started too" (`run` and `runForOutput`, by a marker in `ps`),
+and the case processes.groups: a worker that is stopped leaves no `sleep`, `pst run` of a program that reads
+a line under script(1), and Ctrl-C there. Runner's tests and examples.runner no longer write `exec`. `pst
+lsp`, `pst mcp`, `query` and `index` were checked: nothing to change, as nothing of the language changed and
+hover shows the new text of `run`. Left: the handle for a running child, still a question.
+
+Closed, 2026-12-25: all four points are decided and done (the handle for a running child: decided against).
+
+### #385 After the next release: `System`'s `contains(x, xs)` and the external `hash` get other names
+
+library · closed · filed 2026-12-20, from #378
+
+The names of what the language calls only take the form that it calls, but the code generator of v0.17 calls these two of
+`System` by their names, so the seed needs them: `contains[T](x: T, xs: List[T])` for `x in xs`, and the external
+`hash[T](x: T)`. The check leaves them alone. Once the seed has #378, rename them here and in compiler/Lower.pst, and take
+the exception out of `misuse` in compiler/Typecheck.pst.
+
+2026-12-24: the seed is v0.20, but its code generator looks for both by these names too: #378 only changed which forms the check takes. So it takes
+two steps. The compiler of v0.21 looks for `isAmong(x, xs)`, which `System` has beside `contains(x, xs)`, and knows an external `hashOf(x)`. Once the seed
+is v0.21: `contains(x, xs)` goes, `hash(x)` becomes `hashOf(x)` in `System`, and the exception goes out of `misuse`.
+
+Done, 2026-12-25, with v0.21 as the seed: `System`'s `contains(x, xs)` is gone, as `isAmong` is what the code generator looks for, and the
+external `hash(x)` is `hashOf(x)`. `misuse` names neither any more; what it still lets through in `System` are the operators and what is for any type.
+
+### #448 A member of an enum can't be named through an alias of the enum
+
+compiler · bug · closed · filed 2026-12-21, found while building #403
+
+With `export Script = Inner::Script`, `Script.Greek` is `E0306`, "'Script' is a type, not a value". SPEC §4.2 says that an
+alias and its type can be used for each other everywhere, and #194 mended the same for records without fields. So
+`std/UnicodeProperties.pst` writes its enums out by hand, next to the tables that a tool writes, with a test that they
+agree. After the fix, see whether those can become aliases (std is built by the seed only where the compiler uses it).
+
+Done, 2026-12-25: `enumOf` in compiler/Resolve.pst follows an alias to its enum, through other aliases and units, and `Alias(1)`
+makes a member. Hover and go to definition show the enum's member. The enums of `UnicodeProperties` stay written out: they
+are what a reader looks up, and as aliases their members would stand among the generated tables; the test keeps the two in step.
 
 ### #481 `try` of an `Option` gives `Err(None)` where the routine's error can be `None`
 

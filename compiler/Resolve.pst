@@ -2370,6 +2370,28 @@ function isEnum(self: Symbol): Boolean
         else:
             return false
 
+{ The enum that `sym` is, or is an alias of, also through other aliases (SPEC §4.2). }
+function enumOf(self: Resolver, sym: ref Symbol): Option[ref Symbol]
+    var met: Set[Integer] := []
+    while not (sym.id in met) do  { aliases in a circle are an error elsewhere }
+        met.add(sym.id)
+        if sym.isEnum() then return Some(sym)
+        let d := (if sym.kind = Kind.TypeSym and sym.node is TypeDecl(x) then x else return None)
+        let t := (if d.body is TypeName(x) and x.args.length() = 0 then x else return None)
+        let home := if sym.unitName = self.cur.name then self.cur else (
+            if self.c.units.get(sym.unitName) is Some(u) then u
+            else return None
+        )
+        let there := self.c.newResolver(home)
+        let syms := (
+            if t.parts.length() = 1 then there.unitLookup(t.parts[0])
+            else if there.unitNames.get(t.parts[0]) is Some(u) then u.exports(t.parts[1])
+            else []
+        )
+        if syms.length() <> 1 then return None
+        sym := syms[0]
+    return None
+
 { Whether `q`, the left side of `q.name`, is an unknown name written as a unit's and
   there is a hint for what it may have meant, which its E0100 then gives. }
 function unknownQualifier(self: Resolver, q: Name, sep: Separator, name: String): Boolean
@@ -2409,15 +2431,15 @@ function staticTarget(var self: Resolver, e: Expr): Option[ref Symbol]
         Name(n):
             if n.name <> "self" and n.name <> "Self" then
                 let found := self.lookup(n.name)
-                if found.symbols.length() = 1 and found.symbols[0].isEnum() then
+                if found.symbols.length() = 1 and self.enumOf(found.symbols[0]) is Some(owner) then
                     self.note(n.span, targets: found.symbols)
-                    return Some(found.symbols[0])
+                    return Some(owner)
         FieldAccess(f):
             if f.target is Name(q) then
                 let before := Ident(span: q.span, name: q.name)
                 if self.unitBefore(before, f.separator, name: f.name.name) is Some(u) then
                     let syms := self.unitMember(u.symbol, f.name)
-                    return if syms.length() = 1 and syms[0].isEnum() then Some(syms[0]) else None
+                    return if syms.length() = 1 then self.enumOf(syms[0]) else None
                 if f.separator.isUnit then
                     { `Item::read(text)` is a call on the type with the wrong separator (E0126). }
                     let found := self.lookup(q.name).symbols
