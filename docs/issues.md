@@ -2472,8 +2472,9 @@ agree. After the fix, see whether those can become aliases (std is built by the 
 
 language · request · filed 2026-12-25, from #471
 
-The compiler, and the units of std that it uses (`System`, `C`, `Encoding`, `Env`, `Files`, `IO`, `LibC`, `Numbers`, `PathSystem`,
-`Paths`, `Strings`, `Time`, `UnicodeData`, `Win32`), still say `this`, as v0.20 has to build them. Once the seed reads `self`: apply
+The compiler still says `this`, as v0.20 has to build it, and so do the units that it uses: of std `System`, `Binary`, `C`, `Clock`,
+`ClockSystem`, `Encoding`, `Env`, `Files`, `IO`, `LibC`, `Numbers`, `PathSystem`, `Paths`, `Processes`, `Sources`, `Strings`, `Time`,
+`UnicodeData` and `Win32`, and `lib/json/Json.pst`. (`pst check` names each with `W0823`.) Once the seed reads `self`: apply
 the fix of `W0823` to them, take `formerKeywords` out of `Tokens` and the two words out of `PasthonSource`, make the
 warning an error with the same fix, and let tests/cases/check.repo show `W0823` again.
 

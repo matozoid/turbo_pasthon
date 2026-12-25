@@ -141,10 +141,10 @@ export function runForOutput(
         Err(e): return Err("{path}: its error output isn't UTF-8: {e}")
     return Ok(ProgramOutput(status: status, output: output, errors: errors))
 
-{ The file that `run` starts for `self`: the path as it is if it has a `/`, else the first
+{ The file that `run` starts for `this`: the path as it is if it has a `/`, else the first
   file of that name in the directories of `PATH` that may be run, made absolute. }
-unsafe function programFor(self: Path): Result[String, String]
-    let name := self.toString()
+unsafe function programFor(this: Path): Result[String, String]
+    let name := this.toString()
     if name.find("/") is Some(_) then return Ok(name)
     let p := getenv("PATH".toCString())
     let directories := if isNull(p) then "/bin:/usr/bin" else ofCString(p)
@@ -302,40 +302,40 @@ procedure handTerminal(group: CInt, ttou: Pointer)
 
 { Ends the child's process group with `signal`, and SIGCONT after it, as a stopped process
   only ends when it goes on. }
-unsafe procedure signalGroup(self: Child, signal: Integer)
-    _ := kill(CInt(0) - self.pid, signal: CInt(signal))
-    _ := kill(CInt(0) - self.pid, signal: CInt(SigCont))
+unsafe procedure signalGroup(this: Child, signal: Integer)
+    _ := kill(CInt(0) - this.pid, signal: CInt(signal))
+    _ := kill(CInt(0) - this.pid, signal: CInt(SigCont))
 
 { Does what is due for the child now. At its deadline its group gets SIGALRM. With the terminal
   it is asked after: if it has ended it is waited for, and if it was stopped (Ctrl-Z) the
   terminal comes back, this program's group stops too, as the shell expects of a command that
   it started, and when that goes on (`fg`) the child gets the terminal again and goes on. }
-unsafe procedure watch(var self: Child)
-    if self.deadline > 0 and milliseconds() >= self.deadline then
-        self.signalGroup(SigAlrm)
-        self.deadline := 0
-    if self.reaped then return
+unsafe procedure watch(var this: Child)
+    if this.deadline > 0 and milliseconds() >= this.deadline then
+        this.signalGroup(SigAlrm)
+        this.deadline := 0
+    if this.reaped then return
     var status := CInt(0)
-    let options := WaitNoHang + (if self.terminal then WaitStopped else 0)
-    let r := waitpid(self.pid, addr(var status), options: CInt(options))
+    let options := WaitNoHang + (if this.terminal then WaitStopped else 0)
+    let r := waitpid(this.pid, addr(var status), options: CInt(options))
     if r = 0 then return
     if r < 0 or (Integer(status) and $FF) <> $7F then
-        self.reaped := true
-        self.status := status
-        if r < 0 then self.failure := lastError()
+        this.reaped := true
+        this.status := status
+        if r < 0 then this.failure := lastError()
         return
-    handTerminal(getpgrp(), ttou: self.ttou)
+    handTerminal(getpgrp(), ttou: this.ttou)
     _ := kill(CInt(0), signal: CInt(SigTstp))
-    handTerminal(self.pid, ttou: self.ttou)
-    _ := kill(CInt(0) - self.pid, signal: CInt(SigCont))
+    handTerminal(this.pid, ttou: this.ttou)
+    _ := kill(CInt(0) - this.pid, signal: CInt(SigCont))
 
 { How long a `poll` may wait before the child has to be watched again, in milliseconds: until
   its deadline, a moment if it has the terminal, as a stop doesn't end a `poll`, or -1 for as
   long as it takes. }
-unsafe function patience(self: Child): CInt
-    var wait := if self.terminal then PidSlice else -1
-    if self.deadline > 0 then
-        let left := max(0, self.deadline - milliseconds())
+unsafe function patience(this: Child): CInt
+    var wait := if this.terminal then PidSlice else -1
+    if this.deadline > 0 then
+        let left := max(0, this.deadline - milliseconds())
         wait := if wait < 0 then left else min(wait, left)
     return CInt(wait)
 
@@ -348,7 +348,7 @@ unsafe function milliseconds(): Integer
 { Reads what the child writes to the pipes `output` and `errors` into the two lists of `into`,
   both at once, until it has closed both. A stop of this job or worker ends the child's group with
   SIGTERM, and the reading. }
-unsafe procedure gather(var self: Child, output: CInt, errors: CInt, var into: List[List[Byte]])
+unsafe procedure gather(var this: Child, output: CInt, errors: CInt, var into: List[List[Byte]])
     let stop := stopSignal()
     var fds: Array[UInt64, 3] := [watching(Integer(output)), watching(Integer(errors)), watching(stop)]
     var left := 2
@@ -356,10 +356,10 @@ unsafe procedure gather(var self: Child, output: CInt, errors: CInt, var into: L
     defer free(buffer)
     while left > 0 do
         if isStopping() then
-            self.signalGroup(SigTerm)
+            this.signalGroup(SigTerm)
             return
-        let r := poll(cast[Ptr[UInt64]](addr(var fds)), count: 3, timeout: self.patience())
-        self.watch()
+        let r := poll(cast[Ptr[UInt64]](addr(var fds)), count: 3, timeout: this.patience())
+        this.watch()
         if r < 0 then
             if Integer(deref(errnoLocation())) <> EIntr then return
             continue
@@ -375,20 +375,20 @@ unsafe procedure gather(var self: Child, output: CInt, errors: CInt, var into: L
 
 { Waits until the child has ended, and keeps its status, or why that failed. A stop of this job
   or worker ends the child's group: then it is false. }
-unsafe function ended(var self: Child): Boolean
+unsafe function ended(var this: Child): Boolean
     let stop := stopSignal()
     { Readable once the child has ended. `poll` passes over -1. }
-    let child := if self.reaped then -1 else Integer(syscall(PidfdOpen, self.pid, CInt(0)))
+    let child := if this.reaped then -1 else Integer(syscall(PidfdOpen, this.pid, CInt(0)))
     var fds: Array[UInt64, 2] := [watching(child), watching(stop)]
     var goesOn := true
     while true do
-        self.watch()
-        if self.reaped then break
+        this.watch()
+        if this.reaped then break
         if goesOn and isStopping() then
             goesOn := false
             fds[1] := watching(-1)
-            self.signalGroup(SigTerm)
-        var wait := self.patience()
+            this.signalGroup(SigTerm)
+        var wait := this.patience()
         if child < 0 and (wait < 0 or wait > CInt(PidSlice)) then
             wait := CInt(PidSlice)
         _ := poll(cast[Ptr[UInt64]](addr(var fds)), count: 2, timeout: wait)
@@ -450,26 +450,26 @@ unsafe procedure become(
     _ := sigprocmask(CInt(SigSetMask), blocked, old: NullPointer)
     _ := execv(deref(argv), argv)
 
-{ Whether `self` isn't empty. }
-unsafe function isGiven(self: CString): Boolean
-    return deref(cast[Ptr[Byte]](self)) <> 0
+{ Whether `this` isn't empty. }
+unsafe function isGiven(this: CString): Boolean
+    return deref(cast[Ptr[Byte]](this)) <> 0
 
-{ `self` as C strings in C's memory, and a null pointer after the last one. }
-unsafe function cStrings(self: List[String]): Ptr[CString]
-    let n := self.length()
+{ `this` as C strings in C's memory, and a null pointer after the last one. }
+unsafe function cStrings(this: List[String]): Ptr[CString]
+    let n := this.length()
     let out := cast[Ptr[CString]](malloc(CSize(8 * (n + 1))))
     for i := 0 to n - 1 do
-        deref(out + i) := strdup(self[i].toCString())
+        deref(out + i) := strdup(this[i].toCString())
     deref(out + n) := NullPointer
     return out
 
 { Frees what `cStrings` made. }
-unsafe procedure letGo(self: Ptr[CString])
+unsafe procedure letGo(this: Ptr[CString])
     var i := 0
-    while not isNull(deref(self + i)) do
-        free(cast[Pointer](deref(self + i)))
+    while not isNull(deref(this + i)) do
+        free(cast[Pointer](deref(this + i)))
         i := i + 1
-    free(cast[Pointer](self))
+    free(cast[Pointer](this))
 
 { Opens `url` in the desktop's web browser (on Linux with `xdg-open`, which is left to run
   in the background), without waiting for it. An error only if that couldn't be started. }
