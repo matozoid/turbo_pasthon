@@ -15,3 +15,11 @@ run in the program's own directory. A program on an older release first goes to 
 - **`this` and `This` are no words of the language any more**, but names like any other: the words are `self` and `Self`. v0.21
   still read the old ones, with warning `W0823`. A routine whose first parameter is called `this` is `E0055` now, once for a file, and
   `NEW run TP/tools/ApplyFixes.pst -- --pst NEW .` writes the new words, as it did with v0.21.
+- **`W0824`**, new: `o.value()` after a check that could have given the value (#477). `if o is None then return 0` and then `let n := o.value()` is
+  `let n := if o is Some(v) then v else return 0`. ApplyFixes does those where the value has a name already; the others it leaves, and the
+  warning names the form. A large program can have some hundreds.
+- **`W0821`** also says it now of what an `Option` or another variant holds (#476): `if o is Some(l) then`, a copy of `l` that is changed and put
+  back, is `if o is Some(var l) then`. With a fix.
+- **`try` of an `Option` in a test** fails the test on a `None` (#478), so a test needs no `.value()` for it.
+- **A `resource record` `R`**: its routines may take `self: R` or `var self: R`, as those of another record do (#328). `self: ref R` stays right, and
+  is still needed to keep the reference and where a trait asks for the routine. Nothing has to change.
