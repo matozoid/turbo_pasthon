@@ -2290,6 +2290,65 @@ file; `Terminal` 3, `Workers` 1). To look at then:
   a trait could ask for keeps its `ref`, or a `ref R` satisfies a trait by a routine of `R`.
 - The two files of a platform unit need the same `self`: `RawMode` and `Signals` change it on one platform only.
 
+### #487 The compiler's keywords, for programs and tools
+
+compiler, library · request · filed 2026-12-26, from the user, by Claude while bringing Lindeboom to v0.21
+
+The keywords are in three lists, kept apart by hand: the compiler's table in `compiler/Tokens.pst`, which the lexer uses;
+`Keywords` of `lib/pasthonsource`, behind `isKeyword`; and Lindeboom's own in its `Identifiers`, which in v0.21 lacked `enum`
+and `self` and still had `wrapper` and `ensures`. Each release that adds or drops one has to find the copies. `PasthonSource`
+also mixes in `program`, `unit`, `test` and `directive`, which are keywords only where a declaration starts (#460): its list
+means "can't name a declaration", which is another question.
+
+Asked for: the compiler gives a program its table, as a constant in `System` filled from the same place as the lexer's, so that
+`PasthonSource`, Lindeboom and every code generator read it and match the compiler they are built with, which is the one their
+code is for. Beside it, in constants of their own, the former keywords (`this`, `This`, with `W0823`) and the words that are
+keywords only where a declaration starts. For tools that aren't Pasthon programs (an editor's highlighting, a tree-sitter
+grammar), the same list from `pst query`, such as `pst query keywords`.
+
+### #488 A `for` expression of several parts: `for line in lines, w in line.split(" ") do w`, so that each `for` is one list
+
+language · design · filed 2026-12-26, by the user, from a question about `map`, `filter` and `flatMap` (#267)
+
+A flat list of what several loops give (`flatMap`) is written with two `for`s before one `do`, and a list of lists with a `do` after each (SPEC §9.4):
+
+```pascal
+for line in lines for w in line.split(" ") do w      { [a, b, c] }
+for line in lines do for w in line.split(" ") do w   { [[a, b], [c]] }
+```
+
+The user: this extra `do` feels like a flaw in the design. One small word changes what the expression gives, the first has two `for`s and makes one
+list, and the second looks like two loops inside each other, which give their items one after the other. Claude wrote the second where it meant the
+first. The guide doesn't speak of either.
+
+**Decided with the user, 2026-12-26 (the user's proposal):** each `for` makes one list, and the parts of one `for` have a comma between them:
+
+```pascal
+for line in lines, w in line.split(" ") do w
+for t in teams, p in t.members do if p.age >= 18 then p.name
+for y := 1 to 3, x := 1 to 3 do x * y
+```
+
+- Each part runs once for every item of those before it, and sees their variables, as the loops of the present form do.
+- A list of lists stays `for ... do for ... do`: two `for`s, two levels.
+- Several `for`s before one `do` get a warning with a fix that writes the comma, and are an error in a later release. A rough count found about 100 of
+  them in this repository, did and Lindeboom, and 10 to 20 lists of lists.
+
+Why this form. Scala, where `for` is `map` and `flatMap` too, has `for (a <- xs; b <- f(a)) yield b`: several generators in one `for`. Left out: parentheses
+around the inner `for` of a list of lists (Claude's; the user: they don't show which of the two it is), another word than `do` for a `for` that gives a value (the
+user: not very readable), a semicolon, a word or sign for "all of these" (`do all line.split(" ")`), a routine `flattened()`, which makes the small lists first,
+and `do for` as the flat list, which would change what programs mean without a word.
+
+To look at while building it:
+
+- `for k, v in m, x in v do`: a comma also stands between the variables of one part. A part starts with its names, up to `in` or `:=`.
+- The comma could be read as going through both side by side, as `zip` does; the guide has to say that it doesn't.
+- A part that can fail, with `try` before the `for`, and `break` in a block body, which ends the whole list, stay as they are.
+- `pst fmt`: a long one over several lines, a part on each.
+- The six rules of docs/language-changes.md. The compiler, std and lib/json can write the comma only after the release that knows it.
+
+Open: whether a loop that is a statement takes the comma too. Then `break` has to have a meaning there: out of the innermost part, or out of the whole loop.
+
 ## Closed
 
 ### #486 A skill for Claude Code, and SPEC.md in `docs`
