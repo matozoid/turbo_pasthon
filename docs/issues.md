@@ -2492,6 +2492,35 @@ gives: the `var` pattern.
 Tried on 2026-12-25, a release build: adding 20,000 numbers one by one to a list in a record in an `Option` takes 53 ms with the copy
 and 1 ms with `Some(var l)`; `pst check` says nothing of the first. `fieldCopy` in compiler/Typecheck.pst is what sees a field.
 
+### #477 A warning for `.value()` after a check that could have given the value
+
+compiler · request · filed 2026-12-25, when the user asked whether `.value()` can go altogether
+
+`if o is None then return 0`, and then `return o.value() + 1`, asks twice, and the second asks with a panic. The language takes the
+value at the check: `let n := if o is Some(x) then x else return 0`, or `if o is Some(x) then` around what uses it. By a rough count
+of the text, about 700 of some 1,700 uses of `.value()` in compiler/, lib, examples and did stand within six lines of a check with `is`.
+
+Decided with the user, 2026-12-25 (proposed by Claude): `.value()` stays, for what is always there unless the program has a bug, and
+this, #478 and #479 take away the uses that aren't that. The warning has a fix where it surely does the same. Then count again.
+
+### #478 `try` of an `Option` in a test fails the test on `None`
+
+language · request · filed 2026-12-25, with #477
+
+`let x := try [1].first()` in a test is `E0508`, whose message says to write `.value()`. A `try` of a `Result` there fails the test with
+the `Err` (#443). On an `Option` it is to fail the test too, and say that the value was `None`, and of what. About 600 uses of `.value()` are in tests.
+
+Decided with the user, 2026-12-25 (proposed by Claude).
+
+### #479 The panic of `.value()` on an `Err` doesn't say what the error was
+
+std · bug · filed 2026-12-25, with #477
+
+`Integer.parse("abc").value()` stops with `panic P0005: value on Err`. The text of the error is what one needs to know. It is to be in
+the message where the error has a text.
+
+Decided with the user, 2026-12-25 (proposed by Claude).
+
 ## Closed
 
 ### #472 After the next release: `this` and `This` go
