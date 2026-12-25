@@ -4096,13 +4096,14 @@ function load(path: Path): Result[Config, String]
 | `Ok(v)` | `v` | |
 | `Err(x)` | | `Err(x)` |
 | `Some(v)` | `v` | |
-| `None` | | `None` |
+| `None` | | `None`, or `Err(None)` where the error can be `None` |
 
 Deferred statements (§7.8) run before the function returns.
 
 So a function with a `try` of a `Result` gives a `Result` itself, or is a procedure that can
 fail (§6.1), and one with a `try` of an `Option` gives an `Option`. A `test` (§13) is a procedure
 that can fail with any error: an `Err` ends it as failed, and so does the `None` of an `Option`.
+A routine whose error type is `None`, or a union with it, as `: Err[None | String]`, passes a `None` up as `Err(None)`.
 
 **Different errors.** The error must be one that the function can return: of the same type, a
 variant of the function's error type, a union whose variants that type all has, or a variant of

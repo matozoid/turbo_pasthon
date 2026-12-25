@@ -137,6 +137,7 @@ reference; `pst query explain CODE` explains an error code.
   ```
 
   It takes the value of an `Option` too, and `None` fails the test: `let first := try xs.first()`.
+  Outside a test, `try` of an `Option` needs a routine that gives an `Option`, or whose error can be `None`: `: Err[None | String]`.
 - What does a test check? A value: compare it whole, `assert total(cart) = 12`,
   `assert report = """` with a text block, `assert decode(file) = Ok(picture)` with a record. A
   failed comparison shows both sides in `pst test`, the lines where two texts differ, and a record

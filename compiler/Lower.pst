@@ -3860,7 +3860,7 @@ procedure fails(self: ref Lowering, v: Integer, t: Type, at: Span, tried: Expr)
         self.panicOf(text)
         return
     let result := self.exit.result
-    if l.fieldCount(t) = 0 then
+    if l.fieldCount(t) = 0 and l.env.isSysType(result, "Option") then
         if self.exit.sink is Some(d) then
             self.give(d, d.none)
         else
@@ -3869,13 +3869,24 @@ procedure fails(self: ref Lowering, v: Integer, t: Type, at: Span, tried: Expr)
     let ends := l.env.variants(result)
     let w := if t in ends then self.wrapped(v, t, result)
     else
-        let have := t.arg0()
-        let error := self.inUnion(self.takenOut(self.fieldIn(v, t), have, v: v, t: t), have, ends[1].arg0(), noSpan())
+        let isNone := l.fieldCount(t) = 0  { it goes up as `Err(None)` (#481) }
+        let goal := ends[1].arg0()
+        let have := if isNone then l.noneOf(goal) else t.arg0()
+        let held := (
+            if isNone then self.copied(self.data(l.staticRecord(have, noSpan())), 0)
+            else self.takenOut(self.fieldIn(v, t), have, v: v, t: t)
+        )
+        let error := if have = goal then held else self.inUnion(held, have, goal, noSpan())
         self.wrapped(self.oneField(ends[1], error), ends[1], result)
     if self.exit.sink is Some(d) then
         self.give(d, d.other, w)
     else
         self.returns(w)
+
+{ The `None` that the error type `t` is or has as a variant; it may be that of another `Option` than was tried. }
+function noneOf(self: Lay, t: Type): Type
+    if self.kind(t) <> "union" then return t
+    return self.env.variants(t).find(x => self.env.sumVariant(x) = "None").getOr(t)
 
 { What a test says that a `try` at `at` ends, owned: the expression `tried`, then that it is `None`, or the error in the
   owned `Err` `v`, of type `t`, by its `toString`, else as a failed `assert` shows a value (SPEC

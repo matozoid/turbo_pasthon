@@ -2479,6 +2479,15 @@ of the text, about 700 of some 1,700 uses of `.value()` in compiler/, lib, examp
 Decided with the user, 2026-12-25 (proposed by Claude): `.value()` stays, for what is always there unless the program has a bug, and
 this, #478 and #479 take away the uses that aren't that. The warning has a fix where it surely does the same. Then count again.
 
+Not begun; what was thought out on 2026-12-25 (`W0824`, as `W0823` was used up to v0.21):
+- Say it after `if p is None then` with a body that leaves, in the branch of `if p is Some(_) then` (also with `and`), and in the `else` of
+  `if p is None`. Not for `p is None or p.value() < 3`, nor for a guard on several at once, `a is None or b is None`: no shorter form.
+- Only where `p` is a variable or a field of one, not through a `ref`, and nothing changes it between (`self.changes`; in a loop, anywhere in it).
+- The form it names: `let x := if p is Some(v) then v else return ...`. The inner name must differ from the outer. After `if r is Err(e)`
+  it is a `case` with `Ok(v): v`, or `try r` where the branch only returns the `Err`.
+- A fix where a name is there already: `let x := p.value()` as the next statement, or `Some(x)` in the check itself.
+- The walk over blocks in `heldCopies` (compiler/Typecheck.pst, #476) is a model.
+
 ### #480 After the next release: `try` of an `Option` in the tests of std and Json
 
 cleanup · filed 2026-12-25, from #478
@@ -2487,6 +2496,16 @@ v0.21 refuses `try` of an `Option` in a test (`E0508`), and it builds the compil
 uses. So their tests keep `let x := ....value()` until the release after it.
 
 ## Closed
+
+### #481 `try` of an `Option` gives `Err(None)` where the routine's error can be `None`
+
+language · request · closed · filed 2026-12-25, by the user, who expected it
+
+A procedure can't use `try` on an `Option` (`E0508`), as it has no `None` to return. Where its error type is `None`, or a union with it,
+`: Err[None | String]`, or a function's is, `Result[Integer, None]`, a `None` is to go up as `Err(None)`. A routine that gives an `Option` still gives
+`None`, and with another error type it stays `E0508`: a missing value has no text.
+
+Decided with the user, 2026-12-25.
 
 ### #479 The panic of `.value()` on an `Err` doesn't say what the error was
 
