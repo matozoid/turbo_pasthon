@@ -1161,8 +1161,7 @@ function callIn(self: Lay, e: Expr): Option[Call]
   one by one (`Giving.Fields`). }
 function givenApart(self: Lowering, m: Match, p: Parts): Boolean
     let l := self.l
-    if m.sig.sym is None then return false  { a function value }
-    let sym := m.sig.sym.value()
+    let sym := if m.sig.sym is Some(v) then v else return false  { a function value }
     return l.givesApart(sym, p.ty) and l.builtinOf(sym, m) = ""
 
 { The variables there now that `b` or computing `cond` changes, in order. }
@@ -1705,34 +1704,6 @@ function madePartly(self: Lowering, e: Expr, t: Type): Boolean
 function isNameOf(self: Lowering, e: Expr, id: Integer): Boolean
     if e.unparen() is Name(n) and self.l.refSym(n.span) is Some(sym) then return sym.id = id
     return false
-
-{ The expressions in `self` itself, not those in the blocks in it. }
-function ownExprs(self: Stmt): List[Expr]
-    case self of
-        VarDecl(x): return [x.value]
-        Assign(x): return [x.target, x.value]
-        Discard(x): return [x.value]
-        ExprStmt(x): return [x.expr]
-        If(x): return for b in x.branches do b.cond
-        While(x): return [x.cond]
-        Repeat(x): return [x.cond]
-        ForRange(x): return [x.start, x.stop]
-        ForIn(x): return [x.iterable]
-        Case(x):
-            var out := [x.subject]
-            for arm in x.arms do
-                for lb in arm.labels do
-                    case lb of
-                        ValueLabel(v): out.add(v.value)
-                        RangeLabel(r):
-                            out.add(r.low)
-                            out.add(r.high)
-                        VariantLabel(_): pass
-            return out
-        Return(x): return if x.value is Some(v) then [v] else []
-        Assert(x): return if x.message is Some(m) then [x.cond, m] else [x.cond]
-        ForValue(x): return [x.value]
-        else: return []
 
 { A variable for the string that each call of `toCString` in `es` keeps alive, until the end of
   the block (SPEC §10.2). }
@@ -2808,16 +2779,16 @@ function onlyFields(
 function passesFields(self: Lowering, c: Call, id: Integer, whole: Set[Integer]): Option[Boolean]
     let l := self.l
     let callee := l.routineCalled(c)
-    if callee is None then return None
+    let called := if callee is Some(v) then v else return None
     let m := l.callOf(c).value()
     for i, sl in m.slots.indexed() do
         if sl is Some(a) then
             let path := self.isPathOf(a.expr, id) and l.managed(l.typeOfExpr(a.expr)) and l.plainRecord(l.typeOfExpr(a.expr))
             if path or self.isNameOf(a.expr, id) and not (a.expr.unparen().exprId() in whole) then
                 if m.params[i].isVar then
-                    if not self.takesFields(callee.value(), i) then return Some(false)
-                else if m.params.length() > 6 or not self.readsByFields(callee.value(), i) then
-                    if not self.takesFields(callee.value(), i) then return Some(false)
+                    if not self.takesFields(called, i) then return Some(false)
+                else if m.params.length() > 6 or not self.readsByFields(called, i) then
+                    if not self.takesFields(called, i) then return Some(false)
             else if not self.onlyFields([a.expr], id, whole: whole, passing: true) then
                 return Some(false)
     for x in m.extra do
@@ -3244,12 +3215,12 @@ function itemApart(self: Lowering, t: Type, arms: List[CaseExprArm], i: Integer)
     let l := self.l
     if i < 0 or i >= arms.length() or not l.plainRecord(l.itemOf(t)) then return false
     let sym := arms[i].labels.bound(l)
-    if sym is None then return false
+    let target := if sym is Some(v) then v else return false
     let value := arms[i].value
     var whole: Set[Integer] := []
-    if self.isNameOf(value, sym.value().id) then
+    if self.isNameOf(value, target.id) then
         whole.add(value.unparen().exprId())
-    return self.onlyFields([value], sym.value().id, whole: whole, passing: true)
+    return self.onlyFields([value], target.id, whole: whole, passing: true)
 
 { The same for the arm `arm` of a `case` statement: it only reads the fields of the item, or puts it,
   or a record of numbers in it, in variables that are kept as their fields. }
@@ -3257,8 +3228,8 @@ function armApart(self: Lowering, t: Type, arm: CaseArm): Boolean
     let l := self.l
     if l.strict or not l.plainRecord(l.itemOf(t)) then return false
     let sym := arm.labels.bound(l)
-    if sym is None then return false
-    let id := sym.value().id
+    let target := if sym is Some(v) then v else return false
+    let id := target.id
     return self.boundApart(t, id, Ahead(blocks: [arm.body.asBlock()]))
 
 { The same for the item that `x is Some(y)` binds to the variable `id` in a condition, while the code
@@ -4535,10 +4506,10 @@ function calmBody(self: Lowering, c: Call): Boolean
     var ok := false
     let callee := l.calleeOf(c)
     let sg := l.env.sig(sym)
-    if callee is Some(_) and sym.node is Routine(r) and sg.isFunction and not sg.params.any(p => p.isVar) and r.body.stmts.length() = 1 then
+    if callee is Some(called) and sym.node is Routine(r) and sg.isFunction and not sg.params.any(p => p.isVar) and r.body.stmts.length() = 1 then
         if r.body.stmts[0] is Return(x) and x.value is Some(v) then
             let outer := l.at
-            l.at := l.inside(callee.value())
+            l.at := l.inside(called)
             ok := self.isCalm(v, calls: true)
             l.at := outer
     l.calms[sym.id] := ok
@@ -5850,8 +5821,7 @@ function call(self: ref Lowering, c: Call): Integer
     let l := self.l
     if self.readsEntry(c.id) is Some(entry) then return self.entryValue(entry, l.typeOfExpr(c))
     let mo := l.callOf(c)
-    if mo is None then return self.converted(c)
-    var m := mo.value()
+    var m := if mo is Some(v) then v else return self.converted(c)
     if m.sig.kind = "value" then return self.callValue(c, m)
     let sym := m.sig.sym.value()
     if m.sig.kind = "record" then return self.construct(c, m)

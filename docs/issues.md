@@ -2359,26 +2359,6 @@ The rest of that list waits, as decided there, until a program asks for one of t
 `tools/UnicodeTables.pst` reads the files of the Unicode Character Database; each of these needs others of them, and UTS #39
 and UTS #10 have files outside it.
 
-### #477 A warning for `.value()` after a check that could have given the value
-
-compiler · request · filed 2026-12-25, when the user asked whether `.value()` can go altogether
-
-`if o is None then return 0`, and then `return o.value() + 1`, asks twice, and the second asks with a panic. The language takes the
-value at the check: `let n := if o is Some(x) then x else return 0`, or `if o is Some(x) then` around what uses it. By a rough count
-of the text, about 700 of some 1,700 uses of `.value()` in compiler/, lib, examples and did stand within six lines of a check with `is`.
-
-Decided with the user, 2026-12-25 (proposed by Claude): `.value()` stays, for what is always there unless the program has a bug, and
-this, #478 and #479 take away the uses that aren't that. The warning has a fix where it surely does the same. Then count again.
-
-Not begun; what was thought out on 2026-12-25 (`W0824`, as `W0823` was used up to v0.21):
-- Say it after `if p is None then` with a body that leaves, in the branch of `if p is Some(_) then` (also with `and`), and in the `else` of
-  `if p is None`. Not for `p is None or p.value() < 3`, nor for a guard on several at once, `a is None or b is None`: no shorter form.
-- Only where `p` is a variable or a field of one, not through a `ref`, and nothing changes it between (`self.changes`; in a loop, anywhere in it).
-- The form it names: `let x := if p is Some(v) then v else return ...`. The inner name must differ from the outer. After `if r is Err(e)`
-  it is a `case` with `Ok(v): v`, or `try r` where the branch only returns the `Err`.
-- A fix where a name is there already: `let x := p.value()` as the next statement, or `Some(x)` in the check itself.
-- The walk over blocks in `heldCopies` (compiler/Typecheck.pst, #476) is a model.
-
 ### #480 After the next release: `try` of an `Option` in the tests of std and Json
 
 cleanup · filed 2026-12-25, from #478
@@ -2405,6 +2385,27 @@ To look at first:
 To decide with the user: the units and their names, and whether `System::name` goes on for what moves.
 
 ## Closed
+
+### #477 A warning for `.value()` after a check that could have given the value
+
+compiler · request · closed · filed 2026-12-25, when the user asked whether `.value()` can go altogether
+
+`if o is None then return 0`, and then `return o.value() + 1`, asks twice, and the second asks with a panic. The language takes the
+value at the check: `let n := if o is Some(x) then x else return 0`, or `if o is Some(x) then` around what uses it. By a rough count
+of the text, about 700 of some 1,700 uses of `.value()` in compiler/, lib, examples and did stand within six lines of a check with `is`.
+
+Decided with the user, 2026-12-25 (proposed by Claude): `.value()` stays, for what is always there unless the program has a bug, and
+this, #478 and #479 take away the uses that aren't that. The warning has a fix where it surely does the same. Then count again.
+
+2026-12-25: done, as decided: `W0824` (SPEC §9.3), after an `if o is None then` that leaves, in the branch of `if o is Some(_) then` and after its
+`and`, and in the `else` of `if o is None then`; the same for a `Result`. It is said once for each check, and only of a variable or a field of one, not
+through a `ref`, that doesn't change in between (in a loop: anywhere in it). Not for `a is None or b is None`, and not of what a lambda does. The
+`askedTwice` walk in compiler/Typecheck.pst. The fix is there where the value has a name: the one in the label, or that of a
+`let x := o.value()` right after the check. Case check.asked-twice.
+
+It said this of 103 places here (compiler 90, std 6, lib 7, examples and tools 0) and 260 in a copy of did. The fixes changed 29 and 53, and what
+was left here was changed by hand; the copy checks without errors after its fixes. Counted again, uses of `.value()`: compiler 406, now 312; std
+231, now 225; lib 187, now 179; examples 150.
 
 ### #411 `Processes`: a program that runs beside this one, its output as text, and stopping all that it started
 

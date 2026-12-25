@@ -574,7 +574,8 @@ Not a `let` for each step only to make lines short.
   its body: `while q.pop() is Some(job) do`, not a `while true` with a `break`. To only
   test, `o is None`, `o is Some(_)`, `r is Err(_)`: not `o = None` (`E0608`). Or use
   `try f()` (in a routine that returns an `Option` or `Result`), `r.getOr(default)`,
-  `case`, or `.value()` (which panics on `None`/`Err`). An `if` expression without `else`
+  `case`. A check that leaves gives the value at once: `let n := if o is Some(v) then v else return 0`, not `if o is None then return 0` and
+  then `o.value()`, which asks twice (`W0824`). `.value()` panics on `None`/`Err`: only for what is always there unless the program has a bug. An `if` expression without `else`
   gives an `Option` (but leaves the item out as the value of a `for` expression):
   `let name := if found is Some(e) then e.name` is an `Option[String]`, and
   `if r is Ok(v) then v * 2` one without the error.

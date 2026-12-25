@@ -556,8 +556,7 @@ export procedure typeSyms(self: Type, env: ref Env, var out: List[ref Symbol])
 function typeDefinition(self: Server, path: String, params: JsonValue): String
     let a := self.analyze(path)
     var parts: List[String] := []
-    if a.checked.env is None then return "[]"
-    let env := a.checked.env.value()
+    let env := if a.checked.env is Some(v) then v else return "[]"
     if a.refAt(path, params: params) is Some(r) then
         var syms: List[ref Symbol] := []
         for sym in r.targets do
@@ -590,8 +589,7 @@ export function occurrencesOf(self: Server, first: Analysis, found: Option[Ref])
     if found is Some(r) then
         if r.targets.length() > 0 and r.targets[0].span is Some(_) then
             o.sym := Some(r.targets[0])
-    if o.sym is None then return o
-    let target := o.sym.value()
+    let target := if o.sym is Some(v) then v else return o
     for u in first.checked.resolved.units do
         if u.path = target.file then
             o.std := u.std
@@ -600,8 +598,8 @@ export function occurrencesOf(self: Server, first: Analysis, found: Option[Ref])
     for open in o.files do
         let a := self.analyze(open)
         o.errors := o.errors + a.errorCount()
-        if a.checked.env is None then continue
-        if a.checked.env.value().defSym(target.file, target.span.value()) is Some(sym) then
+        let env := if a.checked.env is Some(v) then v else continue
+        if env.defSym(target.file, target.span.value()) is Some(sym) then
             for r in a.checked.resolved.checker.index.references(sym) do
                 let key := "{r.file}:{r.span.start}"
                 if not (key in seen) and r.file in a.texts then
@@ -652,8 +650,7 @@ function renamed(self: Text, refs: List[Ref], name: String): String
   new texts, or why it can't be renamed: it is in a standard unit, the name doesn't suit
   it, or the open documents would get errors. }
 export function renamingOf(self: Server, o: Occurrences, newName: String): Result[Renaming, String]
-    if o.sym is None then return Err("there is nothing to rename here")
-    let sym := o.sym.value()
+    let sym := if o.sym is Some(v) then v else return Err("there is nothing to rename here")
     if o.std then return Err("{sym.describe()} is in a standard unit")
     if sym.kind = Kind.UnitSym then
         return Err("units are renamed by renaming their files")
@@ -852,8 +849,7 @@ function callSig(self: ref Env, sym: ref Symbol, path: String): Option[Sig]
 { One signature: its label, the offsets of each parameter in it, and its documentation. }
 function signatureInfo(self: Analysis, env: ref Env, sym: ref Symbol, path: String): Option[String]
     let found := env.callSig(sym, path)
-    if found is None then return None
-    let g := found.value()
+    let g := if found is Some(v) then v else return None
     var label := sym.name
     if g.tparams.length() > 0 then
         let names := for tp in g.tparams do tp.name
@@ -988,9 +984,8 @@ function visibleRoutines(self: Analysis, path: String): List[ref Symbol]
   value of that type (§6.6). Those for what a `ref` refers to come after those for the `ref`, and
   those that the variants of a union share, each of a variant's, at the end (§4.7). }
 export function acceptorsOf(self: Analysis, path: String, ty: Type): List[ref Symbol]
-    if self.checked.env is None then return []
+    let env := if self.checked.env is Some(v) then v else return []
     var own := self.takersOf(path, ty)
-    let env := self.checked.env.value()
     if env.referred(ty) is Some(t) then
         let through := for sym in self.takersOf(path, t) do if sym.takesThis() and not own.containsSym(sym) then sym
         return concat(concat(own, through), self.sharedBy(path, t))
@@ -1061,8 +1056,7 @@ function calledAs(self: ref Env, sym: ref Symbol, t: Type): String
 { The routines `path` sees whose first parameter takes a `ty` as it is. }
 function takersOf(self: Analysis, path: String, ty: Type): List[ref Symbol]
     var out: List[ref Symbol] := []
-    if self.checked.env is None then return out
-    let env := self.checked.env.value()
+    let env := if self.checked.env is Some(v) then v else return out
     for sym in self.visibleRoutines(path) do
         let g := env.sig(sym)
         if g.params.length() > 0 then
@@ -1101,8 +1095,7 @@ function enclosingRoutine(self: Analysis, path: String, offset: Integer): Option
   of its type parameter ask for, and the routines that take it first and may be called with the dot (SPEC §6.6), fields first; those that change it only if it
   isn't a `let` or the like, or if what they change is what a `ref` refers to. }
 procedure members(var self: Completions, a: Analysis, path: String, receiver: ref Symbol)
-    if a.checked.env is None then return
-    let env := a.checked.env.value()
+    let env := if a.checked.env is Some(v) then v else return
     if receiver.kind = Kind.UnitSym then
         for u in a.checked.resolved.units do
             if u.name = receiver.name then
@@ -1128,8 +1121,7 @@ procedure members(var self: Completions, a: Analysis, path: String, receiver: re
                         self.offer(a, sym: m, rank: "0")
         return
     let t := env.symTypes.get(receiver.id)
-    if t is None then return
-    let ty := t.value()
+    let ty := if t is Some(v) then v else return
     let holder := if ty is RefT(r) then r else ty
     if holder.namedSym() is Some(owner) then
         for _, m in owner.members do
@@ -1204,15 +1196,14 @@ procedure names(var self: Completions, a: Analysis, path: String, offset: Intege
   `start`: the variants or members of the matched type, also of units the document doesn't
   use. A name that two variants have is offered with its unit (SPEC §7.6). }
 procedure labelNames(var self: Completions, a: Analysis, path: String, t: Text, start: Integer)
-    if a.checked.env is None then return
-    let env := a.checked.env.value()
+    let env := if a.checked.env is Some(found) then found else return
     let tokens := lex(t.str, file: path).tokens
     var outer: List[String] := []
     let subject := tokens.labelSubject(start: tokens.patternStart(start, var outer))
-    if subject is None then return
-    let sym := a.subjectSym(path, subject.value())
-    if sym is None then return
-    var ty := env.typeOfSym(sym.value())
+    let asked := if subject is Some(v) then v else return
+    let sym := a.subjectSym(path, asked)
+    let target := if sym is Some(v) then v else return
+    var ty := env.typeOfSym(target)
     if ty is Some(FuncT(ft)) then
         ty := Some(ft.result)
     if ty is None then return
@@ -1333,8 +1324,8 @@ procedure directiveNames(var self: Completions, a: Analysis, path: String, insid
 
 function completion(self: Server, path: String, params: JsonValue): String
     let text := self.texts.get(path)
-    if text is None then return "[]"
-    let t := textOf(text.value())
+    let source := if text is Some(v) then v else return "[]"
+    let t := textOf(source)
     let pos := params.field("position")
     let line := pos.field("line").integer().getOr(0) + 1
     if line > t.lineStarts.length() then return "[]"
@@ -1487,7 +1478,7 @@ function documentSymbol(self: Text, sym: ref Symbol): String
 function documentSymbols(self: Server, path: String): String
     let a := self.analyze(path)
     let t := a.texts.get(path)
-    if t is None then return "[]"
+    let source := if t is Some(v) then v else return "[]"
     var parts: List[String] := []
     for r in a.checked.resolved.checker.index.refs do
         if not r.isDef or r.file <> path or r.targets.length() <> 1 then continue
@@ -1496,7 +1487,7 @@ function documentSymbols(self: Server, path: String): String
         if sym.node is Signature(_) then
             top := false
         if top and sym.span is Some(_) then
-            parts.add(t.value().documentSymbol(sym))
+            parts.add(source.documentSymbol(sym))
     return "[{parts.join(separator: ",")}]"
 
 { ----------------------------------------------------------------------- inlay hints }
@@ -1722,21 +1713,18 @@ export function implementationsOf(self: Server, first: Analysis, sym: ref Symbol
     if sym.span is Some(_) then
         if sym.kind = Kind.TraitSym then
             target := Some(sym)
-        else if sym.kind.isRoutine() and first.checked.env is Some(_) then
-            if first.checked.env.value().owner.get(sym.id) is Some(o) then
+        else if sym.kind.isRoutine() and first.checked.env is Some(env) then
+            if env.owner.get(sym.id) is Some(o) then
                 if o.kind = Kind.TraitSym then
                     target := Some(o)
                     member := Some(sym)
-    if target is None then return out
-    let tr := target.value()
+    let tr := if target is Some(v) then v else return out
     var seen: Set[String] := []
     for open in self.searched(first.fileOf()) do
         let a := self.analyze(open)
-        if a.checked.env is None then continue
-        let env := a.checked.env.value()
+        let env := if a.checked.env is Some(v) then v else continue
         let here := env.defSym(tr.file, tr.span.value())
-        if here is None then continue
-        let traitSym := here.value()
+        let traitSym := if here is Some(v) then v else continue
         var std: Set[String] := []
         var home: Option[ref Unit] := None
         for u in a.checked.resolved.units do
@@ -1744,11 +1732,11 @@ export function implementationsOf(self: Server, first: Analysis, sym: ref Symbol
                 std.add(u.path)
             if u.path = open then
                 home := Some(u)
-        if home is None then continue
-        let tc := env.checker(home.value())
+        let unitOf := if home is Some(v) then v else continue
+        let tc := env.checker(unitOf)
         var index := 0
         for m in env.decl(traitSym).routines do
-            if member is Some(_) and m.name = member.value().name then break
+            if member is Some(named) and m.name = named.name then break
             index := index + 1
         for r in a.checked.resolved.checker.index.refs do
             if not r.isDef or r.targets.length() <> 1 or r.file in std or r.targets[0].kind <> Kind.TypeSym then
@@ -1850,8 +1838,7 @@ export function instancesOf(self: Server, target: ref Symbol, from: String := ""
     if target.span is None then return out
     for open in self.searched(from) do
         let a := self.analyze(open)
-        if a.checked.env is None then continue
-        let env := a.checked.env.value()
+        let env := if a.checked.env is Some(v) then v else continue
         if env.defSym(target.file, target.span.value()) is Some(sym) then
             for i in env.instancesIn() do
                 let key := "{i.file}:{i.span.start}"
@@ -1873,8 +1860,8 @@ export function callersOf(self: Server, target: ref Symbol, from: String := ""):
     var seen: Set[String] := []
     for open in self.searched(from) do
         let a := self.analyze(open)
-        if a.checked.env is None then continue
-        if a.checked.env.value().defSym(target.file, target.span.value()) is Some(sym) then
+        let env := if a.checked.env is Some(v) then v else continue
+        if env.defSym(target.file, target.span.value()) is Some(sym) then
             for r in a.checked.resolved.checker.index.references(sym) do
                 let key := "{r.file}:{r.span.start}"
                 if r.isDef or key in seen or not (r.file in a.texts) then
@@ -1882,8 +1869,8 @@ export function callersOf(self: Server, target: ref Symbol, from: String := ""):
                 seen.add(key)
                 let caller := a.callerAt(r.file, offset: r.span.start)
                 var group := r.file
-                if caller is Some(_) then
-                    group := "{caller.value().file}:{caller.value().span.value().start}"
+                if caller is Some(outer) then
+                    group := "{outer.file}:{outer.span.value().start}"
                 if not (group in slot) then
                     slot[group] := out.length()
                     out.add(Calls(sym: caller, file: r.file, spans: [], analysis: a))
@@ -1970,8 +1957,8 @@ function workspaceSymbols(self: Server, query: String): String
 { A fold for each line followed by more deeply indented lines, up to the last of them. }
 function foldingRanges(self: Server, path: String): String
     let text := self.texts.get(path)
-    if text is None then return "[]"
-    let lines := Source::normalize(text.value()).split("\n")
+    let source := if text is Some(v) then v else return "[]"
+    let lines := Source::normalize(source).split("\n")
     var indents: List[Integer] := []
     for l in lines do
         if l.trim() = "" then
@@ -1999,8 +1986,7 @@ function foldingRanges(self: Server, path: String): String
 function codeActions(self: Server, path: String, params: JsonValue): String
     let a := self.analyze(path)
     let t := a.texts.get(path)
-    if t is None then return "[]"
-    let text := t.value()
+    let text := if t is Some(v) then v else return "[]"
     let r := params.field("range")
     let first := r.field("start").field("line").integer().getOr(0) + 1
     let last := r.field("end").field("line").integer().getOr(0) + 1

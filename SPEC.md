@@ -4239,6 +4239,12 @@ let runtime := case runtimeOf(request) of
 let size := if line = "" then continue else line.byteLength()
 ```
 
+So the check of an `Option` that leaves gives the value too: `let n := if o is Some(v) then v else return 0`. `W0824` is for a check
+and then `o.value()`, which asks the same again and could panic: after an `if o is None then` that leaves, in the branch of
+`if o is Some(_) then` or after its `and`, and in the `else` of `if o is None then`. The same goes for a `Result`. It is said only of a variable or a field
+of one that isn't reached through a `ref` and doesn't change in between, and not for `a is None or b is None`, which tests several
+at once. The fix is there where the value has a name: in the label, or in a `let x := o.value()` right after the check.
+
 **Branches as blocks.** A branch of an `if` expression, or an arm of a `case` expression, may be
 an indented block below its `then`, `else` or label, of any statements, as the branch of a
 statement is. Its last line gives the branch's value, or leaves with `return`, `continue` or
@@ -7941,6 +7947,7 @@ run` or `pst test`.
 | `W0820` | a branch of an `if` or `case` expression, or the body of a `for` expression, written as a block of more than 10 lines (§9.3, §9.4): a routine of its own reads better |
 | `W0821` | a `var` that only copies a field, or what an `Option` or another variant holds, is changed and is put back into it (§6.2); fix: change the field itself, `var self.buffer`, or name its place, `o is Some(var l)` |
 | `W0822` | a routine that calls itself on every way through it, so that it never ends (§6.7), often as its name hides one of a unit in `uses` that was meant: another name for it, or the unit before the call |
+| `W0824` | `value()` of an `Option` or `Result` after a check that has asked whether it holds a value (§9.3): the check can give the value, `let x := if o is Some(v) then v else return 0`; fix where a name for it is there already |
 
 ---
 

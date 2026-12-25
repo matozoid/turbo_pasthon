@@ -2164,8 +2164,8 @@ procedure addFields(
     for f in fs do
         let fsym := self.defSym(file, f.name.span)
         var exported := false
-        if fsym is Some(_) then
-            exported := fsym.value().exported
+        if fsym is Some(field) then
+            exported := field.exported
         d.fields.add(FieldInfo(
             sym: fsym,
             name: f.name.name,
@@ -3836,8 +3836,7 @@ function conversionTarget(self: ref Env, c: Call, file: String): Option[Type]
   counterpart in the type. }
 function fixedConversion(self: ref Env, c: Call, file: String, home: Integer): Fixed
     let target := self.conversionTarget(c, file)
-    if target is None then return notFixed()
-    let t := target.value()
+    let t := if target is Some(held) then held else return notFixed()
     let x := c.args[0].value
     let v := self.fixedOf(x, file, home: home, want: if x.isLiteral() then t.numberName() else "")
     if v.kind = "" then return v
@@ -4301,8 +4300,7 @@ procedure besideSystem(self: TC, sym: ref Symbol, span: Span)
 
 procedure checkTypeDecl(self: ref TC, d: TypeDecl)
     let found := self.symAt(d.name.span)
-    if found is None then return
-    let sym := found.value()
+    let sym := if found is Some(held) then held else return
     self.besideSystem(sym, d.name.span)
     let info := self.env.decl(sym)
     self.constBounds(info.params)
@@ -4566,8 +4564,7 @@ procedure constPointers(self: TC, s: ref Symbol, g: Signature)
 procedure routine(self: ref TC, r: Routine)
     self.noConst(r.sig)
     let found := self.symAt(r.sig.name.span)
-    if found is None then return
-    let sym := found.value()
+    let sym := if found is Some(held) then held else return
     self.tparams := self.env.sig(sym).tparams
     let g := self.signature(sym)
     for p in g.params do
@@ -4603,6 +4600,7 @@ procedure routine(self: ref TC, r: Routine)
             self.paramCopy(r, v)
             self.fieldCopy(r, i)
     self.heldCopies(r, r.body.stmts)
+    self.askedTwice(r)
     if not self.failedSince(before) then self.endless(sym, r)
     self.tparams := []
     self.inRoutine := false
@@ -4923,8 +4921,8 @@ procedure walkChildren(self: ref TC, e: Expr)
                     FormatPart(f):
                         self.walkExpr(f.value, none)
                         self.walkExpr(f.width, none)
-                        if f.decimals is Some(_) then
-                            self.walkExpr(f.decimals.value(), none)
+                        if f.decimals is Some(decimals) then
+                            self.walkExpr(decimals, none)
         ListLit(x):
             for i in x.items do
                 self.walkExpr(i, none)
@@ -5618,8 +5616,8 @@ function exitEdits(self: TC): Option[List[Edit]]
   `return f()` is `try f()`, and then a `return` if it isn't at the end. An `Err` stays. }
 function exitEdit(self: TC, x: Exit): Option[List[Edit]]
     let r := x.stmt
-    if r.value is None then return Some([])
-    let v := r.value.value().unparen()
+    let result := if r.value is Some(v) then v else return Some([])
+    let v := result.unparen()
     let t := self.types.getOr(v.exprId(), default: noType())
     if self.env.isSysType(t, "Err") or self.onlyErrs(v) then return Some([])
     var tried := v
@@ -6007,8 +6005,7 @@ function formHead(
     values: List[Expr],
 ): Option[FormHead]
     let plain := FormHead(start: at.start, col: at.col, text: "{x.name} := ")
-    if not (before is Some(_)) then return Some(plain)
-    let v := before.value()
+    let v := if before is Some(held) then held else return Some(plain)
     if v.name.name <> x.name or not (self.symAt(v.name.span) = Some(x)) then
         return Some(plain)
     for c in conds do
@@ -6386,8 +6383,7 @@ procedure fieldCopy(self: TC, r: Routine, i: Integer)
         if back is None and r.body.stmts[j] is Assign(a) and a.value is Name(n) and n.name = y.name then
             if self.text(a.target.exprSpan()) = place then
                 back := Some(a)
-    if back is None then return
-    let a := back.value()
+    let a := if back is Some(held) then held else return
     let from := v.span.end
     let upTo := a.span.start
     if self.changed.getOr(y.id, default: -1) < from or self.changed.getOr(y.id, default: -1) > upTo then return
@@ -6595,6 +6591,273 @@ function isStraight(self: TC, copy, back: Span): Boolean
         return false
     let between := self.src.sub(copy.end, end: back.start)
     return not ["return", "try", "break", "continue", "halt"].any(word => between.holdsWord(word))
+
+{ ------------------------------------------------------- `value()` after a check }
+
+type
+    { That the `Option` or `Result` in `place` holds a value, by a check of it that comes before. }
+    Asked = record
+        { `o` or `p.store`, as written, and the variable that it starts at. }
+        place: String
+        root: ref Symbol
+        { `Some` or `Ok`. }
+        variant: String
+        how: AskedHow
+        check: IsExpr
+        { Where it holds from. }
+        from: Integer
+        { For `AskedHow.Guard`: the `if` whose branch leaves; the statement after it; else the first of the branch. }
+        guard: Option[If] := None
+        next: Option[Stmt] := None
+        { The calls of `value()` that ask again. }
+        uses: List[Span] := []
+
+    { After an `if` that leaves without a value, in the branch where there is one, or in the `else` of the other. }
+    AskedHow = (Guard, Branch, Otherwise)
+
+{ W0824 in `r` for `o.value()` where a check before it could have given the value (SPEC §9.3, #477), once for each check. }
+procedure askedTwice(self: ref TC, r: Routine)
+    var asked: List[ref Asked] := []
+    self.askedInBlock([], r.body.stmts, var asked)
+    for a in asked do
+        if a.uses.length() > 0 then self.sayAsked(a, r)
+
+{ Notes the calls of `value()` in `stmts` on what is in `known`, and adds what the checks in them tell to `all`. }
+procedure askedInBlock(self: ref TC, known: List[ref Asked], stmts: List[Stmt], var all: List[ref Asked])
+    for i, st in stmts.indexed() do
+        let after := if i + 1 < stmts.length() then Some(stmts[i + 1]) else None
+        case st of
+            If(x):
+                var others := known
+                for b in x.branches do
+                    self.askedIn(others, b.cond, var all, names: true)
+                    let yes := self.told(b.cond, true, AskedHow.Branch, b.body.stmts.first())
+                    all.append(yes)
+                    self.askedInBlock(concat(others, yes), b.body.stmts, var all)
+                    let no := self.told(b.cond, false, AskedHow.Otherwise, None)
+                    all.append(no)
+                    others := concat(others, no)
+                if x.elseBody is Some(b) then
+                    self.askedInBlock(others, b.stmts, var all)
+                else if x.branches.length() = 1 and x.branches[0].body.stmts.endsAway() then
+                    let left := self.told(x.branches[0].cond, false, AskedHow.Guard, after)
+                    for a in left do
+                        a.guard := Some(x)
+                        a.from := x.span.end
+                    all.append(left)
+                    known := concat(known, left)
+            Case(x):
+                for e in st.ownExprs() do self.askedIn(known, e, var all)
+                for arm in x.arms do self.askedInBlock(known, arm.body.armStmts(), var all)
+            While(x):
+                let kept := self.unchangedIn(known, x.span)
+                self.askedIn(kept, x.cond, var all, names: true)
+                let yes := self.told(x.cond, true, AskedHow.Branch, x.body.stmts.first())
+                all.append(yes)
+                self.askedInBlock(concat(kept, yes), x.body.stmts, var all)
+            Repeat(x): self.askedInBlock(self.unchangedIn(known, x.span), x.body.stmts, var all)
+            ForRange(x):
+                for e in st.ownExprs() do self.askedIn(known, e, var all)
+                self.askedInBlock(self.unchangedIn(known, x.span), x.body.stmts, var all)
+            ForIn(x):
+                self.askedIn(known, x.iterable, var all)
+                self.askedInBlock(self.unchangedIn(known, x.span), x.body.stmts, var all)
+            else:
+                for e in st.ownExprs() do self.askedIn(known, e, var all)
+
+{ Notes the calls of `value()` in the expression `e`. A lambda runs at another time, so what is in one isn't looked at.
+  With `names`, `e` is a condition, in which a label can name the value (`E0809`). }
+procedure askedIn(self: ref TC, known: List[ref Asked], e: Expr, var all: List[ref Asked], names: Boolean := false)
+    case e of
+        Lambda(_): return
+        ForExpr(x): self.askedInBlock(known, [x.loop], var all)
+        BlockValue(x):
+            self.askedInBlock(known, x.body.stmts, var all)
+            self.askedIn(known, x.value, var all)
+        Binary(b):
+            self.askedIn(known, b.left, var all, names)
+            let yes := if names and b.op = "and" then self.told(b.left, true, AskedHow.Branch, None) else []
+            all.append(yes)
+            self.askedIn(concat(known, yes), b.right, var all, names)
+        IfExpr(x):
+            var others := known
+            for b in x.branches do
+                self.askedIn(others, b.cond, var all, names: true)
+                let yes := self.told(b.cond, true, AskedHow.Branch, None)
+                let no := self.told(b.cond, false, AskedHow.Otherwise, None)
+                all.append(yes)
+                all.append(no)
+                self.askedIn(concat(others, yes), b.value, var all)
+                others := concat(others, no)
+            if x.hasElse then self.askedIn(others, x.elseValue, var all)
+        else:
+            if self.valueOf(e) is Some(v) then self.askedAgain(known, v.first, v.second, e.exprSpan())
+            for k in e.exprKids() do self.askedIn(known, k, var all)
+
+{ Notes `span`, a call of `value()` on `place`, at the last check in `known` that told of it. }
+procedure askedAgain(self: TC, known: List[ref Asked], place, variant: String, span: Span)
+    for i := known.length() - 1 downto 0 do
+        let a := known[i]
+        if a.place <> place or a.variant <> variant then continue
+        if not self.changes.any(c => c.first.id = a.root.id and c.second > a.from and c.second < span.end) then
+            a.uses.add(span)
+        return
+
+{ For `o.value()` of an `Option` or `Result`: `o` as written, and `Some` or `Ok`. }
+function valueOf(self: TC, e: Expr): Option[Pair[String, String]]
+    let c := (if e is Call(x) and x.args.length() = 0 then x else return None)
+    let f := (if c.callee is FieldAccess(x) and x.name.name = "value" then x else return None)
+    let t := self.types.getOr(f.target.exprId(), default: noType())
+    let variant := (
+        if self.env.isSysType(t, "Option") then "Some"
+        else if self.env.isSysType(t, "Result") then "Ok"
+        else return None
+    )
+    return Some(Pair(first: self.text(f.target.exprSpan()), second: variant))
+
+{ What the condition `e` tells of places that hold a value when it is `truth`. Several at once, `a is None or b is None`, aren't told
+  of when it is false: each would need an `if` of its own. }
+function told(self: TC, e: Expr, truth: Boolean, how: AskedHow, next: Option[Stmt]): List[ref Asked]
+    case e.unparen() of
+        Unary(u): return if u.op = "not" then self.told(u.operand, not truth, how, next) else []
+        Binary(b):
+            if not truth or b.op <> "and" then return []
+            return concat(self.told(b.left, true, how, next), self.told(b.right, true, how, next))
+        IsExpr(x):
+            let name := case x.label of
+                VariantLabel(v): v.variant.parts.last().getOr("")
+                ValueLabel(v): if v.value is Name(n) then n.name else ""
+                else: ""
+            let variant := case name of
+                "Some": if truth then "Some" else ""
+                "Ok": if truth then "Ok" else ""
+                "None": if truth then "" else "Some"
+                "Err": if truth then "" else "Ok"
+                else: ""
+            if variant = "" then return []
+            let root := (if self.ownPlace(x.subject) is Some(s) then s else return [])
+            let place := self.text(x.subject.exprSpan())
+            return [new(Asked(
+                place: place,
+                root: root,
+                variant: variant,
+                how: how,
+                check: x,
+                from: x.span.end,
+                next: next,
+            ))]
+        else: return []
+
+{ The variable that `e` is, or a field of it is, without a `ref` on the way, through which it could change unseen. }
+function ownPlace(self: TC, e: Expr): Option[ref Symbol]
+    let root := (if e.rootName() is Name(n) then n else return None)
+    if not (e.unparen() is Name(_)) and e.firstField() is None then return None
+    let path := (if self.placePath(e) is Some(p) and p.length() > 0 then p else return None)
+    if path[0].startsWith("ref ") then return None
+    let s := (if self.refAt(root.span) is Some(rf) and rf.targets.length() = 1 then rf.targets[0] else return None)
+    return if s.kind.isLocal() then Some(s) else None
+
+{ Those of `known` whose variable doesn't change in the loop at `span`. }
+function unchangedIn(self: TC, known: List[ref Asked], span: Span): List[ref Asked]
+    return for a in known do if not self.changes.any(
+        c => c.first.id = a.root.id and c.second >= span.start and c.second < span.end,
+    ) then a
+
+{ Whether `self`, the statements of a branch, ends with `return`, `break` or `continue`. }
+function endsAway(self: List[Stmt]): Boolean
+    return case self.last() of
+        Some(s): s is Return(_) or s is Break(_) or s is Continue(_)
+        None: false
+
+{ W0824 for `a`, with its fix where a name for the value is there already. }
+procedure sayAsked(self: TC, a: ref Asked, r: Routine)
+    let place := a.place
+    let line := a.check.span.line
+    let named := if a.check.label.bindingOf() is Some(b) and self.isWhole(a.check.label) then b.name else ""
+    let own := (
+        if a.next is Some(VarDecl(d)) and d.value.exprSpan() = a.uses[0] then d.name.name
+        else if place = "x" then "y"
+        else "x"
+    )
+    let form := case a.how of
+        Guard: self.guardForm(a, own, if own = "v" then "held" else "v")
+        Branch: (
+            if named <> "" then "'{named}' is that value already"
+            else "name it in the check, '{place} is {a.variant}(x)'"
+        )
+        Otherwise: "ask the other way round, 'if {place} is {a.variant}(x) then', with this in that branch"
+    self.warn(
+        a.uses[0],
+        "W0824",
+        "line {line} has asked whether '{place}' holds a value, and 'value()' asks it again: {form}",
+        fixes: if self.askedFix(a, named, r) is Some(f) then [f] else [],
+    )
+
+{ Whether the name in `label` is that of all that the variant holds, and not of a part, as in `Ok(Some(x))`. }
+function isWhole(self: TC, label: Label): Boolean
+    return if label is VariantLabel(v) then v.inner.length() = 0 else false
+
+{ How `a`, a check that leaves, is written so that it gives the value the name `x`; `v` is the name in the label. }
+function guardForm(self: TC, a: ref Asked, x, v: String): String
+    let body := a.guard.value().branches[0].body.stmts
+    let leave := (
+        if body.length() = 1 and body[0].stmtSpan().line = body[0].stmtSpan().endLine then self.text(body[0].stmtSpan())
+        else "..."
+    )
+    if a.variant = "Some" then
+        return "let the check give it, 'let {x} := if {a.place} is Some({v}) then {v} else {leave}'"
+    if a.check.label.bindingOf() is Some(e) and leave = "return Err({e.name})" then
+        return "'let {x} := try {a.place}' does both"
+    return "let the check give it, 'let {x} := case {a.place} of' with the arms 'Ok({v}): {v}' and 'Err(...): {leave}'"
+
+{ The fix of W0824: the name that the label has; or that of `let x := o.value()` where it comes right after the check, which then
+  gives it. }
+function askedFix(self: TC, a: ref Asked, named: String, r: Routine): Option[Fix]
+    if a.how = AskedHow.Branch and named <> "" then
+        return Some(Fix(description: "write '{named}'", edits: for u in a.uses do Edit(span: u, text: named)))
+    let v := (if a.next is Some(VarDecl(d)) and d.declType is None then d else return None)
+    if v.value.exprSpan() <> a.uses[0] or self.src.sub(v.span.end, end: v.span.end + 1) <> "\n" then return None
+    var edits := for u in a.uses.skip(1) do Edit(span: u, text: v.name.name)
+    edits.add(self.lineOf(v.span))
+    if a.how = AskedHow.Branch then
+        { The label can't name it for a `var`, and the branch needs another statement. }
+        let lb := (if a.check.label is VariantLabel(x) and x.inner.length() = 0 then x else return None)
+        if v.mutable or a.uses.length() = 1 and self.isOnly(r.body.stmts, v) then return None
+        edits.add(Edit(span: lb.binding.span, text: v.name.name))
+        return Some(Fix(description: "write '{a.place} is {a.variant}({v.name.name})'", edits: edits))
+    let g := (if a.how = AskedHow.Guard and a.guard is Some(x) then x else return None)
+    let body := g.branches[0].body.stmts
+    if a.variant <> "Some" or body.length() <> 1 or self.src.sub(g.span.end, end: v.span.start).trim() <> "" then
+        return None
+    let leave := self.text(body[0].stmtSpan())
+    let whole := self.text(r.span)
+    let inner := (
+        if ["v", "held", "found", "given"].find(w => not whole.holdsWord(w)) is Some(w) then w
+        else return None
+    )
+    let word := if v.mutable then "var" else "let"
+    let made := "{word} {v.name.name} := if {a.place} is Some({inner}) then {inner} else {leave}"
+    if leave.find("\n") is Some(_) or self.src.sub(g.span.start, end: g.span.end).find("\{") is Some(_) then return None
+    edits.add(Edit(span: g.span, text: made))
+    return Some(Fix(description: "write '{made}'", edits: edits))
+
+{ Whether `v` is the only statement of its block, somewhere in `stmts`. }
+function isOnly(self: TC, stmts: List[Stmt], v: VarDecl): Boolean
+    if stmts.length() = 1 and stmts[0].stmtSpan() = v.span then return true
+    for st in stmts do
+        let inside := case st of
+            If(x): concat(
+                for b in x.branches do self.isOnly(b.body.stmts, v),
+                if x.elseBody is Some(b) then [self.isOnly(b.stmts, v)] else [],
+            )
+            Case(x): for arm in x.arms do self.isOnly(arm.body.armStmts(), v)
+            While(x): [self.isOnly(x.body.stmts, v)]
+            Repeat(x): [self.isOnly(x.body.stmts, v)]
+            ForRange(x): [self.isOnly(x.body.stmts, v)]
+            ForIn(x): [self.isOnly(x.body.stmts, v)]
+            else: []
+        if inside.any(b => b) then return true
+    return false
 
 { W0822: every way through the routine `r` calls `own`, its symbol, again before it leaves, so that
   it never ends (SPEC §6.7). Where a unit in use has a routine that the name fits too, that one was
@@ -7091,14 +7354,14 @@ procedure caseLabels(self: ref TC, var info: CaseInfo, labels: List[Label])
                 if info.kind = "enum" then
                     let lo := self.namedLabel(var info, r.low, false)
                     let hi := self.namedLabel(var info, r.high, false)
-                    if lo is Some(_) and hi is Some(_) then
-                        let a := info.members.indexOf(lo.value()).value()
-                        let b := info.members.indexOf(hi.value()).value()
+                    if lo is Some(low) and hi is Some(high) then
+                        let a := info.members.indexOf(low).value()
+                        let b := info.members.indexOf(high).value()
                         if a > b then
                             self.fail(
                                 r.span,
                                 "E0606",
-                                "empty range: '{lo.value()}' comes after '{hi.value()}'",
+                                "empty range: '{low}' comes after '{high}'",
                             )
                         for i := a to b do
                             self.cover(var info, r.span, info.members[i], info.members[i])
@@ -7681,11 +7944,11 @@ function interp(self: ref TC, x: InterpString): Type
                             "E0423",
                             "only an integer is padded with zeros, not {t.show()}{if f.decimals is Some(_) then " with decimals" else ""}",
                         )
-                if f.decimals is Some(_) then
-                    _ := self.check(f.decimals.value(), integerT())
+                if f.decimals is Some(decimals) then
+                    _ := self.check(decimals, integerT())
                     if not t.hasError() and not t.isReal() then
                         self.fail(
-                            f.decimals.value().exprSpan(),
+                            decimals.exprSpan(),
                             "E0422",
                             "only a real is written with decimals, not {t.show()}",
                         )
@@ -7695,9 +7958,9 @@ function interp(self: ref TC, x: InterpString): Type
 function printable(self: ref TC, e: Expr): Type
     let t := self.value(e, noType())
     let printable := self.env.sys("Printable")
-    if printable is Some(_) then
+    if printable is Some(asked) then
         var s: Subst := [:]
-        if not self.satisfies(t, TraitT(sym: printable.value(), args: []), var s, [], 0) then
+        if not self.satisfies(t, TraitT(sym: asked, args: []), var s, [], 0) then
             self.fail(e.exprSpan(), "E0421", "{t.show()} can't be shown in a string: it isn't Printable ({self.why})")
     return t
 
@@ -9057,22 +9320,22 @@ function withIn(self: TC, span: Span, args: List[Expr], t: Type): Option[Fix]
   type of its branches. A branch that is itself an `Option` needs an `else` (E0810). }
 function optionOfBranches(self: ref TC, x: IfExpr, values: List[Expr], expected: Type): Type
     let opt := self.env.sys("Option")
-    if opt is None then return errorT()
+    let option := if opt is Some(v) then v else return errorT()
     var inner := noType()
     if expected is NamedT(n) then
-        if n.sym = opt.value() and n.args.length() = 1 then
+        if n.sym = option and n.args.length() = 1 then
             inner := n.args[0]
     let t := self.branches(values, inner, x.span, hint: x.id in self.hinted)
     if t.hasError() or t = voidT() then return errorT()
     if t is NamedT(n) then
-        if n.sym = opt.value() then
+        if n.sym = option then
             self.fail(
                 x.span,
                 "E0810",
                 "this 'if' gives {t.show()} without 'else', which would be an Option of an Option; write 'else None'",
             )
             return errorT()
-    return opt.value().named([t])
+    return option.named([t])
 
 { The branches `values` in the order to type them in: after a `try`, those that tell the
   type of their value go first (`triedRank`). }
@@ -9305,8 +9568,8 @@ function ofType(self: TC, e: Expr): Boolean
 function typeArgs(self: TC, ix: Index): Option[List[Type]]
     if not self.ofType(ix.target) then
         let span := self.instSpan(ix.target)
-        if span is None then return None
-        let r := self.refAt(span.value())
+        let at := if span is Some(v) then v else return None
+        let r := self.refAt(at)
         if r is None or r.value().targets.length() = 0 then return None
         let s := r.value().targets[0]
         if not (s.kind.isRoutine() or s.kind = Kind.TypeSym) then return None
@@ -9383,9 +9646,9 @@ function index(self: ref TC, ix: Index, expected: Type): Type
                     self.fail(x.itemSpan(), "E0315", "'{name}' takes values, not types")
                     return errorT()
         let site := OpCall(span: ix.span, id: ix.id, opSpan: ix.span, name: name, cands: ops)
-        if setting is None then
+        let made := if setting is Some(v) then v else
             return self.opCall(site, [self.given(ix.target, t, isVar: false)], keys, expected)
-        keys.add(setting.value())
+        keys.add(made)
         _ := self.opCall(site, [self.given(ix.target, t, isVar: true)], keys, noType())
         self.setDone := true
         return noType()
@@ -10366,10 +10629,10 @@ function call(self: ref TC, req: CallReq): Type
         self.givenIters(req, m, mr)
     self.finish(req.e, req.name, m, req.refSpan)
     self.calls[req.e.id] := m
-    if m.sig.sym is Some(_) and m.sig.tparams.length() > 0 then
+    if m.sig.sym is Some(called) and m.sig.tparams.length() > 0 then
         let targs := for tp in m.sig.tparams do tp.param().subst(m.s)
         self.env.calls.add(Instance(
-            sym: m.sig.sym.value(),
+            sym: called,
             args: targs,
             file: self.file,
             span: req.refSpan.getOr(req.e.span),
@@ -11861,8 +12124,7 @@ function sameCall(self: ref TC, req: CallReq, m: Match, r: MatchReq, without: Li
 { W0814 for the loop `s` over an `xs.iter()`, of type `t`, if one over `xs` is the same. }
 procedure loopedIter(self: ref TC, s: ForIn, t: Type)
     let found := if self.c.isAsked(self.home) then self.iterCall(s.iterable) else None
-    if found is None then return
-    let x := found.value()
+    let x := if found is Some(v) then v else return
     if x.through then return
     if s.vars.length() > 1 then
         { More variables take the items of `entries`, if there is one. }
@@ -11998,8 +12260,7 @@ procedure varOverlap(self: TC, args: List[CArg])
     var seenExpr: List[Expr] := []
     for a in args do
         let found := self.placePath(a.expr)
-        if found is None then continue
-        let path := found.value()
+        let path := if found is Some(v) then v else continue
         for j := 0 to seen.length() - 1 do
             let opath := seen[j]
             let n := minInt(path.length(), opath.length())
@@ -12023,10 +12284,7 @@ procedure varOverlap(self: TC, args: List[CArg])
   change: in `ui.put(parent, ui.label("x"))`, `put` gets the `ui` without the
   label. The places compare as for E0523: `p.x` and `var p.y` are separate. }
 procedure staleReads(self: ref TC, m: Match)
-    var args: List[CArg] := []
-    for slot in m.slots do
-        if slot is Some(_) and not slot.value().isVar then
-            args.add(slot.value())
+    var args := for slot in m.slots do if slot is Some(given) and not given.isVar then given
     for a in m.extra do
         if not a.isVar then
             args.add(a)
@@ -12036,13 +12294,13 @@ procedure staleReads(self: ref TC, m: Match)
         self.nestedVarArgs(args[j].expr, var changed)
         for w in changed do
             let place := self.placePath(w)
-            if place is None then continue
+            let written := if place is Some(v) then v else continue
             for i := 0 to j - 1 do
                 var reads: List[Expr] := []
                 self.placesRead(args[i].expr, var reads)
                 for r in reads do
                     let read := self.placePath(r)
-                    if read is Some(_) and overlap(read.value(), place.value()) then
+                    if read is Some(from) and overlap(from, written) then
                         self.fail(
                             r.exprSpan(),
                             "E0525",
@@ -12125,8 +12383,8 @@ function placePath(self: TC, e: Expr): Option[List[String]]
             return self.placePath(p.inner)
         Name(n):
             let r := self.refAt(n.span)
-            if r is Some(_) and r.value().targets.length() = 1 then
-                let sym := r.value().targets[0]
+            if r is Some(found) and found.targets.length() = 1 then
+                let sym := found.targets[0]
                 if self.env.inPlace.get(sym.id) is Some(subject) then
                     if self.placePath(subject) is Some(p) then
                         var path := p
@@ -12148,8 +12406,7 @@ function extend(self: TC, target: Expr, step: String): Option[List[String]]
     var b := self.pointee(target)
     if b is None then
         b := self.placePath(target)
-    if b is None then return None
-    var path := b.value()
+    var path := if b is Some(v) then v else return None
     path.add(step)
     return Some(path)
 
@@ -12282,14 +12539,14 @@ procedure keptInPlace(self: TC, known: List[Ident], exprs: List[Expr], stmts: Li
         self.nestedVarArgs(e, var changed)
     for name in known do
         let sym := self.symAt(name.span)
-        if sym is None then continue
-        let subject := self.env.inPlace.get(sym.value().id)
-        if subject is None then continue
-        let inside := self.placePath(subject.value())
-        if inside is None then continue
+        let bound := if sym is Some(v) then v else continue
+        let subject := self.env.inPlace.get(bound.id)
+        let looked := if subject is Some(v) then v else continue
+        let inside := self.placePath(looked)
+        let held := if inside is Some(v) then v else continue
         for w in changed do
-            if self.placePath(w) is Some(p) and p.length() <= inside.value().length() and overlap(p, inside.value()) then
-                let s := self.text(subject.value().exprSpan())
+            if self.placePath(w) is Some(p) and p.length() <= held.length() and overlap(p, held) then
+                let s := self.text(looked.exprSpan())
                 self.fail(
                     w.exprSpan(),
                     "E0610",
@@ -12743,10 +13000,10 @@ function builtinTraitOf(self: ref TC, t: Type, name: String): Boolean
     let eq := self.env.userOp(t, "equals")
     { The `=` of a union is that of its variants, also where it has an order (SPEC §4.7). }
     let cmp := if kind = "union" then None else self.env.userOp(t, "compare")
-    if name = "Equatable" and eq is Some(_) then
-        return self.opHolds(t, eq.value())
-    if name = "Equatable" and cmp is Some(_) then  { `=` is `compare(a, b) = Order.Equal` }
-        return self.opHolds(t, cmp.value())
+    if name = "Equatable" and eq is Some(own) then
+        return self.opHolds(t, own)
+    if name = "Equatable" and cmp is Some(own) then  { `=` is `compare(a, b) = Order.Equal` }
+        return self.opHolds(t, own)
     if name = "Ordered" then
         if self.env.userOp(t, "compare") is Some(c) then
             return self.opHolds(t, c) and self.builtinTrait(t, "Equatable")
@@ -13291,10 +13548,10 @@ procedure refsInCall(self: TC, f: ref RefFacts, c: Call)
     ) else None
     let m := self.calls.get(c.id)
     if m is None or m.value().sig.kind = "value" then
-        if m is Some(_) then
+        if m is Some(called) then
             f.callsValue := true
             f.mixed := true
-            self.dropping(f, m.value().result)
+            self.dropping(f, called.result)
             self.refsIn(f, c.callee)
         else if dotted is Some(d) then
             self.refsIn(f, d)
