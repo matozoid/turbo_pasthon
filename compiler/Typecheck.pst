@@ -3584,7 +3584,7 @@ function misfit(why: String): Fixed
 
 { The name of the number type `this`, "" if it isn't one. }
 function numberName(this: Type): String
-    if this = real32T() then return "Real32"
+    if this.isReal() then return if this = real32T() then "Real32" else "Real64"
     return this.integerName()
 
 const
@@ -3772,6 +3772,7 @@ function fixedConversion(this: ref Env, c: Call, file: String, home: Integer): F
   for (`Int32`, `Real32`, "" for none), which arithmetic on literals alone is in. }
 export function fixedOf(this: ref Env, e: Expr, file: String, home: Integer := -1, want: String := ""): Fixed
     let literal := e.literalValue()
+    if literal.kind = 1 and want.startsWith("Real") then return literal.realOf()
     if literal.kind = 1 then
         return Fixed(
             kind: "int",
@@ -3819,12 +3820,22 @@ export function fixedOf(this: ref Env, e: Expr, file: String, home: Integer := -
         else:
             return notFixed()
 
+{ The whole number `this` as the real that it is. }
+function realOf(this: Lit): Fixed
+    return Fixed(kind: "real", digits: "{this.mag}", negative: this.neg and this.mag > UInt64(0))
+
+{ `this` as a value of type `Real`, or `Real32` if `single`, if it is a number. }
+function asReal(this: Fixed, single: Boolean): Fixed
+    if this.kind <> "int" and this.kind <> "real" then return this
+    let v := if this.kind = "int" then this.wholeOf().realOf() else this
+    return Fixed(kind: "real", i: v.fixedRealBits(single: single), single: single)
+
 { The integer type that an operation on `l` and `r` is in: the one of them that isn't a
   literal's, else `want`, else Integer. }
 function wholeType(l, r: Fixed, want: String): String
     if l.whole <> "" then return l.whole
     if r.whole <> "" then return r.whole
-    return if want = "" or want = "Real32" then "Int64" else want
+    return if want = "" or want.startsWith("Real") then "Int64" else want
 
 { The value of a constant or enum member named at `span`. }
 function fixedSym(this: ref Env, span: Span, file: String, home: Integer): Fixed
@@ -3838,9 +3849,12 @@ function fixedSym(this: ref Env, span: Span, file: String, home: Integer): Fixed
             if not cd.noValue then
                 if s.id in this.fixing then return unknownFixed("")  { E0312 already }
                 this.fixing.add(s.id)
-                let v := this.fixedOf(cd.value, s.file, home: home)
+                { A type that is written makes a whole number a real: `Half: Real = 5`. }
+                let t := if cd.declType is Some(_) then this.constType(s) else noType()
+                let asReal := t.known() and t.isReal()
+                let v := this.fixedOf(cd.value, s.file, home: home, want: if asReal then t.numberName() else "")
                 this.fixing.remove(s.id)
-                return v
+                return if asReal then v.asReal(single: t = real32T()) else v
     return notFixed()
 
 { The value of field `name` of the member `m` (a "member" value). }
@@ -3891,10 +3905,16 @@ function fixedOrder(l, r: Fixed, op: String): Fixed
 
 { Arithmetic or a comparison on values known when the program is compiled. }
 function fixedBinary(this: ref Env, x: Binary, file: String, home: Integer, want: String): Fixed
-    let l := this.fixedOf(x.left, file, home: home, want: want)
+    let inner := if want.startsWith("Real") and not (x.op in ["+", "-", "*", "/"]) then "" else want
+    var l := this.fixedOf(x.left, file, home: home, want: inner)
     if l.kind = "" then return l
-    let r := this.fixedOf(x.right, file, home: home, want: want)
+    var r := this.fixedOf(x.right, file, home: home, want: inner)
     if r.kind = "" then return r
+    { Whole numbers beside a real are reals (SPEC §4.1). }
+    if l.kind = "int" and r.kind = "real" then
+        l := l.wholeOf().realOf()
+    else if l.kind = "real" and r.kind = "int" then
+        r := r.wholeOf().realOf()
     if l.kind = "bool" and r.kind = "bool" then
         if x.op = "and" then return Fixed(kind: "bool", i: l.i * r.i)
         if x.op = "or" then
@@ -3950,8 +3970,7 @@ export function fieldValues(this: ref Env, sym: ref Symbol, field: ref Symbol): 
             if v.kind = "int" and f.ty.isInteger() then
                 v.whole := want
             else if v.kind = "real" then
-                let single := f.ty = real32T()
-                v := Fixed(kind: "real", i: v.fixedRealBits(single: single), single: single)
+                v := v.asReal(single: f.ty = real32T())
             values.add(v)
         if f.sym is Some(fs) then
             this.fieldValues[fs.id] := values
@@ -7357,6 +7376,7 @@ function intLit(this: TC, l: Lit, span: Span, expected: Type): Type
     var t := integerT()
     var name := "Int64"
     if expected.known() then
+        if expected.isReal() then return expected  { the real number that it is (SPEC §4.1) }
         if expected.isInteger() then
             t := expected
             name := expected.integerName()
@@ -8188,7 +8208,7 @@ function derefExpr(this: ref TC, x: Deref): Type
 function unary(this: ref TC, u: Unary, e: Expr, expected: Type): Type
     if u.op = "try" then return this.tryExpr(u, expected)
     if u.op = "not" then
-        let t := this.value(u.operand, expected)
+        let t := this.value(u.operand, expected.unlessReal())
         let inner := u.operand.unparen().exprId()
         if inner in this.tests then
             this.tests[inner].span := u.span
@@ -8420,8 +8440,14 @@ function operands(this: ref TC, b: Binary, hint: Type): List[Type]
     let rt := if b.op.isArith() then this.maybe(b.right, lt) else this.value(b.right, lt)
     return [lt, rt]
 
+{ `this`, a type expected of an operation on whole numbers, but none for a real: a literal in it stays
+  whole, `7 div 2`. }
+function unlessReal(this: Type): Type
+    return if this.known() and this.isReal() then noType() else this
+
 { Whether the right operand of `this` is typed first, as it tells what the literal on the left is. }
 function isRightFirst(this: Binary): Boolean
+    if this.left.isIntLit() and this.right.isRealLit() then return true  { `1 + 2.5` }
     return ((this.left.isLiteral() or this.left.isListLit()) and not (this.right.isLiteral() or this.right.isListLit()))
 
 { The type of `e`, an operand of type `t` for which no record has the operator, so that it should
@@ -8454,7 +8480,7 @@ function binary(this: ref TC, b: Binary, expected: Type): Type
     if op = "and" or op = "or" or op = "xor" then
         return this.logical(b, expected)
     if op = "shl" or op = "shr" then
-        let lt := this.value(b.left, expected)
+        let lt := this.value(b.left, expected.unlessReal())
         _ := this.check(b.right, integerT())
         if lt.hasError() or lt.isInteger() then return lt
         this.fail(b.opSpan, "E0305", "'{op}' shifts an integer, not {lt.show()}")
@@ -8470,7 +8496,7 @@ function binary(this: ref TC, b: Binary, expected: Type): Type
         return errorT()
     var hint := noType()
     if op.isArith() then
-        hint := expected
+        hint := if op = "div" or op = "mod" then expected.unlessReal() else expected
     let ts := this.operands(b, hint)
     var lt := ts[0]
     var rt := ts[1]
@@ -8584,7 +8610,7 @@ function setHint(op: String): String
 
 { `and`, `or` and `xor`: logical on Booleans, bitwise on two integers of one type. }
 function logical(this: ref TC, b: Binary, expected: Type): Type
-    let ts := this.operands(b, hint: expected)
+    let ts := this.operands(b, hint: expected.unlessReal())
     let lb := ts[0]
     let rb := ts[1]
     if lb.hasError() or rb.hasError() then
@@ -8622,8 +8648,10 @@ function arith(this: TC, b: Binary, lt, rt: Type): Type
             msg := "{msg}; mixed numeric types: convert one side (Real(i), trunc(r), Int32(i))"
         this.fail(b.opSpan, "E0305", msg)
         return errorT()
-    if op = "/" and not lt.isReal() then
-        this.fail(b.opSpan, "E0305", "'/' works on Real only; use 'div' for integer division")
+    let whole := b.left.isIntLit() and b.right.isIntLit()
+    if op = "/" and (whole or not lt.isReal()) then
+        let how := if whole then ", or write '{this.text(b.left.exprSpan())}.0' to get a Real" else ""
+        this.fail(b.opSpan, "E0305", "'/' works on Real only; use 'div' for integer division{how}")
         return errorT()
     if (op = "div" or op = "mod") and not lt.isInteger() then
         this.fail(b.opSpan, "E0305", "'{op}' works on integers only; use '/' for Real")
@@ -9847,7 +9875,7 @@ function covers(this: ref TC, a, b: Sig): Boolean
   then exact before injected before odd literal types, and then the least general. }
 function rank(this: Match): Integer
     if this.made is Some(x) then return x.depth * 100 + this.tier * 3 + x.general
-    return (if this.through then 9 else 0) + this.tier * 3 + this.sig.generality()
+    return (if this.through then 12 else 0) + this.tier * 3 + this.sig.generality()
 
 { How general a match is, the last part of its rank. }
 function general(this: Match): Integer
@@ -10814,7 +10842,7 @@ function inject(this: TC, pattern, actual: Type, var s: Subst, vars: Vars): Bool
     return false
 
 { Whether a flexible argument fits `want`: 0 exact, 1 converted, 2 non-default literal
-  type, -1 not. }
+  type, 3 a whole number as a real, -1 not. }
 function flexFit(this: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Integer
     let k := a.flex
     if want.hasError() then return 0
@@ -10869,6 +10897,7 @@ function flexFit(this: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): I
         for v in this.env.variants(want) do
             if v = numeric then return 1
     if k = intLitT() then
+        if want.isReal() then return 3
         if not want.isInteger() or not a.expr.literalValue().fits(want.integerName()) then
             return -1
         if want = integerT() then return 0

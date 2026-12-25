@@ -5392,6 +5392,7 @@ function valueHere(this: ref Lowering, e: Expr): Integer
     if e.binds() then return this.boundTest(e)
     case e of
         IntLit(x):
+            if t.isReal() then return this.wholeReal(x.value, negative: false, t: t)
             return f.constant(wrapped(x.value))
         RealLit(x):
             if t = real32T() then
@@ -5625,6 +5626,17 @@ function built(this: ref Lowering, sym: ref Symbol, cd: ConstDecl, t: Type): Int
         l.consts.add(sym.id)
     return this.put(Op.Load, l.borrowedTy(t), x: value, n: n)
 
+{ The whole number `value`, or minus it if `negative`, as the real of type `t` that is expected there
+  (SPEC §4.1). }
+function wholeReal(this: Lowering, value: UInt64, negative: Boolean, t: Type): Integer
+    let single := t = real32T()
+    let digits := "{value}"
+    let bits := if single then real32Bits(digits) else realBits(digits)
+    return this.f.constant(
+        if negative then negated(bits, single: single) else bits,
+        if single then Ty.Single else Ty.Real,
+    )
+
 function unary(this: ref Lowering, x: Unary, t: Type): Integer
     let f := this.f
     if x.op = "try" then
@@ -5634,7 +5646,9 @@ function unary(this: ref Lowering, x: Unary, t: Type): Integer
                     this.tried.add(v.exprId())
             return this.value(x.operand)
         return this.triedValue(x.operand, at: x.span)
-    if x.op = "-" and x.operand is IntLit(lit) then return f.constant(negated(lit.value))
+    if x.op = "-" and x.operand is IntLit(lit) then
+        if t.isReal() then return this.wholeReal(lit.value, negative: lit.value > UInt64(0), t: t)
+        return f.constant(negated(lit.value))
     let v := this.value(x.operand)
     if x.op = "not" then
         if t <> booleanT() then return this.narrow(this.arith(Op.Xor, v, f.constant(-1)), bitsOf(t))

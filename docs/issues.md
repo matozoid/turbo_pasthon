@@ -2502,9 +2502,90 @@ Decided with the user, 2026-12-25:
 - 3: such a mix needs parentheses: an error that shows both readings.
 - 5: `self` and `Self`, as Turbo Pascal's word is `Self`. `this` was the user's choice, to stay away from Python's `self`, as
   Python is no example for the language; that Pascal has the word too wasn't seen then.
-- 1 and 2: open. The user asks what the rule that a real has a point is good for: for an AI, or for inferring types.
+- 1 and 2: yes. The user asked what the rule that a real has a point is good for: for an AI, or for inferring types. It is
+  in the first lexer (2026-11-08) without a reason. What it gives is that the text alone tells the type; inferring doesn't need
+  it, as a literal already takes another integer type, and an AI writes `r * 2`. Built as #469.
+- 3 is #470, 5 is #471. 4 isn't decided yet.
+
+### #468 Data loaded once at start can't be read where it is needed without passing it through every caller
+
+language · request · reported 2026-12-25, from did (the user asks to consider a new mechanism)
+
+There are no global variables (SPEC §3.3), and a `const` can't hold data that is read from a file
+when the program runs, nor a `ref` (E0819). So data that is loaded once at start and never
+changes after that has to be handed down as a parameter to everything that might, somewhere
+below it, read it.
+
+Seen in did (a port of the iD map editor), its issue #85. iD keeps one shared
+`LocationConflation`: the regions (location sets) that presets, the name-suggestion index
+and the community index are valid in. They are registered once at start and then only read.
+The one routine that needs them, matching a preset to a map feature
+(`match(presets, entity, graph)`), is called from about forty places: validations,
+actions, fields, the sidebar, labels. In iD it reads the shared object. In did the choices are:
+
+- pass the store as a parameter to every caller of `match`, and to their callers, though
+  only `match` reads it;
+- put a copy in each structure that is already passed around (the preset index, the
+  name-suggestion matcher, the community index), so three copies are built from the same
+  data (what did does now: src/Did.pst:396-397, src/lib/CommunityIndex.pst:86);
+- build one value at start and copy it into those structures, relying on copy-on-write to
+  share it. That works, but the language doesn't say the copies are shared, and each
+  structure still has to carry the value.
+
+Other data of the same kind in did: the presets themselves, the translations (did's
+`CoreLocalizer` gets around this with a `MainLocalizer` default parameter), the country
+borders, the icon directory, and the preferences directory.
+
+Asked for: consider a mechanism for read-only data that is set once at start and then
+read anywhere, keeping what "no globals" protects: no hidden changing state, routines that
+can be tested alone, and work that can run beside the main thread (#217's jobs in did).
+Some forms to weigh:
+
+- a unit-level value given once by the program before first use and frozen after that
+  (an error to read it before or to set it twice), immutable and so safe to share between
+  threads;
+- an implicit or context parameter: declared on a routine, filled from the caller's own
+  context parameter or from a value the program puts in scope, as Scala's `using`, Odin's
+  `context` or Haskell's implicit parameters do;
+- a guarantee in the language that copying a value shares its data (copy-on-write), so a
+  value built once can be copied into many structures cheaply, as the third choice above
+  does, with that written in SPEC rather than left to the implementation.
+
+The result is a decision for the user, not yet a change.
+
+### #470 A mix of operators that Pascal reads differently should need parentheses
+
+language · request · filed 2026-12-25, from #466 (decided with the user)
+
+`i + 2 and 3` is `(i + 2) and 3` here and `i + (2 and 3)` in Pascal, where `and` is as strong as `*`, and `or` and `xor` as
+strong as `+`. An error that shows both readings, for:
+
+- `and`, `or`, `xor` with a direct operand `+` or `-` that gives another value in Pascal;
+- `and` with `*`, `/`, `div`, `mod`, `shl` or `shr` on its right: `x and y shl 2` is `(x and y) shl 2` in Pascal;
+- `or` mixed with `xor`.
+
+What stays: comparisons (`x >= 0 and x < width`), `a and b or c`, and mixes that mean the same in both (`c shr 8 and $FF`,
+`bits or x shl 4`). compiler/, std, lib, tools and examples have none of those that become errors.
+
+### #471 `self` and `Self` instead of `this` and `This`
+
+language · request · filed 2026-12-25, from #466 (decided with the user)
+
+Turbo Pascal's word is `Self`. The seed, v0.20, only reads `this`, so in two steps: first both are read, with a warning and
+a fix on the old ones, and compiler/ and the units of std that it uses keep `this`; after the next release the old words go.
 
 ## Closed
+
+### #469 A whole number should be a real where one is expected, and `1e20` is a real number
+
+language · request · closed · filed 2026-12-25, from #466 (decided with the user)
+
+`let r: Real := 5`, `r * 2`, `r > 0`, `sqrt(2)` and `[1.5, 2]` were `E0300` or `E0305`, and `1e20` was `E0007`, though a
+literal does take another integer type and `1e20` can be nothing but a real.
+
+Done: a whole number in the source is a `Real` or `Real32` where one is expected, and beside one (SPEC §4.1). A variable is
+still converted by name. Of overloads, one for an integer goes first (§6.7), so no call that was right calls another
+routine now. `5 / 2` stays an error, also where a real is expected: it would be 2.5 there and an error in `let x := 5 / 2`.
 
 ### #467 Gtk: a click in a `completingEntry` as an event, and filling its list without opening it
 

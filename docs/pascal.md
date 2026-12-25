@@ -10,8 +10,6 @@ Free Pascal's imitation of it. "No reason on record" means that neither SPEC nor
 
 | | Pascal | Pasthon | |
 |---|---|---|---|
-| A whole number where a `Real` is expected | `r := 5`, `r * 2` *(run)* | `E0300`, `E0305`: `5.0`, `r * 2.0` | No reason on record. A literal does take another integer type, `let b: Byte := 5`. That variables aren't converted is SPEC §1, rule 2. |
-| An exponent without a point | `7E-2` | `E0007`: `7.0e-2` | No reason on record. `7e-2` can be nothing but a real. |
 | The object of a routine | `Self` | `this`, and `This` for its type | No reason on record. |
 | Between groups of parameters | `(a, b: T; c: U)` | `(a, b: T, c: U)` | No reason on record. |
 | What a message says of Pascal's own words | | "unknown name" for `ord`, `chr`, `succ`, `nil`, `exit`, `result`, `longint`; "expected an expression" for `//`, `(*`, `+=` | Not a rule of the language, but a repair that isn't named. |

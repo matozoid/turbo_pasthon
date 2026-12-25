@@ -317,7 +317,7 @@ A literal is a value written out.
 | Kind | Examples | Notes |
 |---|---|---|
 | Integer | `42`, `1_000_000`, `$FF`, `%1010` | `$` is hexadecimal, `%` binary; `_` between digits only |
-| Real | `3.14`, `1.0e-9`, `2.0` | has a `.`: `2` is never a `Real` |
+| Real | `3.14`, `1.0e-9`, `1e20` | has a `.` or an exponent; `2` can be a `Real` too, where one is expected (§4.1) |
 | Boolean | `true`, `false` | |
 | Char | `'a'`, `'\n'`, `'\u{1F600}'` | one Unicode scalar value |
 | String | `"a"`, `"x = {x}\n"` | what is in `{}` is filled in (§2.8) |
@@ -339,8 +339,9 @@ In a string or a char, a backslash writes what can't stand there itself:
 
 - `0xFF` and `0b1010` are `E0007`, with the form with `$` or `%` as a fix. There are no octal
   numbers.
-- A real number has a digit on both sides of its point, so `1e20` is `E0007` too, with the fix
-  `1.0e20`.
+- A real number has a digit on both sides of its point, if it has one: `2.0` and `0.5`, not `2.` or
+  `.5`. An exponent makes a number real, also one that is whole: `1e3` is never an `Integer`. An `e`
+  without digits after it, `1e`, is `E0007`.
 - `[a, b]` is a list, an array or a set, whichever is expected, and a `List` where nothing is.
 - Where nothing says what is in it, an empty `[]` or `[:]` is `E0301`.
 - Braces are comments (§2.3), not sets or maps.
@@ -876,14 +877,19 @@ type
 | `Char` | one Unicode scalar value |
 | `String` | UTF-8 text, which is iterated and not indexed (§4.5.1) |
 
-A whole number in the source is an `Integer`, unless another integer type is expected there and
-the number fits in it:
+A whole number in the source is an `Integer`, unless another number type is expected there: an
+integer type that it fits in, or a real:
 
 ```pascal
 let n := 5                 { Integer }
 let b: Byte := 5           { Byte }
 let xs: List[Byte] := [1, 2]
+var r: Real := 5           { Real: 5.0 }
+r := r * 2 + 1
+if r > 0 then writeln(sqrt(2))
 ```
+
+That is only for a number that is written there. A variable is converted by name, `Real(n)` (§9.1).
 
 **Details**
 
@@ -892,6 +898,14 @@ What is expected of a number:
 - For an argument it is the type of its parameter, once the other arguments have fixed the type
   parameters. It reaches into a list literal: `total([1, 2])` for `total(xs: List[Byte])`, and
   `both([1, 2], y: b)` with `b: Byte` for `both[T](xs: List[T], y: T)`.
+- For an operand of `+`, `-`, `*`, `/` or a comparison it is the type of the other one: `r * 2`, `0 < r`,
+  `1 + 2.5`. `(1 + 2) * r` is `E0305`: what is in the parentheses is an `Integer` of its own.
+- `div`, `mod`, `shl`, `shr`, `and`, `or`, `xor` and `not` work on integers, so a real that is expected
+  of their result doesn't reach their operands. `/` between two whole numbers is `E0305` everywhere,
+  also in `let r: Real := 5 / 2`: it is `5 div 2` or `5.0 / 2`.
+- With two routines `show(x: Integer)` and `show(x: Real)`, `show(3)` calls the first. One that takes
+  another integer type goes before one that takes a real (§6.7).
+- As a real it is the nearest one, as for any literal: `16777217` as a `Real32` is `16777216.0`.
 - Where nothing is expected, as in `let xs := [1, 2]`, it is `Integer`.
 
 **Bits.** Is the number a pattern of bits, whose arithmetic is meant to wrap around: the state
@@ -3145,7 +3159,8 @@ If more than one fits, the first of these goes before the others:
 1. one that takes the arguments as they are;
 2. one for which a variant is converted to its union, or a union to a wider one (§4.7), and of
    those the one whose arguments go through the fewest unions that are variants of others;
-3. one for which a number in the source gets another type than `Integer` or `Real` (§4.1).
+3. one for which a number in the source gets another type than `Integer` or `Real` (§4.1);
+4. one for which a whole number in the source is a real.
 
 Within each of them, the least general one goes first:
 
