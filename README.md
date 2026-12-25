@@ -104,10 +104,12 @@ others. The test suite runs with `build/pst run tests/Run.pst`.
 
 ## Documentation
 
-- [SPEC.md](SPEC.md): the language specification, covering syntax, types, the standard
+- [docs/spec.md](docs/spec.md): the language specification, covering syntax, types, the standard
   units, C interop, the toolchain and every error code.
 - [docs/writing-pasthon.md](docs/writing-pasthon.md): common mistakes for people and AI
   coming from other languages. Start here when writing Pasthon.
+- [skills/pasthon](skills/pasthon/SKILL.md): a skill for Claude Code, which then knows how to work with Pasthon. To install it,
+  link the directory in a checkout: `ln -s "$PWD/skills/pasthon" ~/.claude/skills/pasthon`.
 - [docs/vscode.md](docs/vscode.md) and [docs/lsp4ij.md](docs/lsp4ij.md): the language
   server in VS Code and in JetBrains IDEs.
 - [docs/platforms.md](docs/platforms.md): what each platform Pasthon may target offers,
@@ -131,4 +133,5 @@ others. The test suite runs with `build/pst run tests/Run.pst`.
 | `examples/` | small example programs |
 | `tests/` | the test runner and its cases |
 | `editors/` | the VS Code extension |
+| `skills/` | the skill for Claude Code |
 | `scripts/` | bootstrap, packaging and release builds |

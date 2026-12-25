@@ -2,7 +2,7 @@
 
 A checklist for people (and AI assistants) who know other languages and are new to Turbo
 Pasthon. Pasthon is Pascal with indentation instead of `begin`/`end`; when unsure, write it
-the way Pascal would, not the way Python, C or JavaScript would. SPEC.md is the full
+the way Pascal would, not the way Python, C or JavaScript would. `docs/spec.md` in the repository is the full
 reference; `pst query explain CODE` explains an error code.
 
 ## Files and units

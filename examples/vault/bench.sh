@@ -13,7 +13,7 @@ trap 'rm -rf "$work"' EXIT
 "$pst" release "$here/Vault.pst" -o "$work/vault"
 
 # 120 MB of bytes that don't compress, 120 MB of text in large files, 60 MB in 4000 small ones.
-python3 - "$work/tree" "$here/../../SPEC.md" <<'PY'
+python3 - "$work/tree" "$here/../../docs/spec.md" <<'PY'
 import os, random, sys
 root, spec = sys.argv[1], open(sys.argv[2], 'rb').read()
 rnd = random.Random(7)

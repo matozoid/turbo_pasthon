@@ -2292,6 +2292,14 @@ file; `Terminal` 3, `Workers` 1). To look at then:
 
 ## Closed
 
+### #486 A skill for Claude Code, and SPEC.md in `docs`
+
+docs · tools · closed · filed 2026-12-26, asked by the user
+
+How to work with Pasthon stood only in the user's own settings, which every project reads. Decided with the user, 2026-12-26 (Claude's proposals; that `SPEC.md`
+belongs in `docs`, with a name like the others there, is the user's): `skills/pasthon` has a `SKILL.md` of a page with the steps, and `writing-pasthon.md`, a
+symbolic link to the one in `docs`, so that there is one copy. `SPEC.md` is `docs/spec.md` now. "SPEC §4.5" stays the way to name a section of it.
+
 ### #485 What markup a comment has: backticks around code, and indented examples
 
 language · language server · closed · filed 2026-12-25, when the user saw Markdown in the comments of `Workers`
