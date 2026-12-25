@@ -2274,6 +2274,20 @@ file; `Terminal` 3, `Workers` 1). To look at then:
 
 ## Closed
 
+### #485 What markup a comment has: backticks around code, and indented examples
+
+language · language server · closed · filed 2026-12-25, when the user saw Markdown in the comments of `Workers`
+
+SPEC §2.4 gave a comment no markup, while the comments of std and lib had backticks (some 9,000 lines), and 12 of their files ``` fences. The language
+server sent them to the editor as Markdown, so that a `*`, `_`, `<` or `#` in one could be shown as something else.
+
+Decided with the user, 2026-12-25 (Claude's proposal): two forms and nothing else. Code stands between backticks, and an example stands four spaces
+further in than the text, below an empty line. No bold, headings, links or tables, as a comment is mostly read in the source.
+
+Done the same day: the fences are gone, and `commentMarkdown` in compiler/Lsp.pst makes both forms code for hover and signature help, and
+puts a `\` before what else Markdown would take for its own. Case lsp.comments. A warning for a name in backticks that doesn't exist any more
+was named, and isn't decided: it isn't known how many false ones it would give.
+
 ### #484 Questions left by the AI trials: `query symbols` as text, a leak check that says it looked, `lend` for a procedure
 
 language · std · tools · questions for the user · closed · filed 2026-12-25, from #387

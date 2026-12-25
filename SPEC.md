@@ -148,6 +148,8 @@ function next(x: Integer): Integer
 
 **Details**
 
+- It is text with two forms, and no other markup: code stands between backticks, `` `like(this)` ``, and an example stands four spaces further in
+  than the text, below an empty line. An editor shows both as code (§15), and all else as it is written.
 - The text is without the braces. Each line after the first loses up to two spaces at its
   start, so that the lines can stand under the first.
 

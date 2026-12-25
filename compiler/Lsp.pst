@@ -472,6 +472,72 @@ function isHeldValue(self: Symbol): Boolean
     if self.node is FieldDecl(f) then return f.name.span.end - f.name.span.start > f.name.name.byteLength()
     return false
 
+{ The text of a comment as the Markdown that editors show. A comment has two forms (SPEC §2.4): backticks around code, and
+  an example that stands four spaces further in, below an empty line. All else is text, and is shown as it is written. }
+export function commentMarkdown(self: String): String
+    var out: List[String] := []
+    var text: List[String] := []
+    var example: List[String] := []
+    var afterEmpty := true
+    for line in concat(self.split("\n"), [""]) do
+        if line.trim() = "" then
+            if example.length() > 0 then example.add("") else text.add("")
+            afterEmpty := true
+        else if line.startsWith("    ") and (afterEmpty or example.length() > 0) then
+            if text.length() > 0 then out.add(text.join(separator: "\n").proseMarkdown())
+            text := []
+            example.add(line.slice(4, stop: line.byteLength()))
+            afterEmpty := false
+        else
+            if example.length() > 0 then out.add(example.fenced())
+            example := []
+            text.add(line)
+            afterEmpty := false
+    if example.length() > 0 then out.add(example.fenced())
+    if text.length() > 0 then out.add(text.join(separator: "\n").proseMarkdown())
+    return out.join(separator: "\n").trimEnd()
+
+{ An example as a block of code, without the empty lines at its end. }
+function fenced(self: List[String]): String
+    return "```pst\n{self.join(separator: "\n").trimEnd()}\n```\n"
+
+{ Text with code in backticks: what Markdown would take for something else gets a `\\`. The lines of a list, which start with
+  `- ` or a number, stay, or an editor would join them. }
+function proseMarkdown(self: String): String
+    let cs := textOf(self).chars
+    var out := ""
+    var i := 0
+    var lineStart := true
+    while i < cs.length() do
+        let c := cs[i]
+        if c = '`' then
+            var n := 1
+            while i + n < cs.length() and cs[i + n] = '`' do inc(var n)
+            if cs.closing(i + n, count: n) is Some(stop) then
+                for j := i to stop - 1 do out := "{out}{cs[j]}"
+                i := stop
+            else
+                out := "{out}{"\\`".repeated(count: n)}"
+                i := i + n
+            lineStart := false
+            continue
+        if c in ['\\', '*', '_', '[', ']', '<', '>', '&', '~', '#', '|'] or lineStart and c in ['=', '+'] then
+            out := "{out}\\"
+        out := "{out}{c}"
+        lineStart := c = '\n' or lineStart and c = ' '
+        i := i + 1
+    return out
+
+{ Where the code ends that began with `count` backticks before `start`: after as many, before an empty line. }
+function closing(self: List[Char], start, count: Integer): Option[Integer]
+    while start < self.length() do
+        var n := 0
+        while start + n < self.length() and self[start + n] = '`' do inc(var n)
+        if n = count then return Some(start + n)
+        if n = 0 and self[start] = '\n' and start + 1 < self.length() and self[start + 1] = '\n' then return None
+        start := start + max(n, 1)
+    return None
+
 { How hover shows a symbol: its declaration, which operator it is if it is an operator
   routine, then its documentation. }
 function hoverText(self: Analysis, sym: ref Symbol): String
@@ -482,7 +548,7 @@ function hoverText(self: Analysis, sym: ref Symbol): String
         let whole := self.texts[sym.file].sub(subject.exprSpan().start, end: subject.exprSpan().end)
         text := "{text}\n\nThe place of the variant in `{whole}`: a change of `{sym.name}` changes `{whole}` (SPEC §7.6)."
     if self.docOf(sym) is Some(d) then
-        text := "{text}\n\n{d}"
+        text := "{text}\n\n{d.commentMarkdown()}"
     return text
 
 { The same for what is at `r`: for a call on a union, the routine of each variant (SPEC §4.7). }
@@ -878,7 +944,7 @@ function signatureInfo(self: Analysis, env: ref Env, sym: ref Symbol, path: Stri
         label := "{label}: {g.result.show()}"
     var info := "\{\"label\":{label.quote()},\"parameters\":[{params.join(separator: ",")}]"
     if self.docOf(sym) is Some(d) then
-        info := "{info},\"documentation\":\{\"kind\":\"markdown\",\"value\":{d.quote()}}"
+        info := "{info},\"documentation\":\{\"kind\":\"markdown\",\"value\":{d.commentMarkdown().quote()}}"
     return Some("{info}}")
 
 { The parameter an argument goes to: by name, or by position. }

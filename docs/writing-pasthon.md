@@ -270,6 +270,8 @@ Not a `let` for each step only to make lines short.
 - Comments are `{ ... }` only. `#` and `//` are errors. They nest, so a comment that
   mentions a lone opening brace runs on to some later closing one: write braces in pairs in
   a comment (`` `{ ... }` ``), or name them in words.
+- A comment is text with two forms: a name or other code stands between backticks, and an example stands four spaces further in, below an
+  empty line. It is no Markdown: no ``` fences, `**`, headings or links.
 - `let` can't be assigned again; `var` can. `var x := 0` infers the type. A parameter can be
   assigned too, and the caller's value stays: `n := n div 2`, not a `var` that copies it (`W0803`).
   Is a field to be changed, as a list in `self`? Then change it there, and pass `var self.buffer`, also
