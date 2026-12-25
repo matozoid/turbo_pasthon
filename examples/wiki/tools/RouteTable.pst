@@ -16,7 +16,7 @@ program RouteTable
   nothing is written: if the generated file differs, it is named and the exit status is 1.
 
   A routine's parameters are filled so:
-  - `this`, of the server's state (the same type for all routines): the state, `site`;
+  - `self`, of the server's state (the same type for all routines): the state, `site`;
   - one named as a `\{part}` of the pattern: that part of the path;
   - one with `query(key)` or `form(key)`: that value of the URL's query or of the form in the
     body; a `String` needs it (else 400), an `Option[String]` takes it if it is there;
@@ -40,7 +40,7 @@ type
           routines' parameters come from them }
         uses: List[String]
         routes: List[Route]
-        { the type of the state that the routines take as `this`, "" for none }
+        { the type of the state that the routines take as `self`, "" for none }
         state: String
         errors: List[String]
 
@@ -107,35 +107,35 @@ function captureName(part: String): Option[String]
     return if part.isCapture() then part.slice(1, part.byteLength() - 1)
 
 { Adds an error for each thing of `route` that the generated code can't do. }
-procedure check(var this: Table, route: Route)
+procedure check(var self: Table, route: Route)
     let r := route.routine
     let where := "{r.name} ({route.method} {route.pattern})"
-    if not (route.method in Methods) then this.errors.add("{where}: '{route.method}' isn't a method")
-    if not route.pattern.startsWith("/") then this.errors.add("{where}: a pattern starts with '/'")
-    if not r.exported then this.errors.add("{where}: the routine isn't exported, so the generated unit can't call it")
+    if not (route.method in Methods) then self.errors.add("{where}: '{route.method}' isn't a method")
+    if not route.pattern.startsWith("/") then self.errors.add("{where}: a pattern starts with '/'")
+    if not r.exported then self.errors.add("{where}: the routine isn't exported, so the generated unit can't call it")
     if r.result <> "Response" and r.result <> "Result[Response, String]" then
-        this.errors.add(
+        self.errors.add(
             "{where}: a routine with a route gives a Response or a Result[Response, String], not '{r.result}'",
         )
     let captured := for part in route.parts do if captureName(part) is Some(n) then n
     for n in captured do
         if not r.parameters.any(p => p.name = n) then
-            this.errors.add("{where}: no parameter '{n}' for the part of the path")
+            self.errors.add("{where}: no parameter '{n}' for the part of the path")
     for p in r.parameters do
         if p.isThis then
-            if this.state = "" then
-                this.state := p.typeText
-            else if this.state <> p.typeText then
-                this.errors.add("{where}: 'this' is a {p.typeText}, and of other routines a {this.state}")
+            if self.state = "" then
+                self.state := p.typeText
+            else if self.state <> p.typeText then
+                self.errors.add("{where}: 'self' is a {p.typeText}, and of other routines a {self.state}")
         else if p.isVar then
-            this.errors.add("{where}: '{p.name}' is a var parameter, which a request can't fill")
+            self.errors.add("{where}: '{p.name}' is a var parameter, which a request can't fill")
         else if p.name in captured then
-            if p.typeText <> "String" then this.errors.add("{where}: '{p.name}', a part of the path, is a String")
+            if p.typeText <> "String" then self.errors.add("{where}: '{p.name}', a part of the path, is a String")
         else if directiveValues(p.directives, name: "query") is Some(_) or directiveValues(p.directives, name: "form") is Some(_) then
             if p.typeText <> "String" and p.typeText <> "Option[String]" then
-                this.errors.add("{where}: '{p.name}' is a String or an Option[String], not {p.typeText}")
+                self.errors.add("{where}: '{p.name}' is a String or an Option[String], not {p.typeText}")
         else if p.typeText <> "Request" then
-            this.errors.add("{where}: nothing fills '{p.name}': name it in the pattern, mark it with query(...) or form(...), or make it the Request")
+            self.errors.add("{where}: nothing fills '{p.name}': name it in the pattern, mark it with query(...) or form(...), or make it the Request")
 
 { ---------------------------------------------------------------- writing code }
 
@@ -153,10 +153,10 @@ function call(route: Route): List[String]
     var lines: List[String] := []
     var arguments: List[String] := []
     let captured := for part in route.parts do if captureName(part) is Some(n) then n
-    var self := ""
+    var own := ""
     for k, p in r.parameters.indexed() do
         if p.isThis then
-            self := "site."
+            own := "site."
         else if captured.indexOf(p.name) is Some(at) then
             arguments.add("{p.name}: captured[{at}]")
         else if p.typeText = "Request" then
@@ -169,30 +169,30 @@ function call(route: Route): List[String]
             lines.add("    Some(given): given")
             lines.add("    None: return failure(Status.BadRequest, message: \"no '{key}' was given\")")
             arguments.add("{p.name}: a{k}")
-    let text := "{self}{r.name}({arguments.join(separator: ", ")})"
+    let text := "{own}{r.name}({arguments.join(separator: ", ")})"
     lines.add(if r.result = "Response" then "return {text}" else "return {text}.answered()")
     return lines
 
 { How many parts of `route`'s pattern are fixed: a route with more of them is tried first. }
-function fixedParts(this: Route): Integer
-    return this.parts.count(part => captureName(part) is None)
+function fixedParts(self: Route): Integer
+    return self.parts.count(part => captureName(part) is None)
 
 { The generated unit, as text. }
-function generate(this: Table, source: Path): String
+function generate(self: Table, source: Path): String
     var out := [generatedHeader(
-        "{this.unitName}Routes",
+        "{self.unitName}Routes",
         tool: "examples/wiki/tools/RouteTable.pst",
         sources: [source.name()],
-        doc: "The dispatch of requests to the routes of `{this.unitName}`.",
+        doc: "The dispatch of requests to the routes of `{self.unitName}`.",
     )]
-    var units: List[String] := [this.unitName]
-    for u in concat(this.uses, Needed) do
+    var units: List[String] := [self.unitName]
+    for u in concat(self.uses, Needed) do
         if not (u in units) then units.add(u)
     units.sort()
     out.add("uses {units.join(separator: ", ")}\n")
     { the patterns, each once, the one with the most fixed parts first }
     var patterns: List[Route] := []
-    for route in this.routes do
+    for route in self.routes do
         if not patterns.any(p => p.pattern = route.pattern) then patterns.add(route)
     patterns.sort(less: (a, b) => a.fixedParts() > b.fixedParts() or (
         a.fixedParts() = b.fixedParts()
@@ -202,7 +202,7 @@ function generate(this: Table, source: Path): String
     for k, p in patterns.indexed() do
         out.add("    \{ {p.pattern} }")
         out.add("    Pattern{k}: List[String] = [{(for part in p.parts do literal(part)).join(separator: ", ")}]")
-    let state := if this.state = "" then "" else "var site: {this.state}, "
+    let state := if self.state = "" then "" else "var site: {self.state}, "
     out.add("")
     out.add("\{ The answer to `request`, from the routine whose route its method and path fit. A path that")
     out.add("  fits no route is 404, and one whose routes take other methods 405. A route for GET")
@@ -214,7 +214,7 @@ function generate(this: Table, source: Path): String
     out.add("    let method := if request.method = \"HEAD\" then \"GET\" else request.method")
     out.add("    var allowed: List[String] := []")
     for k, p in patterns.indexed() do
-        let routes := for r in this.routes do if r.pattern = p.pattern then r
+        let routes := for r in self.routes do if r.pattern = p.pattern then r
         let anyCaptured := p.parts.any(part => captureName(part) is Some(_))
         out.add("    if captures(segments, parts: Pattern{k}) is Some({if anyCaptured then "captured" else "_"}) then")
         for route in routes do

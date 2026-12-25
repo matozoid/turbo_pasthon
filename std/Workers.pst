@@ -94,35 +94,35 @@ function newCrew(tasks, answers: Ptr[Line], atOnce: Integer): ref Crew
     ))
 
 { Lets go of who waits on the lines, asks all to stop, and waits for their end. }
-unsafe procedure destroy(var this: Crew)
-    for m in this.threads do askToStop(m.sleeper)
-    abandon(this.tasks)
-    abandon(this.answers)
-    for m in this.threads do
+unsafe procedure destroy(var self: Crew)
+    for m in self.threads do askToStop(m.sleeper)
+    abandon(self.tasks)
+    abandon(self.answers)
+    for m in self.threads do
         joinThread(m.thread)
         dropSleeper(m.sleeper)
-    dropLine(this.tasks)
-    dropLine(this.answers)
+    dropLine(self.tasks)
+    dropLine(self.answers)
 
 { Starts a thread that does `run`. False if the system has none left. `out`: see `becomeSleeper`. }
-unsafe function start(this: ref Crew, run: procedure(), out: Integer := 0): Boolean
+unsafe function start(self: ref Crew, run: procedure(), out: Integer := 0): Boolean
     let sleeper := newSleeper()
     let message := handOverRun(() => doAs(cast[Integer](sleeper), out, run))
-    let thread := startThread(message, this.place)
+    let thread := startThread(message, self.place)
     if isNull(thread) then
         letGo(message)
         dropSleeper(sleeper)
         return false
-    this.threads.add(Member(thread: thread, sleeper: sleeper))
+    self.threads.add(Member(thread: thread, sleeper: sleeper))
     return true
 
 unsafe procedure doAs(sleeper, out: Integer, run: procedure())
     becomeSleeper(cast[Ptr[Sleeper]](sleeper), out: cast[Ptr[Line]](out))
     run()
 
-unsafe procedure stop(this: ref Crew)
-    this.stopped := true
-    for m in this.threads do askToStop(m.sleeper)
+unsafe procedure stop(self: ref Crew)
+    self.stopped := true
+    for m in self.threads do askToStop(m.sleeper)
 
 { ---------------------------------------------------------------------- jobs }
 
@@ -138,25 +138,25 @@ export unsafe function jobs[T: Sendable](atOnce: Integer := 1): Jobs[T]
 
 { Adds a job. It never waits. One that can fail gives a `Result`. A group that was asked to stop does no
   more jobs. }
-export unsafe procedure add[T: Sendable](this: Jobs[T], sendable job: function(): T)
-    let answers := cast[Integer](this.crew.answers)
+export unsafe procedure add[T: Sendable](self: Jobs[T], sendable job: function(): T)
+    let answers := cast[Integer](self.crew.answers)
     let place := callerPlace()
-    this.crew.addJob(() => answer(job, answers, place))
+    self.crew.addJob(() => answer(job, answers, place))
 
 unsafe procedure answer[T: Sendable](job: function(): T, answers, place: Integer)
     doesJob(place)
     pushAnswer(cast[Ptr[Line]](answers), handOver(job()))
     doesJob(0)
 
-unsafe procedure addJob(this: ref Crew, run: procedure())
-    if this.stopped then return
-    expect(this.answers, more: 1)
-    let idle := hasReader(this.tasks)
-    _ := push(this.tasks, turnOf(this.tasks), handOverRun(run), owner: true)
-    if idle or this.threads.length() = this.atOnce then return
-    let tasks := cast[Integer](this.tasks)
-    if not this.start(() => doJobs(tasks)) then
-        assert this.threads.length() > 0, "the system has no thread left"
+unsafe procedure addJob(self: ref Crew, run: procedure())
+    if self.stopped then return
+    expect(self.answers, more: 1)
+    let idle := hasReader(self.tasks)
+    _ := push(self.tasks, turnOf(self.tasks), handOverRun(run), owner: true)
+    if idle or self.threads.length() = self.atOnce then return
+    let tasks := cast[Integer](self.tasks)
+    if not self.start(() => doJobs(tasks)) then
+        assert self.threads.length() > 0, "the system has no thread left"
 
 unsafe procedure doJobs(line: Integer)
     while true do
@@ -166,23 +166,23 @@ unsafe procedure doJobs(line: Integer)
         run()
 
 { The answers that are there now, perhaps none. It never waits. }
-export unsafe function ready[T: Sendable](this: Jobs[T]): Messages[T]
-    return Messages(crew: this.crew, left: countOf(this.crew.answers))
+export unsafe function ready[T: Sendable](self: Jobs[T]): Messages[T]
+    return Messages(crew: self.crew, left: countOf(self.crew.answers))
 
 { Each answer as it comes, until all jobs that were added are done and read. In a worker that was asked
   to stop it ends at once. }
-export function awaited[T: Sendable](this: Jobs[T]): Messages[T]
-    return Messages(crew: this.crew, left: -1)
+export function awaited[T: Sendable](self: Jobs[T]): Messages[T]
+    return Messages(crew: self.crew, left: -1)
 
 { Asks the jobs that run to stop. Those in line never start. }
-export unsafe procedure stop[T: Sendable](this: Jobs[T])
-    this.crew.stop()
-    expect(this.crew.answers, more: -empty(this.crew.tasks))
+export unsafe procedure stop[T: Sendable](self: Jobs[T])
+    self.crew.stop()
+    expect(self.crew.answers, more: -empty(self.crew.tasks))
 
 { Ready while there is an answer to read, or the end of all jobs to see. Once a loop over `ready()` got
   to that end, it waits for nothing (`isNothing()`), until a job is added. }
-export unsafe function source[T: Sendable](this: Jobs[T]): Source
-    return sourceOf(this.crew.answers)
+export unsafe function source[T: Sendable](self: Jobs[T]): Source
+    return sourceOf(self.crew.answers)
 
 { ------------------------------------------------------------------- workers }
 
@@ -275,79 +275,79 @@ export unsafe function worker[Out: Sendable, E: Sendable](
 ): FallibleWorker[NoMessages, Out, E]
     return worker[NoMessages, Out, E]((_, out) => run(out), room: room)
 
-{ Puts `message` in line for the worker of `this`. }
-unsafe procedure give(this: ref Crew, message: Pointer)
-    if not push(this.tasks, turnOf(this.tasks), message, owner: true) then letGo(message)
+{ Puts `message` in line for the worker of `self`. }
+unsafe procedure give(self: ref Crew, message: Pointer)
+    if not push(self.tasks, turnOf(self.tasks), message, owner: true) then letGo(message)
 
 { Sends `message` to the worker. It never waits, however many are in line. If the worker has ended, or was
   closed, the message is let go. }
-export unsafe procedure send[In: Sendable, Out: Sendable](this: Worker[In, Out], message: In)
-    this.crew.give(handOver(message))
+export unsafe procedure send[In: Sendable, Out: Sendable](self: Worker[In, Out], message: In)
+    self.crew.give(handOver(message))
 
-export unsafe procedure send[In: Sendable, Out: Sendable, E: Sendable](this: FallibleWorker[In, Out, E], message: In)
-    this.crew.give(handOver(message))
+export unsafe procedure send[In: Sendable, Out: Sendable, E: Sendable](self: FallibleWorker[In, Out, E], message: In)
+    self.crew.give(handOver(message))
 
 { A `Sender` to the worker, for another worker or a job. It waits when the line is full. }
-export unsafe function sender[In: Sendable, Out: Sendable](this: Worker[In, Out]): Sender[In]
-    spread(this.crew.tasks)
-    return senderTo(this.crew.tasks)
+export unsafe function sender[In: Sendable, Out: Sendable](self: Worker[In, Out]): Sender[In]
+    spread(self.crew.tasks)
+    return senderTo(self.crew.tasks)
 
-export unsafe function sender[In: Sendable, Out: Sendable, E: Sendable](this: FallibleWorker[In, Out, E]): Sender[In]
-    spread(this.crew.tasks)
-    return senderTo(this.crew.tasks)
+export unsafe function sender[In: Sendable, Out: Sendable, E: Sendable](self: FallibleWorker[In, Out, E]): Sender[In]
+    spread(self.crew.tasks)
+    return senderTo(self.crew.tasks)
 
 { Says that no more messages come: the worker's loop ends after the last one. }
-export unsafe procedure close[In: Sendable, Out: Sendable](this: Worker[In, Out])
-    expect(this.crew.tasks, more: -1)
+export unsafe procedure close[In: Sendable, Out: Sendable](self: Worker[In, Out])
+    expect(self.crew.tasks, more: -1)
 
-export unsafe procedure close[In: Sendable, Out: Sendable, E: Sendable](this: FallibleWorker[In, Out, E])
-    expect(this.crew.tasks, more: -1)
+export unsafe procedure close[In: Sendable, Out: Sendable, E: Sendable](self: FallibleWorker[In, Out, E])
+    expect(self.crew.tasks, more: -1)
 
 { Asks the worker to stop. Each wait in it ends at once: its loop over messages ends, and `send` and
   `pause` give `Err(Stopped)`. What it sent before can still be read. }
-export unsafe procedure stop[In: Sendable, Out: Sendable](this: Worker[In, Out])
-    this.crew.stop()
+export unsafe procedure stop[In: Sendable, Out: Sendable](self: Worker[In, Out])
+    self.crew.stop()
 
-export unsafe procedure stop[In: Sendable, Out: Sendable, E: Sendable](this: FallibleWorker[In, Out, E])
-    this.crew.stop()
+export unsafe procedure stop[In: Sendable, Out: Sendable, E: Sendable](self: FallibleWorker[In, Out, E])
+    self.crew.stop()
 
 { The messages that are there now, perhaps none. It never waits. }
-export unsafe function ready[In: Sendable, Out: Sendable](this: Worker[In, Out]): Messages[Out]
-    return Messages(crew: this.crew, left: countOf(this.crew.answers))
+export unsafe function ready[In: Sendable, Out: Sendable](self: Worker[In, Out]): Messages[Out]
+    return Messages(crew: self.crew, left: countOf(self.crew.answers))
 
 export unsafe function ready[In: Sendable, Out: Sendable, E: Sendable](
-    this: FallibleWorker[In, Out, E],
+    self: FallibleWorker[In, Out, E],
 ): FallibleMessages[Out, E]
-    return FallibleMessages(crew: this.crew, left: countOf(this.crew.answers))
+    return FallibleMessages(crew: self.crew, left: countOf(self.crew.answers))
 
 { Each message as it comes, until the worker has ended and its last one is read. A worker that
   failed gives its error after that, once. In a worker that was asked to stop itself it ends at once. }
-export function awaited[In: Sendable, Out: Sendable](this: Worker[In, Out]): Messages[Out]
-    return Messages(crew: this.crew, left: -1)
+export function awaited[In: Sendable, Out: Sendable](self: Worker[In, Out]): Messages[Out]
+    return Messages(crew: self.crew, left: -1)
 
 export function awaited[In: Sendable, Out: Sendable, E: Sendable](
-    this: FallibleWorker[In, Out, E],
+    self: FallibleWorker[In, Out, E],
 ): FallibleMessages[Out, E]
-    return FallibleMessages(crew: this.crew, left: -1)
+    return FallibleMessages(crew: self.crew, left: -1)
 
 { Waits until the worker has ended, and lets go the messages that nobody read: for what may only happen
   after it, such as removing its files. A worker that takes messages ends after `close` or `stop`. }
-export procedure join[In: Sendable, Out: Sendable](this: Worker[In, Out])
-    for _ in this.awaited() do
+export procedure join[In: Sendable, Out: Sendable](self: Worker[In, Out])
+    for _ in self.awaited() do
         pass
 
 { The same for a worker that can fail: its error, as `awaited` gives it. }
-export procedure join[In: Sendable, Out: Sendable, E: Sendable](this: FallibleWorker[In, Out, E]): Err[E]
-    try for _ in this.awaited() do
+export procedure join[In: Sendable, Out: Sendable, E: Sendable](self: FallibleWorker[In, Out, E]): Err[E]
+    try for _ in self.awaited() do
         pass
 
 { Ready while there is a message to read, or the end of the worker to see. Once a loop over `ready()`
   got to that end, it waits for nothing: `isNothing()` says that the worker is done. }
-export unsafe function source[In: Sendable, Out: Sendable](this: Worker[In, Out]): Source
-    return sourceOf(this.crew.answers)
+export unsafe function source[In: Sendable, Out: Sendable](self: Worker[In, Out]): Source
+    return sourceOf(self.crew.answers)
 
-export unsafe function source[In: Sendable, Out: Sendable, E: Sendable](this: FallibleWorker[In, Out, E]): Source
-    return sourceOf(this.crew.answers)
+export unsafe function source[In: Sendable, Out: Sendable, E: Sendable](self: FallibleWorker[In, Out, E]): Source
+    return sourceOf(self.crew.answers)
 
 { ------------------------------------------------------------------ messages }
 
@@ -358,51 +358,51 @@ function nextOf(line: Ptr[Line], var left: Integer): Pointer
         dec(var left)
     return pop(line, waits: left < 0)
 
-export unsafe function next[T: Sendable](var this: Messages[T]): Option[T]
-    let message := nextOf(this.crew.answers, var this.left)
+export unsafe function next[T: Sendable](var self: Messages[T]): Option[T]
+    let message := nextOf(self.crew.answers, var self.left)
     if not isNull(message) then return Some(takeOver[T](message))
-    _ := endOf(this.crew.answers)
+    _ := endOf(self.crew.answers)
     return None
 
-export unsafe function next[T: Sendable, E: Sendable](var this: FallibleMessages[T, E]): Result[Option[T], E]
-    let message := nextOf(this.crew.answers, var this.left)
+export unsafe function next[T: Sendable, E: Sendable](var self: FallibleMessages[T, E]): Result[Option[T], E]
+    let message := nextOf(self.crew.answers, var self.left)
     if not isNull(message) then return Ok(Some(takeOver[T](message)))
-    let error := endOf(this.crew.answers)
+    let error := endOf(self.crew.answers)
     return if isNull(error) then Ok(None) else Err(takeOver[E](error))
 
-export unsafe function next[T: Sendable](var this: ReceivedMessages[T]): Option[T]
-    let message := nextOf(this.line, var this.left)
+export unsafe function next[T: Sendable](var self: ReceivedMessages[T]): Option[T]
+    let message := nextOf(self.line, var self.left)
     if not isNull(message) then return Some(takeOver[T](message))
-    _ := endOf(this.line)
+    _ := endOf(self.line)
     return None
 
 { --------------------------------------------------------------- in a worker }
 
 { Sends `message`. Waits while the line is full, and gives `Err(Stopped)` if this worker was asked
   to stop, or if nobody will read the line any more. }
-export unsafe procedure send[T: Sendable](this: Sender[T], message: T): Err[Stopped]
+export unsafe procedure send[T: Sendable](self: Sender[T], message: T): Err[Stopped]
     let m := handOver(message)
-    if push(cast[Ptr[Line]](this.line), this.turn, m, owner: false) then return
+    if push(cast[Ptr[Line]](self.line), self.turn, m, owner: false) then return
     letGo(m)
     return Err(Stopped)
 
 { The next message: waits until there is one. `None` when no more come, or if this worker was asked
   to stop. }
-export unsafe function next[T: Sendable](var this: Receiver[T]): Option[T]
+export unsafe function next[T: Sendable](var self: Receiver[T]): Option[T]
     var left := -1
-    let message := nextOf(this.line, var left)
+    let message := nextOf(self.line, var left)
     if not isNull(message) then return Some(takeOver[T](message))
-    _ := endOf(this.line)
+    _ := endOf(self.line)
     return None
 
 { The messages that are there now, perhaps none: for a worker that also does something else. }
-export unsafe function ready[T: Sendable](this: Receiver[T]): ReceivedMessages[T]
-    return ReceivedMessages(line: this.line, left: countOf(this.line))
+export unsafe function ready[T: Sendable](self: Receiver[T]): ReceivedMessages[T]
+    return ReceivedMessages(line: self.line, left: countOf(self.line))
 
 { Ready while there is a message, or the end to see. Once a loop over `ready()` got to that end, it
   waits for nothing (`isNothing()`). }
-export unsafe function source[T: Sendable](this: Receiver[T]): Source
-    return sourceOf(this.line)
+export unsafe function source[T: Sendable](self: Receiver[T]): Source
+    return sourceOf(self.line)
 
 { Waits `milliseconds`, or until this worker is asked to stop. }
 export unsafe procedure pause(milliseconds: Integer): Err[Stopped]

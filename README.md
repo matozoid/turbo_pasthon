@@ -46,8 +46,8 @@ type
     Shape = Circle | Rect
 
 { `case` over a union must cover every variant. }
-function area(this: Shape): Real
-    return case this of
+function area(self: Shape): Real
+    return case self of
         Circle(c): 3.14159 * c.radius * c.radius
         Rect(r): r.width * r.height
 
@@ -59,10 +59,10 @@ function parseSize(text: String): Result[Integer, String]
     return Ok(n)
 
 { Contracts are checked at run time in checked builds. }
-procedure grow(var this: Rect, by: Real)
+procedure grow(var self: Rect, by: Real)
     requires by > 0.0
-    this.width := this.width + by
-    this.height := this.height + by
+    self.width := self.width + by
+    self.height := self.height + by
 
 test "a unit square has area 1"
     assert Rect(width: 1.0, height: 1.0).area() = 1.0

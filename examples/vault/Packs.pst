@@ -82,15 +82,15 @@ export function read(var reader: ByteReader): Result[IndexRecord, String]
         plainLength: try reader.readVarInt(),
     ))
 
-export procedure write(this: IndexRecord, var writer: ByteWriter)
-    this.id.write(var writer)
-    writer.writeVarInt(this.offset)
-    writer.writeVarInt(this.length)
-    writer.writeVarInt(this.plainLength)
+export procedure write(self: IndexRecord, var writer: ByteWriter)
+    self.id.write(var writer)
+    writer.writeVarInt(self.offset)
+    writer.writeVarInt(self.length)
+    writer.writeVarInt(self.plainLength)
 
-{ Where the chunk of `this` is, in pack `pack`. }
-export function location(this: IndexRecord, pack: Integer): Location
-    return Location(pack: pack, offset: this.offset, length: this.length, plainLength: this.plainLength)
+{ Where the chunk of `self` is, in pack `pack`. }
+export function location(self: IndexRecord, pack: Integer): Location
+    return Location(pack: pack, offset: self.offset, length: self.length, plainLength: self.plainLength)
 
 { The records of the index of pack `number`. }
 export function loadIndex(indexes: Path, number: Integer): Result[List[IndexRecord], String]
@@ -111,71 +111,71 @@ export function packWriter(packs: Path, indexes: Path, first: Integer, limit: In
 { Adds the chunk `id`, whose bytes are `stored` when compressed and `plainLength` long
   themselves, and says where it is. It can be read once its pack is sealed. }
 export function add(
-    var this: PackWriter,
+    var self: PackWriter,
     id: ChunkId,
     stored: List[Byte],
     plainLength: Integer,
 ): Result[Location, String]
-    let pack := case this.open of
+    let pack := case self.open of
         Some(file): file
-        None: try this.start()
+        None: try self.start()
     let offset := pack.written()
     try pack.write(stored)
-    this.records.add(IndexRecord(id: id, offset: offset, length: stored.length(), plainLength: plainLength))
-    let number := this.number
-    if pack.written() >= this.limit then try this.seal()
+    self.records.add(IndexRecord(id: id, offset: offset, length: stored.length(), plainLength: plainLength))
+    let number := self.number
+    if pack.written() >= self.limit then try self.seal()
     return Ok(Location(pack: number, offset: offset, length: stored.length(), plainLength: plainLength))
 
-function start(var this: PackWriter): Result[ref SafeFile, String]
-    let pack := try createSafely(packFile(this.packs, this.number))
+function start(var self: PackWriter): Result[ref SafeFile, String]
+    let pack := try createSafely(packFile(self.packs, self.number))
     try pack.write(PackMagic.toBytes())
-    this.open := Some(pack)
+    self.open := Some(pack)
     return Ok(pack)
 
 { The number that the next new pack gets. }
-export function nextNumber(this: PackWriter): Integer
-    return if this.open is Some(_) then this.number + 1 else this.number
+export function nextNumber(self: PackWriter): Integer
+    return if self.open is Some(_) then self.number + 1 else self.number
 
 { Ends the pack that is open, if one is: first the pack, then its index. The next chunk
   starts a new one. }
-export procedure seal(var this: PackWriter): Err[String]
-    let pack := case this.open of
+export procedure seal(var self: PackWriter): Err[String]
+    let pack := case self.open of
         Some(file): file
         None: return
     try pack.commit()
-    try this.records.save(indexFile(this.indexes, this.number), magic: IndexMagic)
-    this.open := None
-    this.records := []
-    inc(var this.number)
+    try self.records.save(indexFile(self.indexes, self.number), magic: IndexMagic)
+    self.open := None
+    self.records := []
+    inc(var self.number)
 
 { ---------------------------------------------------------------------- reading }
 
 { The next bytes of the section, at most `max`; 0 at its end. }
-function read(var this: Section, var into: List[Byte], max: Integer): Result[Integer, String]
-    if this.left = 0 then
+function read(var self: Section, var into: List[Byte], max: Integer): Result[Integer, String]
+    if self.left = 0 then
         into := []
         return Ok(0)
-    try this.file.seek(this.at)
-    let count := try this.file.read(into: var into, max: min(max, this.left))
-    if count = 0 then return Err("the pack ends {this.left} bytes too early")
-    inc(var this.at, count)
-    dec(var this.left, count)
+    try self.file.seek(self.at)
+    let count := try self.file.read(into: var into, max: min(max, self.left))
+    if count = 0 then return Err("the pack ends {self.left} bytes too early")
+    inc(var self.at, count)
+    dec(var self.left, count)
     return Ok(count)
 
 { A reader of the packs in `packs`. }
 export function packReader(packs: Path): PackReader
     return PackReader(packs: packs, files: [:])
 
-function fileOf(var this: PackReader, pack: Integer): Result[ref File, String]
-    if this.files.get(pack) is Some(file) then return Ok(file)
-    let file := try open(packFile(this.packs, pack))
-    this.files[pack] := file
+function fileOf(var self: PackReader, pack: Integer): Result[ref File, String]
+    if self.files.get(pack) is Some(file) then return Ok(file)
+    let file := try open(packFile(self.packs, pack))
+    self.files[pack] := file
     return Ok(file)
 
 { The bytes of the chunk `id`, which is at `at`: read, decompressed, and checked against
   its id. The error says what is wrong with it. }
-export function chunk(var this: PackReader, id: ChunkId, at: Location): Result[List[Byte], String]
-    let file := try this.fileOf(at.pack)
+export function chunk(var self: PackReader, id: ChunkId, at: Location): Result[List[Byte], String]
+    let file := try self.fileOf(at.pack)
     var plain := inflating(Section(file: file, at: at.offset, left: at.length), maxSize: Some(at.plainLength))
     let data := try plain.readToEnd()
     if data.length() <> at.plainLength then return Err("{data.length()} bytes where {at.plainLength} were stored")

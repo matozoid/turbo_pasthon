@@ -10,7 +10,6 @@ Free Pascal's imitation of it. "No reason on record" means that neither SPEC nor
 
 | | Pascal | Pasthon | |
 |---|---|---|---|
-| The object of a routine | `Self` | `this`, and `This` for its type | No reason on record. |
 | Between groups of parameters | `(a, b: T; c: U)` | `(a, b: T, c: U)` | No reason on record. |
 | What a message says of Pascal's own words | | "unknown name" for `ord`, `chr`, `succ`, `nil`, `exit`, `result`, `longint`; "expected an expression" for `//`, `(*`, `+=` | Not a rule of the language, but a repair that isn't named. |
 

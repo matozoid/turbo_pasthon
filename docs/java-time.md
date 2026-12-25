@@ -125,7 +125,7 @@ also `parseBest`. `parseUnresolved(text, var position)`. `ParsedFields` has `exc
 `toFormat` is for `java.text`, which we don't have. `readPattern(p)` isn't in the JDK: it is `ofPattern` with a `Result`, for a pattern that a user typed.
 `english()` is built in, and `dateNames("nl")` of `lib/icu` gives another language; with `readsZones: true` a text can have the names of zones in it.
 
-**`DateTimeFormatterBuilder`**: `dateTimeFormatterBuilder()`, and every method by its own name, with `var this`: `parseCaseSensitive`, `parseCaseInsensitive`,
+**`DateTimeFormatterBuilder`**: `dateTimeFormatterBuilder()`, and every method by its own name, with `var self`: `parseCaseSensitive`, `parseCaseInsensitive`,
 `parseStrict`, `parseLenient`, `parseDefaulting`, `appendValue`, `appendValueReduced`, `appendFraction`, `appendText`, `appendInstant`, `appendOffsetId`,
 `appendOffset`, `appendLocalizedOffset`, `appendZoneId`, `appendZoneRegionId`, `appendZoneOrOffsetId`, `appendZoneText`, `appendGenericZoneText`,
 `appendLocalized`, `appendLiteral`, `appendDayPeriodText`, `append`, `appendOptional`, `appendPattern`, `padNext`, `optionalStart`, `optionalEnd`,

@@ -406,19 +406,19 @@ export function jobs[T: Sendable](atOnce: Integer := 1): Jobs[T]
     requires atOnce > 0
 
 { Adds a job. It never waits. }
-export procedure add[T: Sendable](this: Jobs[T], sendable job: function(): T)
+export procedure add[T: Sendable](self: Jobs[T], sendable job: function(): T)
 
 { The answers that are there now, perhaps none. It never waits. }
-export function ready[T](this: Jobs[T]): Messages[T]
+export function ready[T](self: Jobs[T]): Messages[T]
 
 { Each answer as it comes, until all jobs that were added are done and read. }
-export function awaited[T](this: Jobs[T]): Messages[T]
+export function awaited[T](self: Jobs[T]): Messages[T]
 
 { Asks the jobs that run to stop. Those in line never start. }
-export procedure stop[T](this: Jobs[T])
+export procedure stop[T](self: Jobs[T])
 
 { Ready when there is an answer to read, or when all jobs are done. }
-export function source[T](this: Jobs[T]): Source
+export function source[T](self: Jobs[T]): Source
 
 { ------------------------------------------------------------------- workers }
 
@@ -451,65 +451,65 @@ export function worker[Out: Sendable, E: Sendable](
 
 { Sends `message` to the worker. It never waits, however many are in line. If the worker has ended,
   the message is let go. }
-export procedure send[In: Sendable, Out](this: Worker[In, Out], message: In)
+export procedure send[In: Sendable, Out](self: Worker[In, Out], message: In)
 
-export procedure send[In: Sendable, Out, E](this: FallibleWorker[In, Out, E], message: In)
+export procedure send[In: Sendable, Out, E](self: FallibleWorker[In, Out, E], message: In)
 
 { A `Sender` to the worker, for another worker or a job. It waits when the line is full. }
-export function sender[In, Out](this: Worker[In, Out]): Sender[In]
+export function sender[In, Out](self: Worker[In, Out]): Sender[In]
 
-export function sender[In, Out, E](this: FallibleWorker[In, Out, E]): Sender[In]
+export function sender[In, Out, E](self: FallibleWorker[In, Out, E]): Sender[In]
 
 { Says that no more messages come: the worker's loop ends after the last one. }
-export procedure close[In, Out](this: Worker[In, Out])
+export procedure close[In, Out](self: Worker[In, Out])
 
-export procedure close[In, Out, E](this: FallibleWorker[In, Out, E])
+export procedure close[In, Out, E](self: FallibleWorker[In, Out, E])
 
 { Closes the worker when all jobs in `after` are done: for a worker that they feed through its
   `sender`, while the owner reads what it makes. }
-export procedure close[In, Out, T](this: Worker[In, Out], after: Jobs[T])
+export procedure close[In, Out, T](self: Worker[In, Out], after: Jobs[T])
 
-export procedure close[In, Out, E, T](this: FallibleWorker[In, Out, E], after: Jobs[T])
+export procedure close[In, Out, E, T](self: FallibleWorker[In, Out, E], after: Jobs[T])
 
 { Asks the worker to stop. Each wait in it ends at once with `Err(Stopped)`. }
-export procedure stop[In, Out](this: Worker[In, Out])
+export procedure stop[In, Out](self: Worker[In, Out])
 
-export procedure stop[In, Out, E](this: FallibleWorker[In, Out, E])
+export procedure stop[In, Out, E](self: FallibleWorker[In, Out, E])
 
 { The messages that are there now, perhaps none. It never waits. }
-export function ready[In, Out](this: Worker[In, Out]): Messages[Out]
+export function ready[In, Out](self: Worker[In, Out]): Messages[Out]
 
-export function ready[In, Out, E](this: FallibleWorker[In, Out, E]): FallibleMessages[Out, E]
+export function ready[In, Out, E](self: FallibleWorker[In, Out, E]): FallibleMessages[Out, E]
 
 { Each message as it comes, until the worker has ended and its last one is read. A worker that
   failed gives its error after that. }
-export function awaited[In, Out](this: Worker[In, Out]): Messages[Out]
+export function awaited[In, Out](self: Worker[In, Out]): Messages[Out]
 
-export function awaited[In, Out, E](this: FallibleWorker[In, Out, E]): FallibleMessages[Out, E]
+export function awaited[In, Out, E](self: FallibleWorker[In, Out, E]): FallibleMessages[Out, E]
 
 { Ready when there is a message to read, or when the worker has ended. }
-export function source[In, Out](this: Worker[In, Out]): Source
+export function source[In, Out](self: Worker[In, Out]): Source
 
-export function source[In, Out, E](this: FallibleWorker[In, Out, E]): Source
+export function source[In, Out, E](self: FallibleWorker[In, Out, E]): Source
 
 { --------------------------------------------------------------- in a worker }
 
 { Sends `message`. Waits while the line is full, and gives `Err(Stopped)` if this worker was asked
   to stop, or if nobody will read the line any more. }
-export procedure send[T: Sendable](this: Sender[T], message: T): Err[Stopped]
+export procedure send[T: Sendable](self: Sender[T], message: T): Err[Stopped]
 
 { The messages that are there now, for a worker that also does something else. }
-export function ready[T](this: Receiver[T]): Messages[T]
+export function ready[T](self: Receiver[T]): Messages[T]
 
 { Ready when there is a message, or when no more come. }
-export function source[T](this: Receiver[T]): Source
+export function source[T](self: Receiver[T]): Source
 
 { The next message, for `for`. `None` when no more come, or if this worker was asked to stop. }
-export function next[T](var this: Receiver[T]): Option[T]
+export function next[T](var self: Receiver[T]): Option[T]
 
-export function next[T](var this: Messages[T]): Option[T]
+export function next[T](var self: Messages[T]): Option[T]
 
-export function next[T, E](var this: FallibleMessages[T, E]): Result[Option[T], E]
+export function next[T, E](var self: FallibleMessages[T, E]): Result[Option[T], E]
 
 { Waits `milliseconds`. }
 export procedure pause(milliseconds: Integer): Err[Stopped]

@@ -132,14 +132,14 @@ export function memoryCatalog(): Catalog
 
 { ------------------------------------------------------------------ reading }
 
-function text(this: Row, column: String): String
-    return if this[column] is SqlText(t) then t else ""
+function text(self: Row, column: String): String
+    return if self[column] is SqlText(t) then t else ""
 
-function integer(this: Row, column: String): Integer
-    return if this[column] is SqlInteger(n) then n else 0
+function integer(self: Row, column: String): Integer
+    return if self[column] is SqlInteger(n) then n else 0
 
-function real(this: Row, column: String): Option[Real]
-    return if this[column] is SqlReal(x) then x
+function real(self: Row, column: String): Option[Real]
+    return if self[column] is SqlReal(x) then x
 
 { The photo of a row that selects `Columns`. }
 function photoOf(row: Row): Photo
@@ -190,26 +190,26 @@ function whereOf(query: Query): Pair[String, List[SqlValue]]
 
 { The photos that `query` finds, by the time they were taken and then by path; those
   without a time last. }
-export function find(this: Catalog, query: Query): Result[List[Photo], String]
+export function find(self: Catalog, query: Query): Result[List[Photo], String]
     let where := whereOf(query)
     let sql := "SELECT {Columns} FROM photos {where.first} ORDER BY taken IS NULL, taken, path"
-    let rows := try this.database.query(sql, parameters: where.second)
+    let rows := try self.database.query(sql, parameters: where.second)
     return Ok(for row in rows do photoOf(row))
 
 { The photo `id`, if there is one. }
-export function photo(this: Catalog, id: Integer): Result[Option[Photo], String]
-    let row := try this.database.queryRow("SELECT {Columns} FROM photos WHERE id = ?", parameters: [SqlInteger(id)])
+export function photo(self: Catalog, id: Integer): Result[Option[Photo], String]
+    let row := try self.database.queryRow("SELECT {Columns} FROM photos WHERE id = ?", parameters: [SqlInteger(id)])
     return Ok(if row is Some(r) then photoOf(r))
 
 { The photos that have the same bytes as another, in groups, each by path. }
-export function duplicates(this: Catalog): Result[List[List[Photo]], String]
+export function duplicates(self: Catalog): Result[List[List[Photo]], String]
     let sql := """
         SELECT {Columns} FROM photos
         WHERE hash IN (SELECT hash FROM photos GROUP BY hash HAVING count(*) > 1)
         ORDER BY hash, path
         """
     var groups: List[List[Photo]] := []
-    for row in try this.database.query(sql) do
+    for row in try self.database.query(sql) do
         let p := photoOf(row)
         if groups.last() is Some(group) and group[0].hash = p.hash then
             groups[groups.length() - 1].add(p)
@@ -218,8 +218,8 @@ export function duplicates(this: Catalog): Result[List[List[Photo]], String]
     return Ok(groups)
 
 { How many photos the catalogue has. }
-export function count(this: Catalog): Result[Integer, String]
-    let row := try this.database.queryRow("SELECT count(*) FROM photos")
+export function count(self: Catalog): Result[Integer, String]
+    let row := try self.database.queryRow("SELECT count(*) FROM photos")
     return Ok(if row is Some(r) and r[0] is SqlInteger(n) then n else 0)
 
 { ------------------------------------------------------------------ importing }
@@ -267,8 +267,8 @@ function values(found: Found, hash: String, facts: Facts): List[SqlValue]
     ]
 
 { Stores what `s` read, as its outcome says, into `report`. }
-procedure store(this: Catalog, s: Scan, root: Path, var report: ImportReport): Err[ImportError]
-    let db := this.database
+procedure store(self: Catalog, s: Scan, root: Path, var report: ImportReport): Err[ImportError]
+    let db := self.database
     let f := s.found
     let read := case s.read of
         Ok(r): r
@@ -311,8 +311,8 @@ procedure store(this: Catalog, s: Scan, root: Path, var report: ImportReport): E
         inc(var report.added)
 
 { Whether the catalogue has `found` as it is: the same path, size and time. }
-function isKnown(this: Catalog, found: Found): Result[Boolean, CatalogError]
-    let row := try stored(this.database.queryRow(
+function isKnown(self: Catalog, found: Found): Result[Boolean, CatalogError]
+    let row := try stored(self.database.queryRow(
         "SELECT 1 FROM photos WHERE path = ? AND bytes = ? AND modified = ?",
         parameters: [SqlText("{found.path}"), SqlInteger(found.bytes), SqlInteger(found.modified)],
     ))
@@ -320,14 +320,14 @@ function isKnown(this: Catalog, found: Found): Result[Boolean, CatalogError]
 
 { Brings the JPEG files below `directory` into the catalogue, as the unit's description
   says; an error if the directory can't be walked or the database fails. }
-export function importDirectory(this: Catalog, directory: Path): Result[ImportReport, String]
+export function importDirectory(self: Catalog, directory: Path): Result[ImportReport, String]
     let root := try directory.realPath()
     let files := try jpegsBelow(root)
     var report := ImportReport()
-    let transaction := try this.database.begin(mode: TransactionMode.Immediate)
+    let transaction := try self.database.begin(mode: TransactionMode.Immediate)
     let scans := jobs[Scan](atOnce: Readers)
     for f in files do
-        case this.isKnown(f) of
+        case self.isKnown(f) of
             Ok(known):
                 if known then
                     inc(var report.unchanged)
@@ -338,12 +338,12 @@ export function importDirectory(this: Catalog, directory: Path): Result[ImportRe
     var scanned := for s in scans.awaited() do s
     scanned.sort(key: s => "{s.found.path}")
     for s in scanned do
-        case this.store(s, root: root, report: var report) of
+        case self.store(s, root: root, report: var report) of
             Ok(_): pass
             Err(FileError(e)): report.problems.add(e)
             Err(CatalogError(e)): return Err(e)
     let seen := (for f in files do "{f.path}").toSet()
-    let below := try this.database.query(
+    let below := try self.database.query(
         "SELECT path FROM photos WHERE path LIKE ? ESCAPE '\\'",
         parameters: [anywhere("{root}/")],
     )
@@ -356,20 +356,20 @@ export function importDirectory(this: Catalog, directory: Path): Result[ImportRe
     return Ok(report)
 
 { What went wrong with a file, with its path. }
-export function toString(this: FileError): String
-    return case this of
+export function toString(self: FileError): String
+    return case self of
         NotAPhoto(e): "{e.path}: not a photo: {e.reason}"
         Unreadable(e): "{e.path}: {e.reason}"
 
 { The report as lines: the counts, then what was moved, the duplicates, what is missing
   and the files that were passed over. }
-export function toString(this: ImportReport): String
-    let total := this.added + this.updated + this.unchanged + this.moved.length() + this.duplicates.length()
+export function toString(self: ImportReport): String
+    let total := self.added + self.updated + self.unchanged + self.moved.length() + self.duplicates.length()
     var lines := [
-        "{total} photos: {this.added} new, {this.updated} changed, {this.unchanged} unchanged, {this.moved.length()} moved, {this.duplicates.length()} duplicates",
+        "{total} photos: {self.added} new, {self.updated} changed, {self.unchanged} unchanged, {self.moved.length()} moved, {self.duplicates.length()} duplicates",
     ]
-    for m in this.moved do lines.add("moved: {m.first} -> {m.second}")
-    for d in this.duplicates do lines.add("duplicate: {d.first} of {d.second}")
-    for p in this.missing do lines.add("missing: {p}")
-    for e in this.problems do lines.add("passed over: {e}")
+    for m in self.moved do lines.add("moved: {m.first} -> {m.second}")
+    for d in self.duplicates do lines.add("duplicate: {d.first} of {d.second}")
+    for p in self.missing do lines.add("missing: {p}")
+    for e in self.problems do lines.add("passed over: {e}")
     return lines.join(separator: "\n")

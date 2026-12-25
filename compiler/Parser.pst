@@ -161,6 +161,7 @@ export function parse(text: String, file: String := "<input>"): ParseResult
     ))
     let tree := p.parseFile()
     p.misplacedLeaves()
+    p.formerWords()
     return ParseResult(
         file: tree,
         tokens: p.toks,
@@ -170,6 +171,24 @@ export function parse(text: String, file: String := "<input>"): ParseResult
         funcTypes: p.funcTypes,
         lineElses: p.lineElses,
     )
+
+{ W0823, once for the file, if it says `this` or `This` for `self` or `Self`; the fix writes all of
+  them (#471). }
+procedure formerWords(var this: State)
+    let old := for t in this.toks do
+        if (t.kind = TokenKind.KwSelf or t.kind = TokenKind.KwSelfType) and t.text <> selfWord(t.kind) then t
+    if old.length() = 0 then return
+    this.diags.add(Diagnostic(
+        file: this.file,
+        span: old[0].span,
+        severity: Severity.Warning,
+        code: "W0823",
+        message: "'this' and 'This' are called 'self' and 'Self' now, as in Pascal; this file has them {old.length()} time{if old.length() = 1 then "" else "s"}",
+        fixes: [Fix(
+            description: "write 'self' and 'Self' in the whole file",
+            edits: for t in old do Edit(span: t.span, text: selfWord(t.kind)),
+        )],
+    ))
 
 { `this`, with a note on the first error that follows a comment over several lines with a
   brace inside it: comments nest (`{ ... }` in a comment is a comment too), so an opening
@@ -275,7 +294,7 @@ function atOperator(this: State): Boolean
 
 { Kinds that start a type but not an expression. }
 function isTypeOnlyStart(this: TokenKind): Boolean
-    return this = TokenKind.KwRef or this = TokenKind.KwFunction or this = TokenKind.KwProcedure or this = TokenKind.KwThisType
+    return this = TokenKind.KwRef or this = TokenKind.KwFunction or this = TokenKind.KwProcedure or this = TokenKind.KwSelfType
 
 function isComparison(this: TokenKind): Boolean
     return (
@@ -743,11 +762,11 @@ function wordUses(): Map[String, Pair[String, String]]
         "repeat": Pair(first: "repeat ... until done", second: "again"),
         "requires": Pair(first: "requires n > 0", second: "needs"),
         "return": Pair(first: "return x", second: "result"),
+        "self": Pair(first: "function f(self: T)", second: "own"),
+        "Self": Pair(first: "function plus(self, other: Self): Self", second: "Own"),
         "shl": Pair(first: "a shl 2", second: "shifted"),
         "shr": Pair(first: "a shr 2", second: "shifted"),
         "then": Pair(first: "if c then", second: "next"),
-        "this": Pair(first: "function f(this: T)", second: "self"),
-        "This": Pair(first: "function plus(this, other: This): This", second: "Self"),
         "to": Pair(first: "for i := 1 to n do", second: "target"),
         "trait": Pair(first: "Shape = trait", second: "feature"),
         "true": Pair(first: "", second: "yes"),
@@ -1145,7 +1164,7 @@ function isExternDecl(this: ref State, k: Integer): Boolean
 
 function isParam(this: ref State, k: Integer): Boolean
     let t := this.kindAt(k)
-    if t = TokenKind.Ellipsis or t = TokenKind.KwVar or t = TokenKind.KwThis then
+    if t = TokenKind.Ellipsis or t = TokenKind.KwVar or t = TokenKind.KwSelf then
         return true
     return t = TokenKind.Ident and this.kindAt(k + 1) in [TokenKind.Comma, TokenKind.Colon]
 
@@ -1579,8 +1598,8 @@ function typeAtom(this: ref State): Parsed[TypeExpr]
         if result is Some(_) then
             this.funcTypes.add(made)
         return Ok(made)
-    if this.accept(TokenKind.KwThisType) then
-        return Ok(TypeName(span: start, parts: ["This"], args: [], partSpans: [start]))
+    if this.accept(TokenKind.KwSelfType) then
+        return Ok(TypeName(span: start, parts: ["Self"], args: [], partSpans: [start]))
     if not this.at(TokenKind.Ident) then
         { A subrange, as Pascal has it. }
         let isRange := this.peek(1).kind = TokenKind.Dotdot
@@ -1798,7 +1817,7 @@ function signature(this: ref State, inTrait: Boolean := false): Parsed[Signature
                         this.reportWith(
                             "E0052",
                             params[i].span,
-                            message: "'this' needs its type here: '{t.first}'",
+                            message: "'self' needs its type here: '{t.first}'",
                             fixes: [Fix(
                                 description: "write '{t.first}'",
                                 edits: [Edit(
@@ -1836,22 +1855,22 @@ function typedThis(this: State, name: Ident, params: List[Param]): Option[Pair[S
     if params[1].declType is None or params[1].isVarargs then return None
     let span := params[1].declType.value().typeSpan()
     let ty := this.src.sub(span.start, end: span.end)
-    if ty.find("This") is Some(_) then return None
+    if ty.find("Self") is Some(_) then return None
     let rest := for p in params.slice(1, stop: params.length()) do this.src.sub(p.span.start, end: p.span.end)
-    return Some(Pair(first: "{name.name}(this: {ty}, {rest.join(separator: ", ")})", second: ty))
+    return Some(Pair(first: "{name.name}(self: {ty}, {rest.join(separator: ", ")})", second: ty))
 
 { What is wrong with `this`, the `i`th parameter of a routine, "" if nothing: in a trait it
   stands for a value of the trait's type; elsewhere it names the first parameter, of the
   type written, of a routine that is called with the dot (SPEC §6.6). }
 function misplacedThis(p: Param, i: Integer, inTrait: Boolean): String
     if i > 0 then
-        return "'this' names the first parameter only, the value before the dot"
+        return "'self' names the first parameter only, the value before the dot"
     if inTrait then
         return (
             if p.declType is None then ""
-            else "in a trait 'this' has no type: it is a value of the type that has the trait"
+            else "in a trait 'self' has no type: it is a value of the type that has the trait"
         )
-    return if p.declType is None then "'this' needs its type here: 'this: T'" else ""
+    return if p.declType is None then "'self' needs its type here: 'self: T'" else ""
 
 function param(this: ref State): Parsed[Param]
     let start := this.peek().span
@@ -1869,14 +1888,14 @@ function param(this: ref State): Parsed[Param]
         ))
     let isVar := this.accept(TokenKind.KwVar)
     let isConst := not isVar and this.accept(TokenKind.KwConst)
-    if this.at(TokenKind.KwThis) then
+    if this.at(TokenKind.KwSelf) then
         let tok := this.advance()
         let colon := this.accept(TokenKind.Colon)
         let thisType: Option[TypeExpr] := if colon then Some(try this.typeExpr()) else None
         return Ok(Param(
             span: this.finish(start),
             isVar: isVar,
-            names: [Ident(span: tok.span, name: "this")],
+            names: [Ident(span: tok.span, name: "self")],
             declType: thisType,
             default: None,
             isThis: true,
@@ -3418,9 +3437,13 @@ function primary(this: ref State): Parsed[Expr]
     if k = TokenKind.KwTrue or k = TokenKind.KwFalse then
         this.step()
         return Ok(BoolLit(span: tok.span, id: this.newId(), value: k = TokenKind.KwTrue))
-    if k = TokenKind.Ident or k = TokenKind.KwThis or k = TokenKind.KwThisType then
+    if k = TokenKind.Ident or k = TokenKind.KwSelf or k = TokenKind.KwSelfType then
         this.step()
-        return Ok(Name(span: tok.span, id: this.newId(), name: tok.text))
+        return Ok(Name(
+            span: tok.span,
+            id: this.newId(),
+            name: if k = TokenKind.Ident then tok.text else selfWord(k),
+        ))
     if k = TokenKind.Underscore then
         this.step()
         if this.at(TokenKind.Assign) then  { `_ := f(x)` as a value }

@@ -132,17 +132,17 @@ const
     ChunkSize = 65536
     LcCtypeMask = CInt(1)
 
-unsafe procedure destroy(var this: Reader)
-    _ := archiveReadFree(this.handle)
-    archiveEntryFree(this.entry)
-    free(this.memory)
+unsafe procedure destroy(var self: Reader)
+    _ := archiveReadFree(self.handle)
+    archiveEntryFree(self.entry)
+    free(self.memory)
 
-unsafe procedure destroy(var this: Writer)
-    _ := archiveWriteFree(this.handle)
-    archiveEntryFree(this.entry)
-    if not isNull(this.sink) then
-        free(cast[Pointer](deref(this.sink).data))
-        free(cast[Pointer](this.sink))
+unsafe procedure destroy(var self: Writer)
+    _ := archiveWriteFree(self.handle)
+    archiveEntryFree(self.entry)
+    if not isNull(self.sink) then
+        free(cast[Pointer](deref(self.sink).data))
+        free(cast[Pointer](self.sink))
 
 { libarchive's message for the last error of `a`. }
 function failure(a: Pointer): String
@@ -195,21 +195,21 @@ export unsafe function openArchiveBytes(
     return Ok(r)
 
 { The contents of the entry just read. }
-unsafe function readData(this: ref Reader, path: String): Result[List[Byte], String]
+unsafe function readData(self: ref Reader, path: String): Result[List[Byte], String]
     let chunk := malloc(CSize(ChunkSize))
     assert not isNull(chunk), "out of memory"
     var out: List[Byte] := []
     while true do
-        let n := archiveReadData(this.handle, chunk, size: CSize(ChunkSize))
+        let n := archiveReadData(self.handle, chunk, size: CSize(ChunkSize))
         if n = 0 then
             break
         if n < 0 then
             free(chunk)
-            return Err("{path}: {failure(this.handle)}")
+            return Err("{path}: {failure(self.handle)}")
         let bytes := cast[Ptr[Byte]](chunk)
         for i := 0 to Integer(n) - 1 do
             out.add(deref(bytes + i))
-        if this.maxSize is Some(most) and out.length() > most then
+        if self.maxSize is Some(most) and out.length() > most then
             free(chunk)
             return Err("{path}: the entry is larger than {most} bytes")
     free(chunk)
@@ -244,62 +244,62 @@ function nameOf(utf8, bytes: CString, wide: Ptr[UInt32]): String
 
 { The next entry of the archive with its contents, or `None` after the last one. After
   an error, the reader gives `None`. }
-export unsafe function nextEntry(this: ref Reader): Result[Option[ArchiveEntry], String]
-    if this.finished then
+export unsafe function nextEntry(self: ref Reader): Result[Option[ArchiveEntry], String]
+    if self.finished then
         return Ok(None)
     { 7z names are UTF-16, which libarchive converts through the locale. }
     let saved := utf8Locale()
     defer restoreLocale(saved)
-    let rc := archiveReadNextHeader2(this.handle, this.entry)
+    let rc := archiveReadNextHeader2(self.handle, self.entry)
     if rc = Eof then
-        this.finished := true
+        self.finished := true
         return Ok(None)
     if rc <> Ok0 and rc <> Warn then
-        this.finished := true
-        return Err(failure(this.handle))
+        self.finished := true
+        return Err(failure(self.handle))
     let path := nameOf(
-        archiveEntryPathnameUtf8(this.entry),
-        bytes: archiveEntryPathname(this.entry),
-        wide: archiveEntryPathnameW(this.entry),
+        archiveEntryPathnameUtf8(self.entry),
+        bytes: archiveEntryPathname(self.entry),
+        wide: archiveEntryPathnameW(self.entry),
     )
-    let kind := case Integer(archiveEntryFiletype(this.entry)) and TypeMask of
+    let kind := case Integer(archiveEntryFiletype(self.entry)) and TypeMask of
         RegularFile: EntryKind.RegularFile
         DirectoryType: EntryKind.Directory
         SymlinkType: EntryKind.SymbolicLink
         else: EntryKind.Other
     var data: List[Byte] := []
     if kind = EntryKind.RegularFile then
-        case this.readData(path) of
+        case self.readData(path) of
             Ok(d):
                 data := d
             Err(e):
-                this.finished := true
+                self.finished := true
                 return Err(e)
-    var size := Integer(archiveEntrySize(this.entry))
+    var size := Integer(archiveEntrySize(self.entry))
     if kind = EntryKind.RegularFile then
         size := data.length()
     return Ok(Some(ArchiveEntry(
         path: path,
         kind: kind,
         size: size,
-        mtime: Integer(archiveEntryMtime(this.entry)),
-        mode: Integer(archiveEntryPerm(this.entry)),
+        mtime: Integer(archiveEntryMtime(self.entry)),
+        mode: Integer(archiveEntryPerm(self.entry)),
         link: nameOf(
-            archiveEntrySymlinkUtf8(this.entry),
-            bytes: archiveEntrySymlink(this.entry),
-            wide: archiveEntrySymlinkW(this.entry),
+            archiveEntrySymlinkUtf8(self.entry),
+            bytes: archiveEntrySymlink(self.entry),
+            wide: archiveEntrySymlinkW(self.entry),
         ),
         data: data,
     )))
 
 { The entries of the archive that haven't been read yet, for `try for`: the loop fails if
   reading one does. }
-export function entries(this: ref Reader): Entries
-    return Entries(reader: this)
+export function entries(self: ref Reader): Entries
+    return Entries(reader: self)
 
 { The next entry, as `nextEntry` gives it. }
-export function next(var this: Entries): Result[Option[ArchiveEntry], String]
-    return this.reader.nextEntry()
+export function next(var self: Entries): Result[Option[ArchiveEntry], String]
+    return self.reader.nextEntry()
 
 { All entries of the archive file `path`, as `openArchive` reads them. }
 export function readArchive(path: Path, maxSize: Option[Integer] := None): Result[List[ArchiveEntry], String]
@@ -349,11 +349,11 @@ unsafe function fromWide(p: Ptr[UInt32]): String
 
 { Starts the next entry: clears it and gives it its path, and a symbolic link its
   target. }
-procedure startEntry(this: ref Writer, path: String, target: String := "")
-    _ := archiveEntryClear(this.entry)
-    archiveEntrySetPathnameUtf8(this.entry, path.toCString())
+procedure startEntry(self: ref Writer, path: String, target: String := "")
+    _ := archiveEntryClear(self.entry)
+    archiveEntrySetPathnameUtf8(self.entry, path.toCString())
     if target <> "" then
-        archiveEntrySetSymlinkUtf8(this.entry, target.toCString())
+        archiveEntrySetSymlinkUtf8(self.entry, target.toCString())
 
 { Creates (or empties) the archive file `path` for writing, in `format`. }
 export function createArchive(path: Path, format: Format): Result[ref Writer, String]
@@ -405,29 +405,29 @@ export unsafe function createArchiveBytes(format: Format): ref Writer
   through the C library's locale, which in a program is "C", where nothing but ASCII
   converts: its pax writer then crashes on a name given as UTF-8 (it reads a null
   name) and its 7z writer drops it. So the locale is "C.UTF-8" while it writes. }
-unsafe function writeHeaderNow(this: ref Writer): CInt
+unsafe function writeHeaderNow(self: ref Writer): CInt
     let saved := utf8Locale()
-    let rc := archiveWriteHeader(this.handle, this.entry)
+    let rc := archiveWriteHeader(self.handle, self.entry)
     restoreLocale(saved)
     return rc
 
 { Writes the header of an entry. }
 procedure writeHeader(
-    this: ref Writer,
+    self: ref Writer,
     path: String,
     kind: Integer,
     mode: Integer,
     mtime: Integer,
     size: Integer,
 ): Err[String]
-    this.startEntry(path)
-    archiveEntrySetFiletype(this.entry, CUInt(kind))
-    archiveEntrySetPerm(this.entry, CUInt(mode))
-    archiveEntrySetMtime(this.entry, mtime, nanos: 0)
-    archiveEntrySetSize(this.entry, size)
-    let rc := this.writeHeaderNow()
+    self.startEntry(path)
+    archiveEntrySetFiletype(self.entry, CUInt(kind))
+    archiveEntrySetPerm(self.entry, CUInt(mode))
+    archiveEntrySetMtime(self.entry, mtime, nanos: 0)
+    archiveEntrySetSize(self.entry, size)
+    let rc := self.writeHeaderNow()
     if rc <> Ok0 and rc <> Warn then
-        return Err("{path}: {failure(this.handle)}")
+        return Err("{path}: {failure(self.handle)}")
 
 { The time to give an entry: `mtime`, or now without one. }
 function timeOf(mtime: Option[Integer]): Integer
@@ -439,59 +439,59 @@ function timeOf(mtime: Option[Integer]): Integer
   `mode` is its permission bits (`$1A4` is octal 644); `mtime` its time in seconds
   since 1970, now without one. }
 export unsafe procedure addFile(
-    this: ref Writer,
+    self: ref Writer,
     path: String,
     data: List[Byte],
     mode: Integer := $1A4,
     mtime: Option[Integer] := None,
 ): Err[String]
-    requires not this.closed
-    try this.writeHeader(path, RegularFile, mode, mtime: timeOf(mtime), size: data.length())
+    requires not self.closed
+    try self.writeHeader(path, RegularFile, mode, mtime: timeOf(mtime), size: data.length())
     if data.length() > 0 then
         let buf := buffer(data)
-        let n := archiveWriteData(this.handle, cast[Pointer](buf), size: CSize(data.length()))
+        let n := archiveWriteData(self.handle, cast[Pointer](buf), size: CSize(data.length()))
         free(cast[Pointer](buf))
         if n < 0 then
-            return Err("{path}: {failure(this.handle)}")
+            return Err("{path}: {failure(self.handle)}")
 
 { Adds the directory `path`; `mode` and `mtime` as for `addFile`. }
 export procedure addDirectory(
-    this: ref Writer,
+    self: ref Writer,
     path: String,
     mode: Integer := $1ED,
     mtime: Option[Integer] := None,
 ): Err[String]
-    requires not this.closed
-    try this.writeHeader(path, DirectoryType, mode, mtime: timeOf(mtime), size: 0)
+    requires not self.closed
+    try self.writeHeader(path, DirectoryType, mode, mtime: timeOf(mtime), size: 0)
 
 { Adds a symbolic link `path` to `target`; zip and 7z keep it too. }
 export procedure addSymlink(
-    this: ref Writer,
+    self: ref Writer,
     path: String,
     target: String,
     mtime: Option[Integer] := None,
 ): Err[String]
-    requires not this.closed
-    this.startEntry(path, target)
-    archiveEntrySetFiletype(this.entry, CUInt(SymlinkType))
-    archiveEntrySetPerm(this.entry, CUInt($1FF))
-    archiveEntrySetMtime(this.entry, timeOf(mtime), nanos: 0)
-    let rc := this.writeHeaderNow()
+    requires not self.closed
+    self.startEntry(path, target)
+    archiveEntrySetFiletype(self.entry, CUInt(SymlinkType))
+    archiveEntrySetPerm(self.entry, CUInt($1FF))
+    archiveEntrySetMtime(self.entry, timeOf(mtime), nanos: 0)
+    let rc := self.writeHeaderNow()
     if rc <> Ok0 and rc <> Warn then
-        return Err("{path}: {failure(this.handle)}")
+        return Err("{path}: {failure(self.handle)}")
 
 { Ends the archive. Only then is all of it written. }
-export procedure close(this: ref Writer): Err[String]
-    requires not this.closed
-    this.closed := true
-    let rc := archiveWriteClose(this.handle)
+export procedure close(self: ref Writer): Err[String]
+    requires not self.closed
+    self.closed := true
+    let rc := archiveWriteClose(self.handle)
     if rc <> Ok0 and rc <> Warn then
-        return Err(failure(this.handle))
+        return Err(failure(self.handle))
 
 { The bytes of an archive written into memory, once it is closed. }
-export unsafe function bytes(this: ref Writer): List[Byte]
-    assert this.closed and not isNull(this.sink), "written: the archive isn't closed, or not in memory"
-    let sink := deref(this.sink)
+export unsafe function bytes(self: ref Writer): List[Byte]
+    assert self.closed and not isNull(self.sink), "written: the archive isn't closed, or not in memory"
+    let sink := deref(self.sink)
     let out := for i := 0 to Integer(sink.size) - 1 do deref(sink.data + i)
     return out
 

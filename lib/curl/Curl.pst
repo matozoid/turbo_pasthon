@@ -680,17 +680,17 @@ unsafe procedure discard(multi: Pointer, t: Transfer)
     t.held.release()
 
 { Frees what a transfer held, once its handle is gone. }
-unsafe procedure release(this: Held)
-    for list in this.slists do
+unsafe procedure release(self: Held)
+    for list in self.slists do
         curlSlistFreeAll(list)
-    if not isNull(this.mime) then
-        curlMimeFree(this.mime)
+    if not isNull(self.mime) then
+        curlMimeFree(self.mime)
 
-procedure destroy(var this: Transfers)
-    for _, t in this.transfers do
-        discard(this.multi, t)
-    _ := curlMultiCleanup(this.multi)
-    _ := curlShareCleanup(this.share)
+procedure destroy(var self: Transfers)
+    for _, t in self.transfers do
+        discard(self.multi, t)
+    _ := curlMultiCleanup(self.multi)
+    _ := curlShareCleanup(self.share)
 
 { curl's message for its result `code`; "" for 0. }
 function message(code: Integer): String
@@ -717,29 +717,29 @@ unsafe function onHeader(data: Ptr[Byte], size, count: CSize, body: Pointer): CS
     return CSize(n)
 
 { Adds a line of a response's head, as curl gives it (with its line break), to
-  `this`. A status line (`HTTP/1.1 301 ...`) starts a response, which replaces the
+  `self`. A status line (`HTTP/1.1 301 ...`) starts a response, which replaces the
   headers of the one before it (a redirect, or `100 Continue`); a line that starts
   with a space or a tab continues the value before it (RFC 9112 §5.2's obsolete line
   folding); the empty line that ends the head adds nothing. }
-procedure addHeaderLine(var this: List[Header], line: String)
+procedure addHeaderLine(var self: List[Header], line: String)
     line := line.trimEnd()
     if line.startsWith("HTTP/") then
-        this := []
+        self := []
     else if line.startsWith(" ") or line.startsWith("\t") then
-        let last := this.length() - 1
+        let last := self.length() - 1
         if last >= 0 then
-            this[last].value := "{this[last].value} {line.trim()}"
+            self[last].value := "{self[last].value} {line.trim()}"
     else if line.find(":") is Some(colon) then
-        this.add(Header(
+        self.add(Header(
             name: line.slice(0, stop: colon),
             value: line.slice(colon + 1, stop: line.byteLength()).trim(),
         ))
 
 { The value of the first header named `name`, ignoring case, as HTTP header names are
   (RFC 9110 §5.1). }
-export function header(this: Response, name: String): Option[String]
+export function header(self: Response, name: String): Option[String]
     let wanted := name.toLowerCase()
-    for h in this.headers do
+    for h in self.headers do
         if h.name.toLowerCase() = wanted then
             return Some(h.value)
     return None
@@ -834,8 +834,8 @@ export unsafe function startTransfers(
 { Starts downloading `url`, following redirects, with the encodings curl knows, at most
   15 seconds to connect and 120 in all. The result identifies the response that `poll`
   gives later; a download that can't start gives a response with its `code` there too. }
-export unsafe function get(this: ref Transfers, url: String): Integer
-    return this.send(Request(
+export unsafe function get(self: ref Transfers, url: String): Integer
+    return self.send(Request(
         url: url,
         followLocation: true,
         acceptEncoding: Some(""),
@@ -846,9 +846,9 @@ export unsafe function get(this: ref Transfers, url: String): Integer
 { Starts the request `r`. The result identifies the response that `poll` gives later;
   a request that can't start, as when the installed libcurl lacks one of its options,
   gives a response with curl's `code` there too. }
-export unsafe function send(this: ref Transfers, r: Request): Integer
-    let id := this.nextId
-    this.nextId := id + 1
+export unsafe function send(self: ref Transfers, r: Request): Integer
+    let id := self.nextId
+    self.nextId := id + 1
     let received := new(Body(bytes: [], headers: [], file: None))
     let outgoing := new(Outgoing(
         bytes: [],
@@ -865,27 +865,27 @@ export unsafe function send(this: ref Transfers, r: Request): Integer
     if isNull(h) then
         code := OutOfMemory
     else
-        let limit: Option[Integer] := if r.outputFile is None and not r.outputPieces then Some(this.maxBytes) else None
-        code := configure(h, r, this.agent, limit, received, outgoing, var held, var why)
+        let limit: Option[Integer] := if r.outputFile is None and not r.outputPieces then Some(self.maxBytes) else None
+        code := configure(h, r, self.agent, limit, received, outgoing, var held, var why)
         if code = 0 then
-            code := Integer(curlEasySetopt(h, OptShare, this.share))
+            code := Integer(curlEasySetopt(h, OptShare, self.share))
         { "" turns the cookie engine on without reading a file. }
-        if code = 0 and this.cookies and r.cookieFile is None then
+        if code = 0 and self.cookies and r.cookieFile is None then
             code := Integer(curlEasySetopt(h, OptCookieFile, "".toCString()))
         { A multi handle's own errors (`CURLMcode`) have no message of their own here. }
-        if code = 0 and curlMultiAddHandle(this.multi, h) <> 0 then
+        if code = 0 and curlMultiAddHandle(self.multi, h) <> 0 then
             code := OutOfMemory
     if code <> 0 then
         if not isNull(h) then
             curlEasyCleanup(h)
         held.release()
-        this.failed.add(Response(
+        self.failed.add(Response(
             id: id,
             code: code,
             error: if why <> "" then why else message(code),
         ))
         return id
-    this.transfers[cast[Integer](h)] := Transfer(
+    self.transfers[cast[Integer](h)] := Transfer(
         id: id,
         handle: h,
         body: received,
@@ -905,9 +905,9 @@ export unsafe function send(this: ref Transfers, r: Request): Integer
     )
     return id
 
-{ Whether `this` is a WebSocket's, `ws://` or `wss://`. }
-function isWebSocket(this: String): Boolean
-    let u := this.toLowerCase()
+{ Whether `self` is a WebSocket's, `ws://` or `wss://`. }
+function isWebSocket(self: String): Boolean
+    let u := self.toLowerCase()
     return u.startsWith("ws://") or u.startsWith("wss://")
 
 { An easy handle being set up, and the result of the first option that failed. }
@@ -917,37 +917,37 @@ type
         code: Integer
 
 { Sets text option `opt` unless `value` is "". }
-unsafe procedure setText(var this: Setter, opt: CInt, value: String)
-    if this.code = 0 and value <> "" then
-        this.code := Integer(curlEasySetopt(this.h, opt, value.toCString()))
+unsafe procedure setText(var self: Setter, opt: CInt, value: String)
+    if self.code = 0 and value <> "" then
+        self.code := Integer(curlEasySetopt(self.h, opt, value.toCString()))
 
 { Sets text option `opt` to the path `value` unless it is `None`. }
-unsafe procedure setPath(var this: Setter, opt: CInt, value: Option[Path])
+unsafe procedure setPath(var self: Setter, opt: CInt, value: Option[Path])
     if value is Some(p) then
-        this.setText(opt, p.toString())
+        self.setText(opt, p.toString())
 
 { Sets `long` option `opt` unless `value` is `otherwise`, libcurl's default. }
-unsafe procedure setLong(var this: Setter, opt: CInt, value: Integer, otherwise: Integer)
-    if this.code = 0 and value <> otherwise then
-        this.code := Integer(curlEasySetopt(this.h, opt, CLong(value)))
+unsafe procedure setLong(var self: Setter, opt: CInt, value: Integer, otherwise: Integer)
+    if self.code = 0 and value <> otherwise then
+        self.code := Integer(curlEasySetopt(self.h, opt, CLong(value)))
 
-unsafe procedure setFlag(var this: Setter, opt: CInt, value: Boolean, otherwise: Boolean)
-    this.setLong(opt, if value then 1 else 0, otherwise: if otherwise then 1 else 0)
+unsafe procedure setFlag(var self: Setter, opt: CInt, value: Boolean, otherwise: Boolean)
+    self.setLong(opt, if value then 1 else 0, otherwise: if otherwise then 1 else 0)
 
 { Sets `curl_off_t` option `opt` unless `value` is 0. }
-unsafe procedure setLarge(var this: Setter, opt: CInt, value: Integer)
-    if this.code = 0 and value <> 0 then
-        this.code := Integer(curlEasySetopt(this.h, opt, value))
+unsafe procedure setLarge(var self: Setter, opt: CInt, value: Integer)
+    if self.code = 0 and value <> 0 then
+        self.code := Integer(curlEasySetopt(self.h, opt, value))
 
 { Sets list option `opt` unless `lines` is empty, keeping the list in `held`. }
-procedure setList(var this: Setter, opt: CInt, lines: List[String], var held: Held)
-    if this.code <> 0 or lines.length() = 0 then
+procedure setList(var self: Setter, opt: CInt, lines: List[String], var held: Held)
+    if self.code <> 0 or lines.length() = 0 then
         return
     var list := NullPointer
     for line in lines do
         list := curlSlistAppend(list, line.toCString())
     held.slists.add(list)
-    this.code := Integer(curlEasySetopt(this.h, opt, list))
+    self.code := Integer(curlEasySetopt(self.h, opt, list))
 
 function versionOf(n: Integer): HttpVersion
     for v in [HttpVersion.Http10, HttpVersion.Http11, HttpVersion.Http2, HttpVersion.Http3] do
@@ -1139,11 +1139,11 @@ unsafe function configureBody(
 
 { Ends the request `id` if it hasn't finished: `poll` then gives no response for it. An
   error if there is no such request. }
-export unsafe procedure cancel(this: ref Transfers, id: Integer): Err[String]
-    for key, t in this.transfers do
+export unsafe procedure cancel(self: ref Transfers, id: Integer): Err[String]
+    for key, t in self.transfers do
         if t.id = id then
-            discard(this.multi, t)
-            this.transfers.remove(key)
+            discard(self.multi, t)
+            self.transfers.remove(key)
             return
     return Err(noRequest(id))
 
@@ -1151,18 +1151,18 @@ export unsafe procedure cancel(this: ref Transfers, id: Integer): Err[String]
 function noRequest(id: Integer): String
     return "no request {id} is running"
 
-{ The running request `id`, by its key in `this.transfers`. }
-function keyOf(this: ref Transfers, id: Integer): Option[Integer]
-    for key, t in this.transfers do
+{ The running request `id`, by its key in `self.transfers`. }
+function keyOf(self: ref Transfers, id: Integer): Option[Integer]
+    for key, t in self.transfers do
         if t.id = id then
             return Some(key)
     return None
 
 { The bytes of the body of the request `id`, sent with `outputPieces`, that came since
   the last `take`. What comes after the last `take` is in its response's `body`. }
-export function take(this: ref Transfers, id: Integer): List[Byte]
-    if this.keyOf(id) is Some(key) then
-        let body := this.transfers[key].body
+export function take(self: ref Transfers, id: Integer): List[Byte]
+    if self.keyOf(id) is Some(key) then
+        let body := self.transfers[key].body
         let bytes := body.bytes
         body.bytes := []
         return bytes
@@ -1172,8 +1172,8 @@ export function take(this: ref Transfers, id: Integer): List[Byte]
   since the last `take`, to `into`, an `OutStream` of `Streams`: a download hashed,
   decompressed or saved as it comes. The result is their number. What comes after the
   last `take` is in its response's `body`, for one more `write`. }
-export function take[O: OutStream](this: ref Transfers, id: Integer, var into: O): Result[Integer, String]
-    let bytes := this.take(id)
+export function take[O: OutStream](self: ref Transfers, id: Integer, var into: O): Result[Integer, String]
+    let bytes := self.take(id)
     if bytes.length() > 0 then
         try into.write(bytes)
     return Ok(bytes.length())
@@ -1183,13 +1183,13 @@ export function take[O: OutStream](this: ref Transfers, id: Integer, var into: O
   body in pieces as it has them, the last with `last`. An error if there is no such
   request still taking pieces. }
 export unsafe procedure feed(
-    this: ref Transfers,
+    self: ref Transfers,
     id: Integer,
     bytes: List[Byte],
     last: Boolean := false,
 ): Err[String]
-    if this.keyOf(id) is Some(key) then
-        let t := this.transfers[key]
+    if self.keyOf(id) is Some(key) then
+        let t := self.transfers[key]
         let o := t.outgoing
         if not o.pieces then
             return Err("request {id} wasn't sent with 'uploadPieces'")
@@ -1206,22 +1206,22 @@ export unsafe procedure feed(
 
 { Pauses the request `id` in both directions, or lets it go on (`curl_easy_pause`). An
   error if there is no such request, or curl's. }
-export unsafe procedure pause(this: ref Transfers, id: Integer, paused: Boolean): Err[String]
-    if this.keyOf(id) is Some(key) then
-        this.transfers[key].paused := paused
-        let o := this.transfers[key].outgoing
+export unsafe procedure pause(self: ref Transfers, id: Integer, paused: Boolean): Err[String]
+    if self.keyOf(id) is Some(key) then
+        self.transfers[key].paused := paused
+        let o := self.transfers[key].outgoing
         if not paused then
             o.waiting := false
-        let code := curlEasyPause(this.transfers[key].handle, if paused then PauseAll else PauseContinue)
+        let code := curlEasyPause(self.transfers[key].handle, if paused then PauseAll else PauseContinue)
         if Integer(code) <> 0 then
             return Err(message(Integer(code)))
         return
     return Err(noRequest(id))
 
 { How far the running request `id` has come. }
-export unsafe function progress(this: ref Transfers, id: Integer): Option[Progress]
-    if this.keyOf(id) is Some(key) then
-        let h := this.transfers[key].handle
+export unsafe function progress(self: ref Transfers, id: Integer): Option[Progress]
+    if self.keyOf(id) is Some(key) then
+        let h := self.transfers[key].handle
         return Some(Progress(
             sizeDownload: large(h, InfoSizeDownload),
             contentLengthDownload: large(h, InfoContentLengthDownload),
@@ -1231,52 +1231,52 @@ export unsafe function progress(this: ref Transfers, id: Integer): Option[Progre
     return None
 
 { The number of requests that haven't finished. }
-export function activeCount(this: ref Transfers): Integer
-    return this.transfers.length()
+export function activeCount(self: ref Transfers): Integer
+    return self.transfers.length()
 
 { What the requests wait on, for `Sources::wait`: ready when `poll` has something to
   do. Never ready without requests, except for one that couldn't start. }
-export function source(this: ref Transfers): Source
-    if this.failed.length() > 0 then
+export function source(self: ref Transfers): Source
+    if self.failed.length() > 0 then
         return after(0)
-    if this.transfers.length() = 0 then
+    if self.transfers.length() = 0 then
         return nothing()
     var reading: List[Integer] := []
     var writing: List[Integer] := []
-    for fd, what in this.watch.sockets do
+    for fd, what in self.watch.sockets do
         if (what and 1) <> 0 then
             reading.add(fd)
         if (what and 2) <> 0 then
             writing.add(fd)
-    for _, t in this.transfers do
+    for _, t in self.transfers do
         if t.socket.open and t.socket.fd >= 0 then
             reading.add(t.socket.fd)
             if t.socket.queue.length() > 0 then
                 writing.add(t.socket.fd)
-    return anyOf([readable(reading), writable(writing), this.watch.timer])
+    return anyOf([readable(reading), writable(writing), self.watch.timer])
 
 { Moves the requests along, without waiting. The result is the ones that finished, or
   couldn't start. }
-export unsafe function poll(this: ref Transfers): List[Response]
-    var done := this.failed
-    this.failed := []
-    if this.transfers.length() = 0 then
+export unsafe function poll(self: ref Transfers): List[Response]
+    var done := self.failed
+    self.failed := []
+    if self.transfers.length() = 0 then
         return done
     var running: CInt := 0
-    let fds := for fd, _ in this.watch.sockets do fd
+    let fds := for fd, _ in self.watch.sockets do fd
     for fd in fds do
-        _ := curlMultiSocketAction(this.multi, CInt(fd), mask: 0, running: addr(var running))
-    _ := curlMultiSocketAction(this.multi, SocketTimeout, mask: 0, running: addr(var running))
+        _ := curlMultiSocketAction(self.multi, CInt(fd), mask: 0, running: addr(var running))
+    _ := curlMultiSocketAction(self.multi, SocketTimeout, mask: 0, running: addr(var running))
     while true do
         var left: CInt := 0
-        let m := curlMultiInfoRead(this.multi, addr(var left))
+        let m := curlMultiInfoRead(self.multi, addr(var left))
         if isNull(m) then
             break
         let msg := deref(m)
         if msg.msg <> 1 then
             continue
         let key := cast[Integer](msg.handle)
-        let o := this.transfers.get(key)
+        let o := self.transfers.get(key)
         if o is None then
             continue
         let t := o.value()
@@ -1290,19 +1290,19 @@ export unsafe function poll(this: ref Transfers): List[Response]
             t.socket.fd := Integer(fd)
             continue
         done.add(finished(t.handle, t.id, code: code, body: t.body))
-        discard(this.multi, t)
-        this.transfers.remove(key)
+        discard(self.multi, t)
+        self.transfers.remove(key)
     var ended: List[Integer] := []
-    for key, t in this.transfers do
+    for key, t in self.transfers do
         if t.socket.open then
             if exchange(t.handle, t.socket) is Some(code) then
                 done.add(finished(t.handle, t.id, code: code, body: t.body))
                 if t.socket.inbox.length() > 0 then
-                    this.leftover[t.id] := t.socket.inbox
+                    self.leftover[t.id] := t.socket.inbox
                 ended.add(key)
     for key in ended do
-        discard(this.multi, this.transfers[key])
-        this.transfers.remove(key)
+        discard(self.multi, self.transfers[key])
+        self.transfers.remove(key)
     return done
 
 { Sends what the WebSocket `w` on handle `h` has queued and receives what came, as
@@ -1370,13 +1370,13 @@ unsafe function exchange(h: Pointer, w: ref WebSocket): Option[Integer]
   It goes once the connection is made and its socket takes it, as `poll` moves it
   along. An error if there is no such WebSocket. }
 export procedure wsSend(
-    this: ref Transfers,
+    self: ref Transfers,
     id: Integer,
     data: List[Byte],
     flags: Integer := WsBinary,
 ): Err[String]
-    if this.keyOf(id) is Some(key) then
-        let w := this.transfers[key].socket
+    if self.keyOf(id) is Some(key) then
+        let w := self.transfers[key].socket
         if not w.isWebSocket then
             return Err("request {id} isn't a WebSocket")
         w.queue.add(WsMessage(data: data, flags: flags))
@@ -1384,21 +1384,21 @@ export procedure wsSend(
     return Err(noRequest(id))
 
 { The same with a text message, sent as its UTF-8 bytes. }
-export procedure wsSend(this: ref Transfers, id: Integer, text: String): Err[String]
-    try this.wsSend(id, text.toBytes(), flags: WsText)
+export procedure wsSend(self: ref Transfers, id: Integer, text: String): Err[String]
+    try self.wsSend(id, text.toBytes(), flags: WsText)
 
 { The messages that came on the WebSocket `id` since the last `wsReceive`, each whole:
   curl puts a message's fragments together, and answers a ping itself (it still comes
   here). After the WebSocket has ended, and `poll` gave its response, those that came
   before it did. }
-export function wsReceive(this: ref Transfers, id: Integer): List[WsMessage]
-    if this.keyOf(id) is Some(key) then
-        let w := this.transfers[key].socket
+export function wsReceive(self: ref Transfers, id: Integer): List[WsMessage]
+    if self.keyOf(id) is Some(key) then
+        let w := self.transfers[key].socket
         let messages := w.inbox
         w.inbox := []
         return messages
-    if this.leftover.get(id) is Some(messages) then
-        this.leftover.remove(id)
+    if self.leftover.get(id) is Some(messages) then
+        self.leftover.remove(id)
         return messages
     return []
 
@@ -1526,13 +1526,13 @@ export function fetch(r: Request): Response
     held.release()
     return response
 
-{ Does the transfer of `this`, an easy handle, and gives curl's code. A `stop` that goes up ends it;
+{ Does the transfer of `self`, an easy handle, and gives curl's code. A `stop` that goes up ends it;
   it is -1 in the main code. }
-unsafe function perform(this: Pointer, stop: Integer): Integer
-    if stop < 0 then return Integer(curlEasyPerform(this))
+unsafe function perform(self: Pointer, stop: Integer): Integer
+    if stop < 0 then return Integer(curlEasyPerform(self))
     let multi := curlMultiInit()
     if isNull(multi) then return OutOfMemory
-    _ := curlMultiAddHandle(multi, h: this)
+    _ := curlMultiAddHandle(multi, h: self)
     var code := AbortedByCallback
     { 1 is CURL_WAIT_POLLIN. }
     var watched := WaitFd(fd: CInt(stop), events: 1, ready: 0)
@@ -1554,19 +1554,19 @@ unsafe function perform(this: Pointer, stop: Integer): Integer
             timeout: 60_000,
             ready: addr(var count),
         )
-    _ := curlMultiRemoveHandle(multi, h: this)
+    _ := curlMultiRemoveHandle(multi, h: self)
     _ := curlMultiCleanup(multi)
     return code
 
-{ The cookies the requests of `this` keep, as libcurl's lines in the Netscape cookie
-  file's format (`CURLINFO_COOKIELIST`); none unless `this` was made with `cookies`. }
-export unsafe function cookieList(this: ref Transfers): List[String]
-    if not this.cookies then
+{ The cookies the requests of `self` keep, as libcurl's lines in the Netscape cookie
+  file's format (`CURLINFO_COOKIELIST`); none unless `self` was made with `cookies`. }
+export unsafe function cookieList(self: ref Transfers): List[String]
+    if not self.cookies then
         return []
     let h := curlEasyInit()
     if isNull(h) then
         return []
-    _ := curlEasySetopt(h, OptShare, this.share)
+    _ := curlEasySetopt(h, OptShare, self.share)
     _ := curlEasySetopt(h, OptCookieFile, "".toCString())
     var list := NullPointer
     _ := curlEasyGetinfo(h, InfoCookieList, addr(var list))
@@ -1575,17 +1575,17 @@ export unsafe function cookieList(this: ref Transfers): List[String]
     curlEasyCleanup(h)
     return all
 
-{ Changes the cookies of `this` as `CURLOPT_COOKIELIST` does: a `Set-Cookie:` line or a
+{ Changes the cookies of `self` as `CURLOPT_COOKIELIST` does: a `Set-Cookie:` line or a
   Netscape cookie file's line adds one, "ALL" forgets them all, "SESS" those that end
-  with the session, "RELOAD" reads the request's `cookieFile`s again. An error if `this`
+  with the session, "RELOAD" reads the request's `cookieFile`s again. An error if `self`
   keeps no cookies, or curl's if it doesn't take the line. }
-export unsafe procedure setCookieList(this: ref Transfers, line: String): Err[String]
-    if not this.cookies then
+export unsafe procedure setCookieList(self: ref Transfers, line: String): Err[String]
+    if not self.cookies then
         return Err("the transfers keep no cookies")
     let h := curlEasyInit()
     if isNull(h) then
         return Err("curl can't make a handle")
-    _ := curlEasySetopt(h, OptShare, this.share)
+    _ := curlEasySetopt(h, OptShare, self.share)
     _ := curlEasySetopt(h, OptCookieFile, "".toCString())
     let code := curlEasySetopt(h, OptCookieList, line.toCString())
     curlEasyCleanup(h)
@@ -1618,20 +1618,20 @@ unsafe function texts(array: Pointer): List[String]
     return all
 
 { The body as text. Invalid UTF-8 is replaced with U+FFFD. }
-export unsafe function text(this: Response): String
-    return ofBytes(this.body)
+export unsafe function text(self: Response): String
+    return ofBytes(self.body)
 
 { Writes the body to a file. }
-export unsafe procedure saveTo(this: Response, path: Path): Err[String]
-    try path.writeBytes(this.body)
+export unsafe procedure saveTo(self: Response, path: Path): Err[String]
+    try path.writeBytes(self.body)
 
-{ Runs the requests of `this` to their ends, waiting on its source, for at most ten
+{ Runs the requests of `self` to their ends, waiting on its source, for at most ten
   seconds. }
-function finish(this: ref Transfers): List[Response]
-    var all := this.poll()
+function finish(self: ref Transfers): List[Response]
+    var all := self.poll()
     let limit := after(10000)
-    while this.activeCount() > 0 and wait([this.source(), limit]) <> Ok([1]) do
-        for r in this.poll() do
+    while self.activeCount() > 0 and wait([self.source(), limit]) <> Ok([1]) do
+        for r in self.poll() do
             all.add(r)
     return all
 
@@ -1651,24 +1651,24 @@ unsafe function complete(request: String): Boolean
             return request.byteLength() - headEnd - 4 >= n
     return true
 
-{ Serves HTTP requests on `l` while `this` runs them, all in one wait, as a program with
+{ Serves HTTP requests on `l` while `self` runs them, all in one wait, as a program with
   a window and downloads does: the first connection gets `replies[0]`, the next
   `replies[1]`, and so on, each closed after its reply. An `Expect: 100-continue` gets
   its `100 Continue`. The responses, and the requests as they came. }
 unsafe function serve(
-    this: ref Transfers,
+    self: ref Transfers,
     l: ref Listener,
     replies: List[String],
 ): Pair[List[Response], List[String]]
-    var all := this.poll()
+    var all := self.poll()
     let limit := after(10000)
     var conns: List[ref Connection] := []
     var requests: List[String] := []
     var continued := false
     var answered := 0
-    while this.activeCount() > 0 do
+    while self.activeCount() > 0 do
         let current := requests.length() - 1
-        var sources := [this.source(), limit, readable([l.fd()])]
+        var sources := [self.source(), limit, readable([l.fd()])]
         let reading := current >= 0 and current = answered and current < replies.length()
         if reading then
             sources.add(readable([conns[current].fd()]))
@@ -1690,7 +1690,7 @@ unsafe function serve(
                 _ := conns[current].write(text: "HTTP/1.1 100 Continue\r\n\r\n").value()
                 continued := true
         if 0 in ready then
-            for r in this.poll() do
+            for r in self.poll() do
                 all.add(r)
     return Pair(first: all, second: requests)
 
@@ -1700,27 +1700,27 @@ function reply(size: Integer, extraHeaders: String := ""): String
 
 { Serves one request with `reply(size, extraHeaders)`: the responses, and the request. }
 unsafe function serveOne(
-    this: ref Transfers,
+    self: ref Transfers,
     l: ref Listener,
     size: Integer,
     extraHeaders: String := "",
 ): Pair[List[Response], String]
-    let got := this.serve(l, [reply(size, extraHeaders: extraHeaders)])
+    let got := self.serve(l, [reply(size, extraHeaders: extraHeaders)])
     return Pair(first: got.first, second: if got.second.length() > 0 then got.second[0] else "")
 
-{ The connection `this` makes to `l`, moving its requests along until it comes. }
-unsafe function connection(this: ref Transfers, l: ref Listener): ref Connection
+{ The connection `self` makes to `l`, moving its requests along until it comes. }
+unsafe function connection(self: ref Transfers, l: ref Listener): ref Connection
     let limit := after(10000)
     while true do
-        let ready := wait([this.source(), readable([l.fd()]), limit]).value()
+        let ready := wait([self.source(), readable([l.fd()]), limit]).value()
         assert not (2 in ready), "no connection came"
         if 1 in ready then
             return l.accept().value()
-        assert this.poll().length() = 0
+        assert self.poll().length() = 0
 
-{ The URL of `path` on the listener `this`. }
-function urlOf(this: ref Listener, path: String): String
-    return "http://127.0.0.1:{this.localPort()}{path}"
+{ The URL of `path` on the listener `self`. }
+function urlOf(self: ref Listener, path: String): String
+    return "http://127.0.0.1:{self.localPort()}{path}"
 
 { The number libcurl has for its option `CURLOPT_<name>`. }
 unsafe function optionId(name: String): Option[Integer]
@@ -2158,12 +2158,12 @@ test "a WebSocket where libcurl has none"
     let plain := net.get("file:///dev/null")
     assert net.wsSend(plain, text: "hi") = Err("request {plain} isn't a WebSocket")
 
-{ The bytes that come on `c` until there are `n`, while `this` moves along. }
-unsafe function readBytes(this: ref Transfers, c: ref Connection, n: Integer): List[Byte]
+{ The bytes that come on `c` until there are `n`, while `self` moves along. }
+unsafe function readBytes(self: ref Transfers, c: ref Connection, n: Integer): List[Byte]
     var got: List[Byte] := []
     let limit := after(10000)
     while got.length() < n do
-        let ready := wait([this.source(), readable([c.fd()]), limit]).value()
+        let ready := wait([self.source(), readable([c.fd()]), limit]).value()
         assert not (2 in ready), "the bytes didn't come"
         if 1 in ready then
             var piece: List[Byte] := []
@@ -2171,7 +2171,7 @@ unsafe function readBytes(this: ref Transfers, c: ref Connection, n: Integer): L
             for b in piece do
                 got.add(b)
         if 0 in ready then
-            assert this.poll().length() = 0
+            assert self.poll().length() = 0
     return got
 
 test "a WebSocket's messages both ways, and its end"

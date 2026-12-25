@@ -63,11 +63,11 @@ reference; `pst query explain CODE` explains an error code.
   of another unit, as `List[Purchase]` is of `System`? Then it gets another name:
 
   ```pascal
-  function toString(this: Purchase): String               { beside Purchase: for "{purchase}" }
-      return "{this.item}: {this.count}"
+  function toString(self: Purchase): String               { beside Purchase: for "{purchase}" }
+      return "{self.item}: {self.count}"
 
-  function toTable(this: List[Purchase], width: Integer): String  { a name of its own }
-      return (for p in this do "{p.item:width} {p.count}").join(separator: "\n")
+  function toTable(self: List[Purchase], width: Integer): String  { a name of its own }
+      return (for p in self do "{p.item:width} {p.count}").join(separator: "\n")
   ```
 
   A callback for C's `qsort` is `byCount`, not `compare`. A call by name, `p.toString()` or
@@ -161,7 +161,7 @@ reference; `pst query explain CODE` explains an error code.
   ```
 
   A `var` or `let` at the top level isn't seen in a routine (`E0103`): there are no global variables. Do several
-  routines add to one thing, as a count of problems? Then it is a record that each takes as `var this`:
+  routines add to one thing, as a count of problems? Then it is a record that each takes as `var self`:
   `report.checkAge(entry)`. A value that never changes is a `const`, which every routine sees.
 - A unit in another directory: `uses Sprites from "gfx"`, a path relative to the file it is
   written in (`"../gfx"` from a sibling directory). There is no search through
@@ -260,8 +260,8 @@ Not a `let` for each step only to make lines short.
   a comment (`` `{ ... }` ``), or name them in words.
 - `let` can't be assigned again; `var` can. `var x := 0` infers the type. A parameter can be
   assigned too, and the caller's value stays: `n := n div 2`, not a `var` that copies it (`W0803`).
-  Is a field to be changed, as a list in `this`? Then change it there, and pass `var this.buffer`, also
-  to a routine of another field, `this.history.apply(var this.buffer, key)`: not a `var` that copies
+  Is a field to be changed, as a list in `self`? Then change it there, and pass `var self.buffer`, also
+  to a routine of another field, `self.history.apply(var self.buffer, key)`: not a `var` that copies
   it and is put back, which copies the whole list at each change while both hold it (`W0821`).
 - An unused `let`, `var` or loop variable is an error (`E0206`): name it `_`, as in
   `for _ in xs do`. A counting loop is the exception: it always names its variable, used or
@@ -283,33 +283,33 @@ Not a `let` for each step only to make lines short.
   (SPEC §2.5): what makes something (`open(path("a"))`, `deque()`), what
   takes equals (`max(a, b)`, `swap(var a, var b)`), printing (`writeln(x)`), mathematics
   (`sqrt(x)`, `abs(n)`, `inc(var n)`) and C. The declaration says which it is: a first
-  parameter named `this` is called with the dot. The other way round is `E0516`, with a
+  parameter named `self` is called with the dot. The other way round is `E0516`, with a
   fix.
-- Write your own routines so too: `function name(this: Person): String`, called `p.name()`.
-  One that changes its object takes `var this`:
-  `procedure push[T](var this: Stack[T], x: T)`, called `s.push(3)`, where `s` is a `var`
+- Write your own routines so too: `function name(self: Person): String`, called `p.name()`.
+  One that changes its object takes `var self`:
+  `procedure push[T](var self: Stack[T], x: T)`, called `s.push(3)`, where `s` is a `var`
   or a place in one (`E0341` for a `let`). A changed copy has another name than the change
   in place: `sorted` for one of yours beside `sort` (`E0835`). Lists of std have only `sort`, in place:
   `var names := try dir.listDirectory()`, then `names.sort()`.
-- What does a routine need of its object? What is *in* it: take `this: T`, or `var this: T` to
+- What does a routine need of its object? What is *in* it: take `self: T`, or `var self: T` to
   change it. The reference *itself*, to keep it, pass it on, compare it or give it back: take
-  `this: ref T`. The first two are also called on a `ref T`, without `var` and also if it is a
+  `self: ref T`. The first two are also called on a `ref T`, without `var` and also if it is a
   `let`, so never write one for each:
 
   ```pascal
-  procedure rename(var this: Node, name: String)      { changes what is in it }
-      this.name := name
+  procedure rename(var self: Node, name: String)      { changes what is in it }
+      self.name := name
 
-  procedure add(this: ref Node, kid: ref Node)        { keeps the reference }
-      kid.parent := Some(weak(this))                  { parent: Option[Weak[Node]] }
-      this.kids.add(kid)
+  procedure add(self: ref Node, kid: ref Node)        { keeps the reference }
+      kid.parent := Some(weak(self))                  { parent: Option[Weak[Node]] }
+      self.kids.add(kid)
 
   let root := new(Node(name: "root", parent: None, kids: []))
   root.rename("top")                  { also through a field: `customer.account.deposit(5)` }
   ```
 
   A `ref` that isn't needed is `W0815`, with a fix. A resource record always has
-  `this: ref File`. In the parentheses a `ref T` isn't a `T`: write `deref(r)`, or
+  `self: ref File`. In the parentheses a `ref T` isn't a `T`: write `deref(r)`, or
   `var deref(r)`.
 - Is a value to be seen by more than one place when it changes, as a node of a graph or the state
   of a window? Then it is a `ref T`. Else it is a `T`: a `ref` doesn't make a call faster, as a
@@ -318,13 +318,13 @@ Not a `let` for each step only to make lines short.
   report names the field that closes the circle. Let the one that doesn't own the other hold a
   `Weak[T]`, made with `weak(r)`. `w.get()` gives an `Option[ref T]`, `None` once it is gone.
 - A generic routine has to make a `T`, and has none to start from. Does each type have one
-  obvious way to be made? Then ask for a maker in a trait: a function without `this`, with `This`
+  obvious way to be made? Then ask for a maker in a trait: a function without `self`, with `Self`
   in its result. `T.read(text)` calls the one of the type, and the caller gives only the type:
 
   ```pascal
   type
       Readable = trait
-          function read(text: String): Result[This, String]
+          function read(text: String): Result[Self, String]
 
   function read(text: String): Result[Item, String]       { beside Item, a plain function }
       return Ok(Item(name: text))
@@ -359,11 +359,11 @@ Not a `let` for each step only to make lines short.
       Matrix[Rows: Integer, Cols: Integer] = record
           cells: Array[Real, Rows * Cols]
 
-  function turned[Rows: Integer, Cols: Integer](this: Matrix[Rows, Cols]): Matrix[Cols, Rows]
+  function turned[Rows: Integer, Cols: Integer](self: Matrix[Rows, Cols]): Matrix[Cols, Rows]
       var out: Matrix[Cols, Rows] := Matrix(cells: filled(0.0))
       for row := 0 to Rows - 1 do
           for col := 0 to Cols - 1 do
-              out.cells[col * Rows + row] := this.cells[row * Cols + col]
+              out.cells[col * Rows + row] := self.cells[row * Cols + col]
       return out
 
   let m := Matrix[2, 3](cells: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
@@ -517,7 +517,7 @@ Not a `let` for each step only to make lines short.
   is the `Real`, and a `case` arm or an `is` gives it too. `Meters = Real` is only another name
   for `Real`.
 - A record that has to give something back when it goes (a file, what a C library made) is a
-  `File = resource record`, with `procedure destroy(var this: File)` in its unit (`E1107`
+  `File = resource record`, with `procedure destroy(var self: File)` in its unit (`E1107`
   without). It exists only behind `ref`: `new(File(...))`.
 - `=` on records compares every field. When that's wrong (a cache field, a circular
   buffer), give the record `function equals(a, b: R): Boolean` in its unit, or
@@ -539,7 +539,7 @@ Not a `let` for each step only to make lines short.
   `tasks.sort(key: t => t.due)`. Should they come last? Then write the comparison,
   `tasks.sort(less: sooner)`, with a `sooner(a, b: Task): Boolean`.
 - Does a generic routine add or multiply its `T`s? Then its trait asks for the routine of the
-  operator, `function plus(this, other: This): This`, and `a + b` works on a `T`. Numbers meet
+  operator, `function plus(self, other: Self): Self`, and `a + b` works on a `T`. Numbers meet
   it, as `System` has `plus`, `minus`, `times`, `negate` and (for reals) `divide` for them, and
   a record with its own does. A nought to start from is a maker in the trait, `T.zero()`.
 - Conversions that keep the value use the type's name, both ways: `Int32(x)` between
@@ -579,14 +579,14 @@ Not a `let` for each step only to make lines short.
   number, a text or a record to look into? That isn't tested in the parentheses: name it and
   compare it, `if o is Some(n) and n = 3 then`, `Some(c): if c.r > 1 then ...`.
 - Is what a variant holds to be changed, as the delay line in one of a list of effects? Then write
-  `var` before the name: `Echoing(var e): e.put(sample)`, `if this.next is Some(var job) then
+  `var` before the name: `Echoing(var e): e.put(sample)`, `if self.next is Some(var job) then
   job.tries := job.tries + 1`. The change goes into the union where it is, without a copy. What the
   `case` looks at is a `var`, or a field or item of one, and the arm doesn't give that a new value
   (`E0610`): do that after it. Is it only read, or is the change for a value of its own? Then the
   name is without `var`, a copy that can't change. Not a copy that is changed and put back with
-  `this := Echoing(...)`, which copies the whole variant.
+  `self := Echoing(...)`, which copies the whole variant.
 - Is a union used in one place, as the items of one field or what one routine takes? Then write
-  it there, without a name: `pieces: List[WikiLink | String]`, `function label(this: Integer | String)`.
+  it there, without a name: `pieces: List[WikiLink | String]`, `function label(self: Integer | String)`.
   Is it in several places, the error of a layer, or does it need a text or an order of its own
   (`toString`, `compare`)? Then name it, `Piece = WikiLink | String`, and write the name. The two
   are one type, in any order, so routines for `Piece` and for `WikiLink | String` clash; two unions
@@ -594,21 +594,21 @@ Not a `let` for each step only to make lines short.
 - Does every variant do the thing in its own way, as each shape has its area? Then write the routine
   for each variant, with the same parameters and result, and call it on the union: `s.area()`,
   `s.draw(var canvas)`. It goes to that of the variant that `s` holds, and a new variant without one is
-  an error at the call (`E0515`). Don't add an `area(this: Shape)` with a `case` that only passes on.
+  an error at the call (`E0515`). Don't add an `area(self: Shape)` with a `case` that only passes on.
   Is the thing one rule in which the variants are cases, or does it need a default (`else`)? Then
   write it once for the union, with a `case`:
 
   ```pascal
-  function area(this: Circle): Real
-      return Pi * this.r * this.r
+  function area(self: Circle): Real
+      return Pi * self.r * self.r
 
-  function area(this: Rect): Real
-      return this.w * this.h
+  function area(self: Rect): Real
+      return self.w * self.h
 
   let total := (for s in shapes do s.area()).sum()          { shapes: List[Shape] }
 
-  function isRound(this: Shape): Boolean                      { one rule: no routine for each }
-      return this is Circle(_)
+  function isRound(self: Shape): Boolean                      { one rule: no routine for each }
+      return self is Circle(_)
   ```
 
   A union is for values of several types in one list, field or variable, and its variants are all
@@ -653,7 +653,7 @@ Not a `let` for each step only to make lines short.
   n < 5 then half(n) else third(n)`, `let y := try case kind of`. If only some can, put
   `try` in those branches, or write `Ok(x)` in the others.
 - A routine that can fail but has nothing to give is a procedure with an `Err` after its
-  parameters: `procedure save(this: Config): Err[String]`. Its end and a bare `return` are
+  parameters: `procedure save(self: Config): Err[String]`. Its end and a bare `return` are
   success, `return Err("...")` and `try` failure; it never returns `Ok(Done)`, and for a
   `Result` it has it writes `try r`, not `return r`. `try c.save()` alone calls it; a call is a
   `Result[Done, String]`, which can be kept first: `let saved := c.save()`, later `try saved`.
@@ -671,7 +671,7 @@ Not a `let` for each step only to make lines short.
   the whole body, not in a branch. Is the value needed? Then the lambda is for a function, without
   `_ :=`.
 - Is `next` what a loop is to call, `for token in lexer do`? Then it is
-  `function next(var this: Lexer): Option[Token]`, with `None` at the end, or one that gives a
+  `function next(var self: Lexer): Option[Token]`, with `None` at the end, or one that gives a
   `Result[Option[Token], LexError]` for a `try for`, beside `Lexer`. A reader that gives
   something else, such as an event with an end of its own or a plain number, isn't for a loop, and
   its routine has another name: `nextEvent`, `nextId` (`E0730`).
@@ -719,11 +719,11 @@ Not a `let` for each step only to make lines short.
   `prices.sum()`, `lines.skip(1).take(10)`. No `.iter()` before them, nor
   in a `for` (`W0814`, with a fix). (`it.count()` without a test is for an iterator only; a
   collection has `length()`.) A type of your own joins in with a
-  `function iter(this: Team): ListIterator[String]`, whose body is `return this.members.iter()`
+  `function iter(self: Team): ListIterator[String]`, whose body is `return self.members.iter()`
   (`Iterable`, SPEC §4.14).
 - A routine of your own for anything with items is
-  `function f[T, J: Iterator[T], C: Iterable[J]](this: C)`, with `for x in this do` in it. For a
-  `List` only, write `this: List[T]`.
+  `function f[T, J: Iterator[T], C: Iterable[J]](self: C)`, with `for x in self do` in it. For a
+  `List` only, write `self: List[T]`.
 - A routine for any kind of list, map or set has a trait of `Collections` as its bound:
   `[T, S: Sequence[T]]`, `[K, V, M: Keyed[K, V]]`, `[T, S: Distinct[T]]`. In it the trait's
   routines are called as any other, and `s[i]` and `x in s` work where the trait has

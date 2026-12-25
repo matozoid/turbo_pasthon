@@ -62,7 +62,7 @@ in `tests/cases` builds the program, runs it, stops a backup with a signal and d
 | an iterator that can fail, over any `InStream`, with a type parameter: `try for chunk in chunks(file)` | `Chunking.pst` |
 | own `InStream`s: a part of a file (`Section`), the bytes of a stored file (`Contents`) | `Packs.pst`, `Contents.pst` |
 | an own `OutStream` that is a resource record, with `destroy` | `SafeFiles.pst` |
-| a trait with a maker and a routine of `this`; the maker for `List[T]` beside it; `T.read(reader)` | `Records.pst` |
+| a trait with a maker and a routine of `self`; the maker for `List[T]` beside it; `T.read(reader)` | `Records.pst` |
 | makers that differ only in what they give, called as `ChunkId.read(...)`, `List[SnapshotEntry].read(...)` | `Ids.pst`, `Snapshots.pst`, `Packs.pst` |
 | an enum with fields, and finding a member by one | `Snapshots.pst` (`EntryKind`, `kindOf`) |
 | a distinct type as the key of a `Map`, with its own `toString` | `Ids.pst` |

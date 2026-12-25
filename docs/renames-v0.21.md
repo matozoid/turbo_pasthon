@@ -37,6 +37,10 @@ By hand:
 
 `wrapper` is no keyword any more, so it can be a name.
 
+`this` and `This` are called `self` and `Self`, as in Pascal. The old words still work and give `W0823`, once for a file;
+`NEW run TP/tools/ApplyFixes.pst -- --pst NEW .` writes the new ones. A name `self` of the program's own is a keyword now: give it
+another name first (a field can keep it).
+
 A mix of operators that Pascal reads otherwise needs parentheses (`E0325`, SPEC §9.1): `i + 2 and 3`, `x and y shl 2`,
 `x or y - 1`, `a or b xor c`. The fix writes those that keep what the program does: `NEW run TP/tools/ApplyFixes.pst -- --pst NEW .`.
 

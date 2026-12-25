@@ -2554,14 +2554,27 @@ Some forms to weigh:
 
 The result is a decision for the user, not yet a change.
 
+### #472 After the next release: `this` and `This` go
+
+language · request · filed 2026-12-25, from #471
+
+The compiler, and the units of std that it uses (`System`, `C`, `Encoding`, `Env`, `Files`, `IO`, `LibC`, `Numbers`, `PathSystem`,
+`Paths`, `Strings`, `Time`, `UnicodeData`, `Win32`), still say `this`, as v0.20 has to build them. Once the seed reads `self`: apply
+the fix of `W0823` to them, take `formerKeywords` out of `Tokens` and the two words out of `PasthonSource`, make the
+warning an error with the same fix, and let tests/cases/check.repo show `W0823` again.
+
+## Closed
+
 ### #471 `self` and `Self` instead of `this` and `This`
 
-language · request · filed 2026-12-25, from #466 (decided with the user)
+language · request · closed · filed 2026-12-25, from #466 (decided with the user)
 
 Turbo Pascal's word is `Self`. The seed, v0.20, only reads `this`, so in two steps: first both are read, with a warning and
 a fix on the old ones, and compiler/ and the units of std that it uses keep `this`; after the next release the old words go.
 
-## Closed
+Done, the first step: `self` and `Self` are the words in std, lib, tools, examples, tests and all texts and messages. The old ones are
+read as the same words, with `W0823` once for a file and one fix for all of it (SPEC §2.6). Completion offers only the new
+ones. The rest is #472.
 
 ### #470 A mix of operators that Pascal reads differently should need parentheses
 

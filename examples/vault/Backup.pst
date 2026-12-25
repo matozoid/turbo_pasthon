@@ -83,39 +83,39 @@ function compressed(id: ChunkId, data: List[Byte], level: Integer): Answer
 
 { Takes an answer: the id of a chunk goes into its entry, and if the chunk is new it is
   given to a job that compresses it; a compressed chunk goes into the pack. }
-procedure take(var this: Run, var repo: Repository, answer: Answer): Err[String]
-    dec(var this.running)
+procedure take(var self: Run, var repo: Repository, answer: Answer): Err[String]
+    dec(var self.running)
     case answer of
         Hashed(chunk):
-            this.entries[chunk.file].chunks[chunk.place] := chunk.id
-            inc(var this.summary.chunkCount)
-            if chunk.id in repo.index or chunk.id in this.underway then return
-            this.underway.add(chunk.id)
-            let level := this.level
-            this.work.add(() => compressed(chunk.id, data: chunk.data, level: level))
-            inc(var this.running)
+            self.entries[chunk.file].chunks[chunk.place] := chunk.id
+            inc(var self.summary.chunkCount)
+            if chunk.id in repo.index or chunk.id in self.underway then return
+            self.underway.add(chunk.id)
+            let level := self.level
+            self.work.add(() => compressed(chunk.id, data: chunk.data, level: level))
+            inc(var self.running)
         Packed(chunk):
-            repo.index[chunk.id] := try this.packs.add(chunk.id, stored: chunk.stored, plainLength: chunk.plainLength)
-            this.underway.remove(chunk.id)
-            inc(var this.summary.newChunkCount)
-            inc(var this.summary.storedByteCount, chunk.stored.length())
+            repo.index[chunk.id] := try self.packs.add(chunk.id, stored: chunk.stored, plainLength: chunk.plainLength)
+            self.underway.remove(chunk.id)
+            inc(var self.summary.newChunkCount)
+            inc(var self.summary.storedByteCount, chunk.stored.length())
 
 { Waits until a job has an answer, and takes all that are there. }
-procedure takeReady(var this: Run, var repo: Repository): Err[String]
+procedure takeReady(var self: Run, var repo: Repository): Err[String]
     { `wait` fails only in a job that was asked to stop, which this isn't }
-    _ := wait([this.work.source()])
-    for answer in this.work.ready() do try this.take(var repo, answer: answer)
+    _ := wait([self.work.source()])
+    for answer in self.work.ready() do try self.take(var repo, answer: answer)
 
 { Whether `stop` is ready, without waiting for it. }
-function isReady(this: Source): Boolean
-    return 0 in wait([this, after(0)]).getOr([])
+function isReady(self: Source): Boolean
+    return 0 in wait([self, after(0)]).getOr([])
 
 { --------------------------------------------------------------------- the walk }
 
 { Cuts the file `from`, which is entry `file`, into chunks and gives each to a job. False
   if `stop` came before its end. }
 function readFile(
-    var this: Run,
+    var self: Run,
     var repo: Repository,
     file: Integer,
     from: Path,
@@ -127,18 +127,18 @@ function readFile(
     var size := 0
     try for data in chunks(source, sizes: repo.settings.sizes) do
         if stop.isReady() then return Ok(false)
-        while this.running >= this.most do try this.takeReady(var repo)
-        this.entries[file].chunks.add(unknownId())
+        while self.running >= self.most do try self.takeReady(var repo)
+        self.entries[file].chunks.add(unknownId())
         inc(var size, data.length())
         advance(data.length())
         let at := place
-        this.work.add(() => hashed(file, place: at, data: data))
-        inc(var this.running)
+        self.work.add(() => hashed(file, place: at, data: data))
+        inc(var self.running)
         inc(var place)
     { what was read, should the file have grown since the walk saw it }
-    this.entries[file].size := size
-    inc(var this.summary.fileCount)
-    inc(var this.summary.byteCount, size)
+    self.entries[file].size := size
+    inc(var self.summary.fileCount)
+    inc(var self.summary.byteCount, size)
     return Ok(true)
 
 { The entry for what the walk found, of the kind `kind`, without the chunks of a file. }
@@ -154,7 +154,7 @@ function entryOf(found: TreeEntry, kind: EntryKind): Result[SnapshotEntry, Strin
 
 { Walks `root` and gives its files to the jobs, until the end or `stop`. }
 procedure walkTree(
-    var this: Run,
+    var self: Run,
     var repo: Repository,
     root: Path,
     stop: Source,
@@ -162,40 +162,40 @@ procedure walkTree(
 ): Err[String]
     try for found in root.walk() do
         if stop.isReady() then
-            this.summary.interrupted := true
+            self.summary.interrupted := true
             return
         let kind := case found.info.kind.entryKind() of
             Some(k): k
             None:
-                this.summary.skipped.add(found.relative.toString())
+                self.summary.skipped.add(found.relative.toString())
                 continue
         let entry := try entryOf(found, kind: kind)
-        this.entries.add(entry)
+        self.entries.add(entry)
         if entry.kind = EntryKind.RegularFile then
-            let whole := try this.readFile(
+            let whole := try self.readFile(
                 var repo,
-                file: this.entries.length() - 1,
+                file: self.entries.length() - 1,
                 from: found.path,
                 stop: stop,
                 advance: advance,
             )
             if not whole then
-                this.summary.interrupted := true
+                self.summary.interrupted := true
                 return
-    while this.running > 0 do
+    while self.running > 0 do
         if stop.isReady() then
-            this.summary.interrupted := true
+            self.summary.interrupted := true
             return
-        try this.takeReady(var repo)
+        try self.takeReady(var repo)
 
-{ Backs up the directory `root` into `this` as the snapshot `name`, or one named after the
+{ Backs up the directory `root` into `self` as the snapshot `name`, or one named after the
   time `at` without a name, with `atOnce` jobs at a time. `advance` is called with the
   number of bytes of each chunk that was read, for who shows how far it is.
 
   When `stop` is ready the backup ends early: the summary says `interrupted`, and no snapshot
-  was stored. `this` knows the new chunks after it, in either case. }
+  was stored. `self` knows the new chunks after it, in either case. }
 export function backup(
-    var this: Repository,
+    var self: Repository,
     root: Path,
     name: Option[String],
     at: Instant,
@@ -206,25 +206,25 @@ export function backup(
     requires atOnce >= 1
     if not root.isDirectory() then return Err("{root}: not a directory")
     let snapshotName := name.getOr(nameAt(at))
-    try this.checkNewName(snapshotName)
+    try self.checkNewName(snapshotName)
     var run := Run(
         work: jobs[Answer](atOnce: atOnce),
         running: 0,
         most: atOnce * 4,
-        level: this.settings.level,
+        level: self.settings.level,
         entries: [],
-        packs: this.writer(),
+        packs: self.writer(),
         underway: [],
         summary: Summary(name: snapshotName),
     )
-    try run.walkTree(var this, root: root, stop: stop, advance: advance)
+    try run.walkTree(var self, root: root, stop: stop, advance: advance)
     if run.summary.interrupted then
         { the jobs that still run end by themselves; their chunks are read again next time }
         run.work.stop()
     try run.packs.seal()
-    this.nextPack := run.packs.nextNumber()
+    self.nextPack := run.packs.nextNumber()
     if not run.summary.interrupted then
-        try this.saveSnapshot(Snapshot(name: snapshotName, taken: at, root: root.toString(), entries: run.entries))
+        try self.saveSnapshot(Snapshot(name: snapshotName, taken: at, root: root.toString(), entries: run.entries))
     return Ok(run.summary)
 
 { ------------------------------------------------------------------------ tests }
@@ -242,13 +242,13 @@ function sampleSetup(): Result[Path, String]
 
 { Backs up the sample tree in `dir` as the snapshot `name`, a `second` after noon. }
 function backupSample(
-    var this: Repository,
+    var self: Repository,
     dir: Path,
     name: String,
     second: Integer := 0,
     atOnce: Integer := 1,
 ): Summary
-    return this.backup(
+    return self.backup(
         root: dir.resolve("tree"),
         name: Some(name),
         at: ofEpochSecond(Noon + second),

@@ -362,7 +362,7 @@ numbers below with "off" or "from the tree" are of.
     numbers of its parameter's fields) changes nothing, so the arguments before it are borrowed
     and not copied (`calmBody`), but for what is in a box, whose borrowing a call ends in the IR
     (the checks of the IR found that in a debug build, where the call stays one): Lumen -0.4%
-    (`nearest` no longer copies `this` and `solids` before `ray.inverse()`); the compiler the same
+    (`nearest` no longer copies `self` and `solids` before `ray.inverse()`); the compiler the same
     in size and speed for the same source.
 
   | | before | gathers | `is Some` | calm calls | C, `gcc -O1` |
@@ -595,10 +595,10 @@ numbers below with "off" or "from the tree" are of.
   10403 million instructions instead of 11567; a debug build takes as long as before. The executables of 481
   programs, debug and release, for Linux and for Windows, were the same bytes before and after.
 
-- **`this: T` or `var this: T` instead of `this: ref T`** costs a release build nothing that matters
+- **`self: T` or `var self: T` instead of `self: ref T`** costs a release build nothing that matters
   (#334, 2026-12-19). All 1093 routines of the compiler that didn't need the `ref` were changed. Its build
   of itself went from 11,353 to 11,366 million instructions, in the same time (2.55 and 2.54 s), and the
-  compiler became 5.6% larger: a call of `this: T` is the same, and one of `var this: T` on a `ref` takes
+  compiler became 5.6% larger: a call of `self: T` is the same, and one of `var self: T` on a `ref` takes
   the block out of the box and puts it back.
 
 ## Tooling

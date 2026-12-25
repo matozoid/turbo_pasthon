@@ -22,8 +22,8 @@ program Average
 
 uses IO, Strings
 
-function average(this: List[Integer]): Option[Integer]
-    return if this.length() > 0 then this.sum() div this.length()
+function average(self: List[Integer]): Option[Integer]
+    return if self.length() > 0 then self.sum() div self.length()
 
 if [3, 4, 8].average() is Some(a) then
     writeln("the average is {a}")
@@ -208,7 +208,7 @@ compiler doesn't check:
   - So a union (§4.7) whose variants would be named as Pasthon's own types has its subject, as a
     word, before its own name and those of all its variants: `JsonValue = JsonNull |
     JsonBoolean | JsonString | ...`.
-- **Dot or not.** What a routine is about is its first parameter, named `this`, and the call
+- **Dot or not.** What a routine is about is its first parameter, named `self`, and the call
   has the dot: `s.trim()`, `f.close()`, `m.remove(k)`, `it.next()`. Where there is no one
   object, it has not (§6.6):
   - what makes a value, or starts from a name or a text to get something else: `deque()`,
@@ -219,9 +219,9 @@ compiler doesn't check:
     `isNan(x)`, `inc(var n)`;
   - what goes to the console, `writeln(s)`, and the memory and C primitives, `new(x)`,
     `deref(r)`, `addr(var x)`.
-- **`this: T`, `var this: T` or `this: ref T`.** A routine that reads its object takes
-  `this: T`, and one that changes it `var this: T`. Both are also called on a `ref T` (§6.6), so
-  a routine takes `this: ref T` only where it needs the reference: to keep it, to pass it on or
+- **`self: T`, `var self: T` or `self: ref T`.** A routine that reads its object takes
+  `self: T`, and one that changes it `var self: T`. Both are also called on a `ref T` (§6.6), so
+  a routine takes `self: ref T` only where it needs the reference: to keep it, to pass it on or
   to compare it (`W0815`). It isn't faster for that. For a resource record there is nothing else
   (§11.1).
 - **Reading a text.** A routine that reads a text as one type is called `parse`, whatever the type:
@@ -274,8 +274,8 @@ and        assert     break      case       const      continue   defer
 div        do         downto     else       enum       export     external
 false      for        function   if         in         is         let
 mod        not        of         or         pass       procedure  record
-ref        repeat     requires   return     shl        shr        then
-this       This       to         trait      true       try        type
+ref        repeat     requires   return     self       Self       shl
+shr        then       to         trait      true       try        type
 unsafe     until      uses       var        while      xor        deref
 _
 ```
@@ -295,12 +295,14 @@ writeln(s.type)
 
 **Details**
 
+- `this` and `This` are `self` and `Self` too: they were called so up to v0.20. A file that has them
+  gets warning `W0823`, whose fix writes the new ones. They go after v0.21.
 - A keyword is a name in three places, where nothing but a name can come: a field of a record,
   an enum or a trait before its `:`, after a dot, and as the name of an argument before its
   `:`.
 - Variables, parameters, routines, types, enum members and units can't have a keyword's name
   (`E0040`, which says where the word belongs and offers another name: `target` for `to`). The
-  casing of §2.5 holds, so no field is called `This`, and `_` is never a name.
+  casing of §2.5 holds, so no field is called `Self`, and `_` is never a name.
 - `program`, `unit`, `test` and `directive` are words of the language only at the start of a line
   at the outer level, where a declaration begins, after the directives that go on it: the header
   `program Name` or `unit Name` (§3.1), `test "name"` (§13) and `directive[...] name` (§5.3), also
@@ -487,8 +489,8 @@ type
     export Circle = record
         export r: Real
 
-export function area(this: Circle): Real
-    return Math::Pi * this.r * this.r
+export function area(self: Circle): Real
+    return Math::Pi * self.r * self.r
 
 test "area of the unit circle"
     assert Circle(r: Unit).area() = Math::Pi
@@ -816,7 +818,7 @@ find a declaration with its doc comment for everything:
 ```pascal
 external "pst"
     { Number of elements. }
-    export function length[T](this: List[T]): Integer
+    export function length[T](self: List[T]): Integer
     type
         { Signed 64-bit integer. }
         export Int64
@@ -1092,8 +1094,8 @@ A record has no routines inside it. What it can do is written as routines that t
 are called with the dot (§6.6):
 
 ```pascal
-function length(this: Point): Real
-    return sqrt(this.x * this.x + this.y * this.y)
+function length(self: Point): Real
+    return sqrt(self.x * self.x + self.y * self.y)
 
 writeln(p.length())
 ```
@@ -1159,9 +1161,9 @@ let total := price + shipping            { plus(price, shipping) }
 | `a < b`, `a <= b`, `a > b`, `a >= b` | `compare(a, b)` against `Order.Equal` | `function compare(a, b: R): Order` |
 | `a + b`, `a - b`, `a * b`, `a / b` | `plus(a, b)`, `minus(a, b)`, `times(a, b)`, `divide(a, b)` | `function plus(a: A, b: B): C`, with `A` or `B` an `R` |
 | `-a` | `negate(a)` | `function negate(a: R): T` |
-| `x in c` | `c.contains(x)` | `function contains(this: R, x: T): Boolean` |
-| `c[k]`, `c[i, j]` | `c.elementAt(k)`, `c.elementAt(i, j)` | `function elementAt(this: R, k: K): T`, with one key or more |
-| `c[k] := v` | `c.setElementAt(k, v)` | `procedure setElementAt(var this: R, k: K, value: T)`, with one key or more |
+| `x in c` | `c.contains(x)` | `function contains(self: R, x: T): Boolean` |
+| `c[k]`, `c[i, j]` | `c.elementAt(k)`, `c.elementAt(i, j)` | `function elementAt(self: R, k: K): T`, with one key or more |
+| `c[k] := v` | `c.setElementAt(k, v)` | `procedure setElementAt(var self: R, k: K, value: T)`, with one key or more |
 | the hash of a `Map` key or a `Set` element | `hash(var h, x)` | `procedure hash(var h: Hasher, x: R)` |
 
 Nothing else can give an operator a meaning, so a reader who sees `a + b` on a record knows
@@ -1519,13 +1521,13 @@ type
         h: Real
     Shape = Circle | Rect
 
-function area(this: Shape): Real
-    return case this of
+function area(self: Shape): Real
+    return case self of
         Circle(c): Pi * c.r * c.r
         Rect(r): r.w * r.h
 
-function label(this: Integer | String): String
-    return case this of
+function label(self: Integer | String): String
+    return case self of
         Integer(n): "#{n}"
         String(s): s
 
@@ -1547,14 +1549,14 @@ A `Circle` is converted to a `Shape` wherever a `Shape` is expected. It comes ou
 goes to that of the variant that the value holds:
 
 ```pascal
-function scaled(this: Circle, by: Real): Circle
-    return Circle(r: this.r * by)
+function scaled(self: Circle, by: Real): Circle
+    return Circle(r: self.r * by)
 
-procedure draw(this: Circle, var canvas: Canvas)
-    canvas.arc(this.r)
+procedure draw(self: Circle, var canvas: Canvas)
+    canvas.arc(self.r)
 
-procedure draw(this: Rect, var canvas: Canvas)
-    canvas.box(this.w, height: this.h)
+procedure draw(self: Rect, var canvas: Canvas)
+    canvas.box(self.w, height: self.h)
 
 for s in shapes do s.draw(var canvas)       { each variant's own }
 ```
@@ -1568,8 +1570,8 @@ that all of them have needs a `case`. `shapes[0].scaled(2.0)` is `E0515`: a `Rec
 that declares it:
 
 ```pascal
-function toString(this: Shape): String
-    return "a shape of {this.area()}"
+function toString(self: Shape): String
+    return "a shape of {self.area()}"
 
 function compare(a, b: Shape): Order            { by size }
     return compare(a.area(), b.area())
@@ -1669,13 +1671,13 @@ Declaring a union:
 
 What the variants share:
 
-- Each variant has a routine of the name, with `this` for that variant, that could be called there
+- Each variant has a routine of the name, with `self` for that variant, that could be called there
   on a value of it: one in sight, or one that a bound asks for where the variant is a type
   parameter. The routines take the same other parameters and give the same type. Else the call is
   `E0515`, which names the variant that has none, or one that differs.
-- A routine for the union itself, or for a wider one, goes first: with a `label(this: Shape)`,
+- A routine for the union itself, or for a wider one, goes first: with a `label(self: Shape)`,
   `s.label()` calls that, whatever the variants have.
-- `this` can be `var`, if it is for every variant: `s.grow(2.0)` then changes the variant in `s`. Where
+- `self` can be `var`, if it is for every variant: `s.grow(2.0)` then changes the variant in `s`. Where
   every variant is a `ref`, `s` needs no `var`, as the change is behind the `ref` (§6.6).
 - Which routine a variant has is chosen as for a call on it (§6.7), so it may be a generic one, and
   that of a variant that is a union can be one that its own variants share.
@@ -1703,7 +1705,7 @@ Where a union is expected:
 - The conversion reaches into the literals of lists and maps where a `List[Shape]` or a
   `Map[K, Shape]` is expected, also for an argument, and of an overloaded routine too (§6.7).
 - A number in the source is converted to a union that has `Integer` or `Real` as a variant.
-- What a call changes, as a `var` argument or before the dot of a `var this` routine, is never
+- What a call changes, as a `var` argument or before the dot of a `var self` routine, is never
   converted (`E0300`): it has the union itself as its type (§6.3).
 - Where a type is expected, that is the type, and each value must fit it. A variant made there,
   `Some(Circle(...))` where an `Option[Shape]` is expected, is made as one of that type, also as
@@ -1848,7 +1850,7 @@ if w.get() is Some(node) then        { None once the last ref is gone }
 **Details**
 
 - A `let` with a reference can't get another one, but what it refers to can be changed:
-  `r.value := 2`, and `r.up()` with `procedure up(var this: Node)`.
+  `r.value := 2`, and `r.up()` with `procedure up(var self: Node)`.
 - Only a field and a routine after the dot are looked for in what a `ref` refers to. Everywhere
   else a `ref T` isn't a `T`: not as an argument in the parentheses, in a `for`, or where a trait
   is asked for (§4.10).
@@ -1865,36 +1867,36 @@ its type parameters (§8).
 ```pascal
 type
     Measurable = trait
-        function area(this): Real
+        function area(self): Real
 
     Scalable = trait
-        procedure scale(var this, k: Real)
+        procedure scale(var self, k: Real)
 
     Named = trait
         name: String
 
     Mergeable = trait
-        function merged(this, other: This): This
+        function merged(self, other: Self): Self
 
-function largestArea[T: Measurable](this: List[T]): Real
+function largestArea[T: Measurable](self: List[T]): Real
     var best := 0.0
-    for x in this do
+    for x in self do
         best := max(best, x.area())
     return best
 ```
 
-`this` is the value itself, and `This` its type. A type has a trait as soon as it has what the
-trait asks for. There is nothing to declare: with `function area(this: Circle): Real` in sight,
+`self` is the value itself, and `Self` its type. A type has a trait as soon as it has what the
+trait asks for. There is nothing to declare: with `function area(self: Circle): Real` in sight,
 `Circle` is `Measurable`.
 
-**A trait can ask for a maker**: a function without `this` that gives the type. It is for a
+**A trait can ask for a maker**: a function without `self` that gives the type. It is for a
 generic routine that has to make a `T` and has none to start from. `T.read(text)` calls the one
 of the type that is filled in:
 
 ```pascal
 type
     Readable = trait
-        function read(text: String): Result[This, String]
+        function read(text: String): Result[Self, String]
 
     Item = record
         name: String
@@ -1936,12 +1938,12 @@ Where only one function fits, its name alone will do: `read(text)`.
 | `Ordered` | it has `<` | `xs.sort()`, `max(a, b)` |
 | `Hashable` | it can be a key | `Map`, `Set` |
 | `Ordinal` | it is an integer type, `Char`, `Boolean` or an enum | `inc(var x)` |
-| `Printable` | it has `toString(this): String` | `"{x}"`, `writeln(x)` |
+| `Printable` | it has `toString(self): String` | `"{x}"`, `writeln(x)` |
 | `Iterable[J]` | it has `iter`, which gives an iterator `J` (§4.14) | `for`, `xs.sum()`, `xs.any(f)` |
 | `Iterator[T]`, `FallibleIterator[T, E]` | it has `next` (§4.14) | generic code over an `Iterable`; `try for` |
 | `Sendable` | it can go to another thread (§11.2) | threads |
 
-A procedure in a trait can be one that can fail (§6.1): `procedure save(this): Err[String]`.
+A procedure in a trait can be one that can fail (§6.1): `procedure save(self): Err[String]`.
 
 A bound can ask for more than one, `[T: Measurable + Named]`. A trait can have type parameters,
 and is then written as a type is: `[T, I: Iterator[T]]`.
@@ -1951,12 +1953,12 @@ as `toString` for `"{x}"`. These are they:
 
 | Called for | Routine |
 |---|---|
-| `"{x}"`, `writeln(x)` | `function toString(this: X): String` |
-| `for x in c` | `function iter(this: X): J`, with an iterator for `J` (§4.14) |
-| `for a, b in c` | `function entries(this: X): J`, with an iterator for `J` (§4.14) |
-| each turn of a loop over an iterator | `function next(var this: X): Option[T]`, or one that gives a `Result[Option[T], E]` for a `try for` (§4.14) |
+| `"{x}"`, `writeln(x)` | `function toString(self: X): String` |
+| `for x in c` | `function iter(self: X): J`, with an iterator for `J` (§4.14) |
+| `for a, b in c` | `function entries(self: X): J`, with an iterator for `J` (§4.14) |
+| each turn of a loop over an iterator | `function next(var self: X): Option[T]`, or one that gives a `Result[Option[T], E]` for a `try for` (§4.14) |
 | an operator on a record or a union, and the hash of a key | `equals`, `compare`, `hash`, `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt` (§4.4) |
-| the end of a resource record | `procedure destroy(var this: X)` (§11.1) |
+| the end of a resource record | `procedure destroy(var self: X)` (§11.1) |
 
 Such a routine is declared in the unit of `X`, in exactly this form. So `"{x}"`, a loop and `a + b`
 call the same one in every unit, exported or not.
@@ -1975,10 +1977,10 @@ What has a trait:
 
 - A type `X` has it if it has each field that the trait requires, with that name and type, and
   for each routine there is one of that name whose first parameter is `X` (or `var X`) and
-  whose other parameters and result are those of the trait, with `X` for `This`.
-- For `var this` in the trait the routine takes its first parameter as `var`, or it is a `ref`,
-  which is changed without `var` (§6.6): `read(this: ref File, ...)` meets
-  `read(var this, ...)` for `ref File`.
+  whose other parameters and result are those of the trait, with `X` for `Self`.
+- For `var self` in the trait the routine takes its first parameter as `var`, or it is a `ref`,
+  which is changed without `var` (§6.6): `read(self: ref File, ...)` meets
+  `read(var self, ...)` for `ref File`.
 - The name of the first parameter doesn't count for this, only for how the routine is called
   (§6.6).
 - The other parameters have `var` where those of the trait have it, and nowhere else.
@@ -1992,16 +1994,16 @@ What has a trait:
 
 Makers:
 
-- A routine of a trait has `this` as its first parameter, or is a function with `This` in its
-  result: `This`, `Result[This, E]`, `Option[This]`, `List[This]`. With neither, nothing would
+- A routine of a trait has `self` as its first parameter, or is a function with `Self` in its
+  result: `Self`, `Result[Self, E]`, `Option[Self]`, `List[Self]`. With neither, nothing would
   say which type it is for (`E0838`).
 - `X` has the maker if there is a function of that name whose parameters and result are those of
-  the trait, with `X` for `This`. The result has to be just that: a function that gives a
+  the trait, with `X` for `Self`. The result has to be just that: a function that gives a
   `Circle` is none for the union `Shape`, and one that gives a `T` none for `ref T`.
 - A resource record can't be a type argument (§8), so its maker is for the `ref`: one that
   gives a `Result[ref File, E]` is for `load[ref File](...)`.
-- A maker can have type parameters of its own, `function decode[D: Decoder](from: D): This`,
-  and `var` parameters. One trait can ask for makers and for routines of `this`.
+- A maker can have type parameters of its own, `function decode[D: Decoder](from: D): Self`,
+  and `var` parameters. One trait can ask for makers and for routines of `self`.
 - Two functions of a unit may differ only in what they give, as makers for two types do. A plain
   call `read(text)` is then `E0510` if both fit, as the type that is expected doesn't choose
   (§6.7). The message says what to write, `Item.read(text)`.
@@ -2013,7 +2015,7 @@ A call on a type, `X.name(...)`:
 - `X` is written as a type is: `Item`, `Shop::Item`, `List[Item]`, `Map[String, Item]`, also an
   alias. A generic type has its arguments (`E0303`). In a generic routine it can be made with a
   type parameter, `List[T].read(text)`. For `T` alone a bound has to ask for the maker (§8.2).
-- Called can be the functions `name` without `this` that have an `X` in their result, those in
+- Called can be the functions `name` without `self` that have an `X` in their result, those in
   sight and those that the unit of `X` exports, as for a bound. No trait is needed. The result
   has an `X` if it is one, or in its type arguments or behind its `ref`: `Result[X, E]`,
   `ref X`, `List[X]`. The error of a `Result` doesn't count, nor does what a function type takes
@@ -2029,7 +2031,7 @@ A call on a type, `X.name(...)`:
 - If no function of the name gives an `X`, that is `E0514`, which lists those that there are.
   `Item.read` without a call is no value (`E0314`): write `text => Item.read(text)`.
 - The member of an enum goes before a function: `Color.Red`. A record without fields is a value
-  too (§4.4), and `None.name()` calls a routine of `this` on it if there is one.
+  too (§4.4), and `None.name()` calls a routine of `self` on it if there is one.
 
 What the language calls by itself:
 
@@ -2038,8 +2040,8 @@ What the language calls by itself:
   `System` or `C` for what they declare: numbers, `String`, `List[Order]`, function types. An
   alias is the type that it stands for. Of an operator with two operands it is the unit of either.
 - Only `System` has such a routine for any type, such as the `iter` of an iterator. In another
-  unit one whose `this` is a type parameter is `E0734`.
-- The `this` of a `next` is `var`, or a `ref`, which needs none: `function next(this: ref Cursor): Option[Integer]`.
+  unit one whose `self` is a type parameter is `E0734`.
+- The `self` of a `next` is `var`, or a `ref`, which needs none: `function next(self: ref Cursor): Option[Integer]`.
 - The form leaves the names of the parameters free. A routine for a generic type can have type
   parameters with bounds, and there can be one for `Box[Integer]` beside that for `Box[T]`, which
   goes first; but `=`, order and hash are one for all (§4.4).
@@ -2072,7 +2074,7 @@ The traits of `System`:
   `List[List[Char]]` and an `Array[Integer, 2]` can be keys. What is `Ordinal` is also `Equatable` and `Hashable`.
 - The primitive types (but not those of C) and enums are `Printable`, and every other type is
   by a `toString`. The text of an enum without one is the name of the member. In a `toString`,
-  `"{this}"` calls it again.
+  `"{self}"` calls it again.
 
 How values print:
 
@@ -2167,7 +2169,7 @@ updateAll(var xs, (var n) => inc(var n))
 - `var` in a function type goes for one parameter, the type after it: `function(var T, U): V`.
   `procedure(var T)` and `procedure(T)` are different types, and one is `E0300` where the other
   is expected.
-  - A routine whose first parameter is `var this: T` has the type `procedure(var T)`, and is
+  - A routine whose first parameter is `var self: T` has the type `procedure(var T)`, and is
     given by its name as any other.
   - In a lambda too each parameter has its own `var`: in `(var a, b) => ...` only `a` can be
     changed. It has `var` where the function type has it, and nowhere else (`E0837`, with a fix).
@@ -2310,13 +2312,13 @@ Every collection is an `Iterable`, and so is an iterator itself. The traits are 
 ```pascal
 type
     Iterable[J] = trait
-        function iter(this): J
+        function iter(self): J
 
     Iterator[T] = trait
-        function next(var this): Option[T]
+        function next(var self): Option[T]
 
     FallibleIterator[T, E] = trait
-        function next(var this): Result[Option[T], E]
+        function next(var self): Result[Option[T], E]
 ```
 
 `iter` gives the iterator, a record with the place where it is, and its `next` gives the next
@@ -2332,8 +2334,8 @@ type
         name: String
         members: List[String]
 
-function iter(this: Team): ListIterator[String]
-    return this.members.iter()
+function iter(self: Team): ListIterator[String]
+    return self.members.iter()
 
 for member in team do
     writeln(member)
@@ -2346,10 +2348,10 @@ type
     Countdown = record
         left: Integer
 
-function next(var this: Countdown): Option[Integer]
-    if this.left = 0 then return None
-    dec(var this.left)
-    return Some(this.left + 1)
+function next(var self: Countdown): Option[Integer]
+    if self.left = 0 then return None
+    dec(var self.left)
+    return Some(self.left + 1)
 
 for n in Countdown(left: 3) do
     writeln(n)                       { 3, 2, 1 }
@@ -2432,7 +2434,7 @@ What the loop does:
   copies it (§4.6), and the loop goes on over the old one.
 - The `iter` of an iterator gives the iterator itself. So a loop goes over a copy of it: after
   `for x in it`, `it` is where it was. An iterator that takes its items from another one calls
-  `this.source.next()` instead of looping over it.
+  `self.source.next()` instead of looping over it.
 - `for x in e.iter() do` is the same loop as `for x in e do`, and gets warning `W0814`.
 - The `iter` is that of the unit of the type (§4.10). A type without one is `E0350`.
 - A `List`, an `Array`, a `String` and an enum type are gone over by the compiler itself, without
@@ -2472,9 +2474,9 @@ Generic code:
 - A routine that takes anything with items asks for both traits, and then goes over it with a
   `for`. What is given for `C` tells the rest (§8):
   ```pascal
-  function longest[J: Iterator[String], C: Iterable[J]](this: C): String
+  function longest[J: Iterator[String], C: Iterable[J]](self: C): String
       var best := ""
-      for s in this do
+      for s in self do
           if s.byteLength() > best.byteLength() then
               best := s
       return best
@@ -2653,7 +2655,7 @@ Declaring one:
   trait's or an external one), `parameter`, `let` and `test`. Without brackets it can go on
   anything. `frozen` is declared without them until a release knows the kind `let`; the compiler
   takes it on a `let` only.
-- A parameter is a value (no `var`, `this` or `...`) of a number type, `Boolean`, `Char`,
+- A parameter is a value (no `var`, `self` or `...`) of a number type, `Boolean`, `Char`,
   `String`, an enum, or a `List` of these. It can have a default.
 - A parameter or a kind that a directive can't have is `E0828`. Its name can't be a keyword.
 - No unit can declare a directive with the name of one of `System`'s (`E0113`). The compiler
@@ -2724,9 +2726,9 @@ What the tools do with them:
 A `function` gives a value, a `procedure` only does something.
 
 ```pascal
-function average(this: List[Real]): Real
-    requires this.length() > 0
-    return this.sum() / Real(this.length())
+function average(self: List[Real]): Real
+    requires self.length() > 0
+    return self.sum() / Real(self.length())
 
 procedure greet(name: String, greeting: String := "hello")
     writeln("{greeting}, {name}")
@@ -2736,10 +2738,10 @@ procedure greet(name: String, greeting: String := "hello")
 error:
 
 ```pascal
-procedure save(this: Doc): Err[String]
-    if this.locked then return Err("{this.path} is locked")
-    let f := try create(this.path)
-    try f.write(this.text.toBytes())
+procedure save(self: Doc): Err[String]
+    if self.locked then return Err("{self.path} is locked")
+    let f := try create(self.path)
+    try f.write(self.text.toBytes())
 
 try doc.save()
 ```
@@ -2793,15 +2795,15 @@ split(135, var m, var s)                   { m is 2, s is 15 }
 | `var x: T` | the variable that was passed | it changes |
 | `x: T := v` | a copy, or `v` if no argument is given | nothing changes |
 | `a, b: T` | two parameters that play the same part | as declared |
-| `this: T`, `var this: T` | what the routine is about; it is called with the dot (§6.6) | as without the name |
+| `self: T`, `var self: T` | what the routine is about; it is called with the dot (§6.6) | as without the name |
 
 Since a value parameter is a copy, a routine that gives a changed copy changes its parameter
 and needs no second name:
 
 ```pascal
-function withVertex(this: Graph, way: Way): Graph
-    this.ways.add(way)
-    return this
+function withVertex(self: Graph, way: Way): Graph
+    self.ways.add(way)
+    return self
 ```
 
 **Details**
@@ -2815,10 +2817,10 @@ function withVertex(this: Graph, way: Way): Graph
   from `pst check`, with a fix that removes the copy. One whose start is still read,
   `var i := start`, doesn't.
 - A `var` that only copies a list, map, set or record from a field of a `var` parameter or
-  variable, `var buffer := this.buffer`, is changed and then put back, `this.buffer := buffer`, gets warning `W0821`: while it changes
+  variable, `var buffer := self.buffer`, is changed and then put back, `self.buffer := buffer`, gets warning `W0821`: while it changes
   the value has two holders, so each change copies it. The field itself can be changed, and passed
-  as `var this.buffer`, also to a routine called on another field of `this`. The fix takes both
-  lines away and writes `this.buffer` for `buffer`. Only where the routine's body itself has both
+  as `var self.buffer`, also to a routine called on another field of `self`. The fix takes both
+  lines away and writes `self.buffer` for `buffer`. Only where the routine's body itself has both
   statements, nothing between them leaves (`return`, `try`, `break`, `continue`, `halt`) or uses
   the variable whole or the field otherwise, and the copy isn't read after it is put back.
 
@@ -2831,7 +2833,7 @@ swap(var a, var b)
 inc(var count)
 ```
 
-The one exception is what stands before a dot. A routine declared with `var this: T` is called
+The one exception is what stands before a dot. A routine declared with `var self: T` is called
 `xs.add(3)`, and its name says that it changes something (§2.5, §6.6).
 
 What is passed as `var` has to be a place that can be changed: a variable, or a field or
@@ -2848,7 +2850,7 @@ element of one.
 
 **Details**
 
-All of this goes for what is before the dot of a `var this` routine as well.
+All of this goes for what is before the dot of a `var self` routine as well.
 
 The order:
 
@@ -2913,11 +2915,11 @@ An argument can be given by the name of its parameter. Where two arguments in th
 have the same type, it has to be, so that they can't be mixed up.
 
 ```pascal
-function replace(this: String, target: String, replacement: String): String
+function replace(self: String, target: String, replacement: String): String
 let other := word.replace("o", replacement: "0")
 let wrong := word.replace("o", "0")   { E0530: 'replacement' has the same type as 'target' }
 
-procedure copyFile(this: Path, newPath: Path): Err[String]
+procedure copyFile(self: Path, newPath: Path): Err[String]
 _ := a.copyFile(b)               { one argument in the parentheses: no name }
 
 function max[T: Ordered](a, b: T): T
@@ -2936,9 +2938,9 @@ When a name is needed (`E0530`, with a fix):
 
 - Of the parameters with one type that are declared **separately**, every one but the first
   needs its name. Those that are declared together, `a, b: T`, don't.
-- `this` (§6.6) doesn't count, also a `var this`: its argument is before the dot, where it can't
+- `self` (§6.6) doesn't count, also a `var self`: its argument is before the dot, where it can't
   be mixed up with those in the parentheses. So `line.find("=")` needs no name, for
-  `find(this: String, part: String)`. It is the same for a routine of a trait, and for a
+  `find(self: String, part: String)`. It is the same for a routine of a trait, and for a
   call without the dot.
 - A `var` parameter and one that isn't need no names between them, as the call shows `var` for
   one of them: `copyInto(var all, some)`.
@@ -2952,9 +2954,9 @@ When a name is needed (`E0530`, with a fix):
 the program, and panics (`P0010`).
 
 ```pascal
-function text(this: Parsed, name: String): Option[String]
-    requires this.declares(name)
-    return this.values.get(name)
+function text(self: Parsed, name: String): Option[String]
+    requires self.declares(name)
+    return self.values.get(name)
 ```
 
 It is checked when the routine is entered, in debug builds only. An `assert` (§7.10) is checked
@@ -2981,26 +2983,26 @@ Routines stand on their own, and aren't part of a type. One that is about a valu
 with the value before a dot:
 
 ```pascal
-function area(this: Circle): Real
-    return Pi * this.r * this.r
+function area(self: Circle): Real
+    return Pi * self.r * self.r
 
-procedure grow(var this: Circle, by: Real)
-    this.r := this.r + by
+procedure grow(var self: Circle, by: Real)
+    self.r := self.r + by
 
 var c := Circle(r: 1.0)
 c.grow(0.5)
 writeln(c.area())
 ```
 
-**The declaration decides how a routine is called.** If its first parameter is named `this`,
+**The declaration decides how a routine is called.** If its first parameter is named `self`,
 the call has the dot, and if it isn't, the call hasn't:
 
 | Declared | Called |
 |---|---|
-| `function name(this: Path): String` | `p.name()` |
-| `procedure push[T](var this: Stack[T], x: T)` | `s.push(3)` |
-| `function pop[T](var this: Stack[T]): Option[T]` | `let x := s.pop()` |
-| `procedure relink(this: ref Node, other: ref Node)` | `n.relink(m)` |
+| `function name(self: Path): String` | `p.name()` |
+| `procedure push[T](var self: Stack[T], x: T)` | `s.push(3)` |
+| `function pop[T](var self: Stack[T]): Option[T]` | `let x := s.pop()` |
+| `procedure relink(self: ref Node, other: ref Node)` | `n.relink(m)` |
 | `function common(a, b: Path): Option[Path]` | `common(a, b)` |
 | `function deque[T](): Deque[T]` | `deque()` |
 
@@ -3018,7 +3020,7 @@ writeln(r.area())
 A routine is first looked for that takes the `ref` itself. Only if there is none does
 `r.grow(0.5)` mean `deref(r).grow(0.5)`.
 
-**When to name it `this`.** Always, unless there is no one object that the routine is about:
+**When to name it `self`.** Always, unless there is no one object that the routine is about:
 
 - It makes a value, or starts from a name or a text to get something else: `deque()`,
   `open(path)`, `localDate(y, m, d)`.
@@ -3030,7 +3032,7 @@ A routine is first looked for that takes the `ref` itself. Only if there is none
 
 **What the dot means.** The parentheses tell. `a.f` is the field `f` of `a`, always. `a.f(b)`
 calls the routine `f` with `a` as its first argument: it is `f(a, b)`, or `f(var a, b)` for a
-`var this`. Only if the field `f` of `a` holds a function, it calls that one.
+`var self`. Only if the field `f` of `a` holds a function, it calls that one.
 
 ```pascal
 type
@@ -3038,22 +3040,22 @@ type
         size: Integer
         onClick: procedure(Integer)
 
-function size(this: Box): Integer      { beside the field: b.size, and b.size() }
-    return this.size * 2
+function size(self: Box): Integer      { beside the field: b.size, and b.size() }
+    return self.size * 2
 
 b.onClick(3)                           { calls what the field holds }
 ```
 
 **Details**
 
-`this`:
+`self`:
 
-- It is the first parameter and has a type. Elsewhere `this` is `E0052`. In the routine it is a
+- It is the first parameter and has a type. Elsewhere `self` is `E0052`. In the routine it is a
   name like any other.
 - Apart from how the routine is called it changes nothing: the routine meets a trait (§4.10) as
   one with another name would.
 
-`var this`:
+`var self`:
 
 - The call doesn't mark it, as the name of the routine says that it changes something (§2.5).
 - What is before the dot is a place that can be changed, a variable, or a field or element of
@@ -3061,36 +3063,36 @@ b.onClick(3)                           { calls what the field holds }
   (§6.3).
 - Changing what a `ref` refers to needs no `var`, as the reference itself stays as it is: `r` can
   be a `let` in `r.grow(0.5)`.
-- A routine that changes its `this`, and one that gives a changed copy of it (a function of
-  `this: T` that gives a `T`), can't have the same name for one type, as `xs.sort()` wouldn't
+- A routine that changes its `self`, and one that gives a changed copy of it (a function of
+  `self: T` that gives a `T`), can't have the same name for one type, as `xs.sort()` wouldn't
   say which of them it is (`E0835`). The one that gives a copy is named `sorted` (§2.5).
 
 Through a `ref`:
 
 - A routine "takes the `ref` itself" if the whole call fits it: the other arguments, and the
-  bounds of its type parameters. So one of `this: ref T` for any `T` and one of any `this: C`
+  bounds of its type parameters. So one of `self: ref T` for any `T` and one of any `self: C`
   go first, the latter unless `C` has a bound that the `ref` doesn't meet and what it refers to
   does, as with `xs.any(f)` for a `ref List[T]`.
 - What the `ref` refers to is then the argument in everything: for type parameters (a `List[T]`
   is found for a `ref List[Integer]`), bounds, `requires` and overloads (§6.7). What §6.3 says of
   `deref(r)` goes for it too, such as `E0523`, `E0524` and `E0525`.
-- It goes for what is before a dot only, and only for a routine with `this`. `up(r)` is an error
+- It goes for what is before a dot only, and only for a routine with `self`. `up(r)` is an error
   (`E0300`), with `r.up()` as the fix.
-- A routine of `this: T` has the value from before the call, and keeps it when another reference
-  changes what `r` refers to. One of `var this: T` works on what `r` refers to, and at its end
-  that is what the routine made of `this`: what another reference changed in it meanwhile is lost,
+- A routine of `self: T` has the value from before the call, and keeps it when another reference
+  changes what `r` refers to. One of `var self: T` works on what `r` refers to, and at its end
+  that is what the routine made of `self`: what another reference changed in it meanwhile is lost,
   as with any `var` argument that isn't a whole variable (§6.3).
 - The value stays alive until the call is done, also if the routine lets the last other reference
   to it go: `h.c.up()`, where `up` empties `h.c`.
 - It is for one `ref`, as with fields (§4.9). A `Weak` is asked for its `ref` first, and a routine
   for a resource record takes a `ref` to it (§11.1).
 
-A `ref` that isn't needed (`W0815`): a routine of `this: ref T` gets the warning where `this: T`,
-or `var this: T` if it changes it, gives the same program, as far as it is checked together:
+A `ref` that isn't needed (`W0815`): a routine of `self: ref T` gets the warning where `self: T`,
+or `var self: T` if it changes it, gives the same program, as far as it is checked together:
 
-- It uses `this` only for its fields, or before the dot of a routine that takes a `T`, or that
+- It uses `self` only for its fields, or before the dot of a routine that takes a `T`, or that
   can itself do without the `ref`. The fix changes those of the same file with it; one in
-  another file has to change first. A lambda that captures `this`, and `deref(this)`, need the
+  another file has to change first. A lambda that captures `self`, and `deref(self)`, need the
   `ref`.
 - While it works, nothing can reach the same value by another way: not through an argument, a
   field, a function that it is given, or C that calls back. If it only reads, it is enough that
@@ -3107,14 +3109,14 @@ The wrong form:
 
 - `E0516` goes for every routine, also one of a trait that is called on a value of a type
   parameter: `it.next()` (§8.2).
-- A routine whose first parameter is `var` but not `this` can't be called with the dot at all
+- A routine whose first parameter is `var` but not `self` can't be called with the dot at all
   (`E0520`, with a fix).
 - A call is no error if only the form that it has is possible, or clear:
   - it has type arguments: `pick[Integer](xs, 1)`;
   - the value has a field with the name of the routine that holds a function;
   - the first argument is a literal whose type only the parameter gives, or it is given by
     name;
-  - it names the unit, `JsonCodec::encode(x)`, and another unit in use has a routine of `this`
+  - it names the unit, `JsonCodec::encode(x)`, and another unit in use has a routine of `self`
     with that name for the type.
 
 A field and a routine with one name:
@@ -3126,7 +3128,7 @@ A field and a routine with one name:
   is no routine of the name at all, the call is an error as a use of the field: `E0307`, or
   `E0321` for a private one.
 - A routine can't have the name of a field that holds a function, if it takes the record with
-  that field as `this` and both are in one unit (`E0836`, at the routine). The call with the dot
+  that field as `self` and both are in one unit (`E0836`, at the routine). The call with the dot
   would never mean the routine.
 - Where the field is of another unit, the routine gets warning `W0818` instead: `b.onClick(1)`
   calls the field, and the routine is reached only as `onClick(b, 1)`. It is no error, so that a
@@ -3136,9 +3138,9 @@ A field and a routine with one name:
 
 Completion in an editor (§15.4):
 
-- After a dot it offers the fields, and the routines of `this`. Those of `var this` are left
+- After a dot it offers the fields, and the routines of `self`. Those of `var self` are left
   out where the value can't be changed, as for a `let` or a loop variable.
-- For a `ref` it offers those of what it refers to as well, with `var this` or not.
+- For a `ref` it offers those of what it refers to as well, with `var self` or not.
 
 ### 6.7 Overloading
 
@@ -3146,10 +3148,10 @@ Routines can have the same name if their parameters have different types. The ar
 call decide which one is called:
 
 ```pascal
-function describe(this: Integer): String
-    return "the number {this}"
-function describe(this: String): String
-    return "the text '{this}'"
+function describe(self: Integer): String
+    return "the number {self}"
+function describe(self: String): String
+    return "the text '{self}'"
 
 writeln(5.describe())                 { the number 5 }
 ```
@@ -3166,9 +3168,9 @@ Within each of them, the least general one goes first:
 
 | | Example, for a `Stack[Integer]` |
 |---|---|
-| without type parameters | `sum(this: Stack[Integer])` |
-| generic | `sum[T](this: Stack[T])` |
-| generic, and the first parameter can be any type that has its bounds | `sum[J: Iterator[Integer], C: Iterable[J]](this: C)` |
+| without type parameters | `sum(self: Stack[Integer])` |
+| generic | `sum[T](self: Stack[T])` |
+| generic, and the first parameter can be any type that has its bounds | `sum[J: Iterator[Integer], C: Iterable[J]](self: C)` |
 
 So a type can have a routine of its own beside the general one of `System`.
 
@@ -3222,7 +3224,7 @@ fits for what it refers to (§6.6).
   every way through it gets warning `W0822` from `pst check`, which names the unit where there is such a routine.
   - A way that ends before the call is enough for no warning: a `return`, a `try`, an `assert`, `halt`, or a routine
     that has a `halt` in it. A panic of another kind isn't seen as one.
-  - `a + b` in the `plus` of its type and `"{this}"` in its `toString` are such calls too. Two routines that call each
+  - `a + b` in the `plus` of its type and `"{self}"` in its `toString` are such calls too. Two routines that call each
     other aren't looked into.
 
 ---
@@ -3471,8 +3473,8 @@ variant where it is, and nothing is copied. So a list of effects, each with a lo
 changed in its list:
 
 ```pascal
-procedure process(var this: Effect, sample: Real)
-    case this of
+procedure process(var self: Effect, sample: Real)
+    case self of
         Echoing(var e): e.put(sample)          { e.samples[e.at] := sample, in this }
         Room(var r): r.combs[0].put(sample)
 ```
@@ -3525,21 +3527,21 @@ A name with `var`:
   and inside a pattern: `Echoing(var e):`, `if o is Some(var list) then`, `Ok(Some(var t)):`.
   Not before `_` or a pattern (`E0040`).
 - What the `case` or `is` looks at is then a place that can change where it is: a `var` variable
-  or parameter, `this` of a `var this` routine, the name of another `var` label, or a field or an
+  or parameter, `self` of a `var self` routine, the name of another `var` label, or a field or an
   item of a list or map in one of those. A call's result, a `let`, a parameter without `var` and
   what is reached through a `ref` are `E0609`: another `ref` to it could change it while the name
   is known.
 - The name is a variable of the variant's type, whose place is in the value: it is read there,
   a change of a field or an item goes there, `var e` passes that place, and `e := Echoing(...)`
   puts a whole new value of the variant there. Nothing of the variant is copied. A copy of the
-  value taken before, `let before := this`, stays as it was (§5.2), and what the arm reads of the
+  value taken before, `let before := self`, stays as it was (§5.2), and what the arm reads of the
   value has the changes.
 - While the name is known (in the arm, in the `then` branch and the operands of `and` after the
   `is`, in the body of the `while`), what it is the variant of keeps that variant and its place:
   an assignment to it or to what holds it, and a call that takes one of those as `var` (also
-  before the dot), are `E0610`. `this := Room(...)` in `Echoing(var e):` would leave `e` without
-  a variant; `this.effects.add(x)` in a label on `this.effects[0]` may move the item. A field
-  beside it can change: `this.gain := 0.5`. A call that passes the name and that place both as
+  before the dot), are `E0610`. `self := Room(...)` in `Echoing(var e):` would leave `e` without
+  a variant; `self.effects.add(x)` in a label on `self.effects[0]` may move the item. A field
+  beside it can change: `self.gain := 0.5`. A call that passes the name and that place both as
   `var` is `E0523`, as for any two places (§6.3).
 - The index of an item, and the key of a map's entry, are computed once, when the label is
   tried.
@@ -3706,10 +3708,10 @@ type
         first: A
         second: B
 
-function largest[T: Ordered](this: List[T]): Option[T]
-    if this.length() = 0 then return None
-    var best := this[0]
-    for x in this do
+function largest[T: Ordered](self: List[T]): Option[T]
+    if self.length() = 0 then return None
+    var best := self[0]
+    for x in self do
         if x > best then
             best := x
     return Some(best)
@@ -3789,11 +3791,11 @@ unit Geometry
 
 type
     export Measurable = trait
-        function area(this): Real
+        function area(self): Real
 
-export function totalArea[T: Measurable](this: List[T]): Real
+export function totalArea[T: Measurable](self: List[T]): Real
     var sum := 0.0
-    for x in this do
+    for x in self do
         sum := sum + x.area()     { of the bound: the one that T has }
     return round2(sum)            { not of the bound: the one below }
 
@@ -3810,8 +3812,8 @@ type
     Circle = record
         r: Real
 
-function area(this: Circle): Real
-    return Pi * this.r * this.r   { in sight here, so a Circle is Measurable here }
+function area(self: Circle): Real
+    return Pi * self.r * self.r   { in sight here, so a Circle is Measurable here }
 
 writeln("{[Circle(r: 1.0), Circle(r: 2.0)].totalArea()}")
 ```
@@ -3824,9 +3826,9 @@ an operator routine (§4.4), it is that operator on values of `T`:
 
 | With the bound | Written | Is |
 |---|---|---|
-| `S: Sequence[T]`, which requires `elementAt(this, index: Integer): T` | `s[i]` | `s.elementAt(i)` |
-| `S: Distinct[T]`, which requires `contains(this, x: T): Boolean` | `x in s` | `s.contains(x)` |
-| one that requires `compare(this, other: This): Order` | `a < b` | `a.compare(b) = Order.Less` |
+| `S: Sequence[T]`, which requires `elementAt(self, index: Integer): T` | `s[i]` | `s.elementAt(i)` |
+| `S: Distinct[T]`, which requires `contains(self, x: T): Boolean` | `x in s` | `s.contains(x)` |
+| one that requires `compare(self, other: Self): Order` | `a < b` | `a.compare(b) = Order.Less` |
 
 **Details**
 
@@ -3842,7 +3844,7 @@ Makers (§4.10):
 
 The routines of the bounds:
 
-- They are routines like others, `area(this): Real` being a routine `area` of a `T`. A call
+- They are routines like others, `area(self): Real` being a routine `area` of a `T`. A call
   chooses among those of all bounds and the routines in sight, as between overloads (§6.7): in
   `[T, S: Sequence[T]](s: S, xs: List[T])`, `s.length()` is that of the bound, and
   `xs.length()` that of `System`.
@@ -3852,7 +3854,7 @@ The routines of the bounds:
 
 Operators:
 
-- The routine of a bound has `this` where the operator routine has the record.
+- The routine of a bound has `self` where the operator routine has the record.
 - For `=` and the comparisons it goes before what `Equatable` and `Ordered` (§4.10) give, as
   the own routine of a record goes before the comparison of its fields.
 - A bound with a `compare` doesn't make `T` `Ordered`. To pass a `T` where `Ordered` is asked,
@@ -3994,7 +3996,7 @@ let missing := a is None
 
 The name is for the variant's record, or for what a distinct type holds (§4.4), as in an arm of
 a `case` (§7.6). With `var` before it, it is the place of that in `x`, and what is done to it is
-done in `x`: `if this.lines is Some(var line) then line.put(x)`.
+done in `x`: `if self.lines is Some(var line) then line.put(x)`.
 
 **Details**
 
@@ -4223,7 +4225,7 @@ and its `defer`s run where it ends:
 let entry := case try entryOf(found) of
     Some(e): e
     None:
-        this.skipped.add(found.relative.toString())
+        self.skipped.add(found.relative.toString())
         continue
 let rounded := if n > limit then
     let pages := (n + PageSize - 1) div PageSize
@@ -4641,8 +4643,8 @@ unsafe function byValue(a, b: Pointer): CInt
     let y := deref(cast[Ptr[Integer]](b))
     return if x < y then -1 else if x > y then 1 else 0
 
-unsafe procedure sortNumbers(var this: Array[Integer, 3])
-    qsort(cast[Pointer](addr(var this)), count: 3, size: 8, compare: byValue)
+unsafe procedure sortNumbers(var self: Array[Integer, 3])
+    qsort(cast[Pointer](addr(var self)), count: 3, size: 8, compare: byValue)
 ```
 
 | Value | Goes to C |
@@ -4856,8 +4858,8 @@ type
     export File = resource record
         fd: CInt
 
-procedure destroy(var this: File)
-    _ := close(this.fd)
+procedure destroy(var self: File)
+    _ := close(self.fd)
 
 export function open(path: Path): Result[ref File, String]
     let fd := try sysOpen(path.toString())
@@ -4886,15 +4888,15 @@ type
         export pattern: String
         code: Pointer
 
-unsafe procedure destroy(var this: Regex)
-    pcre2CodeFree(this.code)
+unsafe procedure destroy(var self: Regex)
+    pcre2CodeFree(self.code)
 ```
 
 **Details**
 
 Destroy hooks:
 
-- The hook is in the unit of the record, and is exactly `procedure destroy(var this: R)`
+- The hook is in the unit of the record, and is exactly `procedure destroy(var self: R)`
   (§4.10). A `resource record` without one is `E1107`, also a generic one,
   which can't have it. It can't be called, or used as a value (`E1101`).
 - Another kind of record has no hook. One with it is `E1108`: a record that isn't
@@ -5023,9 +5025,9 @@ function parseAge(text: String): Result[Integer, String]
     let age := try Integer.parse(text)          { the text can be anything: a Result }
     return if age < 0 then Err("an age can't be negative") else Ok(age)
 
-function average(this: List[Integer]): Integer
-    assert this.length() > 0, "no numbers"       { the caller has a bug: a panic }
-    return this.sum() div this.length()
+function average(self: List[Integer]): Integer
+    assert self.length() > 0, "no numbers"       { the caller has a bug: a panic }
+    return self.sum() div self.length()
 ```
 
 A panic prints its code, what is wrong, and the file, line and column:
@@ -5379,9 +5381,9 @@ _ := try copy(var file, var hash)
 writeln(hash.digest().toHex())
 ```
 
-- There are two traits. An `InStream` has `read(var this, var into: List[Byte], max: Integer):
+- There are two traits. An `InStream` has `read(var self, var into: List[Byte], max: Integer):
   Result[Integer, String]`, which puts the next bytes in `into`, at most `max`, and gives their
-  number: 0 only at the end. An `OutStream` has `write(var this, data: List[Byte]):
+  number: 0 only at the end. An `OutStream` has `write(var self, data: List[Byte]):
   Err[String]`, which writes all of `data`.
 - Streams are a `ref File`, a `ref Connection` of `Net`, the hashes of `Hashes` (out),
   `Deflating` (out) and `Inflating` (in) of `Zlib`, and a `MemoryStream`. `Curl` can write a
@@ -6055,7 +6057,7 @@ let all := try JsonCodec::decode[List[Purchase]](answer)
   lambda, so that the compiler checks it. The fields of the types have to be exported.
 - A type that can be read is `Decodable`: it has a maker (§8.2)
   `decode[D: Decoder](from: D): Result[T, String]`. One that can be written is `Encodable`, with
-  `encode[E: Encoder](this: T, into: E)`. `Reflect` has both for `String`, `Integer`, `Real` and
+  `encode[E: Encoder](self: T, into: E)`. `Reflect` has both for `String`, `Integer`, `Real` and
   `Boolean`, and for `List[T]`, `Option[T]` and `Map[String, T]` if `T` has them. `tools/Reflect`
   writes both for each record, distinct type, enum and union that is marked; a generic one has
   them if its type arguments do. If the unit declares the `decode` of a type itself, the tool
@@ -6719,7 +6721,7 @@ line `vvv`, with a description before it between `>>>` and `<<<`.
   first difference, and `N passed, M failed`, a `Tally`.
 - The input can have parts, separated by `===`, and so can the expectations, by `~~~`. A
   `SnippetFormat` changes the markers.
-- A file without expectations gets those of this run, and fails once, so that they are looked
+- A file without expectations gets those of self run, and fails once, so that they are looked
   at. With `REGENERATE_EXPECTATIONS` set every file does.
 - The steps are there too: `parseSnippet`, `s.toText()`, `s.inputParts()`,
   `parts.joinExpectations()`, `s.endLine()`, `snippetFiles`, `runSnippetFile` and
@@ -6988,7 +6990,7 @@ Spaces:
 - None before `,` `:` `::` `.` `..` `)` `]` `}`, none after `::` `.` `..` `(` `[` `{`, and
   none after a unary `-` or `+`.
 - None before `(` or `[` after a name, a string literal, `)`, `]`, `deref`, `function`,
-  `procedure` or `This`.
+  `procedure` or `Self`.
 - One everywhere else: around binary operators and `:=`, after `:` and `,`, and between `not`
   and `(`.
 - Expressions in the placeholders of a string are formatted in the same way.
@@ -7119,7 +7121,7 @@ Completion:
   functions that give a type (§4.10) after its name, but not those that give any type, the
   makers that the bounds of a type parameter ask for (§8.2), or the fields of the value's record
   (of a value of a type parameter, the fields and routines that its bounds ask for) and then the
-  routines whose first parameter takes the value (§6.6), without those of `var this` where the value
+  routines whose first parameter takes the value (§6.6), without those of `var self` where the value
   can't be changed. Typing the `.` or `::` starts it.
 - Elsewhere it offers the local variables declared above in the routine or the program's body,
   the top-level names of the document, the units in `uses` and their exports, and keywords.
@@ -7308,8 +7310,8 @@ The index:
 - The `"kind"` of a routine is `"function"` or `"procedure"`. Its `"operator"` is written as
   in the table of §4.4: `"a = b"`, `"a < b"`, `"hash"`, `"a + b"`, `"-a"`, `"x in c"`,
   `"c[k]"`, `"c[k] := v"`.
-- There is a parameter for each name: `a, b: Integer` gives two. The name is `"this"` for that
-  one, and `"..."` for C's varargs. The type of `...` and of a trait's `this` is `""`. The
+- There is a parameter for each name: `a, b: Integer` gives two. The name is `"self"` for that
+  one, and `"..."` for C's varargs. The type of `...` and of a trait's `self` is `""`. The
   symbol of a parameter has the same fields. A routine of a trait without a parameter that
   `"isThis"` is a maker (§4.10).
 - Tools such as `PasthonSource` (§14.1) are written on these fields. One can be added, but
@@ -7521,11 +7523,11 @@ enumMember   = { directive [NEWLINE] } IDENT [args] NEWLINE ;
 fields       = INDENT field { field } DEDENT ;
 field        = { directive [NEWLINE] } ["export"] FIELD ":" typeExpr [":=" expr] NEWLINE ;
 traitMember  = field | { directive [NEWLINE] } signature NEWLINE ;
-               (* `this` without a type, or a function with "This" in its result, §4.10 *)
+               (* `self` without a type, or a function with "Self" in its result, §4.10 *)
 
 typeExpr     = typeAtom { "|" typeAtom } ;                  (* a union without a name, §4.7 *)
 typeAtom     = [IDENT "::"] IDENT ["[" typeArg { "," typeArg } "]"]
-             | "This"                                                     (* in a trait only *)
+             | "Self"                                                     (* in a trait only *)
              | "(" typeExpr ")"
              | "ref" typeAtom                                                        (* §4.9 *)
              | "function" "(" [funcParam { "," funcParam }] ")" ":" typeAtom        (* §4.11 *)
@@ -7544,7 +7546,7 @@ routine      = ["export"] ["unsafe"] signature NEWLINE
 signature    = "function" IDENT [typeParams] "(" [params] ")" ":" typeExpr
              | "procedure" IDENT [typeParams] "(" [params] ")" [":" typeExpr] ;     (* §6.1 *)
 params       = param { "," param } ;
-param        = { directive } ["var"] "this" [":" typeExpr]                    (* first; §6.6 *)
+param        = { directive } ["var"] "self" [":" typeExpr]                    (* first; §6.6 *)
              | { directive } ["var" | "const"] IDENT { "," IDENT } ":" typeExpr [":=" expr]
              | "..." ;                                                              (* §10.1 *)
 ```
@@ -7599,7 +7601,7 @@ arg          = [FIELD ":"] ["var"] expr ;                                      (
 call         = postfix ;                                          (* one that ends with args *)
 place        = postfix ;            (* a name, or it ends with a field, an index or deref(r) *)
 primary      = INTEGER | REAL | CHAR | STRING | "true" | "false"
-             | IDENT | "this" | "deref" "(" expr ")" | "(" expr ")" | list | map ;
+             | IDENT | "self" | "deref" "(" expr ")" | "(" expr ")" | list | map ;
 list         = "[" [item { "," item }] "]" ;
 item         = expr [".." expr] ;                              (* a range: in a BitSet, §4.5 *)
 map          = "[" ":" "]" | "[" expr ":" expr { "," expr ":" expr } "]" ;
@@ -7676,7 +7678,7 @@ CODE` gives the same line.
 | `E0049` | a body on the line of its `then`, `else` or `do` that is more than one simple statement, or any body on the line of `repeat` or `test`: start a block on the next line (§7.2) |
 | `E0050` | `pst fmt` would make a file that no longer parses, so it leaves the file alone: a bug in the formatter (§15.3) |
 | `E0051` | the word `operator` before a routine: its name and its record already make it an operator routine (§4.4); fix: take the word out. Also `wrapper`, which once declared a distinct type (§4.4); fix: `distinct T` |
-| `E0052` | a parameter `this` that isn't the first or has no type, or one in a trait that has a type (§6.6); fix: for `plus(this, other: Money)`, the type of the parameter after it |
+| `E0052` | a parameter `self` that isn't the first or has no type, or one in a trait that has a type (§6.6); fix: for `plus(self, other: Money)`, the type of the parameter after it |
 | `E0053` | `try` before an `if` or `case` statement, which has no value (§9.2) |
 | `E0054` | `export` before a `type` or `const` section instead of on its declarations, or on a member of a trait, which is exported with the trait (§3.5) |
 
@@ -7704,7 +7706,7 @@ CODE` gives the same line.
 | `E0108` | two declarations of one name in a unit, record, trait, enum or list of type parameters (§3.5) |
 | `E0109` | the unit has this name, but doesn't export it (§3.5) |
 | `E0110` | two units in `uses` have this name or directive, or a union two variants of it (§3.5, §7.6); fix: write the unit before it |
-| `E0111` | `This` outside a trait (§4.10) |
+| `E0111` | `Self` outside a trait (§4.10) |
 | `E0112` | `uses X from U::C`, where `C` isn't an exported string constant of a unit `U` earlier in the clause (§3.5) |
 | `E0113` | a directive of your own with the name of one of the compiler's, such as `deprecated` (§5.3) |
 | `E0114` | `uses X` takes the standard unit `X`, though there is a file for `X` in the directory of this one, which would never be read (§3.5); fix: rename that unit |
@@ -7780,15 +7782,15 @@ CODE` gives the same line.
 | `E0513` | a field of a record or an enum member given without its name (§4.3, §4.4); fix, if it is the only one: write the name |
 | `E0514` | a call on a type, `Item.read(text)`, where no function of the name gives an `Item`; the message lists those that there are (§4.10) |
 | `E0515` | a routine called on a union whose variants don't all have it, or have it with other parameters or another result (§4.7); the message names the variant |
-| `E0516` | a routine whose first parameter is `this` called plainly (`name(p)`, `add(var xs, 3)`), or another one called with the dot (`x.sqrt()`) (§6.6); fix: the other form |
+| `E0516` | a routine whose first parameter is `self` called plainly (`name(p)`, `add(var xs, 3)`), or another one called with the dot (`x.sqrt()`) (§6.6); fix: the other form |
 | `E0517` | a function that gives `Result[Done, E]`, also in a trait or as a function type: it is a procedure that can fail (§6.1); fix: `procedure ...: Err[E]` |
-| `E0520` | the dot before a routine that changes its first parameter, but doesn't call it `this` (§6.6); fix: `f(var a, ...)` |
+| `E0520` | the dot before a routine that changes its first parameter, but doesn't call it `self` (§6.6); fix: `f(var a, ...)` |
 | `E0521` | an argument that the routine changes, without `var` before it (§6.3); fix: write it |
 | `E0522` | `var` before an argument that the routine doesn't change (§6.3), or before the value of an enum member (§4.3) |
 | `E0523` | two `var` arguments of one call that are, or may be, the same place (§6.3) |
 | `E0524` | `try` inside a `var` argument (§6.3) |
 | `E0525` | an argument reads what a later argument of the same call changes (§6.3) |
-| `E0530` | an argument of the same type as an earlier parameter other than `this`, given without its name (§6.4); fix: write the name |
+| `E0530` | an argument of the same type as an earlier parameter other than `self`, given without its name (§6.4); fix: write the name |
 | `E0601` | two `case` labels that fit the same value: ranges that overlap, or a member or variant named twice (§7.6) |
 | `E0602` | a `case` that doesn't cover every value: an arm or the `else` is missing (§7.6) |
 | `E0603` | a `case` label, or a variant after `is`, that the type of the value doesn't have, or has in two unions on the way down (§7.6, §9.1) |
@@ -7849,9 +7851,9 @@ Directives, constants, enums and platform files.
 | `E0831` | an `embed` constant that is neither a `String` nor a `List[Byte]` (§5.1) |
 | `E0832` | a constant without a value and without `embed` (§5.1) |
 | `E0833` | `embed` on a constant that has a value (§5.1); fix: its type instead |
-| `E0835` | a routine that changes its `this`, and one that gives a changed copy, with one name for one type (§6.6): call the copy `sorted` beside `sort` |
-| `E0836` | a routine of `this` with the name of a field that holds a function, for a value of that type and in the same unit (§6.6): the call with the dot is the field's |
-| `E0838` | a routine of a trait with neither `this` as its first parameter nor `This` in its result (§4.10) |
+| `E0835` | a routine that changes its `self`, and one that gives a changed copy, with one name for one type (§6.6): call the copy `sorted` beside `sort` |
+| `E0836` | a routine of `self` with the name of a field that holds a function, for a value of that type and in the same unit (§6.6): the call with the dot is the field's |
+| `E0838` | a routine of a trait with neither `self` as its first parameter nor `Self` in its result (§4.10) |
 
 ### 16.5 C interop errors
 
@@ -7906,14 +7908,15 @@ run` or `pst test`.
 | `W0805` | a unit in `uses` that names no C library for this target, so that nothing of it can be called (§10.1) |
 | `W0806` | a loop that only fills a list made empty just before it (§9.4); fix: a `for` expression |
 | `W0814` | an `iter()` that isn't needed, in a loop or before a routine that takes any `Iterable`: `xs.iter().any(f)` for `xs.any(f)` (§4.14); fix: leave it out |
-| `W0815` | a `this: ref T` of a routine that needs only what it refers to (§6.6); fix: `this: T`, or `var this: T` if it changes it |
+| `W0815` | a `self: ref T` of a routine that needs only what it refers to (§6.6); fix: `self: T`, or `var self: T` if it changes it |
 | `W0816` | a `frozen let` in a loop, which takes new memory each time (§11.2); fix: load it before the loop |
 | `W0817` | a `case` label over a union that is never reached, as the labels before it, with patterns in them, take every value that it fits (§7.6) |
-| `W0818` | a routine of `this` with the name of a field that holds a function, of a record of another unit (§6.6): the call with the dot is the field's, and the routine is only reached as `name(b, ...)` |
+| `W0818` | a routine of `self` with the name of a field that holds a function, of a record of another unit (§6.6): the call with the dot is the field's, and the routine is only reached as `name(b, ...)` |
 | `W0819` | an exported type with the name of a type of `System` (§3.5): each file that uses its unit has to write the unit before it |
 | `W0820` | a branch of an `if` or `case` expression, or the body of a `for` expression, written as a block of more than 10 lines (§9.3, §9.4): a routine of its own reads better |
-| `W0821` | a `var` that only copies a field, is changed and is put back into it (§6.2); fix: change the field itself, `var this.buffer` |
+| `W0821` | a `var` that only copies a field, is changed and is put back into it (§6.2); fix: change the field itself, `var self.buffer` |
 | `W0822` | a routine that calls itself on every way through it, so that it never ends (§6.7), often as its name hides one of a unit in `uses` that was meant: another name for it, or the unit before the call |
+| `W0823` | `this` or `This`, as `self` and `Self` were called up to v0.20 (§6.6), once for a file; fix: the new words in the whole file |
 
 ---
 
@@ -7972,29 +7975,29 @@ type
 const
     MaxCount = 1000
 
-{ Adds `amount` to the stock of `this`, and gives the new number. }
-function restock(var this: Item, amount: Integer): Result[Integer, String]
+{ Adds `amount` to the stock of `self`, and gives the new number. }
+function restock(var self: Item, amount: Integer): Result[Integer, String]
     requires amount > 0
-    if this.count + amount > MaxCount then return Err("{this.name}: over capacity")
-    this.count := this.count + amount
-    return Ok(this.count)
+    if self.count + amount > MaxCount then return Err("{self.name}: over capacity")
+    self.count := self.count + amount
+    return Ok(self.count)
 
 { Restocks every item, and gives the total. Stops at the first that is over capacity. }
-function restockAll(var this: List[Item], amount: Integer): Result[Integer, String]
+function restockAll(var self: List[Item], amount: Integer): Result[Integer, String]
     var total := 0
-    for i := 0 to this.length() - 1 do
-        total := total + try this[i].restock(amount)
+    for i := 0 to self.length() - 1 do
+        total := total + try self[i].restock(amount)
     return Ok(total)
 
-function describe(this: Item): String
-    return case this.status of
-        Active: "{this.name}: {this.count}"
-        Discontinued: "{this.name}: gone"
-        Backorder: "{this.name}: waiting"
+function describe(self: Item): String
+    return case self.status of
+        Active: "{self.name}: {self.count}"
+        Discontinued: "{self.name}: gone"
+        Backorder: "{self.name}: waiting"
 
 { The names of anything that has a `name`. }
-function names[T: Named](this: List[T]): String
-    return (for x in this do x.name).join(separator: ", ")
+function names[T: Named](self: List[T]): String
+    return (for x in self do x.name).join(separator: ", ")
 
 test "restock refuses over capacity"
     var item := Item(name: "bolt", count: 999, status: Status.Active)
