@@ -941,7 +941,10 @@ function newEnv(self: ref Checker): ref Env
 { Adds `units`, just resolved, to what `self` knows. }
 procedure addUnits(self: ref Env, units: List[ref Unit])
     for i := units.length() - 1 downto 0 do
-        self.units[units[i].name] := units[i]
+        let u := units[i]
+        { A program may have the name of a core unit, which stays the one of that name. }
+        let kept := if self.units.get(u.name) is Some(had) then had.isCore() else false
+        if u.isCore() or not kept then self.units[u.name] := u
     for u in units do
         self.byFile[u.path] := u
         self.unhooked.add(u)
@@ -955,7 +958,7 @@ procedure addUnits(self: ref Env, units: List[ref Unit])
                         self.ownMembers(u, ts)
     for place := 0 to 2 do
         for u in units do
-            if (if u.name = "System" then 0 else if u.parsed.file.kind = "program" then 2 else 1) <> place then continue
+            if (if u.isCore() then 0 else if u.parsed.file.kind = "program" then 2 else 1) <> place then continue
             for item in u.parsed.file.items do
                 if item is Decl(TypeSection(ts)) then
                     for d in ts.decls do
@@ -1037,16 +1040,12 @@ export function defSym(self: Env, file: String, span: Span): Option[ref Symbol]
         None:
             return None
 
-{ A symbol of the System unit. }
+{ A symbol of the System unit, or of another core unit. }
 export function sys(self: Env, name: String): Option[ref Symbol]
-    case self.units.get("System") of
-        Some(u):
-            if not u.std then return None
-            let syms := u.top.getOr(name, default: [])
-            if syms.length() = 0 then return None
-            return Some(syms[0])
-        None:
-            return None
+    for core in CoreUnits do
+        if self.units.get(core) is Some(u) and u.std and u.top.getOr(name, default: []).first() is Some(s) then
+            return Some(s)
+    return None
 
 { Whether `s` is System's `name`. }
 function isSys(self: Env, s: ref Symbol, name: String): Boolean
@@ -1109,7 +1108,7 @@ export function userOps(self: ref Env): Map[String, List[ref Symbol]]
 export function operatorOf(self: ref Env, sym: ref Symbol): String
     _ := self.userOps()
     { `System` has the arithmetic of the numbers from the compiler, beside the routines of records. }
-    let isNumeric := sym.isSupplied and sym.unitName = "System" and sym.name in Arithmetic
+    let isNumeric := sym.isSupplied and sym.isCore and sym.name in Arithmetic
     case if isNumeric then sym.name else self.operatorOf.getOr(sym.id, default: "") of
         "equals":
             return "a = b"
@@ -1161,21 +1160,25 @@ procedure addOp(self: ref Env, u: ref Unit, sym: ref Symbol)
 { ------------------------------------ the routines that the language calls by itself }
 
 { The unit that declares `t`, and for a `ref` what it refers to; "" for a type parameter, which
-  can be of any unit. What the compiler itself supplies is of `System`, or of `C`. }
-function homeOf(t: Type): String
+  can be of any unit. What the compiler itself supplies is of the core unit that declares it, or of `C`. }
+function homeOf(self: Env, t: Type): String
     return case t of
         NamedT(n): n.sym.unitName
-        RefT(r): homeOf(r)
+        RefT(r): self.homeOf(r)
         ParamT(_): ""
         PrimT(p): if p = "Pointer" or p = "CString" then "C" else "System"
-        BuiltinT(b): if b.name = "Ptr" then "C" else "System"
+        BuiltinT(b): if b.name = "Ptr" then "C" else if self.sys(b.name) is Some(s) then s.unitName else "System"
         else: "System"
+
+{ Whether `name` is that of a core unit, which every file has. }
+function isCoreName(self: Env, name: String): Boolean
+    return if self.units.get(name) is Some(u) then u.isCore() else name = "System"
 
 { The units in which `t` is declared: that of `homeOf`, and for a union each that has a name for it
   (SPEC §4.7), in the order of their names; "" if it is in none, as a union without a name. }
 function homes(self: ref Env, t: Type): List[String]
     if t is RefT(r) then return self.homes(r)
-    if self.kindOf(t) <> "union" then return [homeOf(t)]
+    if self.kindOf(t) <> "union" then return [self.homeOf(t)]
     var out: List[String] := []
     for s in self.namesOf(t) do
         if not (s.unitName in out) then
@@ -1222,7 +1225,7 @@ procedure declaredTwice(self: ref Env)
                             self.clash(f, sym, t)
 
 function reportOrder(self: Unit): String
-    let place := if self.name = "System" then 0 else if self.parsed.file.kind = "program" then 2 else 1
+    let place := if self.isCore() then 0 else if self.parsed.file.kind = "program" then 2 else 1
     return "{place} {self.name}"
 
 { Whether the routine `sym`, which the language calls by itself, is one for the union `t`, or for an
@@ -1286,11 +1289,7 @@ function misuse(self: ref Env, u: ref Unit, sym: ref Symbol): Option[Misuse]
     let types := self.forTypes(g, name)
     let found := self.forType(u.name, g, name)
     { System's for any type, or for a type that has its operators from the compiler. }
-    if u.std and u.name = "System" and (
-        found is None
-        or name.isOpName()
-        and self.kindOf(found.value()) <> "record"
-    ) then
+    if u.isCore() and (found is None or name.isOpName() and self.kindOf(found.value()) <> "record") then
         return None
     if found is None and types.length() > 0 then
         let first := types[0]
@@ -2214,7 +2213,7 @@ function writtenAs(self: Type, written: List[Type]): Type
 { The union `t` as an inferred type is shown (SPEC §4.7): by its variants, as no code there gave it a
   name; one of `System`, such as `Option`, by that. }
 function inferred(self: ref Env, t: Type): Type
-    return if homeOf(t) = "System" then t else t.writtenAs(self.variants(t))
+    return if self.isCoreName(self.homeOf(t)) then t else t.writtenAs(self.variants(t))
 
 { The union type that has the variants `vs` (SPEC §4.7): one without type parameters that has
   them, or an instance of a generic one; None if no union that is read has them. }
@@ -2768,12 +2767,15 @@ export function typeRoutines(self: ref TC, t: Type, name: String, asking: String
         let homes := self.env.homes(t)
         var own: List[ref Symbol] := []
         var units := self.env.typeUnits(t)
-        for n in concat(if units.length() = 0 then homes else [], ["System"]) do
+        for n in concat(if units.length() = 0 then homes else [], CoreUnits) do
             if self.env.units.get(n) is Some(x) and not (x in units) then units.add(x)
         for x in units do
             for s in x.top.getOr(name, default: []) do
                 if not s.kind.isRoutine() or own.containsSym(s) then continue
-                if x.name <> "System" or s.exported and ("System" in homes or self.env.sig(s).generality() = 2) then
+                if not x.isCore() or s.exported and (
+                    homes.any(h => self.env.isCoreName(h))
+                    or self.env.sig(s).generality() = 2
+                ) then
                     own.add(s)
         return own
     var out := self.visibleRoutines(name)
@@ -2814,7 +2816,7 @@ export function ownAnswers(self: ref TC): List[Answer]
 { Whether `f`, a routine for a `t`, is seen from every unit that has a `t`. }
 function isBrought(self: ref Env, f: ref Symbol, t: Type): Boolean
     if not f.exported then return false
-    return f.unitName = "System" or self.typeUnits(t).any(u => u.name = f.unitName)
+    return f.isCore or self.typeUnits(t).any(u => u.name = f.unitName)
 
 { What `f` would be for, if it can be what the trait's routine `m` asks for and not every unit
   sees it. }
@@ -3478,7 +3480,7 @@ function unsendableField(self: ref TC, t, subject: Type, var seen: Set[String]):
             let ft := f.ty.subst(s)
             if self.builtinTrait(ft, "Sendable") then continue
             if self.unsendableField(ft, subject, var seen) is Some(deeper) then return Some(deeper)
-            if owner.unitName = "System" then return None
+            if owner.isCore then return None
             let who := if t = subject then "it" else t.show()
             let why := if ft.isFuncT() then "a function, and what that keeps can't be seen" else ft.withArticle()
             return Some("{who} has the field '{f.name}', {why}")
@@ -4308,8 +4310,8 @@ procedure body(self: ref TC, ss: List[Stmt])
 { W0819 if `sym`, an exported type of a unit other than System, has the name of a type of System:
   each unit that uses this one finds both, and has to write the unit (SPEC §3.5). }
 procedure besideSystem(self: TC, sym: ref Symbol, span: Span)
-    if not sym.exported or sym.unitName = "System" then return
-    if self.env.units.get("System") is Some(u) and u.exports(sym.name).any(s => s.kind.isType()) then
+    if not sym.exported or sym.isCore then return
+    if self.env.sys(sym.name) is Some(s) and s.exported and s.kind.isType() then
         self.warn(
             span,
             "W0819",
@@ -5882,7 +5884,7 @@ export function looped(self: ref TC, t: Type, iterator: Type := noType()): Optio
 
 { Whether `f`, an `iter`, is System's of an iterator, which gives the iterator itself. }
 function givesItself(self: ref Env, f: ref Symbol): Boolean
-    return f.unitName = "System" and self.sig(f).params[0].ty is ParamT(_)
+    return f.isCore and self.sig(f).params[0].ty is ParamT(_)
 
 const
     { How many calls, one in the other, may wait for what a parameter tells: each is typed twice. }
@@ -5902,7 +5904,7 @@ function without(self: TC, name: String, t: Type, form: String := ""): String
     let written := if form <> "" then form else formOf(name, t.show())
     let each := if name = "toString" and self.env.kindOf(t) = "union" then ", or one for each of its variants" else ""
     if home = self.home.name then return "declare '{written}'{each}"
-    if home = "System" or home = "C" then return "'{home}' has no '{name}' for {t.show()}"
+    if self.env.isCoreName(home) or home = "C" then return "'{home}' has no '{name}' for {t.show()}"
     return "its unit, '{home}', has no '{written}'{if each = "" then "" else ", and its variants have none"}"
 
 { What the iterator that `entries` makes of `t` gives. }
@@ -6316,7 +6318,7 @@ function addedTo(self: TC, x: ref Symbol, s: Stmt): Option[Expr]
     if s is ExprStmt(st) and st.expr is Call(c) then
         let args := self.calls.passed(c)
         if args.length() = 2 and args[0].isVar and self.calls.get(c.id) is Some(m) and m.sig.sym is Some(sym) then
-            if sym.name = "add" and sym.unitName = "System" then
+            if sym.name = "add" and sym.isCore then
                 let e := args[1].value
                 if self.targetAt(args[0].value.exprSpan()) = Some(x) and not e.unfitBranch() then
                     return Some(e)
@@ -7057,7 +7059,7 @@ function wayOf(self: ref TC, e: Expr, own: ref Symbol): Passage
 function callWay(self: TC, e: Expr, own: ref Symbol): Passage
     if self.calls.get(e.exprId()) is Some(m) and m.sig.sym is Some(sym) then
         if sym.id = own.id then return Passage(call: Some(e.exprSpan()))
-        if sym.name = "halt" and sym.unitName = "System" then return Passage(out: true)
+        if sym.name = "halt" and sym.isCore then return Passage(out: true)
         if sym.node is Routine(r) and r.body.stmts.any(s => s.halts()) then return Passage(on: true, out: true)
     return goesOn()
 
@@ -10650,7 +10652,7 @@ function call(self: ref TC, req: CallReq): Type
         return errorT()
     let m := top[0]
     if m.sig.sym is Some(sym) then  { an intrinsic without a trait for its bound }
-        if sym.name = "popCount" and sym.unitName = "System" then
+        if sym.name = "popCount" and sym.isCore then
             let t := m.sig.tparams[0].param().subst(m.s)
             if not t.isInteger() and not t.hasError() then
                 self.fail(
@@ -13651,12 +13653,12 @@ procedure refsOfMatch(self: TC, f: ref RefFacts, m: Match, ownFirst: Boolean)
                 self.dropping(f, t)
     self.dropping(f, m.result.subst(m.s))
     if sym.isExtern then
-        if sym.unitName <> "System" then
+        if not sym.isCore then
             f.mixed := true
             if self.env.units.get(sym.unitName) is Some(u) and not u.std then
                 f.foreign := true
         { A pointer to a place in `self` would outlive the copy. }
-        let points := m.result.isPointerType() or sym.unitName <> "System"
+        let points := m.result.isPointerType() or not sym.isCore
         for sl in m.slots do
             if sl is Some(a) and a.isVar and points and self.inOwn(f, a.expr) then
                 f.pinned := true
@@ -13711,7 +13713,7 @@ procedure refsInStmt(self: TC, f: ref RefFacts, s: Stmt)
             let direct := t.isBuiltin("List") or t.isBuiltin("Array") or t = stringT()
             f.mixed := f.mixed or not t.isBuiltin("List")
             { System's own collections call nothing of their items. }
-            let known := if t is NamedT(n) then n.sym.unitName = "System" and not ("*" in self.env.held(t)) else false
+            let known := if t is NamedT(n) then n.sym.isCore and not ("*" in self.env.held(t)) else false
             if not direct and not known then
                 self.implies(f, t)
             self.refsInBlock(f, x.body)
@@ -13807,7 +13809,7 @@ export function checkNext(var self: Session, path: String, target: String := "")
         r := env.c.resolveInto(path)
     self.envs[target] := env
     if r.main is Some(m) then
-        env.within := (for u in m.closure() do u.name).toSet() + ["System"]
+        env.within := (for u in m.closure() do u.name).toSet() + CoreUnits.toSet()
         if env.unionNames.length() > 0 then  { what they have may be another unit's now }
             env.satCache := [:]
             env.satWhy := [:]

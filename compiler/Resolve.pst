@@ -187,6 +187,10 @@ export function isShared(self: Checker): Boolean
 export function usedUnits(self: Unit): List[ref Unit]
     return for w in self.used do if w.get() is Some(v) then v
 
+{ Whether every file has `self` without `uses`: a standard unit of `CoreUnits`, not one of a program with such a name. }
+export function isCore(self: Unit): Boolean
+    return self.std and self.name in CoreUnits
+
 function isAsciiDigit(self: Char): Boolean
     return self >= '0' and self <= '9'
 
@@ -328,6 +332,9 @@ function readSource(file: String): Result[String, Unread]
 { ----------------------------------------------------------------------- targets }
 
 const
+    { The standard units that every file has without `uses`: `System`, and those next to it that have a type of the
+      language each. The compiler looks its types and routines up in them in this order. }
+    export CoreUnits = ["System", "Lists", "Maps", "Sets", "Options", "Iterators"]
     { The target OS of the machine the compiler runs on: what it builds for when no
       target is asked for. }
     export HostTarget = if HostIsWindows then "windows" else "linux"
@@ -600,7 +607,7 @@ function incompleteSystem(self: ref Checker, u: ref Unit): Boolean
     for name in [
         "Int64", "Real64", "Boolean", "Char", "String", "List", "Option", "Result", "Order", "Hasher", "Map", "BitSet",
     ] do
-        if not u.declaresType(name) then
+        if not u.declaresType(name) and not self.coreDeclares(name) then
             missing.add("'{name}'")
     if missing.length() = 0 then return false
     if not u.parsed.broken() then
@@ -611,6 +618,12 @@ function incompleteSystem(self: ref Checker, u: ref Unit): Boolean
             message: "'System' is the standard unit with the types the compiler needs, and this one has no {missing.join(separator: ", ")}; this file needs another name, after '{u.parsed.file.kind}' too",
         )
     return true
+
+{ Whether a core unit other than `System` has the type `name`. }
+function coreDeclares(self: Checker, name: String): Boolean
+    for core in CoreUnits do
+        if core <> "System" and self.units.get(core) is Some(u) and u.std and u.declaresType(name) then return true
+    return false
 
 function declaresType(self: Unit, name: String): Boolean
     if self.top.getOr(name, default: []).first() is Some(s) then
@@ -793,7 +806,14 @@ function load(
     if tree.kind = "unit" then
         if self.shared then
             self.files[real] := un
-        if not (name in self.units) then
+        if not std and name in CoreUnits and self.unitFile(self.stdDir, name: name).getOr("") <> "" then
+            self.error(
+                path,
+                "E0114",
+                tree.name.span,
+                message: "'{Paths::path(path).name()}' has the name of the standard unit '{name}', which every file has: rename the unit and its file",
+            )
+        else if not (name in self.units) then
             self.units[name] := un
         if expected <> "" and not (expected in self.units) then
             self.units[expected] := un
@@ -828,13 +848,11 @@ function load(
                 self.unusableUnit(user: un, ident: ident, used: used)
             None:
                 continue
-    if name <> "System" or not std then
-        case self.findUnit("System", user: un, span: None) of
-            Some(s):
-                if not un.usedUnits().containsUnit(s) then
-                    un.used.add(weak(s))
-            None:
-                return Some(un)
+    for core in CoreUnits do
+        if core = name and std then continue
+        { `System` there has to be; the others are there if std has them. }
+        if core <> "System" and self.unitFile(self.stdDir, name: core).getOr("") = "" then continue
+        if self.findCore(core, user: un) is Some(s) and not un.usedUnits().containsUnit(s) then un.used.add(weak(s))
     return Some(un)
 
 procedure report(self: ref Checker, user: ref Unit, span: Option[Span], code: String, message: String)
@@ -916,6 +934,19 @@ function findUnit(
             return Some(u)
         None:
             return None
+
+{ The core unit that exports `name`, if one does. }
+function coreWith(self: Checker, name: String): Option[ref Unit]
+    for core in CoreUnits do
+        if self.units.get(core) is Some(u) and u.isCore() and u.exports(name).length() > 0 then return Some(u)
+    return None
+
+{ The core unit `name`, which every file has without `uses`. `user` may have that name itself: a program, as programs
+  aren't units, or a unit that `load` refused. }
+function findCore(self: ref Checker, name: String, user: ref Unit): Option[ref Unit]
+    if name <> user.name then return self.findUnit(name, user: user, span: None)
+    if self.units.get(name) is Some(u) then return Some(u)
+    return self.load(self.unitFile(self.stdDir, name: name).getOr(""), std: true, expected: name)
 
 { Whether unit `u` was loaded from `file`, by a shared checker. }
 function isFileOf(self: ref Checker, u: ref Unit, file: String): Boolean
@@ -1494,6 +1525,7 @@ function declare(
         file: u.path,
         unitName: u.name,
     )
+    sym.isCore := u.isCore()
     sym.exported := exported
     sym.node := node
     self.index.add(u.path, ident.span, targets: [sym], isDef: true)
@@ -2130,11 +2162,11 @@ function unusedUnitOf(self: Resolver, name: String): String
     return "; units {units.join(separator: " and ")} have it, and this file uses neither"
 
 { The units `self` uses that export `name`: a type or trait if `types`, else anything, but
-  not of System, whose names need no unit. }
+  not of System or another core unit, whose names need no unit. }
 export function unitsWith(self: Unit, name: String, types: Boolean): List[ref Unit]
     var out: List[ref Unit] := []
     for v in self.usedUnits() do
-        if v.hasExport(name, types: types) and (types or not v.std or v.name <> "System") then
+        if v.hasExport(name, types: types) and (types or not v.isCore()) then
             out.add(v)
     return out
 
@@ -2300,7 +2332,8 @@ procedure severalUnits(self: ref Checker, file, name: String, span: Span, units:
         fixes: fixes,
     )
 
-function unitMember(self: Resolver, unitSym: ref Symbol, ident: Ident): List[ref Symbol]
+{ What `ident` is after `unit::`, which stands at `at`, as an error if the unit has no such thing. }
+function unitMember(self: Resolver, unitSym: ref Symbol, at: Span, ident: Ident): List[ref Symbol]
     case self.unitNames.get(unitSym.name) of
         Some(found):
             let u := found
@@ -2308,6 +2341,16 @@ function unitMember(self: Resolver, unitSym: ref Symbol, ident: Ident): List[ref
             if syms.length() = 0 then
                 if ident.name in u.top then
                     self.notExported(ident, u)
+                else if u.isCore() and self.c.coreWith(ident.name) is Some(core) then
+                    self.fail(
+                        "E0100",
+                        ident.span,
+                        message: "unit {u.name} has no '{ident.name}': it is in {core.name}, so write '{core.name}::{ident.name}'",
+                        fixes: [Fix(
+                            description: "write '{core.name}::{ident.name}'",
+                            edits: [Edit(span: at, text: core.name)],
+                        )],
+                    )
                 else
                     self.fail("E0100", ident.span, message: "unit {u.name} has no '{ident.name}'")
                 return []
@@ -2437,7 +2480,7 @@ function staticTarget(var self: Resolver, e: Expr): Option[ref Symbol]
             if f.target is Name(q) then
                 let before := Ident(span: q.span, name: q.name)
                 if self.unitBefore(before, f.separator, name: f.name.name) is Some(u) then
-                    let syms := self.unitMember(u.symbol, f.name)
+                    let syms := self.unitMember(u.symbol, at: q.span, ident: f.name)
                     return if syms.length() = 1 then self.enumOf(syms[0]) else None
                 if f.separator.isUnit then
                     { `Item::read(text)` is a call on the type with the wrong separator (E0126). }
@@ -2636,7 +2679,7 @@ function typeName(var self: Resolver, t: TypeName): List[ref Symbol]
                 message: "'{t.parts[i - 1]}' is not a unit, so it has no type '{t.parts[i]}'",
             )
             return []
-        syms := self.unitMember(syms[0], Ident(span: spans[i], name: t.parts[i]))
+        syms := self.unitMember(syms[0], at: spans[i - 1], ident: Ident(span: spans[i], name: t.parts[i]))
         i := i + 1
     return syms
 

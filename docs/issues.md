@@ -2259,6 +2259,20 @@ Decided with the user, 2026-12-25: the unit `Collections` goes away, as it would
 there without `uses`: `Sequence` in `Lists`, `Keyed` in `Maps`, `Distinct` in `Sets`, `Collection` in `System`. (Claude proposed a unit `CollectionTraits`, as a
 program's own type of such a name then has to be written with its unit; did has a `Sequence` and a `Collection`.)
 
+2026-12-25, **the compiler is ready for it**; the division itself waits for the next release, as the seed has to know of it. `CoreUnits` in
+compiler/Resolve.pst has the names of the units that every file gets without `uses`; one that std doesn't have is skipped, so the same compiler
+takes `System` whole and divided. What asked whether a routine or type is `System`'s asks `isCore` of its symbol now, which goes by the file and
+not by the name, as a program can have a unit `Lists` until then. `System::toSet` is `E0100` with `Lists::toSet` as its fix. A unit with the name of
+one that std has is `E0114`; a program may have it. Case check.core-units, with one such unit in a copy of std.
+
+Tried on the branch `system-split`: `System` divided by a script (scripts/divide-system.py, which can run again when `System` has changed) into
+`System` (642 lines), `Lists` (336), `Maps` (319), `Sets` (230), `Options` (109) and `Iterators` (175). They use each other in a circle, which only `uses` forbids.
+Std, lib and the compiler needed no change, and the compiler built with it builds itself byte for byte. In the test suite the messages have other files
+and lines, and four programs that write `System::None` or `System::Ok` need `Options::`.
+
+To do after the release: the division on master, SPEC §3.5 and what names `System` in SPEC and the guide, docs/renames, the cases again, and the binary search and
+the traits of `Collections` in their units. Dividing the rest of `Collections` doesn't have to wait.
+
 ### #483 After the next release: `W0815` for resource records, and `self: File` in std
 
 compiler · std · cleanup · filed 2026-12-25, from #328
