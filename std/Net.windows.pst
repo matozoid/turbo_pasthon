@@ -76,6 +76,8 @@ const
     WsaNotInitialised = 10093
     { `WSADATA` (`winsock2.h`) is 408 bytes. }
     WsaDataBytes = 408
+    { `WSAPROTOCOL_INFOW` (`winsock2.h`) is 628 bytes. }
+    ProtocolInfoBytes = 628
     { Room for any socket address (`struct sockaddr_storage`, `ws2def.h`). }
     AddressRoom = 128
     { How many bytes `read` and `receive` take at most by default. }
@@ -110,6 +112,7 @@ external "ws2_32.dll"
     ): UInt64
     function ioctlsocket(s: UInt64, command: CUInt, argument: Ptr[CUInt]): CInt
     function closesocket(s: UInt64): CInt
+    symbol("WSADuplicateSocketW") function wsaDuplicateSocketW(s: UInt64, process: CUInt, info: Pointer): CInt
     symbol("bind") function wsBind(s: UInt64, address: Pointer, length: CInt): CInt
     symbol("listen") function wsListen(s: UInt64, backlog: CInt): CInt
     symbol("accept") function wsAccept(s: UInt64, address: Pointer, length: Ptr[CInt]): UInt64
@@ -147,6 +150,7 @@ external "ws2_32.dll"
     symbol("inet_ntop") function inetNtop(family: CInt, src: Pointer, dst: Pointer, size: CSize): CString
 
 external "kernel32.dll"
+    symbol("GetCurrentProcessId") function getCurrentProcessId(): CUInt
     symbol("SetHandleInformation") function setHandleInformation(handle: Pointer, mask: CUInt, flags: CUInt): CInt
 
 external "ucrtbase.dll"
@@ -167,6 +171,40 @@ procedure destroy(var self: Listener)
 procedure destroy(var self: UdpSocket)
     if self.fd >= 0 then
         _ := closesocket(UInt64(self.fd))
+
+{ ------------------------------------------------- the same socket in two threads }
+
+{ Another connection record for the same socket, for another thread: by this one a `Connection` can be sent to a
+  worker or go along with a job (`Workers`). The socket closes when both are closed or gone, and only then does the other
+  side see the end. Let one of them read and the other write, and don't keep one that isn't used. If the system has no
+  more sockets for this program, it gives a closed one, whose first use says why. }
+export function duplicate(self: Connection): ref Connection
+    return new(Connection(fd: self.fd.secondSocket()))
+
+{ Another listener for the same socket, for another thread. Each client goes to one of them. }
+export function duplicate(self: Listener): ref Listener
+    return new(Listener(fd: self.fd.secondSocket(), family: self.family))
+
+{ Another record for the same UDP socket, for another thread. Each datagram goes to one of them. }
+export function duplicate(self: UdpSocket): ref UdpSocket
+    return new(UdpSocket(fd: self.fd.secondSocket(), family: self.family))
+
+{ A second socket handle for the socket `self`, or if there is none -1 less the number of the error. }
+unsafe function secondSocket(self: Integer): Integer
+    if self < 0 then return self
+    let info := calloc(1, size: CSize(ProtocolInfoBytes))
+    var made := -1
+    if wsaDuplicateSocketW(UInt64(self), process: getCurrentProcessId(), info: info) = 0 then
+        let given := CInt(-1)  { `FROM_PROTOCOL_INFO` }
+        let flags := WsaFlagOverlapped or WsaFlagNoHandleInherit
+        made := cast[Integer](wsaSocketW(given, kind: given, protocol: given, info: info, group: 0, flags: flags))
+    let code := errno()
+    free(info)
+    return if made = -1 then -1 - code else made
+
+{ Why the socket `self`, a number below 0, can't be used: closed, or never made (`secondSocket`). }
+function whyClosed(self: Integer): String
+    return if self = -1 then Closed else errorMessage(CUInt(-1 - self))
 
 { ------------------------------------------------------------------- addresses }
 
@@ -307,7 +345,7 @@ unsafe function endpointAt(buf: Ptr[Byte]): Endpoint
 
 { The local or (with `peer`) remote end of socket `s`. }
 unsafe function endOf(s: Integer, peer: Boolean): Result[Endpoint, String]
-    if s < 0 then return Err(Closed)
+    if s < 0 then return Err(s.whyClosed())
     let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
     var size := CInt(AddressRoom)
     var r := CInt(0)
@@ -517,7 +555,7 @@ export unsafe function accept(
     self: ref Listener,
     timeout: Option[Integer] := None,
 ): Result[ref Connection, String]
-    if self.fd < 0 then return Err(Closed)
+    if self.fd < 0 then return Err(self.fd.whyClosed())
     let limit := deadline(timeout)
     while true do
         let s := wsAccept(UInt64(self.fd), NullPointer, NullPointer)
@@ -547,7 +585,7 @@ unsafe function receiveFrom(
     peer: Ptr[Byte],
 ): Result[Ptr[Byte], String]
     assert max > 0, "max is {max}"
-    if s < 0 then return Err(Closed)
+    if s < 0 then return Err(s.whyClosed())
     let count := min(max, MostAtOnce)
     let buf := cast[Ptr[Byte]](malloc(CSize(count)))
     let udp := not isNull(peer)
@@ -673,7 +711,7 @@ unsafe procedure sendAll(
     n: Integer,
     limit: Integer,
 ): Err[String]
-    if s < 0 then return Err(Closed)
+    if s < 0 then return Err(s.whyClosed())
     var done := 0
     while done < n do
         let part := min(n - done, MostAtOnce)
@@ -726,7 +764,7 @@ export unsafe procedure write(
 { Tells the other end that nothing more will be sent: its reads come to the end, while
   this end can still read. }
 export procedure closeWrite(self: ref Connection): Err[String]
-    if self.fd < 0 then return Err(Closed)
+    if self.fd < 0 then return Err(self.fd.whyClosed())
     if wsShutdown(UInt64(self.fd), how: SdSend) <> 0 then return Err(lastError())
 
 { -------------------------------------------------------------------------- UDP }
@@ -747,7 +785,7 @@ unsafe procedure sendTo(
     n: Integer,
     target: Endpoint,
 ): Err[String]
-    if self.fd < 0 then return Err(Closed)
+    if self.fd < 0 then return Err(self.fd.whyClosed())
     try checkPort(target.port)
     let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
     let size := writeEndpoint(buf, self.family, a: target.address, port: target.port)
@@ -820,7 +858,7 @@ export unsafe function receive(
 
 { Closes the socket in `self` now and sets it to -1. }
 unsafe procedure closeFd(var self: Integer): Err[String]
-    if self < 0 then return Err(Closed)
+    if self < 0 then return Err(self.whyClosed())
     let r := closesocket(UInt64(self))
     self := -1
     if r <> 0 then return Err(lastError())

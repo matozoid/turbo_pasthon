@@ -56,6 +56,8 @@ const
     SockDgram = CInt(2)
     SockNonBlock = $800
     SockCloexec = $80000
+    { `F_DUPFD_CLOEXEC` (<bits/fcntl-linux.h>). }
+    DupFdCloexec = CInt(1030)
     SolSocket = CInt(1)
     SoReuseAddr = CInt(2)
     SoError = CInt(4)
@@ -77,6 +79,10 @@ const
     TimedOut = "timed out"
     Closed = "the socket is closed"
 
+external "libc.so.6"
+    { `fcntl` for a command with a number, as `F_DUPFD_CLOEXEC`: the lowest that the new descriptor may be. }
+    symbol("fcntl") function duplicated(fd: CInt, command: CInt, least: CInt): CInt
+
 procedure destroy(var self: Connection)
     if self.fd >= 0 then
         _ := cClose(CInt(self.fd))
@@ -88,6 +94,33 @@ procedure destroy(var self: Listener)
 procedure destroy(var self: UdpSocket)
     if self.fd >= 0 then
         _ := cClose(CInt(self.fd))
+
+{ ------------------------------------------------- the same socket in two threads }
+
+{ Another connection record for the same socket, for another thread: by this one a `Connection` can be sent to a
+  worker or go along with a job (`Workers`). The socket closes when both are closed or gone, and only then does the other
+  side see the end. Let one of them read and the other write, and don't keep one that isn't used. If the system has no
+  more sockets for this program, it gives a closed one, whose first use says why. }
+export function duplicate(self: Connection): ref Connection
+    return new(Connection(fd: self.fd.secondSocket()))
+
+{ Another listener for the same socket, for another thread. Each client goes to one of them. }
+export function duplicate(self: Listener): ref Listener
+    return new(Listener(fd: self.fd.secondSocket(), family: self.family))
+
+{ Another record for the same UDP socket, for another thread. Each datagram goes to one of them. }
+export function duplicate(self: UdpSocket): ref UdpSocket
+    return new(UdpSocket(fd: self.fd.secondSocket(), family: self.family))
+
+{ A second descriptor for the socket `self`, or if there is none -1 less the number of the error. }
+unsafe function secondSocket(self: Integer): Integer
+    if self < 0 then return self
+    let fd := duplicated(CInt(self), command: DupFdCloexec, least: 0)
+    return if fd < 0 then -1 - errno() else Integer(fd)
+
+{ Why the socket `self`, a number below 0, can't be used: closed, or never made (`secondSocket`). }
+function whyClosed(self: Integer): String
+    return if self = -1 then Closed else ofCString(strerror(CInt(-1 - self)))
 
 { ------------------------------------------------------------------- addresses }
 
@@ -411,7 +444,7 @@ export function accept(
     self: ref Listener,
     timeout: Option[Integer] := None,
 ): Result[ref Connection, String]
-    if self.fd < 0 then return Err(Closed)
+    if self.fd < 0 then return Err(self.fd.whyClosed())
     let limit := deadline(timeout)
     while true do
         let fd := accept4(
@@ -440,7 +473,7 @@ unsafe function receiveFrom(
     peer: Ptr[Byte],
 ): Result[Ptr[Byte], String]
     assert max > 0, "max is {max}"
-    if fd < 0 then return Err(Closed)
+    if fd < 0 then return Err(fd.whyClosed())
     let buf := cast[Ptr[Byte]](malloc(CSize(max)))
     while true do
         var size := CUInt(AddressRoom)
@@ -560,7 +593,7 @@ unsafe procedure sendAll(
     n: Integer,
     limit: Integer,
 ): Err[String]
-    if fd < 0 then return Err(Closed)
+    if fd < 0 then return Err(fd.whyClosed())
     var done := 0
     while done < n do
         let w := cSend(CInt(fd), cast[Pointer](p + done), CSize(n - done), flags: MsgNoSignal)
@@ -612,7 +645,7 @@ export unsafe procedure write(
 { Tells the other end that nothing more will be sent: its reads come to the end, while
   this end can still read. }
 export procedure closeWrite(self: ref Connection): Err[String]
-    if self.fd < 0 then return Err(Closed)
+    if self.fd < 0 then return Err(self.fd.whyClosed())
     if shutdown(CInt(self.fd), how: ShutWr) <> 0 then return Err(lastError())
 
 { -------------------------------------------------------------------------- UDP }
@@ -633,7 +666,7 @@ unsafe procedure sendTo(
     n: Integer,
     target: Endpoint,
 ): Err[String]
-    if self.fd < 0 then return Err(Closed)
+    if self.fd < 0 then return Err(self.fd.whyClosed())
     try checkPort(target.port)
     let buf := cast[Ptr[Byte]](calloc(CSize(AddressRoom), 1))
     let size := writeEndpoint(buf, self.family, a: target.address, port: target.port)
@@ -706,7 +739,7 @@ export unsafe function receive(
 
 { Closes the file descriptor in `self` now and sets it to -1. }
 unsafe procedure closeFd(var self: Integer): Err[String]
-    if self < 0 then return Err(Closed)
+    if self < 0 then return Err(self.whyClosed())
     let r := cClose(CInt(self))
     self := -1
     if r <> 0 then return Err(lastError())
@@ -724,13 +757,13 @@ export procedure close(self: ref UdpSocket): Err[String]
 { The socket's file descriptor, to wait on with others; -1 once it is closed. Reading,
   writing or closing it other than through this unit breaks the socket. }
 export function fd(self: ref Connection): Integer
-    return self.fd
+    return max(self.fd, -1)
 
 export function fd(self: ref Listener): Integer
-    return self.fd
+    return max(self.fd, -1)
 
 export function fd(self: ref UdpSocket): Integer
-    return self.fd
+    return max(self.fd, -1)
 
 { This end of the connection. }
 export function local(self: ref Connection): Result[Endpoint, String]

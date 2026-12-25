@@ -845,7 +845,12 @@ Not a `let` for each step only to make lines short.
   `source().isNothing()` says that the worker has ended and all was read. Never take a `ready()`
   that gives nothing for the end: the last message and the end often come together. `wait` gives an
   `Err` only in a job or worker that was asked to stop.
-- Only values go to a job or a worker and come back: no `ref`, `Weak`, `Ptr` or `Pointer`, nor a
+- Does a server have to serve many clients at once? Then a worker or a job for each: a connection of `Net` can be sent,
+  `server.send(try listener.accept())` with a `Receiver[ref Connection]`, or go along with a job. Both threads then have the same socket,
+  and it closes when both have let go: don't keep the sent one in a variable that stays. So can one thread read while another writes.
+  Should a resource record of your own go to a worker? Then its unit has `function duplicate(self: R): ref R`, which makes a second one for
+  the same thing.
+- Else only values go to a job or a worker and come back: no `ref`, `Weak`, `Ptr` or `Pointer`, nor a
   record with one in it (`E0700`, `E0839`), no function in a value (`E0700`), and no `Receiver`, `Jobs`
   or `Worker`. They share nothing, so a change that a job makes is made to its own copy. What to do
   then? A job gives what it found, and the main code changes its own state. It gets a `Path`, not an

@@ -466,6 +466,8 @@ type
         unoperated: List[ref Unit] := []
         { Resource record id -> its destroy hook. }
         hookMap: Map[Integer, ref Symbol]
+        { Resource record id -> its `duplicate` (SPEC §11.2). }
+        twinMap: Map[Integer, ref Symbol]
         { "type id|equals" (or compare, hash) -> the own operator routine of the record
           (SPEC §4.4) or union (§4.7). Only two units that name the same union have two. }
         opMap: Map[String, List[ref Symbol]]
@@ -926,6 +928,7 @@ function newEnv(self: ref Checker): ref Env
         owner: [:],
         written: [:],
         hookMap: [:],
+        twinMap: [:],
         opMap: [:],
         opRoutines: [:],
         elemVar: self.newSymbol(Kind.TypeParamSym, "T", span: None, file: "", unitName: "System"),
@@ -1072,7 +1075,17 @@ export function hooks(self: ref Env): Map[Integer, ref Symbol]
                 if r.sig.name.name = "destroy" and self.defSym(u.path, r.sig.name.span) is Some(sym) then
                     if self.misuse(u, sym) is None then
                         self.hookMap.putIfAbsent(self.sig(sym).params[0].ty.namedSym().value().id, sym)
+                if r.sig.name.name = "duplicate" and self.defSym(u.path, r.sig.name.span) is Some(sym) then
+                    let g := self.sig(sym)
+                    if g.params.length() = 1 and g.tparams.length() = 0 and not g.params[0].isVar and g.isFunction then
+                        if g.params[0].ty is NamedT(n) and g.result = RefT(g.params[0].ty) and n.sym.unitName = u.name then
+                            self.twinMap.putIfAbsent(n.sym.id, sym)
     return self.hookMap
+
+{ The routine `duplicate(self: R): ref R` in the unit of the resource record `t`, by which a `ref R` can go to
+  another worker (SPEC §11.2). }
+export function duplicateOf(self: ref Env, t: Type): Option[ref Symbol]
+    return if t is NamedT(n) and n.sym.id in self.hooks() then self.twinMap.get(n.sym.id) else None
 
 { The operator routines (SPEC §4.4) among the routines that the language calls by itself.
   `equals(a, b: R): Boolean`, `compare(a, b: R): Order` and `hash(var h: Hasher, x: R)`
@@ -3435,6 +3448,11 @@ function unsendable(self: ref TC, t: Type, subject: Type): String
     if self.unsendableField(t, subject, var seen) is Some(found) then return found
     if t is ParamT(_) then return "'{t.show()}' has no bound 'Sendable'"
     if t.isFuncT() then return "it is a function, and what that keeps can't be seen"
+    if t is RefT(r) and self.env.isResource(r) then
+        let name := r.show()
+        if self.env.duplicateOf(r) is None then
+            return "its unit has no 'function duplicate(self: {name}): ref {name}', which makes the one for the other worker"
+        if self.heldBack(r) is Some(f) then return "it has a 'duplicate', but its field '{f}' would be shared"
     if t <> subject then return "it is {t.withArticle()}"
     let part := self.unsendablePart(t)
     return if part = t then "it is shared, not a value of its own" else "it holds {part.withArticle()}"
@@ -5067,6 +5085,12 @@ procedure variableDirectives(self: ref TC, v: VarDecl, t: Type)
             found[0],
             "E0700",
             "a 'frozen let' can't hold {t.show()}, which can't go to another worker: {self.unsendable(t, subject: t)}",
+        )
+    else if not self.builtinTrait(t, "Freezable") then
+        self.fail(
+            found[0],
+            "E0700",
+            "a 'frozen let' can't hold {t.show()}: it holds, or as a type parameter may hold, a resource record, of which each worker gets one of its own",
         )
     else if self.loops.length() > 0 then
         self.warn(
@@ -13057,9 +13081,11 @@ function builtinTraitOf(self: ref TC, t: Type, name: String): Boolean
             else:
                 pass
         return self.allTrait(parts, name)
-    if name = "Sendable" then
+    if name = "Sendable" or name = "Freezable" then
         case t of
-            RefT(_), FuncT(_):
+            RefT(r):
+                return name = "Sendable" and self.env.duplicateOf(r) is Some(_) and self.heldBack(r) is None
+            FuncT(_):
                 return false
             BuiltinT(b):
                 if b.name = "Weak" or b.name = "Ptr" then return false
@@ -13069,6 +13095,13 @@ function builtinTraitOf(self: ref TC, t: Type, name: String): Boolean
                 pass
         return self.allTrait(parts, name)
     return false
+
+{ The field of resource record `t` that keeps it from going to another worker, also with a `duplicate`: that says for its
+  pointers what they are good for, but not for what else it shares. }
+function heldBack(self: ref TC, t: Type): Option[String]
+    for f in self.env.decl(t.namedSym().value()).fields do
+        if not f.ty.isPointerType() and not self.builtinTrait(f.ty, "Sendable") then return Some(f.name)
+    return None
 
 { ------------------------------------------------ a `ref` that isn't needed }
 

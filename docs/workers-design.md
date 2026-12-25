@@ -196,11 +196,11 @@ message alone, so a message that is lost is in no leak report: `Workers` has to 
   was made for it. At 50 ns a block that is less than the waking of a thread for a small message. For a large one
   the compiler could let go of a variable at its last use before such a call; not needed before step 7 shows it.
 
-**A second hold on a resource** (decided 2026-12-19) is not in the walk yet. It fits where a block is taken: a box of a
-resource record has a descriptor of its own with a word for its `destroy`, and gets another for the routine
-that makes the second hold. The walk then calls that instead of copying or moving the box, puts the box it gives in its
-place, and lets go of the old one. Some 20 lines, once the routine has a name; before that, nothing could call or
-test it, as a `ref` isn't `Sendable`.
+**A second hold on a resource** (decided 2026-12-19, built 2026-12-25): the descriptor of a box of a resource record has a word for
+its `duplicate` (`DTwin`), beside that for its `destroy`. The walk calls it instead of copying or moving the box, puts the box it
+gives in its place, and lets go of the old one. That box has to be new, with a count of 1 and no weak references, or it is a panic
+(`P0017`), as two threads would count it. A connection that nothing else refers to is duplicated too, and the first one then
+closed: moving it would leave its weak references behind.
 
 A megabyte of bytes is copied in 44 us if it is shared, and moves by one look at its count if not.
 

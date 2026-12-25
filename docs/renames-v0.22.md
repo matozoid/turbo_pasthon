@@ -23,3 +23,7 @@ run in the program's own directory. A program on an older release first goes to 
 - **`try` of an `Option` in a test** fails the test on a `None` (#478), so a test needs no `.value()` for it.
 - **A `resource record` `R`**: its routines may take `self: R` or `var self: R`, as those of another record do (#328). `self: ref R` stays right, and
   is still needed to keep the reference and where a trait asks for the routine. Nothing has to change.
+- **Connections go to workers** (#355): a `ref Connection`, `ref Listener` or `ref UdpSocket` of `Net` can be sent to a worker or go along with a job.
+  A resource record of the program's own can too, with `function duplicate(self: R): ref R` in its unit. Nothing has to change, but for a
+  `frozen let` in a generic routine whose type is a type parameter: that is `E0700` now.
+- **`C` has `lendTo`**, `lend` for a call of C that gives nothing, as `qsort`.

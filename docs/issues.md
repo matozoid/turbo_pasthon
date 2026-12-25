@@ -1110,6 +1110,19 @@ the listener, each connection and a timer (`loop` in examples/wiki/Server.pst). 
 that takes long to make, or a client that doesn't read what it is sent, holds up all the others (a write waits up to
 10 s there). With a hold that can go to another thread, the worker that accepts would hand each connection to a job.
 
+2026-12-25, **connections go to other threads: done**, as decided: `function duplicate(self: R): ref R` in the unit of a resource record (SPEC §11.2),
+which the runtime calls when a `ref R` is sent. `Connection`, `Listener` and `UdpSocket` of `Net` have it, on Linux (`F_DUPFD_CLOEXEC`) and Windows
+(`WSADuplicateSocketW`). Decided with the user that day (Claude's proposal): it can't fail, so it gives no `Result`. Without room for another
+socket the other thread gets a closed one, whose first use says "Too many open files"; a server that ran out would else have to panic. Case
+build.duplicate, on both platforms (Windows in Wine): a server that gives its clients to a worker, 5 MB each way over one connection that
+is read in one thread and written in the other, resource records in lists, records and each other, and, on Linux, no more sockets.
+
+On Windows two threads that wait for the same socket take the event of `WSAEventSelect` from each other, so a wait on sockets there looks
+again every 50 ms (`SocketSlice` in `Sources`). It isn't tried on a real Windows.
+
+Still to do: `File`, when a program asks for it; examples/wiki could give each connection to a job, instead of its one loop; the random
+programs, which send no resource records yet; and the trial on a new AI session.
+
 ### #354 Many tasks on each real thread
 
 runtime · low priority · decided with the user, 2026-12-19, from #353; after #355

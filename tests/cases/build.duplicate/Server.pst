@@ -1,0 +1,57 @@
+program Server
+
+uses IO, Net, Strings, Workers
+
+{ A client that waits until `turn`, says its name and gives the answer. }
+function visit(port: Integer, name: String): String
+    let c := (if connect(ipv4(127, 0, 0, 1), port) is Ok(v) then v else return "no connection")
+    if c.write("{name}\n") is Err(e) then return e
+    if c.closeWrite() is Err(e) then return e
+    return c.readAll().getOr("no answer")
+
+procedure serve(clients: Receiver[ref Connection], done: Sender[String]): Err[Stopped]
+    for c in clients do
+        let name := c.readText().getOr("?").trim()
+        _ := c.write("hello {name}")
+        try done.send(name)
+
+{ Reads all of `c`. }
+function counted(c: ref Connection): Integer
+    var bytes := 0
+    var piece: List[Byte] := []
+    while c.read(var piece, max: 65536) is Ok(n) and n > 0 do bytes := bytes + n
+    return bytes
+
+{ In order, as the jobs end in any. }
+function inOrder(names: List[String]): List[String]
+    names.sort()
+    return names
+
+procedure main(): Err[String]
+    let listener := try listen(ipv4(127, 0, 0, 1), port: 0)
+    let port := listener.localPort()
+
+    { Each client goes to a worker. }
+    let visits := jobs[String](atOnce: 3)
+    for name in ["ann", "bob", "cy"] do visits.add(() => visit(port, name))
+    let server := worker(serve)
+    for i := 1 to 3 do server.send(try listener.accept())
+    server.close()
+    writeln(inOrder(for n in server.awaited() do n))
+    writeln(inOrder(for v in visits.awaited() do v))
+
+    { Both ways at once over one connection: a job reads while this thread writes. }
+    let there := try connect(ipv4(127, 0, 0, 1), port)
+    let here := try listener.accept()
+    let readers := jobs[Integer](atOnce: 2)
+    readers.add(() => counted(there))
+    readers.add(() => counted(here))
+    let block := [Byte(7)].repeated(count: 1_000_000)
+    for i := 1 to 5 do
+        try there.write(block)
+        try here.write(block)
+    try there.closeWrite()
+    try here.closeWrite()
+    writeln(for n in readers.awaited() do n)
+
+if main() is Err(e) then writeln("failed: {e}")

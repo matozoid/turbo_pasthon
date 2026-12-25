@@ -1960,6 +1960,7 @@ as `toString` for `"{x}"`. These are they:
 | each turn of a loop over an iterator | `function next(var self: X): Option[T]`, or one that gives a `Result[Option[T], E]` for a `try for` (§4.14) |
 | an operator on a record or a union, and the hash of a key | `equals`, `compare`, `hash`, `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt` (§4.4) |
 | the end of a resource record | `procedure destroy(var self: X)` (§11.1) |
+| a `ref X` to a resource record that goes to another thread | `function duplicate(self: X): ref X` (§11.2) |
 
 Such a routine is declared in the unit of `X`, in exactly this form. So `"{x}"`, a loop and `a + b`
 call the same one in every unit, exported or not.
@@ -4954,7 +4955,7 @@ Destroy hooks:
 - The pointer goes only to a `const` parameter of an external routine (§10.1), directly: not
   into a variable, another routine or a result (`E1106`). The destroy hook can use it as it
   likes.
-- It isn't `Sendable` (§11.2), as no resource record is.
+- A `ref` to it is `Sendable` only with a `duplicate`, as for any resource record (§11.2).
 
 ### 11.2 Jobs and workers
 
@@ -4972,6 +4973,16 @@ The compiler checks what may go from one to another.
 
 A type is `Sendable` (§4.10) if its values can: with no `ref`, `Weak`, `Ptr` or `Pointer` in them,
 which both would share, and no function.
+
+A `ref` to a resource record can go if the unit of the record says how, with `duplicate`. It makes a second record for the same thing,
+and the other thread gets that one:
+
+```pascal
+export function duplicate(self: Connection): ref Connection
+    return new(Connection(fd: self.fd.secondSocket()))
+```
+
+So each thread has a record of its own, with its own `destroy`.
 
 A function goes to another worker as the argument for a parameter that is `sendable`. There the
 compiler sees what it keeps:
@@ -5029,6 +5040,19 @@ again.
   It sees the waits of `Workers` and of constants (§5.1). A thread that waits for something from
   outside, as with `wait` or in a C library, counts as one that may still go on.
 - What isn't `Sendable` is `E0700` where a bound asks for it, with the field that is the reason.
+
+`duplicate`:
+
+- It has exactly this form, `function duplicate(self: R): ref R`, in the unit of the resource record `R`, exported or not. In another form,
+  such as one that gives a `Result`, it is a routine like any other. A program can call it too.
+- It can't fail, as nobody could be told where a value is sent. If there can be no second one, it gives a record whose uses
+  say so, as `Net` does.
+- The fields of `R` are `Sendable` themselves, or a `Pointer` or `Ptr`: that what those point to may be used in two threads is what
+  the `duplicate` promises.
+- It runs in the thread that sends, each time that the `ref` goes, also in a list or a record. It gives a new record, to which nothing
+  else refers (`P0017`).
+- In `Net` a `Connection`, a `Listener` and a `UdpSocket` have it.
+- A `frozen let` can't hold one, nor a value whose type is a type parameter (`E0700`).
 
 `sendable`:
 
@@ -5097,6 +5121,7 @@ panic P0005: value on None
 | `P0014` | a retain or release of a freed block, in a debug build (§11): a compiler bug, or `unsafe` code |
 | `P0015` | threads wait for each other, so none can go on (§11.2): its lines say where each waits, and for what |
 | `P0016` | a use of a block that another thread has, in a debug build: a fault in the units that make threads, or `unsafe` code |
+| `P0017` | 'duplicate' of a resource record gave one that the thread still refers to, not a new one (§11.2) |
 | `P0020` | `assert` failed; a debug build shows the two values that it compared (§7.10) |
 
 `halt(code)` ends the program at once, with that exit status.
@@ -6018,6 +6043,9 @@ writeln(try c.readAll())
 
 - A `timeout` is in milliseconds, an `Option[Integer]`, and `None` waits as long as it takes.
   When it is over the error is `"timed out"`.
+- A `Connection`, a `Listener` and a `UdpSocket` can go to a worker or a job (§11.2): both threads then have the same socket. It
+  closes when both are closed or gone, and only then does the other side see the end, unless one calls `closeWrite`. One thread can
+  read while the other writes. Without room for one more socket the other thread gets a closed one, whose first use says why.
 - A `ref Connection` is a stream (`Streams`). `read` and `write` also have a form with a
   `timeout: Integer`.
 - `x.fd()` is for `Sources`. `c.local()` and `c.peer()` are the two ends, each an `Endpoint`,
