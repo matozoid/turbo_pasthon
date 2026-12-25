@@ -2497,6 +2497,13 @@ the comparisons here (#463).
 5. `self` and `Self` instead of `this` and `This`. Proposed: only if Pascal's word is to go first here; nothing else is gained.
 6. `;` between groups of parameters. Proposed: no.
 
+Decided with the user, 2026-12-25:
+
+- 3: such a mix needs parentheses: an error that shows both readings.
+- 5: `self` and `Self`, as Turbo Pascal's word is `Self`. `this` was the user's choice, to stay away from Python's `self`, as
+  Python is no example for the language; that Pascal has the word too wasn't seen then.
+- 1 and 2: open. The user asks what the rule that a real has a point is good for: for an AI, or for inferring types.
+
 ## Closed
 
 ### #467 Gtk: a click in a `completingEntry` as an event, and filling its list without opening it
