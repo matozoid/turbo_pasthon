@@ -1089,8 +1089,9 @@ in the main thread. Built, 2026-12-19, with step 6 of the plan.
 **Connections: decided, 2026-12-19: what goes over is a second hold on the same connection** (`dup`;
 `WSADuplicateSocket` and `WSASocket`), with a record of its own in each thread, so no memory is shared. The connection
 closes when the last hold goes. A resource record can go to another thread only if its unit has a routine that makes the
-second hold, as it has `destroy`; `Connection` gets one, and without one it stays an error. The name of that routine is still to
-be asked. The docs say: let one thread write and one read, and don't keep a hold that isn't used, as the other side then
+second hold, as it has `destroy`; `Connection` gets one, and without one it stays an error. That routine is called
+`duplicate` (decided with the user, 2026-12-25), for every resource record that can have it, not only for connections: the three sockets
+of `Net` first, `File` when a program asks for it. The docs say: let one thread write and one read, and don't keep a hold that isn't used, as the other side then
 waits for the end. Tried with a C program, on Linux and in Wine: one thread read 50 MB while the other wrote 50 MB, and
 the other side saw the end only after both holds were closed. Not on a real Windows. Two halves, one to read and one to
 write, are turned down: using a half that was given away would only show when the program runs, and a server needs to
@@ -2241,8 +2242,9 @@ Decided with the user, 2026-12-25 (Claude's proposals): what moves has one full 
 `Lists::toSet`, with a fix. `Collections` is divided in the same way: binary search goes to `Lists`; `Deques`, `PriorityQueues` and
 `SortedMaps` (with sorted sets) are units that need `uses`.
 
-To decide with the user: where the four traits of `Collections` go. The user doubts that a unit of that name should stay, as it would have no
-collection in it.
+Decided with the user, 2026-12-25: the unit `Collections` goes away, as it would have no collection in it. Its traits go with their types, and so are
+there without `uses`: `Sequence` in `Lists`, `Keyed` in `Maps`, `Distinct` in `Sets`, `Collection` in `System`. (Claude proposed a unit `CollectionTraits`, as a
+program's own type of such a name then has to be written with its unit; did has a `Sequence` and a `Collection`.)
 
 ### #483 After the next release: `W0815` for resource records, and `self: File` in std
 
@@ -2261,8 +2263,9 @@ file; `Terminal` 3, `Workers` 1). To look at then:
 
 language · std · tools · questions for the user · filed 2026-12-25, from #387
 
-- `pst query symbols` as text (#372): both AIs of 2026-12-20 wrote a script to read its JSON.
-- A debug build that finds no leak says nothing, so one can't see that it looked.
+- `pst query symbols` as text (#372): both AIs of 2026-12-20 wrote a script to read its JSON. Decided with the user, 2026-12-25: `--text`, a declaration
+  on each line with the first line of its doc; JSON stays the default.
+- A debug build that finds no leak says nothing, so one can't see that it looked. Decided with the user, 2026-12-25: it stays silent.
 - `lend` of `C` takes a `function(Ptr[T]): R`, and a C procedure such as `qsort` gives nothing: `xs.lend(p => qsort(p, ...))` is `E0306`, whose advice (a
   procedure type) leads nowhere there. The AI wrote a function around `qsort` that returns `Done`. Decided with the user, 2026-12-25 (Claude's
   proposal): a `lend` with `procedure(Ptr[T])` beside each.
