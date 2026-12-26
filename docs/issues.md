@@ -2484,6 +2484,34 @@ issues for what follows. No prover or model checker is installed on this machine
 
 The user, 2026-12-26: all four interest them, so the investigation looks at each.
 
+### #505 Investigate: how a modern network stack is designed, with a fresh view
+
+library · design · medium priority · filed 2026-12-26, from the user
+
+To shop around: which designs of networking are the best now, from sockets up to HTTP and beyond, and what makes them good. **What Pasthon has today is left out of it**, by the user's wish: not `Net`, `Curl`, `Sources`
+or `Workers`, not what was decided for `Http` (#309) and serving (#489), and not what would be easy to build. The report says what a language would do that starts today. Only a later step compares that with
+Pasthon.
+
+Where to look (a start, not a limit; each is to be read at its source and not told from memory):
+
+- **Clients:** OkHttp with Okio; Java's own `HttpClient`; Rust's `reqwest` and `hyper`; .NET's `HttpClient`; Swift's `URLSession`; Ktor; Elixir's Finch and Mint; curl.
+- **Servers:** Go's `net/http`; .NET's Kestrel; Rust's `axum` on `tower`; Netty; Erlang's Cowboy; Caddy, for certificates that need no setup.
+- **Below HTTP:** Apple's Network framework and the IETF's Transport Services, where a program says what it needs and not which socket; SwiftNIO; .NET's Pipelines; Zig's `Io` that is passed along; io_uring; `rustls`.
+- **Protocols:** HTTP/2 and HTTP/3, QUIC, WebSocket, WebTransport, server-sent events, gRPC and Connect, Cap'n Proto.
+
+Questions for each:
+
+- What is the smallest program, for a client and for a server? What does it do right without being asked (time limits, TLS, more than one address, reuse of connections, compression)?
+- How does it wait, stop and give up: threads, tasks, callbacks? How does a time limit or a stop reach everything below it?
+- How do bytes flow, and who waits when one side is slow? How often are they copied?
+- Where do logging, tokens, retries and caching go? Is that one idea for client and server?
+- Is the protocol apart from the reading and writing ("sans I/O"), so that it can be tested without a network?
+- How are errors told: what may be tried again, and what not?
+- How is it tested, and what do its own makers and users regret?
+
+As outcome: a report in `docs/`, first the handful of ideas that come back in the best designs and those that were tried and left, then the designs one by one, and last a sketch of the stack one would design today, in layers. No
+issues for Pasthon are made from it before the user has read it.
+
 ## Closed
 
 ### #502 A display server of widgetlink in the browser
