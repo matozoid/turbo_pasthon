@@ -1427,8 +1427,8 @@ Sets:
 
 How they are made:
 
-- A `Map` is a record in `System` with lists of its keys, values and hashes, in order, and a
-  table of slots that points into them. A removed entry stays as a mark, and the table is built
+- A `Map` is a record in `System` with lists of its keys and values, in order, and a table of
+  slots that points into them, each with a part of the hash of its key. A removed entry stays as a mark, and the table is built
   again without those when it is three quarters full.
 - A `Set` is a record with a `Map` from its elements to `true`, a `BitSet` one with 256 bits,
   one for each possible element: element `x` is bit `Integer(x)`, less that of the first value
