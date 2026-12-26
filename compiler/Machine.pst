@@ -23,8 +23,6 @@ const
     StackAt = 1000
     { The routines of the runtime that may call one of the program: its `equals`, `hash` or `destroy`. }
     MayCallBack = ["rt_eq", "rt_hash", "rt_list_resize"]
-    { The routines of the runtime after which the slot that they got first still has its value. }
-    KeepsSlot = ["rt_list_append", "rt_list_resize", "rt_list_carry", "rt_str_append"]
 
 type
     { A jump of 32 bits to a block, at `at` in the code. }
@@ -65,7 +63,6 @@ type
         panics: Map[Integer, String] := [:]
         { For each instruction that can panic, the places of what is owned there (`Lay.calm`), and the
           jumps to a panic, each of which gets a call of its own: where it goes, to what, and for which one. }
-        owned: Map[Integer, List[Integer]] := [:]
         stubs: List[Stub] := []
         { The block after the one being written; -1 if there is none. }
         next: Integer := -1
@@ -93,7 +90,6 @@ export procedure write(self: ref Lay, f: ref Fun, p: Allocation)
         a.andImm(Rsp, value: -16)
     for s in p.saved do
         a.store(Rbp, disp: s.second, src: s.first)
-    if self.calm then w.findOwned()
     w.enter()
     for k, b in f.order.indexed() do
         w.next := if k + 1 < f.order.length() then Integer(f.order[k + 1]) else -1
@@ -488,68 +484,9 @@ function panicAt(var self: Writer, n, v: Integer): String
 
 { A panic below the call `v`, which has just been written, finds here what to clean up. }
 procedure landing(self: Writer, v: Integer)
-    if self.owned.get(v) is Some(places) then
+    if self.p.owners.get(v) is Some(o) then
+        let places := concat(for u in o.values do self.at(u), for s in o.slots do self.p.slots[s.first] + s.second)
         self.l.unwinds.add(Unwind(at: self.a.code.length(), owned: places, saved: self.p.saved))
-
-{ Follows the owned values through the routine, as `Ir::check` does, and those that are in a slot for a
-  call: they are its callee's while it runs. }
-procedure findOwned(var self: Writer)
-    let f := self.f
-    var starts: Map[Integer, List[Integer]] := [:]
-    var inSlots: Map[Integer, List[Pair[Integer, Integer]]] := [:]
-    for b32 in f.order do
-        let b := Integer(b32)
-        var owned := starts.getOr(b, [])
-        { A slot and where in it. }
-        var slots := inSlots.getOr(b, [])
-        for i := Integer(f.first[b]) to Integer(f.last[b]) - 1 do
-            let v := Integer(f.code[i])
-            let op := f.op[v]
-            var lent: List[Integer] := []
-            if op = Op.CallRuntime or op = Op.CallC then
-                for k := 0 to f.yOf(v) - 1 do
-                    if f.slotOf(Integer(f.args[f.xOf(v) + k])) is Some(at) then
-                        lent.add(at.first)
-            if op <> Op.Return and f.consumed(v) >= 0 then
-                owned.without(f.consumed(v))
-            if op = Op.Append then owned.without(f.yOf(v))
-            if op in [Op.Check, Op.Call, Op.CallValue, Op.CallRuntime, Op.Panic] or isExact(op) or op = Op.Drop and (f.n[v] and MayRunHook) <> 0 then
-                var places := for u in owned.reversed() do if self.at(u) <> Nowhere then self.at(u)
-                for at in slots do
-                    if not (at.first in lent) then places.add(self.p.slots[at.first] + at.second)
-                self.owned[v] := places
-            if op = Op.Store and f.ty[f.zOf(v)] = Ty.Owned and f.yOf(v) < 0 and f.slotOf(f.xOf(v)) is Some(at) then
-                slots.add(Pair(first: at.first, second: at.second + dispOf(f.n[v])))
-            if op = Op.Load and f.ty[v] <> Ty.Borrowed and f.yOf(v) < 0 and f.slotOf(f.xOf(v)) is Some(at) then
-                let gone := Pair(first: at.first, second: at.second + dispOf(f.n[v]))
-                slots := for s in slots do if s <> gone then s
-            if op = Op.CallC or op = Op.CallRuntime then
-                let kept := (
-                    if op = Op.CallRuntime and f.texts[f.n[v]] in KeepsSlot and lent.length() > 0 then lent[0]
-                    else -1
-                )
-                slots := for s in slots do if s.first = kept or not (s.first in lent) then s
-            if f.ty[v] = Ty.Owned then owned.add(v)
-        for e in f.edgesOf(b) do
-            let goal := Integer(f.goal[e])
-            if goal in starts then continue
-            var left := owned
-            for k, p in f.paramsOf(goal).indexed() do
-                if f.ty[p] = Ty.Owned then
-                    left.without(Integer(f.args[Integer(f.given[e]) + k]))
-            starts[goal] := left
-            inSlots[goal] := slots
-
-procedure without(var self: List[Integer], v: Integer)
-    if self.indexOf(v) is Some(i) then self.remove(i)
-
-{ The slot that `v` is an address in, and how far. }
-function slotOf(self: Fun, v: Integer): Option[Pair[Integer, Integer]]
-    if v < 0 then return None
-    if self.op[v] = Op.Slot then return Some(Pair(first: self.n[v], second: 0))
-    if self.op[v] = Op.Address and self.yOf(v) < 0 and self.xOf(v) >= 0 and self.op[self.xOf(v)] = Op.Slot then
-        return Some(Pair(first: self.n[self.xOf(v)], second: dispOf(self.n[v])))
-    return None
 
 procedure check(var self: Writer, v: Integer)
     let f := self.f
