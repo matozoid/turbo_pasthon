@@ -2425,29 +2425,6 @@ Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#
 2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
 user has read it.
 
-### #507 `insert` and `remove` of a `List` move the elements one by one: 21 times as slow as Java
-
-std · compiler · speed · medium priority · filed 2026-12-26, from #138
-
-`insert` and `remove` in std/System.pst are loops with `self[i] := self[i - 1]`, each turn with a check of the index and of the
-count. One of each in the middle of a list of 10,000 takes 16.7 microseconds; Java, with `System.arraycopy`, takes 0.8. `SortedMap` does it for
-each key it adds, so filling one with 1,000 keys takes 235 ns a key, against 112 for `TreeMap`.
-
-Tried in a copy, and it works: a routine of the compiler, `carry(var self: List[T], start, target: Integer)`, private to `System`, that moves
-one element to another place and those between by one, with `memmove` (`rt_list_carry`). Each element is still there once, so
-nothing is counted. In ns:
-
-| | now | with `carry` |
-|---|---|---|
-| `insert` and `remove` in the middle of 10,000 | 16,697 | 1,234 |
-| `SortedMap`, fill, 1,000 integers | 235 | 147 |
-| the same, 1,000 texts | 422 | 272 |
-| the same, 1,000,000 integers | 864 | 656 |
-
-The compiler takes as many instructions for itself as before (with the patches of the issues below in it too). Patch:
-`trials/138/138-list-carry.patch` on the branch `collections-trial`. To do with it: the random programs and the cases. `System` uses a routine that the seed doesn't know, so
-it takes two steps: a release whose compiler has `carry`, and std after it.
-
 ### #508 `Deque` and `PriorityQueue`: no division for a place, and no swaps
 
 std · speed · low priority · filed 2026-12-26, from #138
@@ -2468,33 +2445,6 @@ elements. Low, as only the example Runner has one of the two.
 
 2026-12-26: the `Deque` part is done with #506, in another form than the patch. The `PriorityQueue` part is left.
 
-### #509 `remove` of a `Map` searches twice, and the first entry of a map is slow to find after removals
-
-std · speed · medium priority · filed 2026-12-26, from #138
-
-1. `remove` calls `find` and then `slotOf` for the same key, makes `gone` one longer at nearly each call, and leaves a mark in the table also where
-   none is needed. A map of 1,000 entries where one goes in and one comes out takes 75 ns for the two; Java 29.
-   Changed: one search, a free slot in place of a mark if the next slot is free, and `gone` as long as the table at once: 58.
-   Patch: `trials/138/138-map-remove.patch` on the branch `collections-trial`.
-2. A loop over a map starts at entry 0 and goes past all that were removed. A map that keeps the last N keys used, by taking a key out and putting it in
-   again, and dropping the first, takes 5,701 ns a use for 10,000 entries and 7,908 for 100,000. With the number of the first entry that is
-   there in the `Map` it is 116 and 122 (Java's `LinkedHashMap` by access: 91 and 146). It costs a word a map; filling and counting were the
-   same within the noise, one in and one out took 61 instead of 57. Patch, on top of the first:
-   `trials/138/138-map-first.patch` on the branch `collections-trial`. did's `RendererTileLayer.store` keeps a list of keys beside its map for this.
-
-The tests of `System` pass with both. To do: the random programs, and SPEC §4.5, which still says that a `Map` has a list of hashes.
-
-### #510 `sort` does nothing to a list that is in order
-
-std · speed · low priority · filed 2026-12-26, from #138
-
-The three sorts merge from single elements up whatever the order was, and copy the list. Java's finds what is in order. Three lines at the start of
-each, which stop at the first element that is less than the one before it, give for 200,000 elements in order, in ns an element: integers 64 to
-1.6, texts 673 to 29, records by a key 178 to 6.2, by `less` 151 to 4.9. In no order there is no difference that can be measured. Patch:
-`trials/138/138-sort.patch` on the branch `collections-trial`. Low, as no program here was found where sorting takes time: it is 0.02% of the compiler's.
-
-Finding all runs, as Java does, was tried and made texts and records in no order up to a fifth slower (docs/collections-java.md).
-
 ### #511 `reversed()`: a loop from the last to the first
 
 std · request · medium priority · filed 2026-12-26, from #138
@@ -2509,6 +2459,65 @@ To be decided by the user first: whether it comes, and that it gives an iterator
 that a release build makes it as fast as the loop, as it does `indexed()`.
 
 ## Closed
+
+### #510 `sort` does nothing to a list that is in order
+
+std · speed · low priority · closed 2026-12-26: done · filed 2026-12-26, from #138
+
+The three sorts merge from single elements up whatever the order was, and copy the list. Java's finds what is in order. Three lines at the start of
+each, which stop at the first element that is less than the one before it, give for 200,000 elements in order, in ns an element: integers 64 to
+1.6, texts 673 to 29, records by a key 178 to 6.2, by `less` 151 to 4.9. In no order there is no difference that can be measured. Patch:
+`trials/138/138-sort.patch` on the branch `collections-trial`. Low, as no program here was found where sorting takes time: it is 0.02% of the compiler's.
+
+Finding all runs, as Java does, was tried and made texts and records in no order up to a fifth slower (docs/collections-java.md).
+
+2026-12-26: done, with the patch: 200,000 integers in order 78 ns an element before and 1.6 after, in no order the same (160 and 155). SPEC §4.5 says it.
+
+### #509 `remove` of a `Map` searches twice, and the first entry of a map is slow to find after removals
+
+std · speed · medium priority · closed 2026-12-26: done · filed 2026-12-26, from #138
+
+1. `remove` calls `find` and then `slotOf` for the same key, makes `gone` one longer at nearly each call, and leaves a mark in the table also where
+   none is needed. A map of 1,000 entries where one goes in and one comes out takes 75 ns for the two; Java 29.
+   Changed: one search, a free slot in place of a mark if the next slot is free, and `gone` as long as the table at once: 58.
+   Patch: `trials/138/138-map-remove.patch` on the branch `collections-trial`.
+2. A loop over a map starts at entry 0 and goes past all that were removed. A map that keeps the last N keys used, by taking a key out and putting it in
+   again, and dropping the first, takes 5,701 ns a use for 10,000 entries and 7,908 for 100,000. With the number of the first entry that is
+   there in the `Map` it is 116 and 122 (Java's `LinkedHashMap` by access: 91 and 146). It costs a word a map; filling and counting were the
+   same within the noise, one in and one out took 61 instead of 57. Patch, on top of the first:
+   `trials/138/138-map-first.patch` on the branch `collections-trial`. did's `RendererTileLayer.store` keeps a list of keys beside its map for this.
+
+The tests of `System` pass with both. To do: the random programs, and SPEC §4.5, which still says that a `Map` has a list of hashes.
+
+2026-12-26: done, both patches. In ns, before and after: one in and one out of 1,000 75 and 61; the keys used last, 10,000 entries 5,643 and 109, 100,000 entries 7,861 and 123. A loop over 1,000 integers went from 1.5 to 2.1 and a key
+found from 11.6 to 12.7, with the same instructions in the loops: only their place in memory differs. A test in `System` compares a map with two lists.
+
+### #507 `insert` and `remove` of a `List` move the elements one by one: 21 times as slow as Java
+
+std · compiler · speed · medium priority · closed 2026-12-26: done · filed 2026-12-26, from #138
+
+`insert` and `remove` in std/System.pst are loops with `self[i] := self[i - 1]`, each turn with a check of the index and of the
+count. One of each in the middle of a list of 10,000 takes 16.7 microseconds; Java, with `System.arraycopy`, takes 0.8. `SortedMap` does it for
+each key it adds, so filling one with 1,000 keys takes 235 ns a key, against 112 for `TreeMap`.
+
+Tried in a copy, and it works: a routine of the compiler, `carry(var self: List[T], start, target: Integer)`, private to `System`, that moves
+one element to another place and those between by one, with `memmove` (`rt_list_carry`). Each element is still there once, so
+nothing is counted. In ns:
+
+| | now | with `carry` |
+|---|---|---|
+| `insert` and `remove` in the middle of 10,000 | 16,697 | 1,234 |
+| `SortedMap`, fill, 1,000 integers | 235 | 147 |
+| the same, 1,000 texts | 422 | 272 |
+| the same, 1,000,000 integers | 864 | 656 |
+
+The compiler takes as many instructions for itself as before (with the patches of the issues below in it too). Patch:
+`trials/138/138-list-carry.patch` on the branch `collections-trial`. To do with it: the random programs and the cases. `System` uses a routine that the seed doesn't know, so
+it takes two steps: a release whose compiler has `carry`, and std after it.
+
+2026-12-26: done, in one step: `carry` has an ordinary body in `System`, which a compiler that doesn't know it builds, and the compiler puts `rt_list_carry` in place of a call, as it does for `add`. The body can go
+once the release that is the seed knows `carry` (v0.22 doesn't). Two things differ from the patch: the stack is at a multiple of 16 where C is called, and `insert` adds the element at the end and moves it, so no empty place is moved. In ns,
+before and after: the middle of 10,000 17,956 and 1,225; `SortedMap`, 1,000 integers 251 and 137, 1,000 texts 404 and 256. The random programs insert and remove in lists now.
 
 ### #512 Gtk: a bar in `scroller(1, fixedWidth: true)` loses its height when it has to share the column's height
 

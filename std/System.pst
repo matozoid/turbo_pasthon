@@ -133,6 +133,7 @@ type
         gone: List[Boolean]
         slots: List[Integer]
         count: Integer  { entries not removed }
+        first: Integer  { the entries before this one were all removed }
 
     { A set (SPEC §4.5), written `[a, b]`: the keys of a map whose values are all `true`.
       It keeps the order in which the elements came. }
@@ -406,8 +407,7 @@ export procedure add[T](var self: List[T], x: T)
 export procedure remove[T](var self: List[T], index: Integer)
     _ := self[index]  { P0001 if there is no such element }
     let n := self.length()
-    for i := index to n - 2 do
-        self[i] := self[i + 1]
+    if index < n - 1 then self.carry(index, target: n - 1)
     self.resize(n - 1)
 
 { Removes the last element (`P0001` if there is none). }
@@ -422,15 +422,27 @@ export procedure insert[T](var self: List[T], index: Integer, x: T)
     let n := self.length()
     if index <> n then
         _ := self[index]  { P0001 if there is no such position }
-    self.resize(n + 1)
-    for i := n downto index + 1 do
-        self[i] := self[i - 1]
-    self[index] := x
+    self.add(x)
+    if index <> n then self.carry(n, target: index)
+
+{ Moves the element at `start` to `target`, those between one place up or down. Both are places
+  in `self`. The compiler puts a move of the memory in place of a call; the body is what that
+  does, for a compiler that doesn't know it yet: the release that builds this one. }
+procedure carry[T](var self: List[T], start, target: Integer)
+    let x := self[start]
+    if start < target then
+        for i := start to target - 1 do self[i] := self[i + 1]
+    else
+        for i := start downto target + 1 do self[i] := self[i - 1]
+    self[target] := x
 
 { Sorts `self` into ascending order. Equal elements keep their order. A merge sort:
-  O(n log n) comparisons. }
+  O(n log n) comparisons, and O(n) for a list that is in order. }
 export procedure sort[T: Ordered](var self: List[T])
     let n := self.length()
+    var inOrder := 1
+    while inOrder < n and not (self[inOrder] < self[inOrder - 1]) do inc(var inOrder)
+    if inOrder >= n then return
     var src := self
     var dst := self
     var width := 1
@@ -458,6 +470,9 @@ export procedure sort[T: Ordered](var self: List[T])
 { Sorts `self` so that no element is `less` than one before it, as the other `sort` does. }
 export procedure sort[T](var self: List[T], less: function(T, T): Boolean)
     let n := self.length()
+    var inOrder := 1
+    while inOrder < n and not less(self[inOrder], self[inOrder - 1]) do inc(var inOrder)
+    if inOrder >= n then return
     var src := self
     var dst := self
     var width := 1
@@ -489,6 +504,9 @@ export procedure sort[T, K: Ordered](var self: List[T], key: function(T): K)
     var src := self
     var dst := self
     var srcKeys := for x in self do key(x)
+    var inOrder := 1
+    while inOrder < n and not (srcKeys[inOrder] < srcKeys[inOrder - 1]) do inc(var inOrder)
+    if inOrder >= n then return
     var dstKeys := srcKeys
     var width := 1
     while width < n do
@@ -849,17 +867,24 @@ export function toString[K: Hashable + Printable, V: Printable](self: Map[K, V])
 
 { Removes `key` from the map, if present. }
 export procedure remove[K: Hashable, V](var self: Map[K, V], key: K)
-    let e := find(self, key)
+    if self.slots.length() = 0 then
+        let at := find(self, key)
+        if at < 0 then return
+        dec(var self.count)
+        self.keys.remove(at)
+        self.values.remove(at)
+        return
+    let i := slotOf(self, key, hashOf(key))
+    let e := (self.slots[i] shr TagBits) - 1
     if e < 0 then return
     dec(var self.count)
-    if self.slots.length() = 0 then
-        self.keys.remove(e)
-        self.values.remove(e)
-        return
-    self.slots[slotOf(self, key, hashOf(key))] := GoneSlot
+    let mask := self.slots.length() - 1
+    self.slots[i] := if self.slots[(i + 1) and mask] = 0 then 0 else GoneSlot  { no search goes on past it }
     if self.gone.length() < self.keys.length() then
-        self.gone.resize(self.keys.length())  { the new ones all false }
+        self.gone.resize(self.slots.length())  { the new ones all false, also for entries to come }
     self.gone[e] := true
+    if e = self.first then
+        while self.first < self.keys.length() and self.gone[self.first] do inc(var self.first)
     self.keys.vacate(e)
     self.values.vacate(e)
 
@@ -871,7 +896,7 @@ export procedure putIfAbsent[K: Hashable, V](var self: Map[K, V], key: K, value:
 
 { `[:]`. }
 function emptyMap[K: Hashable, V](): Map[K, V]
-    return Map(keys: [], values: [], gone: [], slots: [], count: 0)
+    return Map(keys: [], values: [], gone: [], slots: [], count: 0, first: 0)
 
 { `self[key] := value`. }
 procedure put[K: Hashable, V](var self: Map[K, V], key: K, value: V)
@@ -998,6 +1023,7 @@ function dropGone[K: Hashable, V](var self: Map[K, V]): List[Integer]
     self.keys.resize(kept)
     self.values.resize(kept)
     self.gone := []
+    self.first := 0
     return places
 
 { Puts `slot` in the first free place from the one that the hash `at` gives. }
@@ -1296,7 +1322,7 @@ export function next[T](var self: BitSetIterator[T]): Option[T]
 
 { The keys of a map, in insertion order. }
 export function iter[K: Hashable, V](self: Map[K, V]): KeyIterator[K, V]
-    return KeyIterator(source: self, pos: 0)
+    return KeyIterator(source: self, pos: self.first)
 
 export function next[K: Hashable, V](var self: KeyIterator[K, V]): Option[K]
     while self.pos < self.source.keys.length() do
@@ -1307,7 +1333,7 @@ export function next[K: Hashable, V](var self: KeyIterator[K, V]): Option[K]
 
 { The entries of a map, in insertion order. }
 export function entries[K: Hashable, V](self: Map[K, V]): EntryIterator[K, V]
-    return EntryIterator(source: self, pos: 0)
+    return EntryIterator(source: self, pos: self.first)
 
 export function next[K: Hashable, V](var self: EntryIterator[K, V]): Option[Entry[K, V]]
     while self.pos < self.source.keys.length() do
@@ -1870,3 +1896,67 @@ function pathOf(kinds: List[Char], labels: List[String], places: List[Integer]):
         else if k = '[' then
             path := "{path}[{places[i]}]"
     return path
+
+test "insert and remove move what is after them, in a copy of its own"
+    for n in [1, 2, 3, 4, 5, 8, 9, 33] do
+        for at := 0 to n do
+            let texts := for i := 1 to n do "text {i}"
+            var changed := texts
+            changed.insert(at, x: "new")
+            assert changed.length() = n + 1 and changed[at] = "new" and texts.length() = n
+            for i := 0 to n - 1 do
+                assert texts[i] = "text {i + 1}" and changed[if i < at then i else i + 1] = texts[i]
+            changed.remove(at)
+            assert changed = texts
+            { elements of one byte }
+            let flags := for i := 1 to n do i mod 3 = 0
+            var others := flags
+            others.insert(at, x: true)
+            assert others[at]
+            others.remove(at)
+            assert others = flags
+
+test "a list in order stays as it is, and equal elements keep their order"
+    var xs := [1, 2, 2, 3]
+    xs.sort()
+    assert xs = [1, 2, 2, 3]
+    xs := [1, 2, 3, 0]
+    xs.sort()
+    assert xs = [0, 1, 2, 3]
+    { by the tens alone }
+    var tens := [21, 12, 23, 14]
+    tens.sort(key: n => n div 10)
+    assert tens = [12, 14, 21, 23]
+    tens := [12, 11, 23, 22]
+    tens.sort(less: (a, b) => a div 10 < b div 10)
+    assert tens = [12, 11, 23, 22]
+    tens := [23, 12, 22, 11]
+    tens.sort(less: (a, b) => a div 10 < b div 10)
+    assert tens = [12, 11, 23, 22]
+    var none: List[Integer] := []
+    none.sort()
+    assert none.length() = 0
+
+test "a map does what two lists do, in any order of steps"
+    var m: Map[Integer, String] := [:]
+    var keys: List[Integer] := []
+    var state := 1
+    for i := 1 to 6000 do
+        state := (state * 1103515245 + 12345) mod 2147483648
+        let key := state div 65536 mod 60
+        let step := state div 8192 mod 8
+        { It grows for a while, then keys go from the front. }
+        if step < 3 or i div 500 mod 2 = 0 and step < 5 then
+            if not (key in m) then keys.add(key)
+            m[key] := "{key}"
+        else if step < 6 then
+            m.remove(key)
+            keys := for k in keys do if k <> key then k
+        else if keys.length() > 0 then
+            m.remove(keys[0])
+            keys.remove(0)
+        assert m.length() = keys.length() and (key in m) = (key in keys)
+        if i mod 20 = 0 then
+            assert (for k in m do k) = keys
+            for k, v in m do
+                assert v = "{k}"

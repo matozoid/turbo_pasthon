@@ -1390,7 +1390,7 @@ Lists:
 
 - `add` takes amortized O(1) (§4.6). `append` copies each element of `ys` once, where
   `xs := concat(xs, ys)` copies all of `xs` each time too.
-- The sorts are stable merge sorts, O(n log n). `sort()` and the result of `key` need an
+- The sorts are stable merge sorts, O(n log n), and O(n) for a list that is in order. `sort()` and the result of `key` need an
   `Ordered` type (§4.10). `key` is called once for each element.
 
 Maps:
