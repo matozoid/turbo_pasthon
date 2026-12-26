@@ -327,7 +327,8 @@ export function build(
         strict: checked,
         uncounted: checked or ir.counts or ir.threads or threads,
         threads: ir.threads or threads,
-        calm: calm,
+        calm: calm or env.hooks().length() > 0,
+        catches: calm,
         unwinds: [],
         defers: false,
         faults: calm and wantsFaults(),
@@ -1594,12 +1595,25 @@ procedure rtClaim(self: Em)
   for `exit` aren't called (`exitAtOnce`). }
 procedure rtHalt(self: Em)
     let a := self.a
-    let others := a.newLabel("ha")
+    if self.l.calm then
+        a.push(Rdx)
+        a.push(Rsi)
+        a.push(Rax)
+        a.storeImm(Rsp, disp: 0, value: Halting)
+        a.mov(Rsi, Rdi)
+        a.jmp(self.l.runtime("rt_throw"))
+        return
     self.claimEnd()
     if self.l.defers then
         a.push(Rdi)
         self.runDeferred()
         a.pop(Rdi)
+    self.exitFor()
+
+{ The end by `halt` with status rdi. }
+procedure exitFor(self: Em)
+    let a := self.a
+    let others := a.newLabel("ha")
     if not self.l.threads then
         self.exitProgram()
         return
@@ -1658,6 +1672,13 @@ procedure forgetDeferred(self: Em)
         self.a.storeWord("deferred", src: Rax)
 
 procedure rtPanicEnd(self: Em)
+    self.writeJob()
+    self.runDeferred()
+    self.a.movImm(Rdi, value: PanicStatus)
+    self.exitAtOnce()
+
+{ Which worker or job this is, if it isn't the main code. }
+procedure writeJob(self: Em)
     let a := self.a
     let none := a.newLabel("pe")
     let write := a.newLabel("pe")
@@ -1674,9 +1695,6 @@ procedure rtPanicEnd(self: Em)
     a.movImm(Rdi, value: 2)
     self.ccall("dprintf")
     a.label(none)
-    self.runDeferred()
-    a.movImm(Rdi, value: PanicStatus)
-    self.exitAtOnce()
 
 procedure pushAll(var self: Assembler, regs: List[Integer])
     for r in regs do
@@ -1755,6 +1773,10 @@ procedure toThrow(self: Em, std: Boolean)
     a.storeImm(Rsp, disp: 0, value: if std then 1 else 0)
     a.jmp(self.l.runtime("rt_throw"))
 
+const
+    { What `rt_throw` finds in place of whether the panic is one of a standard unit. }
+    Halting = 2
+
 { Calls the function value rdi, a procedure. rax := "", or the text of the panic that ended it. }
 procedure rtCalm(self: Em)
     let a := self.a
@@ -1806,6 +1828,10 @@ procedure rtThrow(self: Em)
     let back := a.newLabel("th")
     let done := a.newLabel("th")
     let up := a.newLabel("th")
+    let start := a.newLabel("th")
+    let ending := a.newLabel("th")
+    let fault := a.newLabel("th")
+    let past := a.newLabel("th")
     a.lea(Rsp, Rsp, disp: -128)  { the registers, each at its number }
     for r := 0 to 15 do
         if r <> Rsp then a.store(Rsp, disp: 8 * r, src: r)
@@ -1816,6 +1842,9 @@ procedure rtThrow(self: Em)
     a.store(R13, disp: 8 * Rsi, src: Rax)
     a.load(Rax, R13, disp: 144)
     a.store(R13, disp: 8 * Rdx, src: Rax)
+    a.load(Rax, R13, disp: 128)
+    a.cmpImm(Rax, value: Halting)
+    a.jcc("e", label: last)
     a.loadWord(Rax, name: "calm")
     a.testR(Rax, Rax)
     a.jcc("e", label: last)
@@ -1827,15 +1856,28 @@ procedure rtThrow(self: Em)
     self.callRuntime("rt_reaches")
     a.testR(Rax, Rax)
     a.jcc("ne", label: known)
+    { The program ends: the text first, and then the same as for a `calm`, as far as the routines are known. }
     a.label(last)
+    self.claimEnd()
+    a.load(Rax, R13, disp: 128)
+    a.cmpImm(Rax, value: Halting)
+    a.jcc("e", label: ending)
+    a.movImm(Rdi, value: 2)
     a.mov(Rsi, Rbx)
     a.mov(Rdx, R12)
+    self.callRuntime("rt_write")
     a.load(Rax, R13, disp: 128)
     a.testR(Rax, Rax)
     a.jcc("e", label: user)
-    a.jmp(self.l.runtime("rt_panic_last_std"))
+    self.writeCaller()
     a.label(user)
-    a.jmp(self.l.runtime("rt_panic_last"))
+    if self.l.threads then self.writeJob()
+    a.movImm(Rbx, value: PanicStatus)
+    a.label(ending)
+    a.store(R13, disp: 8 * Rsp, src: Rbx)  { the status }
+    a.movImm(Rax, value: 1)
+    a.storeWord("ending", src: Rax)
+    a.jmp(start)
     { The text, before what it is in goes. }
     a.label(known)
     a.mov(Rdi, Rbx)
@@ -1860,6 +1902,7 @@ procedure rtThrow(self: Em)
     a.mov(Rsp, R13)
     a.label(plain)
     a.store(R13, disp: 8 * Rsp, src: Rax)
+    a.label(start)
     a.movImm(Rax, value: 1)
     a.storeWord("cleaning", src: Rax)
     a.mov(R14, Rbp)
@@ -1877,21 +1920,30 @@ procedure rtThrow(self: Em)
     a.mov(Rdi, R13)
     self.callRuntime("rt_from_drop")
     a.mov(R15, Rax)
-    a.jmp(each)
+    a.testR(Rax, Rax)
+    a.jcc("ne", label: each)
+    self.runDeferred()  { it is the start of the program or thread, or C }
+    a.load(Rdi, R13, disp: 8 * Rsp)
+    a.load(Rax, R13, disp: 128)
+    a.cmpImm(Rax, value: Halting)
+    a.jcc("ne", label: fault)
+    self.exitFor()
+    a.label(fault)
+    self.exitAtOnce()
     a.label(found)
     a.mov(Rbx, Rax)
     if self.l.defers then
         a.mov(Rdi, R14)
         self.callRuntime("rt_deferred")
-    a.loadW(R12, Rbx, disp: 0, bits: 32, signed: true)
-    a.addImm(Rbx, value: 4)
+    a.loadW(R12, Rbx, disp: 0, bits: 16, signed: true)
+    a.addImm(Rbx, value: 2)
     a.label(one)
     a.testR(R12, R12)
     a.jcc("e", label: owned)
-    a.loadW(Rax, Rbx, disp: 0, bits: 32, signed: true)
+    a.loadW(Rax, Rbx, disp: 0, bits: 16, signed: true)
+    a.shlImm(Rax, n: 3)
     a.testR(Rax, Rax)
     a.jcc("l", label: inFrame)
-    a.shlImm(Rax, n: 3)
     a.add(Rax, R13)
     a.load(Rdi, Rax)
     a.jmp(drop)
@@ -1900,23 +1952,24 @@ procedure rtThrow(self: Em)
     a.load(Rdi, Rax)
     a.label(drop)
     self.callRuntime("rt_release")
-    a.addImm(Rbx, value: 4)
+    a.addImm(Rbx, value: 2)
     a.decR(R12)
     a.jmp(one)
     a.label(owned)
-    a.loadW(R12, Rbx, disp: 0, bits: 32, signed: true)
-    a.addImm(Rbx, value: 4)
+    a.loadW(R12, Rbx, disp: 0, bits: 16, signed: true)
+    a.addImm(Rbx, value: 2)
     a.label(back)
     a.testR(R12, R12)
     a.jcc("e", label: up)
-    a.loadW(Rax, Rbx, disp: 4, bits: 32, signed: true)
+    a.loadW(Rax, Rbx, disp: 2, bits: 16, signed: true)
+    a.shlImm(Rax, n: 3)
     a.add(Rax, R14)
     a.load(Rcx, Rax)
-    a.loadW(Rax, Rbx, disp: 0, bits: 32, signed: true)
+    a.loadW(Rax, Rbx, disp: 0, bits: 16, signed: true)
     a.shlImm(Rax, n: 3)
     a.add(Rax, R13)
     a.store(Rax, disp: 0, src: Rcx)
-    a.addImm(Rbx, value: 8)
+    a.addImm(Rbx, value: 4)
     a.decR(R12)
     a.jmp(back)
     a.label(up)
@@ -1924,11 +1977,19 @@ procedure rtThrow(self: Em)
     a.load(R14, R14)
     a.jmp(each)
     a.label(done)
+    a.loadWord(Rax, name: "ending")
+    a.testR(Rax, Rax)
+    a.jcc("ne", label: past)
     a.xor32(Rax, Rax)
     a.storeWord("cleaning", src: Rax)
     a.load(Rax, R13, disp: 8 * Rsp)
     a.mov(Rbp, R14)
     a.jmp("rt_calm.out")
+    a.label(past)  { a `calm` that the end goes through: the registers that `rt_calm` has kept }
+    for i, r in FramedKept.indexed() do
+        a.load(Rcx, R14, disp: -8 - 8 * i)
+        a.store(R13, disp: 8 * r, src: Rcx)
+    a.jmp(up)
 
 { Before a check, for `Lay.faults`: "not equal" if it is to fail. Changes no register. }
 procedure rtFault(self: Em)
@@ -2141,9 +2202,15 @@ procedure rtUnwindAt(self: Em)
     ))
     a.ret()
 
+{ A register, or a word in the frame as how many words below rbp it is, less than 0. }
+procedure putPlace(var self: List[Byte], p: Integer)
+    let n := if p < 0 then p div 8 else p
+    assert n >= -32768 and (p >= 0 or p mod 8 = 0), "a value in a frame of over 256 KB"
+    self.putLE(n, n: 2)
+
 { The data `.unwinds`: how many places there are, and for each its distance from `rt_calm.back` and that of what it says
   from after that number; then what those say, each once: how many owned values there are, and their places; how
-  many registers the routine keeps, and each with where in the frame. All but the first of 32 bits. }
+  many registers the routine keeps, and each with where in the frame. The first has 64 bits, the distances 32, and what they say 16. }
 procedure unwindTable(self: Em)
     let a := self.a
     let base := a.labels["rt_calm.back"]
@@ -2157,12 +2224,12 @@ procedure unwindTable(self: Em)
         let at := said.get(key).getOr(texts.length())
         if at = texts.length() then
             said[key] := at
-            texts.putLE(u.owned.length(), n: 4)
-            for p in u.owned do texts.putLE(p, n: 4)
-            texts.putLE(u.saved.length(), n: 4)
+            texts.putLE(u.owned.length(), n: 2)
+            for p in u.owned do texts.putPlace(p)
+            texts.putLE(u.saved.length(), n: 2)
             for s in u.saved do
-                texts.putLE(s.first, n: 4)
-                texts.putLE(s.second, n: 4)
+                texts.putPlace(s.first)
+                texts.putPlace(s.second)
         bs.putLE(u.at - base, n: 4)
         bs.putLE(8 * all.length() + at, n: 4)
     a.namedData(".unwinds", concat(bs, texts), align: 8)
@@ -2182,10 +2249,16 @@ procedure rtPanic(var self: Em)
   called the standard unit, if it did. }
 procedure rtPanicStd(var self: Em)
     let a := self.a
-    let none := a.newLabel("panic")
     self.claimEnd()
     a.movImm(Rdi, value: 2)
     self.callRuntime("rt_write")
+    self.writeCaller()
+    self.endPanic()
+
+{ Where the program called the standard unit, if it did. }
+procedure writeCaller(self: Em)
+    let a := self.a
+    let none := a.newLabel("panic")
     a.loadWord(Rdx, name: "caller")
     a.testR(Rdx, Rdx)
     a.jcc("e", label: none)
@@ -2193,7 +2266,6 @@ procedure rtPanicStd(var self: Em)
     a.leaData(Rsi, label: self.l.cText("    called from %s\n"))
     self.ccall("dprintf")
     a.label(none)
-    self.endPanic()
 
 { Sets up a loop over the slots of `block`, whose descriptor is in `desc`: `count` := how
   many, `vals` := the first, `desc` := its kind word (the next is `step` bytes on: 8 for
@@ -3915,7 +3987,7 @@ procedure rtNotNew(var self: Em)
     self.a.leaData(Rsi, label: self.a.data(message))
     self.a.movImm(Rdx, value: message.length())
     self.forgetDeferred()
-    self.a.jmp(self.l.runtime("rt_panic"))
+    self.a.jmp(self.l.runtime(if self.l.calm then "rt_panic_last" else "rt_panic"))
 
 { Writes `message` with the text at r11 for its `%s`, and the place that called the routine which
   jumped here, and ends the program. }
@@ -4483,7 +4555,7 @@ procedure rtGuard(self: Em)
     a.leaData(Rsi, label: a.data(message))
     a.movImm(Rdx, value: message.length())
     self.forgetDeferred()
-    a.jmp(self.l.runtime("rt_panic"))
+    a.jmp(self.l.runtime(if self.l.calm then "rt_panic_last" else "rt_panic"))
     a.label(other)
     a.ret()
 
@@ -4529,7 +4601,7 @@ procedure winGuard(self: Em)
     a.leaData(Rsi, label: a.data(message))
     a.movImm(Rdx, value: message.length())
     self.forgetDeferred()
-    a.jmp(self.l.runtime("rt_panic"))
+    a.jmp(self.l.runtime(if self.l.calm then "rt_panic_last" else "rt_panic"))
     a.label(other)
     a.xor32(Rax, Rax)  { EXCEPTION_CONTINUE_SEARCH }
     a.ret()
