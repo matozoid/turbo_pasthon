@@ -2353,9 +2353,9 @@ panic P0005: value on None
 Found the same day: v0.21 gives exactly this, for any program, when the `units` beside it are the std of today. With its own units it works. The compiler looks up something in `System` that isn't there any more (#472 and
 the split of `System.pst` changed it). Older compilers panic in the same way, at other lines. A language server that keeps running while `std` changes under it could get there too; that is not tried.
 
-Which program gave the user's output isn't known: no `pst` of that version was found on the computer.
+The user, 2026-12-27: "it is gone after bootstrap". So it was a checkout with a newer `std` than its `build/pst`, which `scripts/bootstrap.sh` builds again. That happens to anyone who pulls and doesn't build.
 
-Proposal: `pst` compares the version of its units with its own when it starts, and says in one line that they differ, with both versions and the directory. A panic with a place in the compiler tells the user nothing.
+Proposal: `pst` compares the version of its units with its own when it starts, and says in one line that they differ, with both versions and the directory, and in a checkout that `scripts/bootstrap.sh` solves it. A panic with a place in the compiler tells the user nothing.
 It helps from the release that has it: an older `pst` stays as it is.
 
 ## Closed
