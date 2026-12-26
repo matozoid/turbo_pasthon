@@ -2472,6 +2472,18 @@ the same programs, byte for byte. Not at the same time as #493, which changes `L
 
 ## Closed
 
+### #515 A key that is made for a `var` name is freed twice in a loop
+
+compiler · bug · high priority · filed 2026-12-26, found while testing #493 · closed 2026-12-26
+
+```pascal
+for k in keys do
+    if m["{k}{k}"] is Duo(var d) then d.a := d.a + 1
+```
+
+The text of the key was let go of at the end of the statements around the loop and not of the block that `d` is in: a debug build stops with `P0014`, and
+a release build loses memory or frees it twice. The same for a `case` and a `while`. Without a loop, or with a key that is a variable, nothing was wrong. Now the key is a value of that block.
+
 ### #511 `reversed()`: a loop from the last to the first
 
 std · request · medium priority · closed 2026-12-26: done · filed 2026-12-26, from #138
