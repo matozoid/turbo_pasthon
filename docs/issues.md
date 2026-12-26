@@ -2260,6 +2260,8 @@ Decided with the user, 2026-12-26: `calm`, with one `Result[T, E | Panic]` for b
 2026-12-26, the trial is done: it works, without cost in speed, and with 20% on the size of a program as large as the compiler that uses it (docs/calm.md). The user decides whether to
 go on. First to solve then: a panic in an `equals` or `hash` that the runtime calls, and a `defer` that changes a variable.
 
+Decided with the user, 2026-12-26: go on; and `defer` and `destroy` run on every panic and on `halt`, with or without `calm`.
+
 ### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
 
 tooling · bug · medium priority · filed 2026-12-26, from #56
