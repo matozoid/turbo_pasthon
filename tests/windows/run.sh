@@ -24,6 +24,7 @@ run ./wait.exe; echo "exit $?"
 # What Wine gets wrong: a stack overflow is the panic P0013, also in a thread.
 run ./overflow.exe 2>&1; echo "exit $?"
 run ./ends.exe overflow 2>&1; echo "exit $?"
+run ./calm.exe 2>&1; echo "exit $?"
 # Threads: what they share, how they end the program, and messages.
 run ./threads.exe; echo "exit $?"
 for how in panic leak foreign fine never each; do run ./ends.exe $how 2>&1; echo "exit $?"; done
@@ -37,6 +38,10 @@ run ./workers-waits.exe 2>&1; echo "exit $?"
 for how in end halt panic inside job several "inner halt" sleep; do run ./workers-ends.exe "$how" 2>&1; echo "exit $?"; done
 for how in close read ring last job constant fine; do run ./workers-stuck.exe $how 2>&1; echo "exit $?"; done
 for seed in 1 2 3 4 5; do run ./workers-long.exe $seed 10 2>&1; echo "exit $?"; done
+# `calm`, `defer` and `destroy`.
+for how in inside caught halts; do WHAT=$how run ./calm-back.exe 2>&1; echo "exit $?"; done
+for how in halt job panic; do WHAT=$how run ./calm-hooks.exe 2>&1; echo "exit $?"; done
+run ./calm-many.exe 2>&1; echo "exit $?"
 # The compiler on Windows: a program built and run, and the compiler built by itself,
 # which must be the compiler that Linux built for Windows, byte for byte.
 run ./pst.exe build Hello.pst 2>/dev/null; echo "build exit $?"

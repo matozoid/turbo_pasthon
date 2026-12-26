@@ -157,6 +157,10 @@ What still ends the program, though the panic is below a `calm`:
 - A panic in a job, which has its own thread, unless the job has a `calm` itself.
 - A panic in the value of a `const` of the program: it is computed before the main code starts.
 
+Windows needed nothing of its own (2026-12-26): the runtime goes up through the frames by the program's own table and never asks Windows. The programs of
+`tests/cases/build.calm` do the same there under Wine, in both builds, also with panics in 16 jobs at once and in a routine that C calls. CI runs a part on Windows
+itself (`tests/windows`), with a full stack in a `calm`, which stays P0013.
+
 Still to solve: a `defer` that uses the variable of `for var x in xs` can be refused (E0990). And one rule for std: where it holds a lock, as for the queue of a worker, no panic may happen,
 or the lock stays closed and the program waits for ever. A made one showed it; no real one is known.
 

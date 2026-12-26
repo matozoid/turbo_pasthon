@@ -19,8 +19,12 @@ build/pst build "$cases/../build.duplicate/Server.pst" --target windows -o "$out
 for p in Jobs Messages Waits Ends Stuck Long; do
     build/pst build "$cases/../build.workers/$p.pst" --target windows -o "$out/workers-$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
 done
+# A panic that `calm` catches, and what runs as a program ends (#493).
+for p in Back Hooks Many; do
+    build/pst release "$cases/../build.calm/$p.pst" --target windows -o "$out/calm-$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
+done
 # What only Windows itself runs as it should (Wine doesn't): its own programs here.
-for p in Overflow; do
+for p in Overflow Calm; do
     build/pst build "$here/$p.pst" --target windows -o "$out/$(echo "$p" | tr 'A-Z' 'a-z').exe" 2>/dev/null
 done
 # The compiler for Windows, with what it needs beside it, and its own source to build.
