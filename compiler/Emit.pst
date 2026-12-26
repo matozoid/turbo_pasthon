@@ -168,6 +168,9 @@ procedure opStub(self: Em, st: OpStub)
         a.load(Rdi, Rdi, disp: Value)
         a.jmp(st.target)
         return
+    if self.l.calm then
+        self.hashInFrame(st)
+        return
     a.push(Rdi)  { hash(var h, x) }
     a.call(st.start)
     a.pop(Rsi)
@@ -178,6 +181,28 @@ procedure opStub(self: Em, st: OpStub)
     a.call(st.finish)
     a.pop(Rdi)
     self.release(Rdi)  { the hasher }
+    a.ret()
+
+{ The same with a frame, where a panic in `hash` finds the hasher. }
+procedure hashInFrame(self: Em, st: OpStub)
+    let a := self.a
+    a.push(Rbp)
+    a.mov(Rbp, Rsp)
+    a.push(Rdi)
+    a.push(Rdi)
+    a.call(st.start)
+    self.l.unwinds.add(Unwind(at: a.code.length(), owned: [], saved: []))
+    a.load(Rsi, Rbp, disp: -8)
+    a.store(Rbp, disp: -8, src: Rax)
+    a.lea(Rdi, Rbp, disp: -8)
+    a.call(st.target)
+    self.l.unwinds.add(Unwind(at: a.code.length(), owned: [-8], saved: []))
+    a.load(Rdi, Rbp, disp: -8)
+    a.call(st.finish)
+    self.l.unwinds.add(Unwind(at: a.code.length(), owned: [-8], saved: []))
+    a.load(Rdi, Rbp, disp: -8)
+    self.release(Rdi)  { the hasher }
+    a.leave()
     a.ret()
 
 { The drop routine of a box type, for rt_release: rdi is the box. }
@@ -304,6 +329,7 @@ export function build(
         threads: ir.threads or threads,
         calm: calm,
         unwinds: [],
+        defers: false,
         faults: calm and wantsFaults(),
         consts: [],
         dropCache: [:],
@@ -1000,6 +1026,8 @@ procedure winThunk(var self: Em, th: Thunk)
 { ---------------------------------------------------------------------- runtime }
 
 procedure emitRuntime(var self: Em)
+    if self.l.calm then
+        _ := self.l.runtime("rt_calm")  { for its table, also if no call of it is left }
     var done: Set[String] := []
     var n := 0
     while n < self.l.runtimes.length() do  { a routine may use another }
@@ -1114,7 +1142,12 @@ procedure runtimeRoutine(var self: Em, name: String)
         "rt_calm": self.rtCalm()
         "rt_throw": self.rtThrow()
         "rt_unwind_at": self.rtUnwindAt()
-        "rt_later": self.rtLater()
+        "rt_reaches": self.rtReaches()
+        "rt_from_drop": self.rtFromDrop()
+        "rt_eq_framed": self.framed("rt_eq")
+        "rt_hash_framed": self.framed("rt_hash")
+        "rt_list_resize_framed": self.framed("rt_list_resize")
+        "rt_deferred": self.rtDeferred()
         "rt_fault": self.rtFault()
         "rt_release": self.rtRelease()
         "rt_retain": self.rtRetain()
@@ -1563,6 +1596,13 @@ procedure rtHalt(self: Em)
     let a := self.a
     let others := a.newLabel("ha")
     self.claimEnd()
+    if self.l.defers then
+        a.push(Rdi)
+        self.runDeferred()
+        a.pop(Rdi)
+    if not self.l.threads then
+        self.exitProgram()
+        return
     a.loadGlobal(Rax, name: "running")
     a.testR(Rax, Rax)
     a.jcc("ne", label: others)
@@ -1576,8 +1616,46 @@ procedure endPanic(self: Em)
     if self.l.threads then
         self.a.jmp(self.l.runtime("rt_panic_end"))
     else
+        self.runDeferred()
         self.a.movImm(Rdi, value: PanicStatus)
         self.exitAtOnce()
+
+{ Does all that this thread has put off with `defer`, as the program ends. }
+procedure runDeferred(self: Em)
+    if self.l.defers then
+        self.a.movImm(Rdi, value: -1)
+        self.callRuntime("rt_deferred")
+
+{ Does what was put off by routines whose frame is below the address rdi, the last first. Each `defer` that waits
+  has a block in the frame of its routine (`Lower::putOff`), on the list `deferred` of the thread: the one before,
+  its code, and what that needs. It is taken off before it is done, so one that panics isn't done again. }
+procedure rtDeferred(self: Em)
+    let a := self.a
+    let next := a.newLabel("de")
+    let done := a.newLabel("de")
+    a.push(Rbx)
+    a.mov(Rbx, Rdi)
+    a.label(next)
+    a.loadWord(R10, name: "deferred")
+    a.testR(R10, R10)
+    a.jcc("e", label: done)
+    a.cmp(R10, Rbx)
+    a.jcc("ae", label: done)
+    a.load(Rax, R10)
+    a.storeWord("deferred", src: Rax)
+    a.load(R11, R10, disp: 8)
+    a.callReg(R11)
+    a.jmp(next)
+    a.label(done)
+    a.pop(Rbx)
+    a.ret()
+
+{ Memory can't be trusted any more, or the stack is full, so nothing that was put off is done. Keeps rsi and
+  rdx. }
+procedure forgetDeferred(self: Em)
+    if self.l.defers then
+        self.a.xor32(Rax, Rax)
+        self.a.storeWord("deferred", src: Rax)
 
 procedure rtPanicEnd(self: Em)
     let a := self.a
@@ -1596,6 +1674,7 @@ procedure rtPanicEnd(self: Em)
     a.movImm(Rdi, value: 2)
     self.ccall("dprintf")
     a.label(none)
+    self.runDeferred()
     a.movImm(Rdi, value: PanicStatus)
     self.exitAtOnce()
 
@@ -1717,7 +1796,7 @@ procedure rtThrow(self: Em)
     let last := a.newLabel("th")
     let user := a.newLabel("th")
     let known := a.newLabel("th")
-    let find := a.newLabel("th")
+    let found := a.newLabel("th")
     let plain := a.newLabel("th")
     let each := a.newLabel("th")
     let one := a.newLabel("th")
@@ -1743,19 +1822,11 @@ procedure rtThrow(self: Em)
     a.loadWord(Rax, name: "cleaning")
     a.testR(Rax, Rax)
     a.jcc("ne", label: last)
-    a.mov(R14, Rbp)
-    a.load(R15, R13, disp: 152)
-    a.label(find)
-    a.leaCode(Rax, label: "rt_calm.back")
-    a.cmp(R15, Rax)
-    a.jcc("e", label: known)
-    a.mov(Rdi, R15)
-    self.callRuntime("rt_unwind_at")
+    a.load(Rdi, R13, disp: 152)
+    a.mov(Rsi, Rbp)
+    self.callRuntime("rt_reaches")
     a.testR(Rax, Rax)
-    a.jcc("e", label: last)
-    a.load(R15, R14, disp: 8)
-    a.load(R14, R14)
-    a.jmp(find)
+    a.jcc("ne", label: known)
     a.label(last)
     a.mov(Rsi, Rbx)
     a.mov(Rdx, R12)
@@ -1799,8 +1870,19 @@ procedure rtThrow(self: Em)
     a.cmp(R15, Rax)
     a.jcc("e", label: done)
     a.mov(Rdi, R15)
+    a.mov(Rsi, R14)
     self.callRuntime("rt_unwind_at")
+    a.testR(Rax, Rax)
+    a.jcc("ne", label: found)
+    a.mov(Rdi, R13)
+    self.callRuntime("rt_from_drop")
+    a.mov(R15, Rax)
+    a.jmp(each)
+    a.label(found)
     a.mov(Rbx, Rax)
+    if self.l.defers then
+        a.mov(Rdi, R14)
+        self.callRuntime("rt_deferred")
     a.loadW(R12, Rbx, disp: 0, bits: 32, signed: true)
     a.addImm(Rbx, value: 4)
     a.label(one)
@@ -1848,26 +1930,11 @@ procedure rtThrow(self: Em)
     a.mov(Rbp, R14)
     a.jmp("rt_calm.out")
 
-{ The destroy hook of what `Lower::putOff` makes: does the deferred statement, the procedure at rdi, if it is
-  still there. }
-procedure rtLater(self: Em)
-    let a := self.a
-    let done := a.newLabel("la")
-    a.load(R10, Rdi)
-    a.testR(R10, R10)
-    a.jcc("e", label: done)
-    a.load(R11, R10, disp: Fields)
-    a.add(R11, R10)
-    a.callReg(R11)
-    a.label(done)
-    a.ret()
-
 { Before a check, for `Lay.faults`: "not equal" if it is to fail. Changes no register. }
 procedure rtFault(self: Em)
     let a := self.a
     let no := a.newLabel("fa")
     let done := a.newLabel("fa")
-    let find := a.newLabel("fa")
     let yes := a.newLabel("fa")
     let kept := [Rax, Rcx, Rdx, Rsi, Rdi, R8, R9, R10, R11, R14]
     a.pushAll(kept)
@@ -1882,16 +1949,11 @@ procedure rtFault(self: Em)
     a.storeGlobal("faultLeft", src: Rax)
     a.testR(Rax, Rax)
     a.jcc("g", label: no)
-    a.mov(R14, Rbp)
-    a.label(find)
-    a.load(Rdi, R14, disp: 8)
-    a.load(R14, R14)
-    a.leaCode(Rax, label: "rt_calm.back")
-    a.cmp(Rdi, Rax)
-    a.jcc("e", label: yes)
-    self.callRuntime("rt_unwind_at")
+    a.load(Rdi, Rbp, disp: 8)
+    a.load(Rsi, Rbp)
+    self.callRuntime("rt_reaches")
     a.testR(Rax, Rax)
-    a.jcc("ne", label: find)
+    a.jcc("ne", label: yes)
     a.movImm(Rax, value: 1)
     a.storeGlobal("faultLeft", src: Rax)
     a.jmp(no)
@@ -1906,13 +1968,129 @@ procedure rtFault(self: Em)
     a.popAll(kept)
     a.ret()
 
-{ rax := what the table says of the address rdi, or 0. }
+{ rax := whether each routine from the address rdi, in the one with the frame rsi, up to the `calm` is known, so
+  that all that they own is found. Changes nothing. }
+procedure rtReaches(self: Em)
+    let a := self.a
+    let kept := [Rbx, R14, R15]
+    let find := a.newLabel("re")
+    let known := a.newLabel("re")
+    let yes := a.newLabel("re")
+    let done := a.newLabel("re")
+    a.pushAll(kept)
+    a.mov(R15, Rdi)
+    a.mov(R14, Rsi)
+    a.xor32(Rbx, Rbx)  { whether it came by a destroy hook }
+    a.label(find)
+    a.leaCode(Rax, label: "rt_calm.back")
+    a.cmp(R15, Rax)
+    a.jcc("e", label: yes)
+    a.mov(Rdi, R15)
+    a.mov(Rsi, R14)
+    self.callRuntime("rt_unwind_at")
+    a.testR(Rax, Rax)
+    a.jcc("ne", label: known)
+    a.testR(Rbx, Rbx)  { rax is 0 }
+    a.jcc("ne", label: done)
+    a.incR(Rbx)
+    a.xor32(Rdi, Rdi)
+    self.callRuntime("rt_from_drop")
+    a.testR(Rax, Rax)
+    a.jcc("e", label: done)
+    a.mov(R15, Rax)
+    a.jmp(find)
+    a.label(known)
+    a.load(R15, R14, disp: 8)
+    a.load(R14, R14)
+    a.jmp(find)
+    a.label(yes)
+    a.movImm(Rax, value: 1)
+    a.label(done)
+    a.popAll(kept)
+    a.ret()
+
+{ For a place that isn't known: `rt_release` is running a destroy hook. rax := the place in the routine that let go of
+  the block, or 0 if none is running. With the registers at rdi, puts those there that `rt_release` has kept,
+  and ends its work, by freeing the block and what else waits. }
+procedure rtFromDrop(self: Em)
+    let a := self.a
+    let done := a.newLabel("fd")
+    let direct := a.newLabel("fd")
+    let looks := a.newLabel("fd")
+    a.loadWord(Rax, name: "draining")
+    a.testR(Rax, Rax)
+    a.jcc("e", label: done)
+    a.loadWord(Rcx, name: "drainAt")  { where the registers are, and after them the address it goes back to }
+    let regs := callerSaved()
+    let n := regs.length()
+    a.load(Rax, Rcx, disp: 8 * n)
+    _ := self.l.runtime("rt_drop")
+    a.leaCode(Rdx, label: "rt_drop.back")
+    a.testR(Rdi, Rdi)
+    a.jcc("e", label: looks)
+    for i, r in regs.indexed() do
+        a.load(Rsi, Rcx, disp: 8 * (n - 1 - i))
+        a.store(Rdi, disp: 8 * r, src: Rsi)
+    a.xor32(Rsi, Rsi)
+    a.storeWord("draining", src: Rsi)
+    a.cmp(Rax, Rdx)
+    a.jcc("ne", label: direct)
+    a.load(Rsi, Rcx, disp: 8 * (n + 1))
+    a.store(Rdi, disp: 8 * Rdi, src: Rsi)
+    a.label(looks)
+    a.cmp(Rax, Rdx)
+    a.jcc("ne", label: direct)
+    a.load(Rax, Rcx, disp: 8 * (n + 2))
+    a.label(direct)
+    a.testR(Rdi, Rdi)
+    a.jcc("e", label: done)
+    { The block, whose hook has run: it is freed now, with what waited behind it. }
+    a.push(Rax)
+    a.load(Rsi, Rcx, disp: -8)
+    a.storeWord("spent", src: Rsi)
+    a.loadWord(Rax, name: "pending")
+    a.store(Rsi, disp: Rc, src: Rax)
+    a.storeWord("pending", src: Rsi)
+    a.call("rt_release.rest")
+    a.xor32(Rax, Rax)
+    a.storeWord("spent", src: Rax)
+    a.pop(Rax)
+    a.label(done)
+    a.ret()
+
+{ `routine` of the runtime, which may call one of the program, as `equals`, in a frame with the registers that
+  routines keep: a panic below it finds them there. The word `rt_unwind_at.mark` in it says that it is one. }
+procedure framed(self: Em, routine: String)
+    let a := self.a
+    a.push(Rbp)
+    a.mov(Rbp, Rsp)
+    a.leaCode(R11, label: self.markLabel())
+    a.push(R11)
+    a.pushAll(FramedKept)
+    self.callRuntime(routine)
+    a.popAll(FramedKept)
+    a.storeImm(Rsp, disp: 0, value: 0)  { so that no old one is found }
+    a.leave()
+    a.ret()
+
+function markLabel(self: Em): String
+    return "{self.l.runtime("rt_unwind_at")}.mark"
+
+const
+    FramedKept = [Rbx, R12, R13, R14, R15]
+
+{ rax := what the table says of the address rdi, in a routine with the frame rsi, or 0. One that isn't in it
+  may be in the runtime below `framed`. }
 procedure rtUnwindAt(self: Em)
     let a := self.a
     let top := a.newLabel("ua")
     let upper := a.newLabel("ua")
     let none := a.newLabel("ua")
     let found := a.newLabel("ua")
+    let again := a.newLabel("ua")
+    let far := a.newLabel("ua")
+    a.push(Rsi)
+    a.label(again)
     a.leaCode(Rcx, label: "rt_calm.back")
     a.sub(Rdi, Rcx)
     a.leaData(Rcx, label: ".unwinds")
@@ -1941,9 +2119,26 @@ procedure rtUnwindAt(self: Em)
     a.label(found)
     a.loadW(Rax, R8, disp: 4, bits: 32, signed: true)
     a.add(Rax, Rcx)
+    a.pop(Rsi)
     a.ret()
     a.label(none)
+    a.load(R8, Rsp)
+    a.storeImm(Rsp, disp: 0, value: 0)
+    a.testR(R8, R8)
+    a.jcc("e", label: far)
+    a.leaCode(Rdi, label: self.markLabel())
+    a.cmpMem(Rdi, R8, disp: -8)
+    a.jcc("e", label: again)
+    a.label(far)
     a.xor32(Rax, Rax)
+    a.pop(Rsi)
+    a.ret()
+    a.label(self.markLabel())  { never run: the place that `framed` stands for }
+    self.l.unwinds.add(Unwind(
+        at: a.code.length(),
+        owned: [],
+        saved: for i, r in FramedKept.indexed() do Pair(first: r, second: -16 - 8 * i),
+    ))
     a.ret()
 
 { The data `.unwinds`: how many places there are, and for each its distance from `rt_calm.back` and that of what it says
@@ -2076,8 +2271,12 @@ procedure rtRelease(var self: Em)
     a.loadWord(Rax, name: "draining")
     a.testR(Rax, Rax)
     a.jcc("ne", label: busy)  { an outer call frees it }
+    let rest := a.newLabel("r")
+    a.label(rest)
     a.movImm(Rax, value: 1)
     a.storeWord("draining", src: Rax)
+    if self.l.calm then
+        a.storeWord("drainAt", src: Rsp)  { for `rt_from_drop` }
     a.label(next)
     a.loadWord(Rsi, name: "pending")  { the block }
     a.testR(Rsi, Rsi)
@@ -2091,6 +2290,10 @@ procedure rtRelease(var self: Em)
     a.load(R11, Rdx, disp: DDrop)
     a.testR(R11, R11)
     a.jcc("e", label: kept)
+    if self.l.calm then
+        a.loadWord(Rax, name: "spent")
+        a.cmp(Rax, Rsi)
+        a.jcc("e", label: kept)
     a.add(R11, Rdx)
     a.push(Rsi)
     a.push(Rsi)
@@ -2142,6 +2345,10 @@ procedure rtRelease(var self: Em)
     a.popAll(callerSaved())
     a.label(done)
     a.ret()
+    if self.l.calm then
+        a.label("rt_release.rest")  { frees what is on the list }
+        a.pushAll(callerSaved())
+        a.jmp(rest)
 
 { Part of `rtRelease`, for a build without checks: drops a reference to each block in the slots that
   `walk` set up, and goes to `done`. The count of each goes down here, without a call, and a block
@@ -2266,6 +2473,7 @@ procedure rtDrop(self: Em)
     a.push(Rdi)
     a.mov(Rdi, R11)
     a.call(self.l.runtime("rt_release"))
+    if self.l.calm then a.label("rt_drop.back")
     a.pop(Rdi)
     a.ret()
 
@@ -3706,6 +3914,7 @@ procedure rtNotNew(var self: Em)
     let message := "panic P0017: 'duplicate' of a resource record gave one that this thread still refers to, not a new one\n".toBytes()
     self.a.leaData(Rsi, label: self.a.data(message))
     self.a.movImm(Rdx, value: message.length())
+    self.forgetDeferred()
     self.a.jmp(self.l.runtime("rt_panic"))
 
 { Writes `message` with the text at r11 for its `%s`, and the place that called the routine which
@@ -3730,6 +3939,7 @@ procedure misused(var self: Em, message: String)
     a.leaData(Rsi, label: self.l.cText("{message}\n"))
     a.label(known)
     self.ccall("dprintf")
+    self.forgetDeferred()
     self.endPanic()
 
 { Checked builds: adds a reference to the block in rax, if it isn't 0, or panics if the
@@ -4272,6 +4482,7 @@ procedure rtGuard(self: Em)
     let message := utf8("panic P0013: stack overflow\n")
     a.leaData(Rsi, label: a.data(message))
     a.movImm(Rdx, value: message.length())
+    self.forgetDeferred()
     a.jmp(self.l.runtime("rt_panic"))
     a.label(other)
     a.ret()
@@ -4317,6 +4528,7 @@ procedure winGuard(self: Em)
     let message := utf8("panic P0013: stack overflow\n")
     a.leaData(Rsi, label: a.data(message))
     a.movImm(Rdx, value: message.length())
+    self.forgetDeferred()
     a.jmp(self.l.runtime("rt_panic"))
     a.label(other)
     a.xor32(Rax, Rax)  { EXCEPTION_CONTINUE_SEARCH }

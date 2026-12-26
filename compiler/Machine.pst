@@ -21,6 +21,8 @@ uses Strings, X86, Layout, Ir, Registers
 const
     { The places from here on are the words where the next call has its arguments on the stack. }
     StackAt = 1000
+    { The routines of the runtime that may call one of the program: its `equals`, `hash` or `destroy`. }
+    MayCallBack = ["rt_eq", "rt_hash", "rt_list_resize"]
     { The routines of the runtime after which the slot that they got first still has its value. }
     KeepsSlot = ["rt_list_append", "rt_list_resize", "rt_list_carry", "rt_str_append"]
 
@@ -511,7 +513,7 @@ procedure findOwned(var self: Writer)
             if op <> Op.Return and f.consumed(v) >= 0 then
                 owned.without(f.consumed(v))
             if op = Op.Append then owned.without(f.yOf(v))
-            if op in [Op.Check, Op.Call, Op.CallValue, Op.CallRuntime, Op.Panic] or isExact(op) then
+            if op in [Op.Check, Op.Call, Op.CallValue, Op.CallRuntime, Op.Panic] or isExact(op) or op = Op.Drop and (f.n[v] and MayRunHook) <> 0 then
                 var places := for u in owned.reversed() do if self.at(u) <> Nowhere then self.at(u)
                 for at in slots do
                     if not (at.first in lent) then places.add(self.p.slots[at.first] + at.second)
@@ -1195,6 +1197,7 @@ procedure keepingReals(self: Writer, v: Integer, routine: String)
     for i, r in regs.indexed() do
         a.inMem(OpMovsdStore, r - XmmAt, Rbp, disp: self.p.room + 8 * i, wide: false)
     self.callRuntime(v, routine)
+    self.landing(v)
     for i, r in regs.indexed() do
         a.inMem(OpMovsdLoad, r - XmmAt, Rbp, disp: self.p.room + 8 * i, wide: false)
 
@@ -1285,7 +1288,7 @@ procedure call(self: Writer, v: Integer)
         if f.z[v] >= Int32(0) then
             self.load(R10, f.zOf(v))
         if f.op[v] = Op.CallRuntime then
-            self.callRuntime(v, name)
+            self.callRuntime(v, if self.l.calm and name in MayCallBack then "{name}_framed" else name)
         else
             a.call(name)
     self.landing(v)

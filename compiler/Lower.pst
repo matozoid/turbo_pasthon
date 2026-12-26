@@ -233,8 +233,8 @@ type
         vars: Map[Integer, Integer]
         parts: Map[Integer, Parts]
         lams: Map[Integer, ref Known]
-        { The variable with what does it on a panic that is caught (`putOff`). }
-        box: Integer := -1
+        { Its block on the list of what a panic or `halt` still has to do (`putOff`). }
+        waits: Integer := -1
 
     { A loop of a fixed number of turns, in C's memory: the place in `now` of its counter. }
     Turns = record
@@ -494,6 +494,7 @@ export function lowered(self: ref Lay, inst: Inst, node: Routine, name: String):
     ))
     if node.isUnsafe and self.usesC(inst.sym.file) then
         self.pinsIn(concat(node.pre, node.body.bodyExprs()), var w.toPin)
+    self.deferredIn(node.body.stmts, var w.toPin)
     w.begin(f.block())
     let types := for p in sg.params do self.subT(p.ty)
     for i, p in sg.params.indexed() do
@@ -696,6 +697,10 @@ export function loweredLambda(self: ref Lay, lm: Lam): ref Fun
         if p.isVar then Ty.Address else self.borrowedTy(types[i]),
         n: i,
     )
+    if lm.later is Some(b) then
+        w.deferredBody(lm, b)
+        self.at := outer
+        return f
     let block := if lm.captures.length() > 0 then w.put(Op.Arg, Ty.Borrowed, n: OutArgument) else -1
     for i, p in lm.node.params.indexed() do
         self.valueType(types[i], p.name.span, what: "parameter '{p.name.name}'")
@@ -709,11 +714,6 @@ export function loweredLambda(self: ref Lay, lm: Lam): ref Fun
         let n := memoryAt(Memory.Block, disp: Fields + 8 * (i + 1))
         w.declare(sym.id, w.put(Op.Load, self.borrowedTy(t), x: block, n: n), self.borrowedTy(t))
     w.keepStrings([lm.node.body])
-    if lm.later is Some(b) then
-        w.block(b)
-        if w.at >= 0 then w.returns(-1)
-        self.at := outer
-        return f
     let v := w.bodyValue(lm.node.body, result, drops: lm.node.drops)
     if w.at >= 0 then
         w.returns(v)
@@ -1321,6 +1321,7 @@ procedure block(self: ref Lowering, b: Block)
 
 procedure stmts(self: ref Lowering, ss: List[Stmt])
     let c := ss.length() > 0 and self.l.usesC(self.l.at.file)
+    self.l.deferredIn(ss, var self.toPin)
     for i, s in ss.indexed() do
         if self.at < 0 then return
         if c then
@@ -1893,7 +1894,7 @@ procedure stmtHere(self: ref Lowering, s: Stmt)
         Assert(x):
             self.asserted(x.cond, x)
         Defer(x):
-            let box := if l.calm then self.putOff(x.body.asBlock(), x.span) else -1
+            let waits := self.putOff(x.body.asBlock(), x.span)
             _ := self.variable(self.f.constant(0), Ty.Nothing, flags: self.defers.length())
             self.defers.add(Deferral(
                 body: x.body.asBlock(),
@@ -1902,42 +1903,98 @@ procedure stmtHere(self: ref Lowering, s: Stmt)
                 vars: self.vars,
                 parts: self.parts,
                 lams: self.lams,
-                box: box,
+                waits: waits,
             ))
         Pass(_):
             pass
         else:
             self.missing(s.stmtSpan(), "this statement")
 
-{ A variable that owns the statements `b` as a procedure, with copies of the variables that they use: if a
-  panic that is caught takes it, they are done then. -1 if they change a variable, which a copy can't. }
+{ Puts the statements `b` of a `defer` on the list of what a panic or `halt` still has to do: a block in the frame
+  with the one before, the code, and for each variable that they use its address, or its value if it never
+  changes. A variable that changes is in memory from the start (`deferredIn`), so there is always one of it. }
 function putOff(self: ref Lowering, b: Block, span: Span): Integer
     let l := self.l
-    var ids: Set[Integer] := []
-    self.assignedIn(b, var ids)
-    if ids.length() > 0 then return -1
-    let t := FuncT(isFunction: false, params: [], isVar: [], result: voidT())
-    let label := l.a.newLabel("lambda")
+    let f := self.f
+    l.defers := true
     var captures: List[ref Symbol] := []
     for e in b.bodyExprs() do
         self.capturedIn(e, span, var captures)
-    let node := Lambda(span: span, id: l.newId(), params: [], body: ErrorExpr(span: span, id: l.newId()))
+    let label := l.a.newLabel("defer")
+    f.slots.add(16 + 8 * captures.length())
+    let block := f.row(Op.Slot, Ty.Address, n: f.slots.length() - 1)
+    var inPlace: List[Boolean] := []
+    for i, sym in captures.indexed() do
+        let t := l.subT(l.symType(sym))
+        var v := 0
+        if self.pinned.get(sym.id) is Some(at) then
+            v := Integer(self.now[at])
+        else if sym.id in self.aliases or sym.kind = Kind.VarSym or sym.id in l.env.changedParams then
+            self.missing(span, "a 'defer' that uses '{sym.name}', a place that can change,")
+        else if self.parts.get(sym.id) is Some(p) then
+            v := self.gathered(p)
+            _ := self.variable(v, Ty.Owned, flags: l.dropFlags(t))
+        else
+            v := self.symbol(sym, t, span)
+        inPlace.add(sym.id in self.pinned)
+        if f.ty[v] = Ty.Borrowed or f.ty[v] = Ty.Owned then  { only its address: the variable keeps it }
+            v := self.put(Op.Address, Ty.Int, x: v, n: memoryAt(Memory.Raw))
+        _ := self.put(Op.Store, Ty.Nothing, x: block, z: v, n: memoryAt(Memory.Slot, disp: 16 + 8 * i))
     l.lams.add(Lam(
         label: label,
-        node: node,
+        node: Lambda(span: span, id: l.newId(), params: [], body: ErrorExpr(span: span, id: l.newId())),
         file: l.at.file,
-        ty: t,
+        ty: voidT(),
         captures: captures,
         s: l.at.s,
         sites: l.at.sites,
         depth: l.at.depth,
         placing: self.placing,
         later: Some(b),
+        inPlace: inPlace,
     ))
-    let made := self.closure(label, captures, t, span)
-    let v := if made.own then made.v else self.copied(made.v, 0)
-    let block := self.newBlock(l.laterDesc(t), [v, self.f.constant(0)])
-    return self.variable(block, Ty.Owned, flags: MayRunHook)
+    let code := f.row(Op.Code, Ty.Address, n: f.text(label))
+    _ := self.put(Op.Store, Ty.Nothing, x: block, z: code, n: memoryAt(Memory.Slot, disp: 8))
+    let word := f.row(Op.ThreadWord, Ty.Address, n: f.text("deferred"))
+    let before := self.put(Op.Load, Ty.Address, x: word, n: memoryAt(Memory.Global))
+    _ := self.put(Op.Store, Ty.Nothing, x: block, z: before, n: memoryAt(Memory.Slot))
+    self.storeDeferred(block)
+    return block
+
+procedure storeDeferred(self: ref Lowering, v: Integer)
+    let word := self.f.row(Op.ThreadWord, Ty.Address, n: self.f.text("deferred"))
+    _ := self.put(Op.Store, Ty.Nothing, x: word, z: v, n: memoryAt(Memory.Global))
+
+{ The routine that `putOff` makes for the statements `b`: it gets its block. }
+procedure deferredBody(self: ref Lowering, lm: Lam, b: Block)
+    let l := self.l
+    let block := if lm.captures.length() > 0 then self.put(Op.Arg, Ty.Address, n: OutArgument) else -1
+    for i, sym in lm.captures.indexed() do
+        let t := l.subT(l.symType(sym))
+        let n := memoryAt(Memory.Slot, disp: 16 + 8 * i)
+        if lm.inPlace[i] then
+            let address := self.put(Op.Load, Ty.Address, x: block, n: n)
+            self.pins.add(Pin(ty: t, home: true))
+            self.pinned[sym.id] := self.variable(address, Ty.Address, flags: self.pins.length() - 1)
+        else
+            self.declare(sym.id, self.put(Op.Load, l.borrowedTy(t), x: block, n: n), l.borrowedTy(t))
+    self.block(b)
+    if self.at >= 0 then
+        self.returns(-1)
+
+{ Adds the variables that a `defer` in `ss` uses, or one in the blocks in them. }
+procedure deferredIn(self: Lay, ss: List[Stmt], var ids: Set[Integer])
+    for s in ss do
+        if s is Defer(x) then
+            for e in x.body.asBlock().bodyExprs() do self.namedIn(e, var ids)
+        for b in s.innerBlocks() do self.deferredIn(b.stmts, var ids)
+
+{ Adds the variables and parameters that `e` names. }
+procedure namedIn(self: Lay, e: Expr, var ids: Set[Integer])
+    if e is Name(n) and self.refSym(n.span) is Some(sym) and sym.kind in [Kind.VarSym, Kind.ParamSym] then
+        ids.add(sym.id)
+    if e is Lambda(x) then self.namedIn(x.body, var ids)
+    for k in e.exprKids() do self.namedIn(k, var ids)
 
 { Does what `d` has put off, as its block is left. }
 procedure runDeferred(self: ref Lowering, d: Deferral)
@@ -2925,7 +2982,13 @@ function takesFields(self: Lowering, callee: Callee, i: Integer): Boolean
     var ok := false
     let p := l.env.sig(sym).params[i]
     let pid := p.sym.value().id
-    if sym.node is Routine(r) and not l.takesAddress(sym, r) then
+    var waiting: Set[Integer] := []
+    if sym.node is Routine(r) then
+        let outer := l.at
+        l.at := l.inside(callee)
+        l.deferredIn(r.body.stmts, var waiting)
+        l.at := outer
+    if sym.node is Routine(r) and not (pid in waiting) and not l.takesAddress(sym, r) then
         let outer := l.at
         l.at := l.inside(callee)
         var w := Wholes()
@@ -4407,13 +4470,14 @@ procedure letGoOfVariables(self: ref Lowering, count: Integer)
                 if self.now[i] >= Int32(0) and not (i in self.homes) then
                     self.drop(Integer(self.now[i]), self.flags[i])
             Nothing:
-                let box := self.defers[self.flags[i]].box
-                if box >= 0 then  { it is done here }
-                    let block := Integer(self.now[box])
-                    let n := memoryAt(Memory.Box, disp: Value)
-                    let old := self.put(Op.Load, Ty.Owned, x: block, n: n)
-                    _ := self.put(Op.Store, Ty.Nothing, x: block, z: self.f.constant(0), n: n)
-                    self.drop(old, 0)
+                { It is done here, so it goes off the list. }
+                let before := self.put(
+                    Op.Load,
+                    Ty.Address,
+                    x: self.defers[self.flags[i]].waits,
+                    n: memoryAt(Memory.Slot),
+                )
+                self.storeDeferred(before)
                 self.runDeferred(self.defers[self.flags[i]])
                 if self.at < 0 then return
             Address:
@@ -7369,7 +7433,7 @@ function builtinCall(self: ref Lowering, c: Call, m: Match, name: String): Integ
         "halt":
             let v := self.value(x)
             if self.at >= 0 then
-                _ := if l.threads then self.callRuntime("rt_halt", [v], Ty.Nothing) else self.helped("exit", [v])
+                _ := self.callRuntime("rt_halt", [v], Ty.Nothing)
                 f.n[self.put(Op.Panic, Ty.Nothing)] := -1
                 f.close(self.at)
                 self.at := -1
