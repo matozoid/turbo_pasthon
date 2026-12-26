@@ -577,7 +577,8 @@ Not a `let` for each step only to make lines short.
 - A list made from another is a `for` expression: `for x in xs do x * 2`. An `if` without
   `else` in it leaves items out (*Expressions first*, above). There is no `map`, `filter` or
   `flatMap`. Does each item give several, for one flat list? Then write the second loop after a comma:
-  `for line in lines, w in line.split(" ") do w`. Should they stay apart, as a list of lists? Then
+  `for line in lines, w in line.split(" ") do w`. A part can be any loop, and an `if` works as with one:
+  `for row := 1 to rows, c in columns do if c <> "X" then "{c}{row}"`. Should they stay apart, as a list of lists? Then
   the second `for` is the body: `for line in lines do for w in line.split(" ") do w`. Two lists side by
   side are neither: `for a, b in zip(xs, b: ys) do`.
 - An `Option` or `Result` isn't its value. Unwrap it with `if`: `if o is Some(v) then`,
