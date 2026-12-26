@@ -808,6 +808,11 @@ and not decided. No single points of it are to be asked before that.
 
 Decided with the user, 2026-12-26: the client and the server (#489) are designed together, in one session.
 
+2026-12-26, the user: OkHttp (https://okhttp.org/) is state of the art for Java, so look at it for this design. From its site: one client object keeps the connections and shares them between requests; HTTP/2 where the
+server has it; gzip without asking; an optional cache on disk by HTTP's own rules; it tries another address when one fails; a request is a value that doesn't change; *interceptors*, one place for logging,
+tokens and retries; WebSocket and server-sent events; and a server for tests that gives prepared answers and records the requests. To look at in the design: which of these come first, and whether interceptors
+are the same thing as what a server needs around each request (#489).
+
 ### #346 What could still make release builds faster
 
 code generator · request · filed 2026-12-19, from #183
