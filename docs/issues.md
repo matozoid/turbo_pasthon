@@ -2449,6 +2449,26 @@ _ := t.compare(CInt(-3))
 
 Reading the field, `let f := t.compare`, is `E0907`, so the call has to be too, until such calls are allowed (the issue on function pointers above).
 
+### #503 Investigate: formal verification of Pasthon
+
+language · compiler · design · low priority · filed 2026-12-26, from the user
+
+To consider: where a proof could take the place of a test, and what it would cost. "Verification of Pasthon" can mean four things, which don't need each other:
+
+1. **Programs.** The compiler proves that a `requires` or an `assert` always holds, or that an index is in bounds, as SPARK does for Ada and Dafny for its own language. Pasthon has `requires` (SPEC §6.5), but
+   nothing that says what a routine gives back (`ensures`) or what stays true in a loop. To find out: how much can be proved without new words in the language; whether an SMT solver such as Z3 is needed; and
+   what a proof gives beside safety, as a release build could leave out the bounds checks that were proved.
+2. **The compiler.** That the executable does what the source says. CompCert proved a C compiler, which is a very large work. The smaller way is to check each result: the IR has a checker of its rules
+   (docs/ir-design.md), and one that compares the code before and after a pass would go further (translation validation).
+3. **The language.** Its rules on paper: that a program without `unsafe` can't read freed memory, that counts come out right, and that values sent to another thread are never shared. SPEC says so in words. A small
+   model of the core would show whether the rules have a hole.
+4. **The runtime's threads.** Channels, jobs, stopping and the deadlock report are small and hard to test. A model of them in a tool such as TLA+ can go through every order of events.
+
+What is there now: `requires` and `assert`, checked while running; the checkers of the IR and of the registers; `tests/RandomPrograms.pst`; and the test cases.
+
+As outcome: which of the four is worth doing, judged by bugs that were really made here (the closed issues show which kind each was, and which of the four would have found it), a small trial of the best one, and
+issues for what follows. No prover or model checker is installed on this machine: ask before one is.
+
 ## Closed
 
 ### #502 A display server of widgetlink in the browser
