@@ -2510,6 +2510,25 @@ that a release build makes it as fast as the loop, as it does `indexed()`.
 
 ## Closed
 
+### #512 Gtk: a bar in `scroller(1, fixedWidth: true)` loses its height when it has to share the column's height
+
+lib · bug · high · closed 2026-12-26: fixed · filed 2026-12-26, from did (its #148)
+
+#459 gave `naturalWidth` for a bar that leaves out its labels where they don't fit; the bar stands in
+`scroller(1, fixedWidth: true)`, so that the window can be narrower than the bar. Its height can still
+scroll (GTK_POLICY_AUTOMATIC), so the scroller's least height is that of a scroll bar and it asks for no
+more. In a column where something else takes the height (did: the bar above the map, whose canvas asks
+for its size), the box gives the scroller its least height and the bar is cut off at the bottom: the
+labels under the tools are gone. With room to spare it is fine, which is why the test of #459 (a window
+with only the scroller in it) didn't show it.
+
+Asked for: with `fixedWidth`, the height doesn't scroll (GTK_POLICY_NEVER), so the scroller is as high as
+what is in it; or a parameter for that. A test: the scroller in a column over an `expand` widget that asks
+for more height than the window has, and its height then equals the bar's.
+
+2026-12-26: fixed with a parameter: `scroller(1, fixedWidth: true, wholeHeight: true)`. Not by `fixedWidth` alone, as that is also for a side bar that
+scrolls down (did's `UiSidebar`), which would then no longer scroll. A test in `Gtk.pst` has both, over a widget that asks for more than the window has.
+
 ### #506 A `Deque` keeps what was taken out of it, so a popped file stays open
 
 std · bug · medium priority · closed 2026-12-26: fixed · filed 2026-12-26, from #138

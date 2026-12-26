@@ -1436,18 +1436,22 @@ export function row(self: Ui, spacing: Integer := 0, margin: Integer := 0): Inte
     return self.plain(b, WidgetKind.Box)
 
 { An area `width` wide that scrolls its content up and down; `height` high if given
-  (else as high as there is room for). }
+  (else as high as there is room for). With `fixedWidth`, what is in it doesn't make it wider.
+  With `wholeHeight`, it is always as high as what is in it, and doesn't scroll down: for a
+  bar that may be cut off at the right, but not at the bottom. }
 export function scroller(
     self: Ui,
     width: Integer,
     height: Option[Integer] := None,
     fixedWidth: Boolean := false,
+    wholeHeight: Boolean := false,
 ): Integer
     let s := gtkScrolledWindowNew(NullPointer, NullPointer)
     { with `fixedWidth`, the width stays `width` whatever the content asks (no
       horizontal scroll bar either: GTK_POLICY_EXTERNAL) }
     let h: CInt := if fixedWidth then 3 else 2
-    gtkScrolledWindowSetPolicy(s, h, 1)
+    { GTK_POLICY_NEVER asks for the whole height; AUTOMATIC for no more than a scroll bar's }
+    gtkScrolledWindowSetPolicy(s, h, if wholeHeight then 2 else 1)
     gtkWidgetSetSizeRequest(s, CInt(width), CInt(height.getOr(-1)))  { -1: GTK's "unset" }
     return self.plain(s, WidgetKind.Scroller)
 
@@ -3456,7 +3460,7 @@ export function height(self: Ui, widget: Integer): Integer
     return Integer(gtkWidgetGetAllocatedHeight(self.widgets.outer[widget]))
 
 { The width that `widget` needs to show all that is in it, whatever it has now; 0 for one that isn't visible. A bar that leaves out its
-  labels where they don't fit stands in a `scroller(1, fixedWidth: true)`, which can be narrower than the bar, and compares this of the
+  labels where they don't fit stands in a `scroller(1, fixedWidth: true, wholeHeight: true)`, which can be narrower than the bar, and compares this of the
   bar with the `width` of the scroller. }
 export function naturalWidth(self: Ui, widget: Integer): Integer
     var minimum: CInt := 0
@@ -4790,6 +4794,27 @@ test "the width that a bar needs, more than it has"
         ui.setVisible(buttons[2], false)
         assert ui.naturalWidth(bar) = whole - last
         assert ui.naturalWidth(buttons[2]) = 0
+
+test "a bar in a scroller keeps its height above what takes the rest"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        for whole in [false, true] do
+            let win := ui.window("Bar", 100, 120)
+            let page := ui.column()
+            let bar := ui.column()
+            for text in ["Add a point", "Point", "Line", "Area"] do ui.put(bar, child: ui.button(text))
+            let scroller := ui.scroller(1, fixedWidth: true, wholeHeight: whole)
+            ui.put(scroller, child: bar)
+            ui.put(page, child: scroller)
+            { more than the window has }
+            ui.put(page, child: ui.scroller(1, height: Some(400)), expand: true)
+            ui.put(win, child: page)
+            ui.show(win)
+            for _ in [1, 2, 3, 4] do _ := ui.settle()
+            { without `wholeHeight` it is cut off, as it scrolls }
+            assert ui.height(bar) > 60
+            assert (ui.height(scroller) = ui.height(bar)) = whole
+            assert ui.minimumWidth(scroller) = 1
 
 test "an entry can look wrong, and no longer"
     if ui(offscreen: true) is Ok(u) then
