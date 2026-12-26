@@ -566,6 +566,10 @@ compiling, as that may change how it is built.
 
 2026-12-19: #268 is set aside for later, and this with it.
 
+2026-12-27, the user, asked whether to build it: "what would it take to allow in an enum field what is allowed in a const?" An answer from the code: a field of which each value is known when compiling
+stays the table it is; any other becomes a constant that nobody sees, a list with the value of each member by place, made at its first use as §5.1 says (`Lower.built`). Then a list, a record, a
+function and a call all work, threads and `E0819` included, and nothing runs while compiling. Tried by hand with such constants: right, also from four jobs at once.
+
 ### #249 "called from" in panics for libraries too
 
 language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
@@ -669,6 +673,9 @@ proposal put to the user, to start from when it comes up again: where a value mu
 while compiling (an enum's field, a directive's argument, a `case` label), any routine that
 only computes may be called, without a mark on it; not files, C, `unsafe` or output; with a
 limit on the steps; first fixed lists and records as data (#223), then an evaluator.
+
+2026-12-27, the user, asked whether a routine may be called where the value must be known: "i think we just did this for constants", so by making it at first use (#223). Where the compiler does it: later.
+Decided with the user that day: a constant that the compiler can work out, and that has no valid value, as `Bad = 1 div 0`, is an error when compiling (it passes `pst check` now).
 
 ### #301 What SPEC planned for editors and isn't built
 
