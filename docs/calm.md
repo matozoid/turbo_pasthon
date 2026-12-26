@@ -106,15 +106,60 @@ closed everything once.
 
 ## Decided with the user, 2026-12-26
 
+- **`defer` and `destroy` run on every panic and on `halt`**, also without a `calm` (the user asked why not; "people write `defer` with the expectation that these get used, not
+  ignored"). The old rule said that the system takes everything back, but it doesn't put the terminal back or remove a temporary directory. The message is written first. `calm`
+  doesn't catch a `halt`. After a fault that says memory is wrong nothing runs, as before. Open: what the other threads do meanwhile.
+- **The table is in every program with a `destroy`**, not only in one with `calm`, so that `destroy` always runs (the user). Without it `destroy` would depend on whether there is a `calm`
+  somewhere; on a list as `defer` has, it could run in the wrong order. It costs 11 to 13% in size.
+- **Go on with `calm`** on the branch, with a `defer` that uses the variables themselves and not copies of them.
 - **A feature of the language, as `try` is**, and not a routine of std (Claude's first proposal, `catchPanic(f)`).
 - **The word is `calm`**, the opposite of a panic (the user's idea). Not `catch`, which sounds as if it belongs with `try` (the user), and which who knows Java would
   write as `try ... catch`. Not `unpanic`, as what was done isn't undone. Who writes `catch` gets an error that names `calm`.
 - **Two kinds stay, with one `Result` for both** (the user asked to bring them together). An `Err` for all would ask a `try` at each `xs[i]`; a `try` that also
   takes panics would pass bugs on as if they were normal errors.
 
+## What the trial showed (2026-12-26)
+
+**It works.** The branch `calm-trial` has the table, `defer` and `destroy`, on Linux. The word `calm` isn't in it yet: the programs call `calmed(() => e)`, which does
+what `calm e` would.
+
+| | Measured |
+|---|---|
+| a program without `destroy` and `calm` | the same size (one small program compared) |
+| size with the table | the compiler grows by 13%, from 4.35 to 4.91 MB, of which 0.56 MB is the table, for 39,969 places. A small program that reads a file grows by 11%, from 64 to 71 KB |
+| speed with the table, without panics | the compiler does 1.5% more instructions, in 0.4% more time |
+| a panic that is caught | about 1.5 millionths of a second; 3.5 with 100 routines in between (measured with the first version) |
+
+**How `defer` works.** Each `defer` that is reached puts itself on a list, and the end of its block takes it off and runs it. A panic and `halt` run what is on the list, the last
+first. It works on the variables themselves, not on copies, and needs no table.
+
+**How `destroy` works.** The table says, for each place where a panic can start or come by, which values the routine owns there. A panic and `halt` go up through the routines and
+let go of them.
+
+**A `var` argument** stays in its place while the called routine works on it, so that a panic finds a whole value. That is where the 1.5% comes from, at least in part: two records that are exchanged
+are counted now, and weren't before.
+
+**The checks.**
+
+- The checker of the IR (`PST_IR=check`) also shows that each owned value is where the table says. It was tried on a fault put back on purpose, and found it.
+- Random programs, each with checks that are made to fail in turn: 140 with the last version, built for debugging and for release. None crashed. The first 100 showed one fault, in a `defer` that
+  takes the address of a variable; it is solved.
+- The whole suite: what differed is what was meant to (`build.ir`: `destroy` and `defer` run on a panic and on `halt`), and numbers of lines.
+
+What still ends the program, though the panic is below a `calm`:
+
+- A second panic, in a `defer` or `destroy` that runs because of the first. The other `defer`s still run.
+- A panic below a C function that called back. The `defer`s still run.
+- The end of the stack (`P0013`), where nothing runs. Not tried otherwise.
+- A panic in a job, which has its own thread, unless the job has a `calm` itself.
+- A panic in the value of a `const` of the program: it is computed before the main code starts.
+
+Still to solve: a `defer` that uses the variable of `for var x in xs` can be refused (E0990). And one rule for std: where it holds a lock, as for the queue of a worker, no panic may happen,
+or the lock stays closed and the program waits for ever. A made one showed it; no real one is known.
+
 ## Steps
 
-1. A trial on the branch `calm-trial`, on Linux only: the table, `calm`, `defer` and `destroy`, with a few programs. It measures size and speed, and answers the hard points.
+1. **Done**: a trial on the branch `calm-trial`, on Linux only: the table, `calm`, `defer` and `destroy`, with a few programs. It measures size and speed, and answers the hard points.
    It ends with a report, and the user decides whether to go on.
 2. All of it, with Windows, the end of the stack, the random programs, SPEC (§7.8, §9, §11.1 and §12), the guide, and a check that std and lib never panic on bad
    input from outside. The guide says when: at one place, around a whole request, job or click.

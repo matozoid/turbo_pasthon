@@ -591,6 +591,19 @@ where the currency data comes from (ISO 4217's list, as `Time` takes its zones f
 system) and how it is kept current; what of Joda-Money's API to keep and what to name in
 Pasthon's way (§2.5).
 
+2026-12-26, the user: consider what Ledger has made for money too. Taken as the accounting program ledger-cli (https://ledger-cli.org, C++). From its manual and the
+comments in its source (`amount.h`, `balance.h`, `commodity.h`):
+
+- **A commodity, not a currency**: euros, shares, hours and kilobytes are all one. Joda-Money only has currencies of ISO 4217.
+- **Two types**: an amount is of one commodity, and adding another is an error. A *balance* may hold several at once, each kept apart: `10 EUR` and `5 AAPL`. Joda-Money
+  has nothing like it, and a program that adds up a purse or an account needs it.
+- **Exact inside, rounded when shown**: a product or a quotient keeps the digits it needs, and the commodity says how many are shown. `Money` rounds at each step.
+- **How a commodity is written** (the symbol before or after, the decimals, the thousands) is learned from how the user first wrote it. Handy in a program, but
+  hidden state for a library; here it would be part of the commodity.
+- **Prices with a time**: what one commodity was worth in another, so that a balance has a value on a date.
+
+To decide with the rest: whether the type is of a currency or of any unit, whether there is such a balance, and whether prices belong in it.
+
 ### #258 Consider: what of ThreeTen-Extra to port
 
 library · request · reported 2026-12-18, by the user
@@ -2244,6 +2257,11 @@ changes a variable of the routine is an error.
 
 Decided with the user, 2026-12-26: `calm`, with one `Result[T, E | Panic]` for both kinds of error, and a trial on the branch `calm-trial`: docs/calm.md.
 
+2026-12-26, the trial is done: it works, without cost in speed, and with 20% on the size of a program as large as the compiler that uses it (docs/calm.md). The user decides whether to
+go on. First to solve then: a panic in an `equals` or `hash` that the runtime calls, and a `defer` that changes a variable.
+
+Decided with the user, 2026-12-26: go on; and `defer` and `destroy` run on every panic and on `halt`, with or without `calm`.
+
 ### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
 
 tooling · bug · medium priority · filed 2026-12-26, from #56
@@ -2353,6 +2371,11 @@ issues for what follows. No prover or model checker is installed on this machine
 
 The user, 2026-12-26: all four interest them, so the investigation looks at each.
 
+2026-12-26, the user asks whether `defer` can be verified. Yes, and it is a good first case, now that it is a list (#493, docs/calm.md): each `defer` that is reached is done exactly once, the
+last first, while its variables are still there. Two ways, which add to each other: a small model of the list with blocks, `return`, panics and `halt`, proven for every program; and a check of
+each program that is compiled, that each way out of a block takes off the list what was put on it, as the checker of the IR does for owned values. The second first: it finds faults in
+the compiler too. For `destroy` the trial has such a check: that each owned value is where the table says. It finds the fault that crashed the compiler on `halt`.
+
 ### #504 After the next release: the comma in the compiler's own `for` expressions, and `W0825` an error
 
 cleanup · filed 2026-12-26, from #488
@@ -2426,6 +2449,26 @@ let r := run(() => 3 + 4)          { E0300: expected no value (the lambda is a p
 
 With both there, each lambda without parameters takes the second, in whichever order they are declared, also if a `Result[Integer, String]` is expected. A lambda
 whose body gives a value fits only the first; one that calls a procedure fits only the second (`E0306` with the first alone). 
+
+### #514 Investigate: `Typecheck.pst` and `Lower.pst` in smaller units
+
+compiler · investigation · medium priority · filed 2026-12-26, proposed by Claude, agreed by the user
+
+`compiler/Typecheck.pst` has 13,933 lines and `compiler/Lower.pst` 8,075; together they are 40% of the compiler. The user asked whether agents that each work on one part of the
+code could focus better. A language change goes through most parts of the compiler, so the work stays divided by issue; but smaller units, each with one task, help
+whoever works on it, and make it easier to see what a change can break.
+
+To find out, before anything is moved:
+
+- Which parts can stand on their own. Both files have headed sections, which are a start: in `Typecheck.pst` for example "directives", "resources", "`value()` after a check", "what the
+  variants of a union share", "traits" and "a `ref` that isn't needed"; in `Lower.pst` "conditions", "unions", "text", "calls" and "C's memory".
+- What each of them needs of the others, and what to do where two call each other: the checker of expressions calls itself through almost every form.
+- What has to be exported for it, and whether that stays small. A split that exports most of the state of `TC` or `Lowering` gains little.
+- Which checks between the parts are worth having, as the checker of the IR is between `Lower` and `Machine`.
+- What it does to the time of a build.
+
+The result is a proposal: the units, the order to split them off in, and what stays together. Only routines move; what they do stays the same, so the compiler that is built has to give
+the same programs, byte for byte. Not at the same time as #493, which changes `Lower.pst` a lot.
 
 ## Closed
 
