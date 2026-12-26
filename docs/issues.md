@@ -2371,6 +2371,11 @@ issues for what follows. No prover or model checker is installed on this machine
 
 The user, 2026-12-26: all four interest them, so the investigation looks at each.
 
+2026-12-26, the user asks whether `defer` can be verified. Yes, and it is a good first case, now that it is a list (#493, docs/calm.md): each `defer` that is reached is done exactly once, the
+last first, while its variables are still there. Two ways, which add to each other: a small model of the list with blocks, `return`, panics and `halt`, proven for every program; and a check of
+each program that is compiled, that each way out of a block takes off the list what was put on it, as the checker of the IR does for owned values. The second first: it finds faults in
+the compiler too. For `destroy` the trial has such a check: that each owned value is where the table says. It finds the fault that crashed the compiler on `halt`.
+
 ### #504 After the next release: the comma in the compiler's own `for` expressions, and `W0825` an error
 
 cleanup · filed 2026-12-26, from #488
