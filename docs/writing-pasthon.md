@@ -526,6 +526,9 @@ Not a `let` for each step only to make lines short.
   ```
 
   A loop finds a member by its field: `for s in Status do if s.code = n then return Some(s)`.
+- Does each member have a list, a record or a function of its own? Those are fields too: `names: List[String]`,
+  `run: function(List[String]): Integer`. A field holds what a constant can, and its value may call a routine. Write that in place of a
+  `case` that only gives a constant for each member, or a map with the members as keys, where one can be forgotten.
 - Records are built with named fields, also one: `Point(x: 1, y: 2)`, `Circle(r: 1.5)`.
   Only a distinct type takes its value without a name: `Some(5)`. A record without fields is
   its name alone: `None`, `Done`, not `None()` (`E0309`). A field may have a keyword as its

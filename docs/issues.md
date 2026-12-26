@@ -545,31 +545,6 @@ E0818 at `Zlib.pst:325`, `libz.so.1`); it uses `decompress` with `maxSize`, for 
 gzip data. It replaces a Nim program released for Windows as one `.exe`, so it waits on
 #200 as well, or ships `zlib1.dll` beside the `.exe` until then.
 
-### #223 Lists and records as constants of enum fields and directive arguments
-
-language · request · reported 2026-12-17, by the user, while deciding #217
-
-An enum's fields (#217) and a directive's arguments (§5.3, E0817) take constants of the
-simple types only: numbers, `Boolean`, `Char`, `String` and enum members. A list or
-record constant is built the first time it is used (§5.1), which a table per field and
-a directive's argument, both read without running code, don't fit. Asked for: list and
-record constants made at compile time, in read-only data as strings are, so that an
-enum's field can be a `List[String]` or a `Rgb` record, and a directive can take a list
-(`linkStatic(["z"])` does, as its one special case) or a record.
-
-2026-12-17, the minimalism study: user-declared directives have 0 declarations in real
-code, against 279 compiler lines, the most of any feature measured; don't grow them ahead
-of a user.
-
-The user, 2026-12-18: this waits for #268, the investigation of what Nim runs while
-compiling, as that may change how it is built.
-
-2026-12-19: #268 is set aside for later, and this with it.
-
-2026-12-27, the user, asked whether to build it: "what would it take to allow in an enum field what is allowed in a const?" An answer from the code: a field of which each value is known when compiling
-stays the table it is; any other becomes a constant that nobody sees, a list with the value of each member by place, made at its first use as §5.1 says (`Lower.built`). Then a list, a record, a
-function and a call all work, threads and `E0819` included, and nothing runs while compiling. Tried by hand with such constants: right, also from four jobs at once.
-
 ### #249 "called from" in panics for libraries too
 
 language · design · low priority · reported 2026-12-17, from the study of what could be directives (an agent)
@@ -627,55 +602,6 @@ are kept current, as `Time` takes its zones from the system.
 The user, 2026-12-18: ThreeTen-Extra was written for `java.time`, the reworked Joda-Time that is in the JDK. So this
 waits for #452, which makes our dates and times follow `java.time`. Then the question is only what ThreeTen-Extra adds
 to that, as it does for Java. `Interval` is in it, and not in `java.time`.
-
-### #268 Investigate: running more of a program while compiling, as Nim does
-
-language · design · requested 2026-12-18, by the user, while deciding #257
-
-Nim's compiler has an interpreter for its own language, so a `const` may call ordinary
-functions and the result is in the program. In Pasthon the compiler only folds arithmetic
-on constants: a `const` that calls a function is built at first use (§5.1), and an enum
-field's value can't call one at all (#257). To look at: what Nim runs while compiling and
-what it refuses (C calls, files, endless loops), and what it costs in compile time and
-compiler size; how Zig's `comptime`, D's CTFE, C++'s `constexpr` and Rust's `const fn`
-draw the line; and what it would give Pasthon: enum fields and `case` labels from
-functions, tables in the program instead of built at first use (speed is a goal), checks of
-literals such as regular expressions when compiling. And how: an interpreter over the
-checked tree or the IR (#183), or building and running the code on the host, which doesn't
-work when cross-compiling. To be discussed with the user before anything is built.
-
-Findings, 2026-12-19 (an agent; rough counts over our code and the ports, tests included):
-- Four places decide what is known when compiling, and they disagree: `fixedValue` and
-  `fixedOf` in Typecheck.pst, `plainValue` and `fixedText` in Emit.pst. `Int32(5)` is right for
-  an enum's field and `E0817` for a directive. `const Bad = 1 div 0` passes `pst check`.
-- Of about 1,960 constants 929 cost nothing now, 247 are number conversions (a flag is tested
-  at each use), 299 are lists, maps and records without calls, 488 call something. Of those
-  about 29, in std and lib, are tables that an interpreter could make; most others are
-  generated, or use C or files.
-- Building a table once is cheap (a CRC table: 50,000 instructions); the cost is at each use:
-  a constant list in a loop took 38 instructions a round, a local one 15.
-- Nim, Zig, D, C++ and Rust refuse C calls and limit the work or its time in some way; the
-  complaints found are about time and memory. In none of the cases looked at would an
-  interpreter have removed one of our generators.
-
-Designs: (1) one evaluator in place of the four, and an error for a constant that can't be
-computed, as `1 div 0`; (2) with it, fixed lists and records as data in the program, which is
-#223 and runs no code (an estimated 300 to 600 lines); (3) with that, an interpreter for
-functions that only compute, where a value must be known (2,000 to 3,500 lines, and a second
-meaning of the language to keep equal); (4) that for every constant, falling back to first
-use, which is hidden. The agent recommends 1 and 2, and 3 to be looked at again when the IR of
-#183 exists; its work would use that of 2. To be decided by the user.
-
-2026-12-19, the user: set aside for later. The reason to look at Nim: people will find
-expressions for constants that need evaluating, and will be frustrated if the rules are this
-simple. So counts of present code, which was written around the limits, say little here. The
-proposal put to the user, to start from when it comes up again: where a value must be known
-while compiling (an enum's field, a directive's argument, a `case` label), any routine that
-only computes may be called, without a mark on it; not files, C, `unsafe` or output; with a
-limit on the steps; first fixed lists and records as data (#223), then an evaluator.
-
-2026-12-27, the user, asked whether a routine may be called where the value must be known: "i think we just did this for constants", so by making it at first use (#223). Where the compiler does it: later.
-Decided with the user that day: a constant that the compiler can work out, and that has no valid value, as `Bad = 1 div 0`, is an error when compiling (it passes `pst check` now).
 
 ### #301 What SPEC planned for editors and isn't built
 
@@ -2415,6 +2341,87 @@ The result is a proposal: the units, the order to split them off in, and what st
 the same programs, byte for byte. Not at the same time as #493, which changes `Lower.pst` a lot.
 
 ## Closed
+
+### #223 Lists and records as constants of enum fields and directive arguments
+
+language · request · reported 2026-12-17, by the user, while deciding #217 · closed 2026-12-27: done
+
+An enum's fields (#217) and a directive's arguments (§5.3, E0817) take constants of the
+simple types only: numbers, `Boolean`, `Char`, `String` and enum members. A list or
+record constant is built the first time it is used (§5.1), which a table per field and
+a directive's argument, both read without running code, don't fit. Asked for: list and
+record constants made at compile time, in read-only data as strings are, so that an
+enum's field can be a `List[String]` or a `Rgb` record, and a directive can take a list
+(`linkStatic(["z"])` does, as its one special case) or a record.
+
+2026-12-17, the minimalism study: user-declared directives have 0 declarations in real
+code, against 279 compiler lines, the most of any feature measured; don't grow them ahead
+of a user.
+
+The user, 2026-12-18: this waits for #268, the investigation of what Nim runs while
+compiling, as that may change how it is built.
+
+2026-12-19: #268 is set aside for later, and this with it.
+
+2026-12-27, the user, asked whether to build it: "what would it take to allow in an enum field what is allowed in a const?" An answer from the code: a field of which each value is known when compiling
+stays the table it is; any other becomes a constant that nobody sees, a list with the value of each member by place, made at its first use as §5.1 says (`Lower.built`). Then a list, a record, a
+function and a call all work, threads and `E0819` included, and nothing runs while compiling. Tried by hand with such constants: right, also from four jobs at once.
+
+Decided with the user, 2026-12-27, and done: a field of an enum holds what a constant can, also a function (SPEC §4.3). `E0824` is gone. Lists as the arguments of directives stay out: nobody has needed them. `Axis` of
+`examples/lumen` has its direction as a field now, which was a `case` that gave three records.
+
+### #268 Investigate: running more of a program while compiling, as Nim does
+
+language · design · requested 2026-12-18, by the user, while deciding #257 · closed 2026-12-27: not needed
+
+Nim's compiler has an interpreter for its own language, so a `const` may call ordinary
+functions and the result is in the program. In Pasthon the compiler only folds arithmetic
+on constants: a `const` that calls a function is built at first use (§5.1), and an enum
+field's value can't call one at all (#257). To look at: what Nim runs while compiling and
+what it refuses (C calls, files, endless loops), and what it costs in compile time and
+compiler size; how Zig's `comptime`, D's CTFE, C++'s `constexpr` and Rust's `const fn`
+draw the line; and what it would give Pasthon: enum fields and `case` labels from
+functions, tables in the program instead of built at first use (speed is a goal), checks of
+literals such as regular expressions when compiling. And how: an interpreter over the
+checked tree or the IR (#183), or building and running the code on the host, which doesn't
+work when cross-compiling. To be discussed with the user before anything is built.
+
+Findings, 2026-12-19 (an agent; rough counts over our code and the ports, tests included):
+- Four places decide what is known when compiling, and they disagree: `fixedValue` and
+  `fixedOf` in Typecheck.pst, `plainValue` and `fixedText` in Emit.pst. `Int32(5)` is right for
+  an enum's field and `E0817` for a directive. `const Bad = 1 div 0` passes `pst check`.
+- Of about 1,960 constants 929 cost nothing now, 247 are number conversions (a flag is tested
+  at each use), 299 are lists, maps and records without calls, 488 call something. Of those
+  about 29, in std and lib, are tables that an interpreter could make; most others are
+  generated, or use C or files.
+- Building a table once is cheap (a CRC table: 50,000 instructions); the cost is at each use:
+  a constant list in a loop took 38 instructions a round, a local one 15.
+- Nim, Zig, D, C++ and Rust refuse C calls and limit the work or its time in some way; the
+  complaints found are about time and memory. In none of the cases looked at would an
+  interpreter have removed one of our generators.
+
+Designs: (1) one evaluator in place of the four, and an error for a constant that can't be
+computed, as `1 div 0`; (2) with it, fixed lists and records as data in the program, which is
+#223 and runs no code (an estimated 300 to 600 lines); (3) with that, an interpreter for
+functions that only compute, where a value must be known (2,000 to 3,500 lines, and a second
+meaning of the language to keep equal); (4) that for every constant, falling back to first
+use, which is hidden. The agent recommends 1 and 2, and 3 to be looked at again when the IR of
+#183 exists; its work would use that of 2. To be decided by the user.
+
+2026-12-19, the user: set aside for later. The reason to look at Nim: people will find
+expressions for constants that need evaluating, and will be frustrated if the rules are this
+simple. So counts of present code, which was written around the limits, say little here. The
+proposal put to the user, to start from when it comes up again: where a value must be known
+while compiling (an enum's field, a directive's argument, a `case` label), any routine that
+only computes may be called, without a mark on it; not files, C, `unsafe` or output; with a
+limit on the steps; first fixed lists and records as data (#223), then an evaluator.
+
+2026-12-27, the user, asked whether a routine may be called where the value must be known: "i think we just did this for constants", so by making it at first use (#223). Where the compiler does it: later.
+Decided with the user that day: a constant that the compiler can work out, and that has no valid value, as `Bad = 1 div 0`, is an error when compiling (it passes `pst check` now).
+
+Decided with the user, 2026-12-27: closed. A call in the value of an enum's field works by making it at first use (#223), so nothing runs while compiling. A `case` label and the argument of a directive still take
+only what the compiler knows by itself. Done with it: a constant that can't have a value is `E0300` (SPEC §5.1), and one evaluator, `fixedOf`, in place of three of the four: `plainValue` stays, as it asks something else,
+what is cheap to compute at each use.
 
 ### #402 Investigate: destructuring in a `case`
 

@@ -4605,6 +4605,7 @@ function isCalm(self: Lowering, e: Expr, calls: Boolean := false): Boolean
             let t := l.typeOfExpr(x.target)
             if t = noneT() or t is TypeValueT(_) then
                 return if l.refSym(x.name.span) is Some(sym) then self.isReady(sym) else false
+            if l.kind(t) = "enum" and not self.isReadyField(x) then return false
             return self.isCalm(x.target, calls: calls)
         Deref(x):
             return self.isCalm(x.target, calls: calls)
@@ -4672,6 +4673,13 @@ function isReady(self: Lowering, sym: ref Symbol): Boolean
         return cd.value.atomValue() and not (cd.value.unparen() is Name(_)) and not self.putInUnion(sym, cd)
     return false
 
+{ Whether the enum's field that `x` reads is there without making it first. }
+function isReadyField(self: Lowering, x: FieldAccess): Boolean
+    let l := self.l
+    if l.env.fixedOf(x, l.at.file).kind <> "" then return true
+    let owner := l.typeOfExpr(x.target).namedSym().value()
+    return l.env.isTable(owner, field: l.env.fieldNamed(owner, x.name.name))
+
 { Whether the constant `sym` is a `cast` of a literal, as `NullPointer` is: its bits, made where it
   is used. }
 function castOfLiteral(self: Lowering, sym: ref Symbol, cd: ConstDecl): Boolean
@@ -4716,7 +4724,7 @@ function readHere(self: ref Lowering, e: Expr): Reading
             if t = noneT() or t is TypeValueT(_) then
                 return Reading(v: self.symbol(l.refSym(x.name.span).value(), l.typeOfExpr(e), x.name.span))
             if l.isCRecord(t.unboxed()) then return self.fromC(e)
-            if l.kind(t) = "enum" then return Reading(v: self.enumField(x, l.typeOfExpr(e)))
+            if l.kind(t) = "enum" then return self.enumField(x, l.typeOfExpr(e))
             return self.fieldOf(x, l.typeOfExpr(e))
         Deref(x):
             let t := l.typeOfExpr(e)
@@ -4927,21 +4935,25 @@ function fieldOf(self: ref Lowering, x: FieldAccess, want: Type): Reading
     return Reading(v: kept, own: l.managed(want))
 
 { `m.code`, the field of type `want` of the member `m` of an enum (SPEC §4.3): known where the
-  member is, else read from the table of the field. It is never counted. }
-function enumField(self: ref Lowering, x: FieldAccess, want: Type): Integer
+  member is, else read from the table of the field, or, if a value has to be made, from the list of them, which is
+  built as a constant is. }
+function enumField(self: ref Lowering, x: FieldAccess, want: Type): Reading
     let l := self.l
     let known := l.env.fixedOf(x, l.at.file)
-    if known.kind = "string" then return self.data(l.literal(known.s))
-    if known.kind <> "" then return self.f.constant(l.fixedBits(known, want), tyOf(want))
+    if known.kind = "string" then return Reading(v: self.data(l.literal(known.s)))
+    if known.kind <> "" then return Reading(v: self.f.constant(l.fixedBits(known, want), tyOf(want)))
     let owner := l.typeOfExpr(x.target).namedSym().value()
-    var table := ""
-    for f in l.env.decl(owner).fields do
-        if f.name = x.name.name and f.sym is Some(sym) then
-            table := l.fieldTable(owner, field: sym, t: want)
+    let field := l.env.fieldNamed(owner, x.name.name)
+    if l.env.isTable(owner, field) then
+        let table := l.fieldTable(owner, field, want)
+        let i := self.value(x.target)
+        let size := l.sizeLog(want)
+        let n := memoryAt(Memory.Block, size: size, signed: want.isInt() and want.intSigned(), scale: size)
+        return Reading(v: self.put(Op.Load, l.borrowedTy(want), x: self.data(table), y: i, n: n))
     let i := self.value(x.target)
-    let size := l.sizeLog(want)
-    let n := memoryAt(Memory.Block, size: size, signed: want.isInt() and want.intSigned(), scale: size)
-    return self.put(Op.Load, l.borrowedTy(want), x: self.data(table), y: i, n: n)
+    let all := builtin("List", [want])
+    let made := self.built(field, owner.file, all, make: () => self.listOf(l.env.fieldExprs(owner, field), all))
+    return self.part(Reading(v: made), all, want, self.elementPlace(want), index: i)
 
 { The element that `x` names, of type `want`. The list is computed before the index, unless
   it is a place that the index can't change. }
@@ -5697,7 +5709,7 @@ function symbol(self: ref Lowering, sym: ref Symbol, t: Type, span: Span): Integ
             let v := if l.managed(t) then self.read(cd.value).v else self.value(cd.value)
             l.at := outer
             return v
-        return self.built(sym, cd, t)
+        return self.built(sym, sym.file, t, make: () => self.coerce(cd.value, t))
     if self.pinned.length() > 0 and self.pinned.get(sym.id) is Some(i) then
         return self.put(Op.Load, l.borrowedTy(t), x: Integer(self.now[i]), n: l.placeAt(t))
     if self.aliases.length() > 0 and self.aliases.get(sym.id) is Some(s) then return self.readSpot(s, t)
@@ -5713,14 +5725,14 @@ function symbol(self: ref Lowering, sym: ref Symbol, t: Type, span: Span): Integ
     self.missing(span, "{sym.describe()} as a value")
     return self.f.constant(0)
 
-{ The value of the constant `sym`, which is built at its first use and kept in the word
+{ The value of the constant `sym` of `file`, or of the field `sym` of an enum, which `make` builds at its first use and which is kept in the word
   `const/ID`; `const?/ID` says that it is there. A counted one also gets its place in the
   order of building, for the end of the program (`Emit::rtConsts`).
   In a program with threads each has these words for itself. Of a constant that all of them may
   have (`sharedConst`) the first thread that needs it builds the value, which isn't counted from
   then on, and puts it in the word `const/ID` that all share; the others wait for that, and take
   it from there. }
-function built(self: ref Lowering, sym: ref Symbol, cd: ConstDecl, t: Type): Integer
+function built(self: ref Lowering, sym: ref Symbol, file: String, t: Type, make: function(): Integer): Integer
     let l := self.l
     let f := self.f
     let value := f.row(Op.ThreadWord, Ty.Address, n: f.text("const/{sym.id}"))
@@ -5736,12 +5748,12 @@ function built(self: ref Lowering, sym: ref Symbol, cd: ConstDecl, t: Type): Int
         let state := f.row(Op.Global, Ty.Address, n: f.text("const?/{sym.id}"))
         let there := self.join()
         if shared then
-            let make := self.join()
-            self.branch(self.callRuntime("rt_const_begin", [state, self.data(l.cText(sym.name))], Ty.Int), there, make)
-            self.land(make)
+            let first := self.join()
+            self.branch(self.callRuntime("rt_const_begin", [state, self.data(l.cText(sym.name))], Ty.Int), there, first)
+            self.land(first)
         let outer := l.at
-        l.at := l.inFile(sym.file)
-        var v := self.coerce(cd.value, t)
+        l.at := l.inFile(file)
+        var v := make()
         l.at := outer
         if shared then
             if self.at >= 0 then
@@ -7230,10 +7242,14 @@ function newBlock(self: ref Lowering, desc: String, vs: List[Integer]): Integer
 function listOf(self: ref Lowering, x: ListLit, t: Type): Integer
     let l := self.l
     if x.items.length() = 0 then return self.copied(self.data(l.staticList(t)), 0)
+    return self.listOf(x.items, t)
+
+function listOf(self: ref Lowering, items: List[Expr], t: Type): Integer
+    let l := self.l
     let item := t.arg0()
     let count := self.held.length()
     var vs: List[Integer] := []
-    for e in x.items do
+    for e in items do
         let v := self.coerce(e, item)
         vs.add(v)
         self.hold(Reading(v: v, own: l.managed(item)), item)

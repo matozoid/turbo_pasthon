@@ -88,6 +88,8 @@ program RandomPrograms
   out of bounds half of the time. The reference doesn't know those. An overflow that only a debug build stops at ends the program
   after what it was in has run its `defer`s, so then what the two builds write isn't compared.
 
+  If the seed gives 6 after `mod 13`, there is an enum whose fields hold lists and functions and what a call gives (SPEC §4.3).
+
   The case `build.random` does a few; after a change of a pass or of the registers, run it by
   hand with a few thousand. }
 
@@ -180,6 +182,8 @@ type
         { Whether it has variables of the `Bits` types. }
         { Whether a part of the values is made in a `calm`, some with a panic. }
         calms: Boolean := false
+        { Whether there is an enum with fields that are made at first use. }
+        carries: Boolean := false
         wraps: Boolean := false
         lines: List[String] := []
         { What can be read here. }
@@ -294,6 +298,16 @@ function expr(var self: Maker, ty: String, depth: Integer): String
             else: "freeze[{ty}]({self.expr(ty, d)})"
     if self.jobs and isSendable(ty) and self.roll(if self.inLoop > 0 then 60 else 12) = 0 then
         return "byJobs[{ty}]({self.roll(3)}, {self.job(ty)}, b: {self.job(ty)}, c: {self.job(ty)})"
+    if self.carries and self.roll(8) = 0 then
+        let tone := if self.roll(3) = 0 then "Tone.High" else "Tone({self.expr("Integer", d)} and 1)"
+        case ty of
+            "Integer":
+                return case self.roll(3) of
+                    0: "{tone}.number"
+                    1: "{tone}.made"
+                    else: "{tone}.turned({self.expr("Integer", d)})"
+            "String": return if self.roll(2) = 0 then "{tone}.name" else "{tone}.names[{self.expr("Integer", d)} and 1]"
+            else: pass
     if self.calms and not ty.startsWith("Result") and self.roll(8) = 0 then return self.calmed(ty, d)
     if self.blocks and self.roll(12) = 0 then return self.chosen(ty, d)
     if self.roll(8) = 0 then
@@ -2875,6 +2889,25 @@ const
             return if b then x else w
 
         """
+    { For a seed that gives 6 after `mod 13`. }
+    Tones = """
+        type
+            Tone = enum
+                number: Integer
+                made: Integer := tripled(5)
+                name: String := "tone"
+                names: List[String]
+                turned: function(Integer): Integer := n => n xor 21
+            of
+                Low(number: 7, names: ["low", "deep"])
+                High(number: -2, made: tripled(2), name: "h\{1 + 1}", names: ["high", "h\{tripled(1)}"], turned: tripled)
+
+        """
+    Toning = """
+        function tripled(n: Integer): Integer
+            return n xor n shl 1
+
+        """
     { For a seed that gives 4 after `mod 11`. An overflow, which only a debug build finds, ends the program. }
     Calming = """
         function calmly[T](r: Result[T, Panic], other: T): T
@@ -3200,6 +3233,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
         newer: seed mod 5 = 4,
         shares: seed mod 10 = 7 or seed mod 10 = 9,
         calms: seed mod 11 = 4,
+        carries: seed mod 13 = 6,
         wraps: seed mod 3 > 0 and (seed mod 10 = 2 or seed mod 10 = 6),
     )
     for t in [
@@ -3212,6 +3246,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
         "",
     ] do
         m.line(0, t)
+    if m.carries then m.line(0, Tones)
     let ownText := seed mod 7 = 5
     if ownText then
         m.line(0, ColorText)
@@ -3232,6 +3267,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
         m.line(0, Purses)
     if m.shares then
         m.line(0, Sharing)
+    if m.carries then m.line(0, Toning)
     if m.calms then
         m.line(0, Calming)
         if m.blocks then

@@ -18,6 +18,10 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
 - **`defer` and `destroy` also run when the program ends with a panic or with `halt`** (SPEC §7.8, §11.1), on Linux and on Windows. What they
   do is done after the text of the panic. A program that called its own cleaning up before `halt` as well as in a `defer` now does it twice, so take the
   first away. A test that compares what a program writes as it panics or halts may have to be recorded again.
+- **A constant that can't have a value is an error when compiling** (SPEC §5.1): `Bad = 1 div 0` and `Over = Int32(2000000000) * 4` are `E0300`. They
+  were a panic at the first use, or in a release build a number that was cut off. For a hash that has to wrap, compute with `Bits32` or `Bits64`.
+- **A field of an enum holds what a constant can** (#223, SPEC §4.3): also a list, a record, a function, and what a call gives. Nothing has to
+  change. `E0824` is gone, and `E0817` is for directives only.
 - A stack that is full (`P0013`) and memory that can't be trusted (`P0014`, `P0016`, `P0017`) still end the program at once.
 
 ## The standard units

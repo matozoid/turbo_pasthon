@@ -1042,6 +1042,23 @@ const
 let back := d.opposite
 ```
 
+A field can hold what a constant can (§5.1): also a list, a record or a function, and a value that a
+routine gives.
+
+```pascal
+type
+    Planet = enum
+        names: List[String]
+        color: Rgb
+        weight: Real
+        greet: function(String): String := (s) => "hello {s}"
+    of
+        Earth(names: ["Earth", "Terra"], color: Rgb(r: 0, g: 0, b: 255), weight: weightOf(1.0))
+        Mars(names: ["Mars"], color: Rgb(r: 255, g: 0, b: 0), weight: weightOf(0.107))
+
+for name in planet.names do writeln(planet.greet(name))
+```
+
 There is no lookup from a value to a member, nor from a name. A loop over the members does it:
 `for s in Status do if s.code = n then return Some(s)`.
 
@@ -1060,31 +1077,34 @@ The fields of an enum:
 - A field is declared as that of a record is (§4.4), with a type and, if it has them, a
   default, `export`, directives and a doc comment. Without `export` it is private to the unit
   (`E0321`).
-- Its type is a number, `Boolean`, `Char`, `String` or an enum, which can be the enum itself
-  (`E0824`). Those are the types that the arguments of a directive can have (§5.3).
+- Its type is any that a constant can have, also one with the enum itself in it: nothing in it may be a
+  `ref` through which a value could be changed (`E0819`, §5.1).
 - A field is read on a member: `m.code`. `Status.code` names no member (`E0100`). It can't be
   assigned (`E0340`) or passed as `var` (`E0341`).
-- `Status.Error.code` is a constant, so it can be the value of a constant, a `case` label and
-  the argument of a directive.
+- `Status.Error.code` can be the value of a constant. If it is known when the program is compiled, it
+  can also be a `case` label (`E0605`) and the argument of a directive (`E0817`).
 - An enum that has a field meets a trait that requires it (§4.10), where the field is visible,
   as a record does.
 - A member is still its place and nothing else. `Integer(m)`, `Status(n)`, `<`, `=`, `for`,
-  `inc`, `dec`, `BitSet`, hashing and `case` go by place, and a member takes a byte. Each field
-  is a table in the read-only data of the executable, indexed by place.
+  `inc`, `dec`, `BitSet`, hashing and `case` go by place, and a member takes a byte.
+- A field of which every value is known when the program is compiled is a table in the read-only data
+  of the executable, indexed by place. Any other is made as a constant is (§5.1): at its first use,
+  for all members at once, and kept.
 
 The values of the members:
 
 - A member gives each field without a default a value, once (`E0512`) and by name (`E0513`),
   also when there is only one field. `var` on a value is `E0522`, and a name that is no field
   `E0320`.
-- A value, and a default, is known when the program is compiled (`E0817`). It is a literal, a
-  member of an enum, a constant with such a value, a field of a member of another enum, or
-  arithmetic, comparisons and conversions (§9.1) on those: `2.0 * Pi`, `Int32(5)`,
-  `Byte(100 + 100)`. They give what they give when the program runs. A call and text with
-  placeholders aren't known then.
+- Known when the program is compiled are a literal, a member of an enum, a constant with such a value,
+  a field of a member of another enum with one, and arithmetic, comparisons and conversions (§9.1) on
+  those: `2.0 * Pi`, `Int32(5)`, `Byte(100 + 100)`. They give what they give when the program runs. A
+  call, text with placeholders, a list, a record and a function aren't.
+- A function is written there, as a routine's name or a lambda, as in a constant (`E0819`).
 - A value of the wrong type, or that doesn't fit its type in the field or on the way there
-  (`Byte(300)`, `Int32(2000000000) * 4`), is `E0300`.
-- It can name a member of its own enum, but can't read the fields of its own enum (`E0825`).
+  (`Byte(300)`, `Int32(2000000000) * 4`), is `E0300`, and so is a division by zero.
+- It can name a member of its own enum, but can't read the fields of its own enum (`E0825`), nor by way of
+  another enum's field (`E0312`). A lambda can, as it runs later.
 
 An enum written with `enum` has at least one field (`E0822`), as one without is written
 `(A, B)`, and at least one member (`E0823`).
@@ -2579,6 +2599,8 @@ When the value is made:
   another that needs it meanwhile waits. If making it waits for a thread that needs that same
   constant, the program panics (`P0015`). A constant that holds a `ref` or a function is
   made in each thread that uses it, and released at that thread's end.
+- A constant whose value can be known when the program is compiled, but that has none, is `E0300`:
+  `Bad = 1 div 0`, `Over = Int32(2000000000) * 4`. What `and` and `or` don't compute doesn't count.
 - An embedded file is data in the executable, and using it costs nothing.
 - Changing a copy of a constant leaves the constant as it is, as for any value (§4.6).
 - When the program ends normally, not by `halt` or a panic, the constants that were made are
@@ -7974,14 +7996,13 @@ Directives, constants, enums and platform files.
 | `E0814` | a directive with `@` or in brackets, as other languages write it (§5.3); fix: without them |
 | `E0815` | a directive on a line above a `let`, or above a routine or test of a program, where it would be a call (§5.3); fix: on the line of the declaration |
 | `E0816` | a directive on something that it isn't for (§5.3), such as `linkStatic` on a unit, `symbol` on a routine that isn't external (§10.1) or `frozen` on a `var` |
-| `E0817` | the argument of a directive, or the value of an enum member, isn't known when the program is compiled (§5.3, §4.3) |
+| `E0817` | the argument of a directive isn't known when the program is compiled (§5.3) |
 | `E0818` | `linkStatic` names a library that no unit in use declares (§10.1) |
 | `E0819` | a constant that holds a `ref`, `Weak`, `Ptr` or `Pointer`, through which every routine could change it, or a function that isn't written in it as a routine's name or a lambda, as it could keep one (§5.1) |
 | `E0820` | the file of an `embed` constant can't be read, or isn't UTF-8 for a `String` (§5.1) |
 | `E0821` | the platform files of a unit don't export the same (§3.5) |
 | `E0822` | an enum written with `enum` that has no fields: write `(A, B)` (§4.3) |
 | `E0823` | an enum written with `enum` that has no members (§4.3) |
-| `E0824` | a field of an enum with a type other than a number, `Boolean`, `Char`, `String` or an enum (§4.3) |
 | `E0825` | the value of an enum member reads a field of its own enum (§4.3) |
 | `E0826` | arguments that don't fit the parameters of a directive (§5.3); for `linkStatic` and `runPath`, no list of strings (§10.1) |
 | `E0827` | one directive twice on a declaration (§5.3) |
