@@ -2235,12 +2235,14 @@ decide before one that strangers can reach; and only where a program asks for it
 2026-12-26, the user: it always bothered them that in Pasthon nothing can be done about a panic, while in Java almost nothing can end a running program: everything can be caught, and
 the worst errors can be caught at a high level, to do something about them. So this isn't left as it is; the form is to be decided with the user.
 
-2026-12-26, asked for by the user: a proposal, docs/catching-panics.md. One routine, `catchPanic(f)`, gives a `Result[T, Panic]`; `defer` and `destroy` run on a panic that is
-caught; one that isn't ends the program as now. Waits for the user's three answers at its end.
+2026-12-26, asked for by the user: a proposal. One routine, `catchPanic(f)`, gives a `Result[T, Panic]`; `defer` and `destroy` run on a panic that is
+caught; one that isn't ends the program as now. 
 
 2026-12-26, the user on the form: it should be a feature of the language, as `try` is, and not a routine. Not `catch`, which sounds as if it belongs with `try`, but
 `unpanic`, `calm` or `pacify`, as calm is the opposite of panic. Claude recommends `calm e`, a `Result[T, Panic]`: without a lambda, so it needs no #513, and a `calm` around what
-changes a variable of the routine is an error. Not decided yet; docs/catching-panics.md still has the routine.
+changes a variable of the routine is an error.
+
+Decided with the user, 2026-12-26: `calm`, with one `Result[T, E | Panic]` for both kinds of error, and a trial on the branch `calm-trial`: docs/calm.md.
 
 ### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
 
@@ -2423,8 +2425,7 @@ let r := run(() => 3 + 4)          { E0300: expected no value (the lambda is a p
 ```
 
 With both there, each lambda without parameters takes the second, in whichever order they are declared, also if a `Result[Integer, String]` is expected. A lambda
-whose body gives a value fits only the first; one that calls a procedure fits only the second (`E0306` with the first alone). `catchPanic` (docs/catching-panics.md)
-needs both.
+whose body gives a value fits only the first; one that calls a procedure fits only the second (`E0306` with the first alone). 
 
 ## Closed
 
