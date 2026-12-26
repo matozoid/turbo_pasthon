@@ -4387,16 +4387,26 @@ let sizes := for f in files do case f.fileInfo() of
     Err(_): continue
 ```
 
-**Several loops.** With more than one `for` before the `do`, each runs once for every item of
-those before it, and sees their variables:
+**Several loops.** One `for` can have several parts, with a comma between them. Each part runs once
+for every item of those before it, and sees their variables. It makes one list, however many parts it has:
 
 ```pascal
+let words := for line in lines, w in line.split(" ") do w      { [a, b, c] }
+let table := for y := 1 to 3, x := 1 to 3 do x * y
 let pairs := (
-    for a in xs
-    for b in neighbours(a)
+    for a in xs,
+        b in neighbours(a)
     do if a < b then Pair(first: a, second: b)
 )
 ```
+
+A `for` as the body of another gives a list of lists: each `for` is one list.
+
+```pascal
+let words := for line in lines do for w in line.split(" ") do w   { [[a, b], [c]] }
+```
+
+The parts don't go side by side: `for a, b in zip(xs, b: ys)` does that.
 
 **Loops that can fail.** Over an iterator whose items can fail to be read (§4.14), the value
 is a `Result`: the list in an `Ok`, or the `Err` of the first item that can't be read, which
@@ -4417,8 +4427,12 @@ makes empty gets warning `W0806` from `pst check`, with a fix to `let xs := for 
 
 The loops:
 
-- A `for` in the expression is any loop head of §7.5: `x in e`, `k, v in m`, `i := a to b`,
-  `i := a downto b`. Only the expression takes more than one.
+- A part is any loop head of §7.5: `x in e`, `k, v in m`, `i := a to b`, `i := a downto b`. A comma
+  before the `in` stands between the variables of one part, and one after it starts the next:
+  `for k, v in m, x in v do`. Only the expression takes more than one part; in a statement that is
+  `E0040`, as `break` would have two meanings there.
+- Until v0.21 each part had a `for` of its own, `for a in xs for b in ys do e`. That still works, with
+  warning `W0825` and a fix, and will be an error.
 - The value is a new `List[T]`, `T` being the type of the expression after `do`, in the order
   of the loops. It is what these statements build, so the loop variables are new `let`
   bindings and the loop goes over a snapshot of its source (§4.14):
@@ -7096,7 +7110,8 @@ bracket, or have a space before them, as in `f((x))` and `a * (b)`:
 
 - It gets no comma after the last item. Without commas in it, it is broken before each `and`
   and `or` of its own level.
-- A `for` expression is also broken before each `for` after the first, and before `do`.
+- A `for` expression is also broken after the comma of each part, where the next part goes a level
+  deeper, and before `do`.
 - A chain of calls, as `(xs.sorted().first())`, without operators of its own, is broken
   before the dot of each call: what it starts from on the first line, and each call on one of
   its own, a level deeper. A chain broken anywhere before a dot of its own is kept so, and one
@@ -7635,9 +7650,9 @@ ifStmt       = "if" expr "then" body { "else" "if" expr "then" body } ["else" bo
                                        (* no NEWLINE is needed between a simpleStmt and "else" *)
 whileStmt    = "while" expr "do" body ;
 repeatStmt   = "repeat" block "until" expr NEWLINE ;
-forStmt      = ["try"] forHead "do" body ;                                  (* try for, §7.5 *)
-forHead      = "for" IDENT ":=" expr ("to" | "downto") expr
-             | "for" loopName { "," loopName } "in" expr ;
+forStmt      = ["try"] "for" forPart "do" body ;                            (* try for, §7.5 *)
+forPart      = IDENT ":=" expr ("to" | "downto") expr
+             | loopName { "," loopName } "in" expr ;
 caseStmt     = "case" expr "of" NEWLINE INDENT caseArm { caseArm } DEDENT ;
 caseArm      = labels ":" oneOrBlock ;
 labels       = label { "," label } | "else" ;
@@ -7676,7 +7691,7 @@ lambdaParam  = ["var"] loopName ;
 ifExpr       = "if" expr "then" branch { "else" "if" expr "then" branch } ["else" branch] ;
 branch       = expr | "return" [expr] | "continue" | "break"      (* leaving: in a rhs, §9.3 *)
              | NEWLINE valueBlock ;                    (* in a rhs, else on a new line, §9.3 *)
-forExpr      = forHead { forHead } "do" expr ;                                       (* §9.4 *)
+forExpr      = "for" forPart { "," forPart } "do" expr ;                             (* §9.4 *)
 ```
 
 **Right sides.** After `:=` and `return` more is possible than elsewhere, because the line can
@@ -7982,6 +7997,7 @@ run` or `pst test`.
 | `W0821` | a `var` that only copies a field, or what an `Option` or another variant holds, is changed and is put back into it (§6.2); fix: change the field itself, `var self.buffer`, or name its place, `o is Some(var l)` |
 | `W0822` | a routine that calls itself on every way through it, so that it never ends (§6.7), often as its name hides one of a unit in `uses` that was meant: another name for it, or the unit before the call |
 | `W0824` | `value()` of an `Option` or `Result` after a check that has asked whether it holds a value (§9.3): the check can give the value, `let x := if o is Some(v) then v else return 0`; fix where a name for it is there already |
+| `W0825` | a `for` in place of the comma between the parts of a `for` expression, the form of v0.21 and before (§9.4); fix: the comma |
 
 ---
 

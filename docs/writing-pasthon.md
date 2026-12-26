@@ -575,8 +575,11 @@ Not a `let` for each step only to make lines short.
   `Integer`, whose overflow a debug build finds. A set of flags is a `BitSet[Flag]`, not a
   `Bits64` with masks.
 - A list made from another is a `for` expression: `for x in xs do x * 2`. An `if` without
-  `else` in it leaves items out (*Expressions first*, above). There is no `map` or
-  `filter`.
+  `else` in it leaves items out (*Expressions first*, above). There is no `map`, `filter` or
+  `flatMap`. Does each item give several, for one flat list? Then write the second loop after a comma:
+  `for line in lines, w in line.split(" ") do w`. Should they stay apart, as a list of lists? Then
+  the second `for` is the body: `for line in lines do for w in line.split(" ") do w`. Two lists side by
+  side are neither: `for a, b in zip(xs, b: ys) do`.
 - An `Option` or `Result` isn't its value. Unwrap it with `if`: `if o is Some(v) then`,
   `if r is Ok(v) then` or `if r is Err(e) then` names the value in the `then` branch only,
   and `and` can add more (`if a is Some(x) and b is Some(y) then`). A `while` does so for

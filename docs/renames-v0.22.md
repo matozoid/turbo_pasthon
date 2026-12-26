@@ -18,6 +18,8 @@ run in the program's own directory. A program on an older release first goes to 
 - **`W0824`**, new: `o.value()` after a check that could have given the value (#477). `if o is None then return 0` and then `let n := o.value()` is
   `let n := if o is Some(v) then v else return 0`. ApplyFixes does those where the value has a name already; the others it leaves, and the
   warning names the form. A large program can have some hundreds.
+- **`W0825`**, new: the parts of a `for` expression have a comma between them (#488), `for a in xs, b in f(a) do e`, and no `for` of their own.
+  The old form still works; ApplyFixes writes the comma, and `NEW fmt` lays out those over several lines.
 - **`W0821`** also says it now of what an `Option` or another variant holds (#476): `if o is Some(l) then`, a copy of `l` that is changed and put
   back, is `if o is Some(var l) then`. With a fix.
 - **`try` of an `Option` in a test** fails the test on a `None` (#478), so a test needs no `.value()` for it.

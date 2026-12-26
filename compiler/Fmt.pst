@@ -28,6 +28,11 @@ type
         open: Integer
         { Whether the group that this bracket opens is printed one item per line. }
         explode: Boolean
+        { For a comma in the head of a `for` loop or expression, before its `do`: it separates
+          no items. With `part`, a new part of the `for` starts after it; else it stands between
+          the variables of one. }
+        inHead: Boolean := false
+        part: Boolean := false
         { The comments on lines of their own just before it (inside brackets). }
         before: List[String]
         { The comment after it on its line, or "". }
@@ -184,7 +189,34 @@ function atomsOf(ts: List[Token]): List[Atom]
             atoms[o].close := n
             atoms[n].open := o
         i := i + 1
+    atoms.markHeads()
     return atoms
+
+{ Marks the commas in the heads of `for` loops and expressions (`Atom.inHead`). }
+procedure markHeads(var self: List[Atom])
+    { For each bracket that is open: 0 outside a head, 1 at the variables of a part, 2 after them. }
+    var states := [0]
+    for k := 0 to self.length() - 1 do
+        let top := states.length() - 1
+        let kind := self[k].kind
+        if kind.isOpener() then
+            states.add(0)
+        else if kind.isCloser() then
+            if top > 0 then states.removeLast()
+        else if kind = TokenKind.KwFor then
+            states[top] := 1
+        else if kind = TokenKind.KwDo then
+            states[top] := 0
+        else if states[top] = 1 and (kind = TokenKind.KwIn or kind = TokenKind.Assign) then
+            states[top] := 2
+        else if states[top] > 0 and kind = TokenKind.Comma then
+            self[k].inHead := true
+            self[k].part := states[top] = 2
+            states[top] := 1
+
+{ Whether atom `k` is a comma between the items of its group. }
+function separates(self: List[Atom], k: Integer): Boolean
+    return self[k].kind = TokenKind.Comma and not self[k].inHead
 
 { Attaches comment `c`, inside the logical line of `self` or after it, to an atom. A
   `{ }` comment with an atom after it on the line it ends on stays in front of that atom. }
@@ -535,7 +567,7 @@ function itemCount(self: List[Atom], o: Integer): Integer
     while k < c do
         if self[k].close >= 0 then
             k := self[k].close
-        else if self[k].kind = TokenKind.Comma then
+        else if self.separates(k) then
             n := n + 1
         k := k + 1
     if c - 1 > o and self[c - 1].kind <> TokenKind.Comma then
@@ -564,7 +596,7 @@ function worth(
         let k := self[i].kind
         if ifs and (k = TokenKind.KwElse or k = TokenKind.KwThen) then
             return true
-        if self[i].close >= 0 or k.splits(clauses: clauses) or k = TokenKind.Pipe then
+        if self[i].close >= 0 or k.splits(clauses: clauses) or self[i].part or k = TokenKind.Pipe then
             return true
     return self.itemCount(g) > 1 or inside <= budget - 5
 
@@ -680,7 +712,7 @@ function isLogical(self: TokenKind): Boolean
     return self = TokenKind.KwAnd or self = TokenKind.KwOr
 
 { Whether a broken parenthesized expression is broken before a `self` token: `and` and
-  `or`, and in the `for` clauses of a `for` expression, `for` and `do`. An `if`
+  `or`, and in the head of a `for` expression, `for` and `do` (and after a comma: `Atom.part`). An `if`
   expression is broken by `renderIf`. }
 function splits(self: TokenKind, clauses: Boolean): Boolean
     return self.isLogical() or (clauses and (self = TokenKind.KwFor or self = TokenKind.KwDo))
@@ -745,7 +777,7 @@ function itemBounds(self: List[Atom], o: Integer): List[Integer]
     while start < c do
         if k < c and self[k].close >= 0 then
             k := self[k].close + 1
-        else if k < c and self[k].kind <> TokenKind.Comma then
+        else if k < c and not self.separates(k) then
             k := k + 1
         else
             out.add(start)
@@ -848,17 +880,23 @@ procedure explodeGroup(var self: Writer, var atoms: List[Atom], c: Integer, dept
             start := d
     else if paren and atoms.itemCount(o) <= 1 then
         var clauses := atoms.startsFor(o + 1)  { until the `do` }
+        let deep := if clauses then depth + 2 else depth + 1  { of a part after a comma }
         while start < c do
             if k < c and atoms[k].close >= 0 then
                 k := atoms[k].close + 1
-            else if k < c and (k = start or atoms.afterTry(k) or not atoms[k].kind.splits(clauses: clauses)) then
+            else if k < c and (
+                k = start
+                or atoms.afterTry(k)
+                or not (atoms[k].kind.splits(clauses: clauses) or (clauses and atoms[k - 1].part))
+            ) then
                 k := k + 1
             else
                 if k < c and atoms[k].kind = TokenKind.KwDo then
                     clauses := false
-                self.newline(depth + 1)
-                atoms.decide(start, stop: k, budget: budget)
-                self.renderSeq(var atoms, start, stop: k, depth: depth + 1)
+                let at := if atoms[start - 1].part then deep else depth + 1
+                self.newline(at)
+                atoms.decide(start, stop: k, budget: Width - 4 * at)
+                self.renderSeq(var atoms, start, stop: k, depth: at)
                 start := k
     else
         let trailing := c - 1 > o and atoms[c - 1].kind = TokenKind.Comma
@@ -880,7 +918,7 @@ procedure explodeGroup(var self: Writer, var atoms: List[Atom], c: Integer, dept
         while start < c do
             if k < c and atoms[k].close >= 0 then
                 k := atoms[k].close + 1
-            else if k < c and atoms[k].kind <> TokenKind.Comma then
+            else if k < c and not atoms.separates(k) then
                 k := k + 1
             else
                 self.newline(depth + 1)

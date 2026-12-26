@@ -5404,6 +5404,7 @@ function forExpr(self: ref TC, x: ForExpr, expected: Type): Type
         info.given := info.elem.known()
     self.fors.add(info)
     _ := self.stmt(x.loop)
+    self.oldParts(x)
     self.longBodies(x)
     info := self.fors[self.fors.length() - 1]
     self.fors.removeLast()
@@ -6217,7 +6218,8 @@ procedure loopForm(self: ref TC, s: Stmt, before: VarDecl)
             else:
                 pass
         if body.length() <> 1 or last.endLine <> head.line then return
-        line := "{line}{self.src.sub(head.start, end: last.end)} "
+        let written := self.src.sub(head.start, end: last.end)
+        line := if clauses = 0 then written else "{line}, {written.slice(3, stop: written.byteLength()).trimStart()}"
         clauses := clauses + 1
         s := body[0]
     var values: List[Expr] := []
@@ -6229,7 +6231,7 @@ procedure loopForm(self: ref TC, s: Stmt, before: VarDecl)
             return
         if self.addedTo(x, c.branches[0].body.stmts[0]) is Some(e) then
             values.add(e)
-            line := "{line}do if {self.text(cond)} then {self.text(e.exprSpan())}"
+            line := "{line} do if {self.text(cond)} then {self.text(e.exprSpan())}"
         if c.elseBody is Some(b) then
             if values.length() = 0 or b.stmts.length() <> 1 then return
             case self.addedTo(x, b.stmts[0]) of
@@ -6239,7 +6241,7 @@ procedure loopForm(self: ref TC, s: Stmt, before: VarDecl)
                 None: return
     else if self.addedTo(x, s) is Some(e) then
         values.add(e)
-        line := "{line}do {self.text(e.exprSpan())}"
+        line := "{line} do {self.text(e.exprSpan())}"
     if values.length() = 0 then return
     for v in values do
         if v.exprSpan().severalLines() then return
@@ -7863,6 +7865,22 @@ procedure longBranch(self: TC, x: BlockValue)
             "W0820",
             "this branch is a block of {lines} lines; a branch of more than {LongBranch} reads better as a routine of its own, called here",
         )
+
+{ W0825 for the `for` expression `x` if a part of it starts with a `for` in place of a comma (SPEC
+  §9.4). }
+procedure oldParts(self: TC, x: ForExpr)
+    if x.joins.length() = 0 then return
+    var edits: List[Edit] := []
+    for j in x.joins do
+        edits.add(Edit(span: self.src.span(j.start, end: j.start), text: ","))
+        let space := if self.src.sub(j.end, end: j.end + 1) = " " then 1 else 0
+        edits.add(Edit(span: self.src.span(j.end - 3, end: j.end + space), text: ""))
+    self.warn(
+        self.src.span(x.joins[0].end - 3, end: x.joins[0].end),
+        "W0825",
+        "the parts of a 'for' expression have a comma between them: 'for x in xs, y in ys do e'; a second 'for' is for a list in the list, after 'do'",
+        fixes: [Fix(description: "write commas", edits: edits)],
+    )
 
 { W0820 for each body or branch of the `for` expression `x` written as a block of more than
   `LongBranch` lines (SPEC §9.4). }

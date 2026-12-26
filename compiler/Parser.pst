@@ -2677,13 +2677,23 @@ function forStmt(self: ref State): Parsed[Stmt]
     if self.accept(TokenKind.KwTry) then
         tries := Some(start)
     let head := try self.forClause()
+    if self.at(TokenKind.Comma) then
+        return self.fail(
+            "E0040",
+            self.peek().span,
+            message: "only a 'for' expression, which gives a list, has several parts; here each loop is a statement of its own, the next one below 'do'. To go over two lists side by side: 'for a, b in zip(xs, b: ys)'",
+        )
     _ := try self.expect(TokenKind.KwDo, what: "'do'")
     let body := try self.stmtBody()
     return Ok(withBody(head, body, span: self.finish(start), tries: tries))
 
 { A loop head, `for x in e` or `for i := a to b`, as a `for` statement with an empty body. }
 function forClause(self: ref State): Parsed[Stmt]
-    let start := self.advance().span
+    return self.forPart(self.advance().span)
+
+{ A loop head after its `for`, or after the comma of the part before it, as a statement that
+  starts at `start`. }
+function forPart(self: ref State, start: Span): Parsed[Stmt]
     let first := try self.loopVar()
     if self.accept(TokenKind.Assign) then
         if first.name = "_" then
@@ -2736,12 +2746,18 @@ function withBody(head: Stmt, body: Block, span: Span, tries: Option[Span] := No
         else:
             return head
 
-{ `for` clauses, then `do` and the body: the loops that build the list (`ForExpr`). }
+{ `for` and its parts, with a comma between them, then `do` and the body: the loops that build the
+  list (`ForExpr`). A `for` in place of the comma is the old form (W0825). }
 function forExpr(self: ref State): Parsed[ForExpr]
     let start := self.peek().span
-    var heads: List[Stmt] := []
-    while self.at(TokenKind.KwFor) do
-        heads.add(try self.forClause())
+    var heads := [try self.forClause()]
+    var joins: List[Span] := []
+    while self.at(TokenKind.Comma) or self.at(TokenKind.KwFor) do
+        let before := self.last.span.point(atEnd: true)
+        let old := self.at(TokenKind.KwFor)
+        let word := self.advance().span
+        if old then joins.add(join(before, b: word))
+        heads.add(try self.forPart(if old then word else self.peek().span))
     _ := try self.expect(TokenKind.KwDo, what: "'do'")
     let before := self.forBlocks.length()
     let body := try self.forBody()
@@ -2753,7 +2769,7 @@ function forExpr(self: ref State): Parsed[ForExpr]
         inner := Block(span: loop.stmtSpan(), stmts: [loop])
     let blocks := self.forBlocks.slice(before, stop: self.forBlocks.length())
     self.forBlocks := self.forBlocks.slice(0, stop: before)
-    let x := ForExpr(span: span, id: self.newId(), loop: loop, blocks: blocks)
+    let x := ForExpr(span: span, id: self.newId(), loop: loop, blocks: blocks, joins: joins)
     if blocks.length() > 0 or loop.returnsIn() then
         let at := if blocks.length() > 0 then blocks[0] else span
         self.fors.add(PlacedFor(id: x.id, span: at, block: blocks.length() > 0))
