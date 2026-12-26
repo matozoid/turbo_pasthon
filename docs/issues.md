@@ -2409,11 +2409,11 @@ issues for what follows. No prover or model checker is installed on this machine
 
 The user, 2026-12-26: all four interest them, so the investigation looks at each.
 
-### #504 After the next release: the comma in the compiler's own `for` expressions
+### #504 After the next release: the comma in the compiler's own `for` expressions, and `W0825` an error
 
 cleanup · filed 2026-12-26, from #488
 
-v0.21 doesn't read `for p in paths, o in ...`, and it builds the compiler. So `select` in compiler/Link.pst (line 249) keeps the old form with its `W0825` until the release after it. When no program in use has the old form any more,
+v0.21 doesn't read `for p in paths, o in ...`, and it builds the compiler. So `select` in compiler/Link.pst fills its list with a loop and `append` until the release after it. When no program in use has the old form any more,
 `W0825` becomes an error.
 
 ### #505 Investigate: how a modern network stack is designed, with a fresh view
