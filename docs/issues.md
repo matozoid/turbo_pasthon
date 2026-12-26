@@ -2377,6 +2377,10 @@ Later, each when it is needed: a canvas that takes a list of drawing commands, m
 
 The way itself (each platform's own widgets, and a screen described from the state) is a proposal of the investigation; the user decides on it first.
 
+2026-12-26, after a look at widgetlink (docs/multiplatform-ui.md §7): what changes on the screen is a list of values, which a driver carries out, so that the display can also be another program. To take over from
+widgetlink's issues as well: lengths in half a line of text and not in pixels, boxes that share the space left and panels at an edge, a button that is activated and not clicked at a place, long lists that ask
+for the rows they show, and an accessible name.
+
 ### #496 A program with a window on Windows: no console, a manifest, an icon
 
 tooling · request · medium priority · filed 2026-12-26, from #57; needed by `Views`
@@ -2432,6 +2436,8 @@ A program for a browser runs on every device, without a store, a signature or an
   first, as it decides whether `Workers` can keep its interface.
 - **`Views`:** a driver that makes HTML elements, so that text, input methods and access are the browser's.
 
+2026-12-26, after a look at widgetlink (docs/multiplatform-ui.md §7): a page can show a program that runs elsewhere without this (#502), so this is only for programs that run in the page itself. It needn't come before arm64 (#500).
+
 ### #500 Building for arm64: Linux first, then macOS
 
 compiler · library · request · low priority until the runtime is in Pasthon · filed 2026-12-26, from #57
@@ -2469,6 +2475,24 @@ _ := t.compare(CInt(-3))
 ```
 
 Reading the field, `let f := t.compare`, is `E0907`, so the call has to be too, until such calls are allowed (the issue on function pointers above).
+
+### #502 `Views`: a display in the browser for a program that runs elsewhere
+
+library · request · medium priority · filed 2026-12-26, from #57; after #495
+
+The program runs on a server or on the user's own machine, and a page in the browser shows its screen: it gets the changes, makes HTML elements, and sends back what the user does. It needs no new
+target of the compiler, and gives a screen on every device with a browser. It is widgetlink's idea (`~/dev/widgetlink`), with the views of #495.
+
+Tried (docs/multiplatform-ui.md §7, on the branch `views-trial`): 171 lines of Pasthon and a page of 21 lines showed the program of the report in Firefox, with its state, `view` and `update` unchanged.
+
+Asked for, after the design with the user:
+
+- The driver, and the page, which runs nothing that comes from the program.
+- Who may connect, also on the user's own machine, where any page can send requests to `localhost`.
+- Typing on a slow line: an old answer may not overwrite newer text.
+- More than one user, each with a state of their own, and what happens to it when the connection is lost.
+
+For the user to decide first: whether this speaks widgetlink's protocol, once that has text fields, lists, layout and the removal of widgets, or one of its own; and whether a browser may be a display of widgetlink.
 
 ## Closed
 
@@ -2520,7 +2544,9 @@ yardstick (a list with a detail view, text input and a network call, on two plat
 besides Linux), and the issues it finds.
 
 2026-12-26, investigated (an agent): docs/multiplatform-ui.md. It recommends each platform's own widgets behind one library, with the screen described from the state of the program; GTK and
-Win32 first, then the runtime in Pasthon, WebAssembly, arm64 with macOS, Android and iOS. Filed from it: #495 to #501. Android and iOS get theirs when arm64 is there.
+Win32 first, then the rest by the order in its §6. Filed from it: #495 to #501. Android and iOS get theirs when arm64 is there.
+
+2026-12-26, asked by the user: a look at widgetlink too, §7 of the report. Its idea, a display in another program, gives the web without WebAssembly: #502. The order of work changed.
 
 ### #56 Investigate: what building enterprise backend software takes
 

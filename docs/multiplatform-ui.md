@@ -22,12 +22,15 @@ Why this way:
    of 145 lines works on GTK today, without a change to the compiler (M, §4).
 4. **The first step needs no new target.** Linux and Windows are there.
 
+**The library sends its changes as values, not as calls** (added after a look at widgetlink, §7). Then the screen can also be in another
+program: a page in a browser, at the other end of a connection. That was tried, and works without WebAssembly (M).
+
 What it costs:
 
 - A driver for each platform, for ever. It is the price that Lazarus pays with its LCL, whose Cocoa part "depends on volunteers"
   on its own roadmap (R4). We keep it low with few kinds of views, about fifteen, and with drivers that know nothing of the program.
 - A program looks different on each platform. Who wants the same pixels everywhere, as a game does, takes SDL (#50, #54).
-- Everything beyond Windows needs the compiler first, and there one thing stands in the way of all targets: the runtime
+- A program that *runs* on anything beyond Windows needs the compiler first, and there one thing stands in the way of all targets: the runtime
   is written in x86-64 instructions (§2).
 
 ## 2. The targets
@@ -228,15 +231,15 @@ Core Graphics, Android's `Canvas`. What is drawn there has no access of its own,
 | | Step | Size, compared with what exists | Useful by itself |
 |---|---|---|---|
 | 1 | `Views` with drivers for GTK and Win32, and a Windows program without a console | shared part and GTK like `Prompts` (1,266 lines) and up; Win32 a quarter to a half of `Gtk.pst` | yes: the first way to a window on Windows |
-| 2 | Calling function pointers from C | small: a rule, and one more kind of C call in `Lower` | yes: COM, plugins |
-| 3 | The runtime in Pasthon | like the 4,369 lines that it replaces, but shorter | yes: less code, the IR's checker on it, the same for both systems |
-| 4 | WebAssembly, and a driver for HTML | the writer like `Machine` and `X86`; std's part smaller than that for Windows | yes: a program on every device with a browser, without a store |
+| 2 | A display in the browser for a program that runs elsewhere (§7) | small: the trial is 171 lines of Pasthon and 21 of HTML and JavaScript; then safety, layout, reconnecting | yes: a screen on every device with a browser, for a program on a server or on the same machine |
+| 3 | Calling function pointers from C | small: a rule, and one more kind of C call in `Lower` | yes: COM, plugins |
+| 4 | The runtime in Pasthon | like the 4,369 lines that it replaces, but shorter | yes: less code, the IR's checker on it, the same for both systems |
 | 5 | arm64: Linux, then macOS with a driver for AppKit | `Machine` and `X86` again; Mach-O like `Pe`; a driver like Win32's | yes: Linux on arm64 |
-| 6 | Android, then iOS | #199, bionic, Java glue, a driver each | |
+| 6 | WebAssembly, for programs that run in the page itself | the writer like `Machine` and `X86`; std's part smaller than that for Windows; the page of step 2 is its driver | yes: programs without a server, also offline |
+| 7 | Android, then iOS | #199, bionic, Java glue, a driver each | |
 
-Steps 1 and 2 don't wait for anything; 4 and 5 wait for 3. **With Windows and the web the yardstick is met.** The web comes before arm64
-because everything for it can be tried on the machine we have, and it reaches phones at once. If a Mac program is wanted
-sooner, 5 goes before 4; nothing in 3 changes.
+Steps 1 to 3 don't wait for anything; 5 and 6 wait for 4. **With steps 1 and 2 the yardstick is met: Windows and the web**, before any work on a second
+processor. Of 5 and 6, the one that a program needs goes first; nothing in 4 changes. WebAssembly can be tried on the machine we have, a Mac program can't.
 
 **The first step:** `Views` with `Text`, `Button`, `TextField`, `ListView`, `Column` and `Row`, for GTK and Win32, and the yardstick program with its tests. If
 the Win32 driver turns out ugly or endless, we know so after the smallest piece, and no compiler work was lost.
@@ -244,7 +247,60 @@ the Win32 driver turns out ugly or endless, we know so after the smallest piece,
 **What could prove this wrong:** layout, as each platform measures its widgets differently; and speed, as the whole view is made at each
 key. So the yardstick should have a list of 10,000 rows, and be timed.
 
-**Speed** has to stay in step 3: `rt_release` is 15% of the compiler's own time (#346). A routine that gets slower stays in instructions for x86-64.
+**Speed** has to stay in step 4: `rt_release` is 15% of the compiler's own time (#346). A routine that gets slower stays in instructions for x86-64.
+
+## 7. Widgetlink: the screen in another program
+
+Widgetlink (`~/dev/widgetlink`) is a project of the user's own. An application draws nothing: it tells a *display server* over a TCP connection which windows, widgets
+and data there are, in protobuf, and gets back what the user does. The protocol is what it wants to deliver; the code, in Java and in Pasthon, is there to show it. Read on 2026-12-26
+at its commit 3b5caef.
+
+**What is there** (R, in its code): windows, boxes, labels and buttons, at fixed places in pixels. The Java display server (589 lines) draws them itself; the one in Pasthon
+(401 lines, with tests) uses GTK's widgets. For the yardstick the protocol lacks the text a user types (its issues 005 and 040), what a table shows (011, 039), removing a widget (088)
+and layout (015, 089). Of its 92 issues 84 aren't closed.
+
+**It is the same way as ours, cut in another place.** Both describe the screen and leave the widgets to the platform. Widgetlink puts a connection between the two.
+
+| | `Views` in the program | Widgetlink |
+|---|---|---|
+| Runs on the user's device | the whole program | only the display |
+| A new platform needs | the compiler for it, and a driver | a display, in any language: Kotlin on Android, Swift on iOS, JavaScript in a page |
+| Without a connection | works | doesn't |
+| State | one record in the program | data sources, with a copy at both ends |
+| What a click does | a message, which is a value | a closure in the application, found by the widget's id |
+| A change of the screen | found by comparing two views | a command that the application sends itself |
+
+**So the two fit together.** Comparing two views gives a list of changes: make, set the text, set the rows, remove. As values they can go to a driver in the same program, or
+over a connection to a display.
+
+**The trial** (M): the program of §4, with its `State`, `view` and `update` the same text as in the GTK trial, now with a page in Firefox as its display. 171 lines of Pasthon compare
+the views, send the changes as JSON and serve the page; the page is 21 lines. A script in the page typed, chose a row and went back. The page showed the right things, and the text field stayed the same
+element and kept its focus. The whole visit was 21 changes in 533 bytes. The program is 142 KB. What the trial doesn't have: more than one user, any check of who connects, layout, reconnecting. No screen reader or
+input method was tried.
+
+It showed one fault to design for: each letter comes back from the program as the field's text. On a slow line an old text would overwrite what was typed since. So the display must
+know which of the user's changes an answer has seen. Widgetlink's issue 043 is about the same thing.
+
+**What `Views` should take from widgetlink:**
+
+- Changes are values, from the first version. Adding it later would mean writing each driver again.
+- A length is in *half a line of text*, not in pixels (its 065), so that a screen fits any font size.
+- Layout: boxes in a row or column that share the space left, and panels at an edge (its survey, 089). No solver of constraints.
+- A button is *activated*, by whatever means (050); it isn't clicked at a place.
+- Long lists ask for the rows that they show (020), an answer to the 10,000 rows of §6.
+- An accessible name for what has no text (032).
+- The display runs no code of the program.
+
+**What widgetlink could take from here:** its hardest open question is how a window outlives a lost connection or moves to another server, as closures can't be stored (027, 087, 090, 091). With a state in one record, and
+messages as values, there are no closures to store: any server that has the state makes the screen from it again. The comparison gives the bulk transfer and the small changes that
+088 asks for.
+
+**One protocol or two?** Better one, in the end: a driver of `Views` that speaks widgetlink's protocol, and widgetlink's display servers as the displays. That can come when the protocol has text fields, lists, layout and
+removal. A page can't open a plain TCP connection (m), so widgetlink then needs WebSocket as a second way to carry its messages; `Hashes` and `Encoding` have what its handshake asks for (R). Its
+motivation calls the web a hack, so whether a browser may be a display is for the user to say.
+
+**On phones** a display in Kotlin or Swift would come long before Pasthon runs there. Its price is a second language, and that the program is of no use without a connection. Whether Apple takes
+such an app is to be looked up: it has rules for apps that show what runs elsewhere (m).
 
 ## Sources
 
