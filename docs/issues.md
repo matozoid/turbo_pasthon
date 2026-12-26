@@ -813,6 +813,8 @@ server has it; gzip without asking; an optional cache on disk by HTTP's own rule
 tokens and retries; WebSocket and server-sent events; and a server for tests that gives prepared answers and records the requests. To look at in the design: which of these come first, and whether interceptors
 are the same thing as what a server needs around each request (#489).
 
+Decided with the user, 2026-12-26: **blocked by #505.** `Http` isn't designed before that report is there and the user has read it.
+
 ### #346 What could still make release builds faster
 
 code generator · request · filed 2026-12-19, from #183
@@ -2290,6 +2292,8 @@ libmicrohttpd and h2o, and that nghttp2 fits on `Net` later.
 
 Decided with the user, 2026-12-26: designed together with `Http` (#309), in one session: our own HTTP/1.1 on `Net`, with a proxy in front for TLS.
 
+Decided with the user, 2026-12-26: **blocked by #505**, as `Http` (#309) is, with which it is designed.
+
 ### #490 `JsonCodec`: an error names its field, and all errors come at once
 
 library · request · medium priority · filed 2026-12-26, from #56
@@ -2511,6 +2515,8 @@ Questions for each:
 
 As outcome: a report in `docs/`, first the handful of ideas that come back in the best designs and those that were tried and left, then the designs one by one, and last a sketch of the stack one would design today, in layers. No
 issues for Pasthon are made from it before the user has read it.
+
+Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#489) waits for this.
 
 ## Closed
 
