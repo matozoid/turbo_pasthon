@@ -1897,7 +1897,8 @@ procedure stmtHere(self: ref Lowering, s: Stmt)
 
 { Puts the statements `b` of a `defer` on the list of what a panic or `halt` still has to do: a block in the frame
   with the one before, the code, and for each variable that they use its address, or its value if it never
-  changes. A variable that changes is in memory from the start (`deferredIn`), so there is always one of it. }
+  changes. A variable that changes is in memory from the start (`deferredIn`), so there is always one of it. After them the
+  block has the indexes and keys of the places in lists and maps that they use, `xs[i]`. }
 function putOff(self: ref Lowering, b: Block, span: Span): Integer
     let l := self.l
     let f := self.f
@@ -1906,7 +1907,12 @@ function putOff(self: ref Lowering, b: Block, span: Span): Integer
     for e in b.bodyExprs() do
         self.capturedIn(e, span, var captures)
     let label := l.a.newLabel("defer")
-    f.slots.add(16 + 8 * captures.length())
+    var steps: List[Integer] := []
+    for sym in captures do
+        if not (sym.id in self.pinned) and self.aliases.get(sym.id) is Some(s) then
+            for p in s.steps do
+                if p.key >= 0 or p.index >= 0 then steps.add(if p.key >= 0 then p.key else p.index)
+    f.slots.add(16 + 8 * (captures.length() + steps.length()))
     let block := f.row(Op.Slot, Ty.Address, n: f.slots.length() - 1)
     var inPlace: List[Boolean] := []
     var spots: Map[Integer, Spot] := [:]
@@ -1915,7 +1921,7 @@ function putOff(self: ref Lowering, b: Block, span: Span): Integer
         var v := 0
         if self.pinned.get(sym.id) is Some(at) then
             v := Integer(self.now[at])
-        else if self.aliases.get(sym.id) is Some(s) and s.root < 0 and (for p in s.steps do if p.index >= 0 or p.key >= 0 then p) = [] then
+        else if self.aliases.get(sym.id) is Some(s) and s.root < 0 then
             v := if s.box >= 0 then s.box else s.raw
             spots[sym.id] := s
         else if sym.id in self.aliases or sym.kind = Kind.VarSym or sym.id in l.env.changedParams then
@@ -1926,9 +1932,8 @@ function putOff(self: ref Lowering, b: Block, span: Span): Integer
         else
             v := self.symbol(sym, t, span)
         inPlace.add(sym.id in self.pinned)
-        if f.ty[v] = Ty.Borrowed or f.ty[v] = Ty.Owned then  { only its address: the variable keeps it }
-            v := self.put(Op.Address, Ty.Int, x: v, n: memoryAt(Memory.Raw))
-        _ := self.put(Op.Store, Ty.Nothing, x: block, z: v, n: memoryAt(Memory.Slot, disp: 16 + 8 * i))
+        self.keptFor(block, i, v)
+    for k, v in steps.indexed() do self.keptFor(block, captures.length() + k, v)
     l.lams.add(Lam(
         label: label,
         node: Lambda(span: span, id: l.newId(), params: [], body: ErrorExpr(span: span, id: l.newId())),
@@ -1951,6 +1956,13 @@ function putOff(self: ref Lowering, b: Block, span: Span): Integer
     self.storeDeferred(block)
     return block
 
+{ Puts `v` in the `block` of a `defer`, as its word `i` after the first two. Of what is counted it is only the address: the
+  variable keeps it. }
+procedure keptFor(self: ref Lowering, block, i, v: Integer)
+    let counted := self.f.ty[v] = Ty.Borrowed or self.f.ty[v] = Ty.Owned
+    let word := if counted then self.put(Op.Address, Ty.Int, x: v, n: memoryAt(Memory.Raw)) else v
+    _ := self.put(Op.Store, Ty.Nothing, x: block, z: word, n: memoryAt(Memory.Slot, disp: 16 + 8 * i))
+
 procedure storeDeferred(self: ref Lowering, v: Integer)
     let word := self.f.row(Op.ThreadWord, Ty.Address, n: self.f.text("deferred"))
     _ := self.put(Op.Store, Ty.Nothing, x: word, z: v, n: memoryAt(Memory.Global))
@@ -1959,6 +1971,7 @@ procedure storeDeferred(self: ref Lowering, v: Integer)
 procedure deferredBody(self: ref Lowering, lm: Lam, b: Block)
     let l := self.l
     let block := if lm.captures.length() > 0 then self.put(Op.Arg, Ty.Address, n: OutArgument) else -1
+    var next := lm.captures.length()
     for i, sym in lm.captures.indexed() do
         let t := l.subT(l.symType(sym))
         let n := memoryAt(Memory.Slot, disp: 16 + 8 * i)
@@ -1972,6 +1985,16 @@ procedure deferredBody(self: ref Lowering, lm: Lam, b: Block)
                 place.box := self.put(Op.Load, Ty.Borrowed, x: block, n: n)
             else
                 place.raw := self.put(Op.Load, Ty.Address, x: block, n: n)
+            for k, p in s.steps.indexed() do
+                if p.key < 0 and p.index < 0 then continue
+                let ty := if p.key >= 0 then l.borrowedTy(p.map.arg0()) else Ty.Int
+                let v := self.put(Op.Load, ty, x: block, n: memoryAt(Memory.Slot, disp: 16 + 8 * next))
+                inc(var next)
+                if p.key < 0 then
+                    place.steps[k].index := v
+                else  { looked up again }
+                    place.steps[k].key := v
+                    place.steps[k].index := -1
             self.aliases[sym.id] := place
         else
             self.declare(sym.id, self.put(Op.Load, l.borrowedTy(t), x: block, n: n), l.borrowedTy(t))
