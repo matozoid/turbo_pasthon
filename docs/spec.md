@@ -2418,6 +2418,7 @@ that takes an `Iterator`, as `count()` without a test.
 |---|---|
 | `xs.take(n)`, `xs.skip(n)` | the first `n` items, or all but those |
 | `xs.indexed()` | an `Indexed[T]` for each, with fields `index` and `value` |
+| `xs.reversed()` | the items from the last to the first, of a `List`, an `Array` or a `Deque` (a `Sequence`) |
 | `zip(a, b: b)` | a `Pair[A, B]` for each two, with fields `first` and `second`, until one ends |
 | `xs.iter()` | the items of `xs`; the `Char`s of a string |
 
@@ -5300,7 +5301,7 @@ can declare what the compiler itself implements (`external "pst"`, §3.6).
 |---|---|
 | types | those of chapter 4, `Option`, `Result`, the traits (§4.10) |
 | collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `toSet`, `concat(xs, ys)`, `slice`, `repeated`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
-| iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `zip`, `collect`, `count`, `sum`, `any`, `all`, `find` |
+| iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `reversed`, `zip`, `collect`, `count`, `sum`, `any`, `all`, `find` |
 | numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `popCount` |
 | references (§4.9) | `new`, `weak` |
 | text | `toString`, and `justify`, which pads to a width (§2.8) |

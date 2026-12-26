@@ -2235,6 +2235,13 @@ decide before one that strangers can reach; and only where a program asks for it
 2026-12-26, the user: it always bothered them that in Pasthon nothing can be done about a panic, while in Java almost nothing can end a running program: everything can be caught, and
 the worst errors can be caught at a high level, to do something about them. So this isn't left as it is; the form is to be decided with the user.
 
+2026-12-26, asked for by the user: a proposal, docs/catching-panics.md. One routine, `catchPanic(f)`, gives a `Result[T, Panic]`; `defer` and `destroy` run on a panic that is
+caught; one that isn't ends the program as now. Waits for the user's three answers at its end.
+
+2026-12-26, the user on the form: it should be a feature of the language, as `try` is, and not a routine. Not `catch`, which sounds as if it belongs with `try`, but
+`unpanic`, `calm` or `pacify`, as calm is the opposite of panic. Claude recommends `calm e`, a `Result[T, Panic]`: without a lambda, so it needs no #513, and a `calm` around what
+changes a variable of the routine is an error. Not decided yet; docs/catching-panics.md still has the routine.
+
 ### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
 
 tooling · bug · medium priority · filed 2026-12-26, from #56
@@ -2404,9 +2411,26 @@ elements. Low, as only the example Runner has one of the two.
 
 2026-12-26: the `Deque` part is done with #506, in another form than the patch. The `PriorityQueue` part is left.
 
+### #513 A lambda that gives a value takes the overload for a procedure
+
+compiler · bug · medium priority · filed 2026-12-26, from #493
+
+```pascal
+function run[T](f: function(): T): Result[T, String]
+procedure run(f: procedure()): Err[String]
+
+let r := run(() => 3 + 4)          { E0300: expected no value (the lambda is a procedure), found Integer }
+```
+
+With both there, each lambda without parameters takes the second, in whichever order they are declared, also if a `Result[Integer, String]` is expected. A lambda
+whose body gives a value fits only the first; one that calls a procedure fits only the second (`E0306` with the first alone). `catchPanic` (docs/catching-panics.md)
+needs both.
+
+## Closed
+
 ### #511 `reversed()`: a loop from the last to the first
 
-std · request · medium priority · filed 2026-12-26, from #138
+std · request · medium priority · closed 2026-12-26: done · filed 2026-12-26, from #138
 
 `for x in xs.reversed() do`, an iterator beside `indexed()`, for `List` and `Array`, and perhaps `Deque`, `Map` and `Set`, as Java 21's `SequencedCollection`
 has it. 51 loops in std, lib, compiler, tools, examples, did and lindeboom are `for i := xs.length() - 1 downto 0 do`. Ten of them only turn a list round
@@ -2417,7 +2441,12 @@ UtilTiler, NodeDiff3, LindeboomPrediction), six more add each item to a list, an
 To be decided by the user first: whether it comes, and that it gives an iterator and not a list (`xs.reversed().collect()` is the list). To measure:
 that a release build makes it as fast as the loop, as it does `indexed()`.
 
-## Closed
+Decided with the user, 2026-12-26 (Claude's proposal): it comes, and gives an iterator.
+
+2026-12-26: **done**, one routine in `Iterators` for every `Sequence`: `List`, `Array` and `Deque`. A `Map` or `Set` has none: nothing here asked for it. In a release build a loop over it
+takes 1.3 ns an item, as the loop by hand does (1.1 to 1.3). 18 loops in std, lib, compiler and examples use it; the others need the place, or change the list. The random programs
+write it. The compiler has no hint for the old form, nor has it for `for i := 0 to xs.length() - 1`. Completion, hover and `pst query find` show it as any routine. Not done: the trial
+on an AI that doesn't know it (docs/language-changes.md, rule 4).
 
 ### #482 Split `System.pst` into smaller units, imported everywhere as `System` is
 

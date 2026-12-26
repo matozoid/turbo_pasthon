@@ -733,6 +733,8 @@ Not a `let` for each step only to make lines short.
   gives the smallest first. A sorted `List` has `binarySearch`, without `uses`.
 - `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a
   `String`.
+- From the last to the first: `for x in xs.reversed() do`, of a `List`, `Array` or `Deque`; `xs.reversed().collect()` is the list turned
+  round. `for i := xs.length() - 1 downto 0 do` is for a loop that uses `i` for more than `xs[i]`, or that changes `xs`.
 - With the position: `for i, x in xs.indexed() do`; two lists side by side:
   `for a, b in zip(xs, b: ys) do`; a map: `for k, v in m do`. Two or more
   loop variables are the fields of the item record, in order and all of them (`_` skips
