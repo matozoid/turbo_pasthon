@@ -209,40 +209,6 @@ a file or an old server can't be read as written. Free Pascal has code page unit
 `cwstring`. A conversion to and from UTF-8 (iconv in libc, or tables for the few that
 matter) would be enough. Wait for a need.
 
-### #138 Investigate: Java's collections, for their types and their speed
-
-library · request · medium priority · reported 2026-12-14, from the user
-
-Pasthon has `List`, `Map` (insertion order), `Set`, `BitSet` and `Array`, written in
-Pasthon in System on the compiler's blocks (SPEC §4.6). Java's collections framework is
-a well-tried design with fast implementations, and worth learning from on two counts:
-
-- **Types.** What Java has that programs here would use, and how it fits value
-  semantics: a double-ended queue (`ArrayDeque`), a sorted map and set with range
-  queries (`TreeMap`, `NavigableMap`), a priority queue (`PriorityQueue`), maps and sets
-  keyed by an enum (`EnumMap`, `EnumSet`, next to `BitSet`), views (`subList`,
-  `keySet`), and the interfaces they share (`Collection`, `Iterator`, `Comparator`), set
-  against Pasthon's traits.
-- **Speed.** `ArrayList` and `HashMap` are fast. Measure `List` and `Map` against them
-  for adding, indexing, iterating, putting and looking up, and find where Pasthon's time
-  goes: `add` as a routine in System, copy-on-write's check of the refcount on each
-  change, bounds checks, hashing, the growth factor, `Map`'s three lists for its
-  entries and its probing. What can be done is limited to the data structures and their
-  routines and to simple local improvements in the emitter (SPEC §1, #86); since
-  #183, also to the passes it decided.
-
-Then file what is worth doing as issues.
-
-2026-12-18, from #318: to measure here as well, a `SortedMap` as a B-tree of several levels
-that keeps counts in its nodes, beside the present one of two levels (pieces of at most 128
-keys). In the present one a piece that splits shifts the list of pieces, and `indexOf` adds
-up the lengths of all pieces before the key.
-
-2026-12-18, from the user's question what the order of a `Map` costs: to measure, a map without
-order (keys and values in the table itself) against the present one, whose table points into
-lists. Finding a key takes one step more there, going through the entries less. `Set` promises
-its order since the same day (§4.5), as `Map` did.
-
 ### #139 Investigate: plugins, as a text editor written in Pasthon would load them
 
 language · request · low priority · reported 2026-12-14, from the user
@@ -2518,7 +2484,147 @@ issues for Pasthon are made from it before the user has read it.
 
 Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#489) waits for this.
 
+### #506 A `Deque` keeps what was taken out of it, so a popped file stays open
+
+std · bug · medium priority · filed 2026-12-26, from #138
+
+`popFront` and `popBack` give the element and move on, but its place in `items` keeps it until another one is put there ("the slots
+after the last element hold old values until they're reused", std/Deques.pst). A `ref` to a resource record is so not let go of. This
+program (`trials/138/DequeKeeps.pst` on the branch `collections-trial`) pushes handles `a` and `b`, pops both, and then
+says that the deque is empty:
+
+    took a
+    after the pop
+    the deque is empty: true
+      b closed
+      a closed
+
+Both close only when the deque itself goes. A large value stays in memory in the same way, and a `Weak` to it goes on giving it. Java's
+`ArrayDeque` empties the place (`es[h] = null`). `Map.remove` does so too here, with `vacate`.
+
+Asked: both pops empty the place. `vacate` is private to `System`, so `Deques` can't call it today: it needs a way for a unit of std
+to reach it. A test with a resource record whose `destroy` counts.
+
+### #507 `insert` and `remove` of a `List` move the elements one by one: 21 times as slow as Java
+
+std · compiler · speed · medium priority · filed 2026-12-26, from #138
+
+`insert` and `remove` in std/System.pst are loops with `self[i] := self[i - 1]`, each turn with a check of the index and of the
+count. One of each in the middle of a list of 10,000 takes 16.7 microseconds; Java, with `System.arraycopy`, takes 0.8. `SortedMap` does it for
+each key it adds, so filling one with 1,000 keys takes 235 ns a key, against 112 for `TreeMap`.
+
+Tried in a copy, and it works: a routine of the compiler, `carry(var self: List[T], start, target: Integer)`, private to `System`, that moves
+one element to another place and those between by one, with `memmove` (`rt_list_carry`). Each element is still there once, so
+nothing is counted. In ns:
+
+| | now | with `carry` |
+|---|---|---|
+| `insert` and `remove` in the middle of 10,000 | 16,697 | 1,234 |
+| `SortedMap`, fill, 1,000 integers | 235 | 147 |
+| the same, 1,000 texts | 422 | 272 |
+| the same, 1,000,000 integers | 864 | 656 |
+
+The compiler takes as many instructions for itself as before (with the patches of the issues below in it too). Patch:
+`trials/138/138-list-carry.patch` on the branch `collections-trial`. To do with it: the random programs and the cases. `System` uses a routine that the seed doesn't know, so
+it takes two steps: a release whose compiler has `carry`, and std after it.
+
+### #508 `Deque` and `PriorityQueue`: no division for a place, and no swaps
+
+std · speed · low priority · filed 2026-12-26, from #138
+
+`Deque` finds each place with `mod`, a division, where Java's `ArrayDeque` compares and subtracts. `PriorityQueue` swaps an element at each
+level, where moving the others up and putting it down once is enough. In ns an element, with 1,000 elements unless said:
+
+| | now | changed | Java |
+|---|---|---|---|
+| `Deque`: `popFront` and `pushBack` | 15.2 | 10.4 | 7.5 |
+| `Deque`: a loop over it | 5.7 | 3.9 | 1.2 |
+| `PriorityQueue`: push all, pop all | 176 | 143 | 128 |
+| the same, 1,000,000 | 379 | 311 | 1,008 |
+| the same, records with a `less` of one's own | 221 | 159 | 132 |
+
+It is no more code than now. Patch: `trials/138/138-deque-heap.patch` on the branch `collections-trial`, std only; the tests of both units pass. Best done together with the `Deque` that keeps its
+elements. Low, as only the example Runner has one of the two.
+
+### #509 `remove` of a `Map` searches twice, and the first entry of a map is slow to find after removals
+
+std · speed · medium priority · filed 2026-12-26, from #138
+
+1. `remove` calls `find` and then `slotOf` for the same key, makes `gone` one longer at nearly each call, and leaves a mark in the table also where
+   none is needed. A map of 1,000 entries where one goes in and one comes out takes 75 ns for the two; Java 29.
+   Changed: one search, a free slot in place of a mark if the next slot is free, and `gone` as long as the table at once: 58.
+   Patch: `trials/138/138-map-remove.patch` on the branch `collections-trial`.
+2. A loop over a map starts at entry 0 and goes past all that were removed. A map that keeps the last N keys used, by taking a key out and putting it in
+   again, and dropping the first, takes 5,701 ns a use for 10,000 entries and 7,908 for 100,000. With the number of the first entry that is
+   there in the `Map` it is 116 and 122 (Java's `LinkedHashMap` by access: 91 and 146). It costs a word a map; filling and counting were the
+   same within the noise, one in and one out took 61 instead of 57. Patch, on top of the first:
+   `trials/138/138-map-first.patch` on the branch `collections-trial`. did's `RendererTileLayer.store` keeps a list of keys beside its map for this.
+
+The tests of `System` pass with both. To do: the random programs, and SPEC §4.5, which still says that a `Map` has a list of hashes.
+
+### #510 `sort` does nothing to a list that is in order
+
+std · speed · low priority · filed 2026-12-26, from #138
+
+The three sorts merge from single elements up whatever the order was, and copy the list. Java's finds what is in order. Three lines at the start of
+each, which stop at the first element that is less than the one before it, give for 200,000 elements in order, in ns an element: integers 64 to
+1.6, texts 673 to 29, records by a key 178 to 6.2, by `less` 151 to 4.9. In no order there is no difference that can be measured. Patch:
+`trials/138/138-sort.patch` on the branch `collections-trial`. Low, as no program here was found where sorting takes time: it is 0.02% of the compiler's.
+
+Finding all runs, as Java does, was tried and made texts and records in no order up to a fifth slower (docs/collections-java.md).
+
+### #511 `reversed()`: a loop from the last to the first
+
+std · request · medium priority · filed 2026-12-26, from #138
+
+`for x in xs.reversed() do`, an iterator beside `indexed()`, for `List` and `Array`, and perhaps `Deque`, `Map` and `Set`, as Java 21's `SequencedCollection`
+has it. 51 loops in std, lib, compiler, tools, examples, did and lindeboom are `for i := xs.length() - 1 downto 0 do`. Ten of them only turn a list round
+(`for i := points.length() - 1 downto 0 do points[i]`: QrCode, OsmRelation, OsmMultipolygon, OsmWay, ActionConnect, ActionReverse, SvgLabels,
+UtilTiler, NodeDiff3, LindeboomPrediction), six more add each item to a list, and many of the others use only `xs[i]`, as the search through scopes in
+`Resolve` and `Xml`. did has a `reversed` of its own three times. A loop that needs the place as well, or that changes the list, stays as it is.
+
+To be decided by the user first: whether it comes, and that it gives an iterator and not a list (`xs.reversed().collect()` is the list). To measure:
+that a release build makes it as fast as the loop, as it does `indexed()`.
+
 ## Closed
+
+### #138 Investigate: Java's collections, for their types and their speed
+
+library · request · medium priority · closed 2026-12-26: investigated · reported 2026-12-14, from the user
+
+Pasthon has `List`, `Map` (insertion order), `Set`, `BitSet` and `Array`, written in
+Pasthon in System on the compiler's blocks (SPEC §4.6). Java's collections framework is
+a well-tried design with fast implementations, and worth learning from on two counts:
+
+- **Types.** What Java has that programs here would use, and how it fits value
+  semantics: a double-ended queue (`ArrayDeque`), a sorted map and set with range
+  queries (`TreeMap`, `NavigableMap`), a priority queue (`PriorityQueue`), maps and sets
+  keyed by an enum (`EnumMap`, `EnumSet`, next to `BitSet`), views (`subList`,
+  `keySet`), and the interfaces they share (`Collection`, `Iterator`, `Comparator`), set
+  against Pasthon's traits.
+- **Speed.** `ArrayList` and `HashMap` are fast. Measure `List` and `Map` against them
+  for adding, indexing, iterating, putting and looking up, and find where Pasthon's time
+  goes: `add` as a routine in System, copy-on-write's check of the refcount on each
+  change, bounds checks, hashing, the growth factor, `Map`'s three lists for its
+  entries and its probing. What can be done is limited to the data structures and their
+  routines and to simple local improvements in the emitter (SPEC §1, #86); since
+  #183, also to the passes it decided.
+
+Then file what is worth doing as issues.
+
+2026-12-18, from #318: to measure here as well, a `SortedMap` as a B-tree of several levels
+that keeps counts in its nodes, beside the present one of two levels (pieces of at most 128
+keys). In the present one a piece that splits shifts the list of pieces, and `indexOf` adds
+up the lengths of all pieces before the key.
+
+2026-12-18, from the user's question what the order of a `Map` costs: to measure, a map without
+order (keys and values in the table itself) against the present one, whose table points into
+lists. Finding a key takes one step more there, going through the entries less. `Set` promises
+its order since the same day (§4.5), as `Map` did.
+
+2026-12-26, investigated (an agent): docs/collections-java.md. In 29 of 48 measurements Pasthon is as fast as Java 21 or faster, to within a tenth; with a million entries `Map`, `Set` and `SortedMap` take less than half its memory.
+Behind: `insert` and `remove` in a list, sorting what is in order, `Deque`, and a small map whose keys come and go. Of Java's types only `reversed()` would help much. A `SortedMap` of several levels is faster from 1,000 keys on, but no
+program here has one that large; a map without order isn't worth a second type. Filed from it: #506 to #511. The patches and the programs that measured are on the branch `collections-trial`, in `trials/138/`.
 
 ### #502 A display server of widgetlink in the browser
 
