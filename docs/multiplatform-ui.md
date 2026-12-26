@@ -295,9 +295,9 @@ know which of the user's changes an answer has seen. Widgetlink's issue 043 is a
 messages as values, there are no closures to store: any server that has the state makes the screen from it again. The comparison gives the bulk transfer and the small changes that
 088 asks for.
 
-**One protocol or two?** Better one, in the end: a driver of `Views` that speaks widgetlink's protocol, and widgetlink's display servers as the displays. That can come when the protocol has text fields, lists, layout and
-removal. A page can't open a plain TCP connection (m), so widgetlink then needs WebSocket as a second way to carry its messages; `Hashes` and `Encoding` have what its handshake asks for (R). Its
-motivation calls the web a hack, so whether a browser may be a display is for the user to say.
+**One protocol** (decided with the user, 2026-12-26), in the end: a driver of `Views` that speaks widgetlink's protocol, and widgetlink's display servers as the displays. That can come when the protocol has text fields, lists, layout and
+removal. A page can't open a plain TCP connection (m), so widgetlink then needs WebSocket as a second way to carry its messages; `Hashes` and `Encoding` have what its handshake asks for (R). The user
+decided that a browser may be a display, though widgetlink's motivation calls web applications a hack.
 
 **On phones** a display in Kotlin or Swift would come long before Pasthon runs there. Its price is a second language, and that the program is of no use without a connection. Whether Apple takes
 such an app is to be looked up: it has rules for apps that show what runs elsewhere (m).

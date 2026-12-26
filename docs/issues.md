@@ -2492,7 +2492,7 @@ Asked for, after the design with the user:
 - Typing on a slow line: an old answer may not overwrite newer text.
 - More than one user, each with a state of their own, and what happens to it when the connection is lost.
 
-For the user to decide first: whether this speaks widgetlink's protocol, once that has text fields, lists, layout and the removal of widgets, or one of its own; and whether a browser may be a display of widgetlink.
+Decided with the user, 2026-12-26: one protocol, widgetlink's, once it has text fields, lists, layout and the removal of widgets; and a browser may be a display of widgetlink.
 
 ## Closed
 
