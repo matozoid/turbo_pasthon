@@ -720,7 +720,7 @@ export function loweredBody(self: ref Lay, ss: List[Stmt], name: String, test: B
 { The variable `id`, of type `t`, is there from now on: the `var` parameter from `address`. }
 procedure fromHome(self: ref Lowering, id, address: Integer, t: Type)
     { A panic that is caught finds a whole value there at any time. }
-    if self.l.calm and self.l.managed(t) then
+    if self.l.unwinding and self.l.managed(t) then
         self.toPin.add(id)
     if id in self.toPin then
         self.pins.add(Pin(ty: t, home: true))
@@ -2972,7 +2972,7 @@ function takesFields(self: Lowering, callee: Callee, i: Integer): Boolean
     let l := self.l
     let sym := callee.sym
     if l.strict or i >= 62 or not (sym.node is Routine(_)) then return false
-    if l.calm and l.env.sig(sym).params[i].isVar then return false
+    if l.unwinding and l.env.sig(sym).params[i].isVar then return false
     let key := -1 - (sym.id * 64 + i)
     if l.byFields.get(key) is Some(known) then return known
     l.byFields[key] := true
@@ -5496,6 +5496,7 @@ function valueHere(self: ref Lowering, e: Expr): Integer
     let t := l.typeOfExpr(e)
     if self.given.length() > 0 and self.given.get(e.exprId()) is Some(i) then
         return self.another(Integer(self.now[i]), t)
+    if e is Unary(u) and u.op = "calm" then return self.calmed(u, t)
     if l.opCall(e) is Some(c) then
         let v := self.call(c)
         return if e is Binary(b) and b.op.isCompare() then self.comparedBy(b.op, c, v) else v
@@ -5746,6 +5747,57 @@ function wholeReal(self: Lowering, value: UInt64, negative: Boolean, t: Type): I
         if negative then negated(bits, single: single) else bits,
         if single then Ty.Single else Ty.Real,
     )
+
+{ `calm e` of type `t`, owned (SPEC §9.5). What was called gives an `Err` with the panic, or an `Ok` with what `e` gives; if
+  that is a `Result` too, its error and the panic become one of the errors of `t`. }
+function calmed(self: ref Lowering, x: Unary, t: Type): Integer
+    let l := self.l
+    let c := l.opCall(x).value()
+    let m := l.callOf(c).value()
+    let caught := l.subT(m.result.subst(m.s))
+    let v := self.call(c)
+    if caught = t or self.at < 0 then return v
+    let r := self.variable(-1, l.ownedTy(t), flags: l.dropFlags(t))
+    let ok := self.join()
+    let bug := self.join()
+    let fine := self.join()
+    let failed := self.join()
+    let fin := self.join()
+    self.branch(self.holding(v, caught, i: 0), ok, bug)
+    self.land(bug)
+    self.now[r] := Int32(self.errorOf(v, caught, t))
+    self.jump(fin)
+    self.land(ok)
+    let inner := caught.arg0()
+    let w := self.takenOut(
+        self.fieldIn(self.variantIn(v, caught, i: 0), l.env.variants(caught)[0]),
+        inner,
+        v: v,
+        t: caught,
+    )
+    if inner = t then
+        self.now[r] := Int32(w)
+        self.jump(fin)
+    else
+        self.branch(self.holding(w, inner, i: 0), fine, failed)
+        self.land(failed)
+        self.now[r] := Int32(self.errorOf(w, inner, t))
+        self.jump(fin)
+        self.land(fine)
+        let have := l.env.variants(inner)[0]
+        self.now[r] := Int32(self.wrapped(self.takenOut(self.variantIn(w, inner, i: 0), have, v: w, t: inner), have, t))
+        self.jump(fin)
+    self.land(fin)
+    return self.lastVariable(l.ownedTy(t))
+
+{ The owned `v`, a `Result` of type `t` that is an `Err`, as one of the type `want`, whose errors are more. }
+function errorOf(self: ref Lowering, v: Integer, t, want: Type): Integer
+    let l := self.l
+    let err := l.env.variants(t)[1]
+    let goal := l.env.variants(want)[1]
+    let e := self.takenOut(self.fieldIn(self.variantIn(v, t, i: 1), err), err.arg0(), v: v, t: t)
+    let error := if err.arg0() = goal.arg0() then e else self.inUnion(e, err.arg0(), goal.arg0(), noSpan())
+    return self.wrapped(self.oneField(goal, error), goal, want)
 
 function unary(self: ref Lowering, x: Unary, t: Type): Integer
     let f := self.f
@@ -6715,13 +6767,13 @@ function lambdaHere(self: ref Lowering, c: Call, k: ref Known, ends: Option[List
     let leaves := body.mayLeave()
     let exit := if leaves then self.bodyExit(result) else self.exit
     let around := self.enterLambda(k)
-    let calm := self.isCalm(body)
+    let quiet := self.isCalm(body)
     var owns := leaves or self.held.length() > count or places.length() > 0
     for i, p in k.node.params.indexed() do
         if l.refSym(p.name.span) is Some(sym) then
             if roots[i] is Some(root) then
                 self.names(sym.id, root)
-            else if l.managed(types[i]) and not calm and self.f.isOutside(args[i].v) then
+            else if l.managed(types[i]) and not quiet and self.f.isOutside(args[i].v) then
                 self.declare(sym.id, self.another(args[i].v, types[i]), Ty.Owned, flags: l.dropFlags(types[i]))
                 owns := true
             else
@@ -6972,9 +7024,9 @@ function staysPut(self: Lowering, i: Integer, m: Match, types: List[Type], file:
         else if j > i and p.default is Some(e2) then  { which is computed after it }
             let outer := l.at
             l.at := l.defaultsOf(m, file)
-            let calm := self.isCalm(e2)
+            let quiet := self.isCalm(e2)
             l.at := outer
-            if not calm then return false
+            if not quiet then return false
     return boxes.length() = 0 or not l.reached(types, boxes) or l.staysApart(m)
 
 { The id of the variable that the place `e` is in or is reached from; -1 if it has none. }
@@ -7027,7 +7079,7 @@ function passed(self: ref Lowering, i: Integer, m: Match, types: List[Type], apa
     let w := self.reach(var here)
     if s.box < 0 then
         s := here
-    if l.calm and moved and not w.c and l.managed(t) and (s.box >= 0 or s.raw >= 0) then
+    if l.unwinding and moved and not w.c and l.managed(t) and (s.box >= 0 or s.raw >= 0) then
         { What it is in stays when the call panics, so it can't be empty meanwhile. }
         let address := self.put(Op.Address, Ty.Address, x: w.block, y: w.index, n: w.at)
         return Passed(address: address, spot: Spot(raw: address), ty: t)
@@ -7094,9 +7146,9 @@ function valueIn(
             self.declare(p.sym.value().id, args[i].v, l.borrowedTy(types[i]))
             at[i] := self.now.length() - 1
     { What is in a box has to stay for as long as `e` takes. }
-    let calm := self.isCalm(e)
+    let quiet := self.isCalm(e)
     for i, a in args.indexed() do
-        if at[i] >= 0 and not calm and l.managed(types[i]) and self.f.isOutside(a.v) then
+        if at[i] >= 0 and not quiet and l.managed(types[i]) and self.f.isOutside(a.v) then
             let own := Reading(v: self.owned(a.v, types[i]), own: true)
             self.hold(own, types[i])
             self.now[at[i]] := Int32(own.v)
@@ -8035,8 +8087,8 @@ function sliceOf(self: ref Lowering, c: Call, m: Match): Integer
     let f := self.f
     let count := self.held.length()
     let s := m.slots[0].slotExpr()
-    let calm := self.isCalm(m.slots[1].slotExpr()) and self.isCalm(m.slots[2].slotExpr())
-    let a := if calm then self.read(s) else Reading(v: self.value(s), own: true)
+    let quiet := self.isCalm(m.slots[1].slotExpr()) and self.isCalm(m.slots[2].slotExpr())
+    let a := if quiet then self.read(s) else Reading(v: self.value(s), own: true)
     self.hold(a, stringT())
     let start := self.value(m.slots[1].slotExpr())
     let stop := self.value(m.slots[2].slotExpr())

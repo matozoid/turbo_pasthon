@@ -537,6 +537,8 @@ type
         lambdas: Integer
         { The lambdas whose bodies are being checked, innermost last. }
         open: List[Lambda]
+        { The ids of the lambdas that `calm` is about. }
+        calms: Set[Integer] := []
         { The ids of the lambdas that capture variables. }
         capturing: Map[Integer, List[ref Symbol]]
         { The ids of the bodies of lambdas that give nothing where a function type whose result
@@ -1789,6 +1791,10 @@ function namelessUnion(self: ref Env, u: NamelessUnion, file: String, thisOk: Bo
             "no declared union has the variants {vs.shownUnion()}, and a union without a name has type parameters in its variants only where one has them: declare it, as 'Name[T] = ...', and write its name here",
         )
         return errorT()
+    return self.newUnion(vs)
+
+{ A new union without a name, of the variants `vs`. }
+function newUnion(self: ref Env, vs: List[Type]): Type
     let sym := self.c.newSymbol(Kind.TypeSym, vs.shownUnion(), span: None, file: "", unitName: "")
     let d := emptyInfo("union", [], false)
     d.variants := vs
@@ -5447,6 +5453,10 @@ procedure exprStmt(self: ref TC, s: ExprStmt)
                 let called := if u.operand is Call(c) then c.callee else u.operand
                 self.ignored(s, "try {self.text(called.exprSpan())}")
             return
+        if u.op = "calm" and u.operand is Lambda(x) then
+            if not self.expr(e, noType()).hasError() then
+                self.ignored(s, "calm {self.text((if x.body is Call(c) then c.callee else x.body).exprSpan())}")
+            return
     let t := self.expr(e, noType())
     if e is Call(c) then
         if not (t = voidT()) and not t.hasError() and not t.isTypeValue() then
@@ -8803,6 +8813,7 @@ function derefExpr(self: ref TC, x: Deref): Type
 
 function unary(self: ref TC, u: Unary, e: Expr, expected: Type): Type
     if u.op = "try" then return self.tryExpr(u, expected)
+    if u.op = "calm" and u.operand is Lambda(x) then return self.calmExpr(u, x)
     if u.op = "not" then
         let t := self.value(u.operand, expected.unlessReal())
         let inner := u.operand.unparen().exprId()
@@ -8839,6 +8850,42 @@ function unary(self: ref TC, u: Unary, e: Expr, expected: Type): Type
         else:
             self.fail(u.span, "E0305", "'-' needs a number, not {t.show()}")
     return errorT()
+
+{ `calm e` (SPEC §9.5), where `x` is `() => e`: a call of a routine of `CalmRuntime`, whose `Panic` joins the errors
+  that `e` gives itself. }
+function calmExpr(self: ref TC, u: Unary, x: Lambda): Type
+    let succeeding := self.succeeding
+    let elseless := self.elseless
+    self.succeeding := []
+    self.elseless := []
+    self.calms.add(x.id)
+    self.open.add(x)
+    var t := self.lambdaGives(x)
+    if t.known() and not (t = voidT()) then
+        t := self.asValue(t, x.body)
+    self.open.removeLast()
+    self.succeeding := succeeding
+    self.elseless := elseless
+    if t.hasError() then return errorT()
+    let gives := not (t = voidT())
+    let run := FuncT(isFunction: gives, params: [], isVar: [], result: t)
+    self.types[x.id] := run
+    let name := if gives then "calmed" else "quieted"
+    let routine := self.env.units["CalmRuntime"].top[name][0]
+    let caught := self.opCall(
+        OpCall(span: u.span, id: u.id, opSpan: u.span, name: name, cands: [Cand(sig: self.env.sig(routine), pre: [:])]),
+        [CArg(span: x.span, name: None, isVar: false, expr: x, ty: run, flex: noType(), receiver: false, items: [])],
+        [],
+        noType(),
+    )
+    if caught.hasError() or not self.env.isSysType(t, "Result") then return caught
+    let bug := caught.argsOf()[1]
+    let own := t.argsOf()[1]
+    var errors := if self.env.kindOf(own) = "union" then self.env.variants(own) else [own]
+    if errors.containsType(bug) then return t
+    errors.add(bug)
+    let all := if self.env.unionWith(errors) is Some(known) then known else self.env.newUnion(errors)
+    return self.env.sys("Result").value().named([t.argsOf()[0], all.writtenAs(errors)])
 
 function tryExpr(self: ref TC, u: Unary, expected: Type): Type
     if u.operand.isConditional() then
@@ -8957,6 +9004,13 @@ function triedRank(self: TC, v: Expr): Integer
 procedure tryReturns(self: ref TC, span: Span, t: Type)
     if self.inDefer then
         self.fail(span, "E0507", "'try' can't leave a deferred statement")
+        return
+    if self.isCalming() then
+        self.fail(
+            span,
+            "E0507",
+            "'try' can't leave what 'calm' is about; do it before, as 'let x := try f()', and then 'calm g(x)'",
+        )
         return
     let args := t.argsOf()
     let failing := args.length() = 2
@@ -12611,6 +12665,10 @@ procedure keptInPlace(self: TC, known: List[Ident], exprs: List[Expr], stmts: Li
                     "'{self.text(w.exprSpan())}' can't change in {where} where 'var {name.name}' is known: '{name.name}' is the variant in '{s}', which a change of '{self.text(w.exprSpan())}' could take away; change what is in it through '{name.name}', or change '{self.text(w.exprSpan())}' after {where}",
                 )
 
+{ Whether the innermost lambda that is being checked is what a `calm` is about. }
+function isCalming(self: TC): Boolean
+    return self.open.length() > 0 and self.open.last().value().id in self.calms
+
 function immutable(self: ref TC, e: Expr): String
     case e of
         Paren(p):
@@ -12624,6 +12682,11 @@ function immutable(self: ref TC, e: Expr): String
             if s.node is LambdaParam(p) then
                 own := self.open.length() > 0 and self.open.last().value().params.any(q => q.span = p.span)
                 if own and (p.isVar or s.id in self.meantVar) then return ""
+            if self.lambdas > 0 and not own and (
+                s.kind = Kind.VarSym
+                or s.kind = Kind.ParamSym
+            ) and self.isCalming() then
+                return "'{s.name}' inside 'calm' (a panic would leave it half changed: let what is called give the new value, and take it if it is 'Ok')"
             if self.lambdas > 0 and not own and (s.kind = Kind.VarSym or s.kind = Kind.ParamSym) then
                 return "captured variable '{s.name}' (a lambda has its own copy; to change it for all, take a 'ref' or a 'var' parameter)"
             if s.kind = Kind.VarSym or s.kind = Kind.ParamSym then

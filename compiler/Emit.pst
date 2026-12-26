@@ -168,7 +168,7 @@ procedure opStub(self: Em, st: OpStub)
         a.load(Rdi, Rdi, disp: Value)
         a.jmp(st.target)
         return
-    if self.l.calm then
+    if self.l.unwinding then
         self.hashInFrame(st)
         return
     a.push(Rdi)  { hash(var h, x) }
@@ -298,7 +298,7 @@ export function build(
     var named: Map[String, String] := [:]
     { Whether a unit that the program uses can start threads. }
     var threads := false
-    var calm := false
+    var catches := false
     var blockOf: Map[String, String] := [:]
     for u in r.units do
         let own := ownTarget(u.path)
@@ -311,7 +311,7 @@ export function build(
                         if lib = "pst" and xd.sig.name.name in ForThreads then
                             threads := true
                         if lib = "pst" and xd.sig.name.name = "guarded" then
-                            calm := true
+                            catches := true
                         if lib = "" then
                             named["{u.path}:{xd.id}"] := b.librariesNamed(own: own)
                             blockOf["{u.path}:{xd.id}"] := "{u.path}:{b.span.start}"
@@ -327,11 +327,11 @@ export function build(
         strict: checked,
         uncounted: checked or ir.counts or ir.threads or threads,
         threads: ir.threads or threads,
-        calm: calm or env.hooks().length() > 0,
-        catches: calm,
+        unwinding: catches or env.hooks().length() > 0,
+        catches: catches,
         unwinds: [],
         defers: false,
-        faults: calm and wantsFaults(),
+        faults: catches and wantsFaults(),
         consts: [],
         dropCache: [:],
         apartCache: [:],
@@ -459,12 +459,12 @@ function run(var self: Em): Built
         self.opStub(st)
     for p in self.l.panics do
         a.label(p.label)
-        if self.l.calm then  { called, so that `rt_throw` finds which one it is }
+        if self.l.unwinding then  { called, so that `rt_throw` finds which one it is }
             a.push(Rdx)
             a.push(Rsi)
         a.leaData(Rsi, label: a.data(p.message))
         a.movImm(Rdx, value: p.message.length())
-        if self.l.calm then
+        if self.l.unwinding then
             a.push(Rax)
             a.storeImm(Rsp, disp: 0, value: if p.std then 1 else 0)
             a.jmp(self.l.runtime("rt_throw"))
@@ -1027,7 +1027,7 @@ procedure winThunk(var self: Em, th: Thunk)
 { ---------------------------------------------------------------------- runtime }
 
 procedure emitRuntime(var self: Em)
-    if self.l.calm then
+    if self.l.unwinding then
         _ := self.l.runtime("rt_calm")  { for its table, also if no call of it is left }
     var done: Set[String] := []
     var n := 0
@@ -1059,7 +1059,7 @@ procedure emitRuntime(var self: Em)
                 self.runtimeRoutine(name)
     if self.l.checked and "rt_leak" in self.l.used then
         self.sites()
-    if self.l.calm then
+    if self.l.unwinding then
         self.unwindTable()
 
 { The table that maps the return addresses the runtime records (`callRuntime`) to
@@ -1136,8 +1136,8 @@ procedure runtimeRoutine(var self: Em, name: String)
     case name of
         "rt_write": self.rtWrite()
         "rt_write_str": self.rtWriteStr()
-        "rt_panic": if self.l.calm then self.toThrow(std: false) else self.rtPanic()
-        "rt_panic_std": if self.l.calm then self.toThrow(std: true) else self.rtPanicStd()
+        "rt_panic": if self.l.unwinding then self.toThrow(std: false) else self.rtPanic()
+        "rt_panic_std": if self.l.unwinding then self.toThrow(std: true) else self.rtPanicStd()
         "rt_panic_last": self.rtPanic()
         "rt_panic_last_std": self.rtPanicStd()
         "rt_calm": self.rtCalm()
@@ -1595,7 +1595,7 @@ procedure rtClaim(self: Em)
   for `exit` aren't called (`exitAtOnce`). }
 procedure rtHalt(self: Em)
     let a := self.a
-    if self.l.calm then
+    if self.l.unwinding then
         a.push(Rdx)
         a.push(Rsi)
         a.push(Rax)
@@ -2347,7 +2347,7 @@ procedure rtRelease(var self: Em)
     a.label(rest)
     a.movImm(Rax, value: 1)
     a.storeWord("draining", src: Rax)
-    if self.l.calm then
+    if self.l.unwinding then
         a.storeWord("drainAt", src: Rsp)  { for `rt_from_drop` }
     a.label(next)
     a.loadWord(Rsi, name: "pending")  { the block }
@@ -2362,7 +2362,7 @@ procedure rtRelease(var self: Em)
     a.load(R11, Rdx, disp: DDrop)
     a.testR(R11, R11)
     a.jcc("e", label: kept)
-    if self.l.calm then
+    if self.l.unwinding then
         a.loadWord(Rax, name: "spent")
         a.cmp(Rax, Rsi)
         a.jcc("e", label: kept)
@@ -2417,7 +2417,7 @@ procedure rtRelease(var self: Em)
     a.popAll(callerSaved())
     a.label(done)
     a.ret()
-    if self.l.calm then
+    if self.l.unwinding then
         a.label("rt_release.rest")  { frees what is on the list }
         a.pushAll(callerSaved())
         a.jmp(rest)
@@ -2545,7 +2545,7 @@ procedure rtDrop(self: Em)
     a.push(Rdi)
     a.mov(Rdi, R11)
     a.call(self.l.runtime("rt_release"))
-    if self.l.calm then a.label("rt_drop.back")
+    if self.l.unwinding then a.label("rt_drop.back")
     a.pop(Rdi)
     a.ret()
 
@@ -3987,7 +3987,7 @@ procedure rtNotNew(var self: Em)
     self.a.leaData(Rsi, label: self.a.data(message))
     self.a.movImm(Rdx, value: message.length())
     self.forgetDeferred()
-    self.a.jmp(self.l.runtime(if self.l.calm then "rt_panic_last" else "rt_panic"))
+    self.a.jmp(self.l.runtime(if self.l.unwinding then "rt_panic_last" else "rt_panic"))
 
 { Writes `message` with the text at r11 for its `%s`, and the place that called the routine which
   jumped here, and ends the program. }
@@ -4555,7 +4555,7 @@ procedure rtGuard(self: Em)
     a.leaData(Rsi, label: a.data(message))
     a.movImm(Rdx, value: message.length())
     self.forgetDeferred()
-    a.jmp(self.l.runtime(if self.l.calm then "rt_panic_last" else "rt_panic"))
+    a.jmp(self.l.runtime(if self.l.unwinding then "rt_panic_last" else "rt_panic"))
     a.label(other)
     a.ret()
 
@@ -4601,7 +4601,7 @@ procedure winGuard(self: Em)
     a.leaData(Rsi, label: a.data(message))
     a.movImm(Rdx, value: message.length())
     self.forgetDeferred()
-    a.jmp(self.l.runtime(if self.l.calm then "rt_panic_last" else "rt_panic"))
+    a.jmp(self.l.runtime(if self.l.unwinding then "rt_panic_last" else "rt_panic"))
     a.label(other)
     a.xor32(Rax, Rax)  { EXCEPTION_CONTINUE_SEARCH }
     a.ret()
