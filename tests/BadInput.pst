@@ -1,0 +1,299 @@
+program BadInput
+
+{ Looks for panics on wrong input: damages texts and bytes at random, and gives them to what std and lib read from
+  outside. That must be an `Err`, never a panic. Each panic is written once, with the input that gave it, and the exit
+  status is then 1.
+
+  Usage: `BadInput SEED TURNS`: so many inputs for each reader. 60000 turns take some ten seconds. }
+
+uses (
+    IO, Env, Strings, Random, Encoding, Url, Numbers, Time, TimeFormat, Binary, Paths, Unicode, Net, Clock, Json,
+    JsonCodec, Toml, Xml, XmlCodec, Csv, Zlib, Mvt, OAuth2, EcmaScriptNumbers, Snippets, Md4c, PasthonSource
+)
+
+type
+    Target = record
+        name: String
+        seeds: List[String]
+        run: function(String): Boolean
+
+    ByteTarget = record
+        name: String
+        seeds: List[List[Byte]]
+        run: function(List[Byte]): Boolean
+
+const
+    Pieces: List[String] = [
+        "9223372036854775807", "-9223372036854775808", "9223372036854775808", "99999999999999999999999", "0", "-1",
+        "1e999", "1e-999", "-0", "\0", "é", "😀", "\u{301}", "-", "+", ".", ":", "\"", "'", "[", "]", "\{", "}", "<",
+        ">", "&", ";", "&#", "&#x110000;", "&#xD800;", "%", "%F", "%ff", "\\", "\\u", "\\uD800", "\\U00110000", "\n",
+        "\r", "\t", " ", "//", "@", "#", "?", "P", "T", "Z", "W", "999999999", "-999999999", "4294967296", "65536",
+        "256", "/", "$", "(", ")", "_", "=", ",", "''", "\"\"\"",
+    ]
+
+function damaged(var g: Generator, seed: String): String
+    var cs := for c in seed do c
+    for turn := 1 to max(1, g.random(5) - 1) do
+        let at := g.random(cs.length() + 1)
+        case g.random(6) of
+            0:
+                let n := min(1 + g.random(4), cs.length() - at)
+                for i := 1 to n do cs.remove(at)
+            1, 2:
+                let more := for c in g.randomFrom(Pieces) do c
+                cs := concat(concat(cs.slice(0, stop: at), more), cs.slice(at, stop: cs.length()))
+            3: cs := cs.slice(0, stop: at)
+            4:
+                let n := min(g.random(12), cs.length() - at)
+                cs := concat(cs, cs.slice(at, stop: at + n))
+            else:
+                if at < cs.length() then cs[at] := Char(32 + g.random(95))
+    return (for c in cs do "{c}").join("")
+
+function damaged(var g: Generator, seed: List[Byte]): List[Byte]
+    var bs := seed
+    for turn := 1 to max(1, g.random(5) - 1) do
+        let at := g.random(bs.length() + 1)
+        case g.random(5) of
+            0: bs := bs.slice(0, stop: at)
+            1: if at < bs.length() then bs[at] := 255
+            2: bs := concat(
+                concat(bs.slice(0, stop: at), [255, 255, 255, 255, 255, 255, 255, 255, 127]),
+                bs.slice(at, stop: bs.length()),
+            )
+            else: if at < bs.length() then bs[at] := Byte(g.random(256))
+    return bs
+
+function ok[T](r: Result[T, String]): Boolean
+    return r is Ok(_)
+
+{ Reads a text and writes what it is, which may not panic either. }
+function shown[T: Printable](r: Result[T, String]): Boolean
+    if r is Ok(x) then return "{x}" <> ""
+    return false
+
+const
+    Numeric: List[String] = ["12", "-3.5e10", "0x1F", "1_000", "123456789012345678901234567890", "1e5", "0.1"]
+    Dates: List[String] = [
+        "2026-12-26", "2026-12-26T10:15:30.123456789", "10:15:30", "2026-12-26T10:15:30Z", "2026-12-26T10:15:30+01:00",
+        "2026-12-26T10:15:30+01:00[Europe/Amsterdam]", "P1Y2M3D", "PT1H30M2.5S", "-P3D", "+01:30", "2026-12", "--12-26",
+        "2026", "2026-12-26T10:15:30Z/PT1H", "10:15+01:00", "+999999999-12-31T23:59:59.999999999Z", "-999999999-01-01",
+        "PT9223372036854775807S",
+    ]
+    Patterns: List[String] = [
+        "yyyy-MM-dd",
+        "d MMM uuuu HH:mm:ss.SSS",
+        "EEEE d MMMM",
+        "h:mm a",
+        "yyyy-'W'ww-e",
+        "[HH:mm]xxx",
+        "ppH QQQ",
+        "VV zzz O",
+    ]
+    Jsons: List[String] = [
+        "\{\"a\": [1, 2.5e3, \"x\\u00e9\\n\", null, true], \"b\": \{\"c\": -12}}",
+        "[[1,2],[3]]",
+        "\"\\ud83d\\ude00\"",
+    ]
+    Tokens: List[String] = [
+        "\{\"access_token\": \"abc\", \"expires_in\": 3600, \"scope\": \"a b\"}",
+        "\{\"device_code\": \"d\", \"user_code\": \"u\", \"verification_uri\": \"https://e.org\", \"expires_in\": 1800, \"interval\": 5}",
+    ]
+    Tomls: List[String] = [
+        "a = 1\nb = \"x\\n\"\n[t.u]\nc = [1, 2, \{ x = 1.5 }]\nd = 2026-12-26T10:00:00Z\n[[ar]]\ne = 0xFF\nf = '''\nab'''\n",
+        "x.y = +inf\nz = 1979-05-27\nw = 07:32:00\n\"q\" = \"\"\"\\\n  a\"\"\"\n",
+    ]
+    Xmls: List[String] = [
+        "<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY x \"y\">]><a b=\"1\" xmlns:n=\"u\"><n:c>t&amp;&#65;&x;</n:c><![CDATA[z]]><!-- c --></a>",
+        "<a><b/><b>1</b><c d='2'/></a>",
+    ]
+    Csvs: List[String] = ["a,b,c\n1,\"x \"\"y\"\"\",3\r\n", "\"a\nb\",\n,,\n"]
+    Urls: List[String] = [
+        "https://user:pw@example.org:8080/a/../b%20c?x=1&y=%C3%A9#frag",
+        "http://[::1]:80/",
+        "mailto:a@b",
+        "//h/p",
+        "file:///etc/x",
+        "?q",
+        "1.2.3.4:80",
+        "[::ffff:1.2.3.4]:443",
+        "1.2.3.4",
+        "fe80::1",
+    ]
+    Marks: List[String] = [
+        "# T\n\n- a\n- [ ] b\n\n| a | b |\n|---|:-:|\n| 1 | *2* |\n\n```c\nx\n```\n> q &amp; &#65; [l](u \"t\") ![i](j)\n\n1. x\n   <b>h</b>\n",
+    ]
+    Sources: List[String] = [
+        "Map[String, List[Integer | None]]",
+        "a, \"b, c\", f(x, y), [1, 2]",
+        "function(Integer, var String): Option[T]",
+    ]
+    Snips: List[String] = [">>>\nd\n<<<\nin\n===\nout\n", "in\n===\nout\n~~~\nb\nvvv\nx"]
+
+function onText(name: String, seeds: List[String], run: function(String): Boolean): Target
+    return Target(name: name, seeds: seeds, run: run)
+
+function onBytes(name: String, seeds: List[List[Byte]], run: function(List[Byte]): Boolean): ByteTarget
+    return ByteTarget(name: name, seeds: seeds, run: run)
+
+function sources(): List[Target]
+    let now := Instant.parse("2026-12-26T10:15:30Z").value()
+    return [
+        onText("Integer.parse", Numeric, run: (s) => shown(Integer.parse(s))),
+        onText("Integer.parse base", Numeric, run: (s) => shown(Integer.parse(s, 16)) or shown(Integer.parse(s, 36))),
+        onText("Real.parse", Numeric, run: (s) => shown(Real.parse(s))),
+        onText("BigInt.parse", Numeric, run: (s) => shown(BigInt.parse(s)) or shown(BigInt.parse(s, 16))),
+        onText("Decimal.parse", Numeric, run: (s) => ok(Decimal.parse(s))),
+        onText("Decimal.toString", Numeric, run: (s) => shown(Decimal.parse(s))),
+        onText("EcmaScript", Numeric, run: (s) => parseFloat(s) = number(s)),
+        onText("LocalDate", Dates, run: (s) => shown(LocalDate.parse(s))),
+        onText("LocalTime", Dates, run: (s) => shown(LocalTime.parse(s))),
+        onText("LocalDateTime", Dates, run: (s) => shown(LocalDateTime.parse(s))),
+        onText("OffsetDateTime", Dates, run: (s) => shown(OffsetDateTime.parse(s))),
+        onText("OffsetTime", Dates, run: (s) => shown(OffsetTime.parse(s))),
+        onText("ZonedDateTime", Dates, run: (s) => shown(ZonedDateTime.parse(s))),
+        onText("Instant", Dates, run: (s) => shown(Instant.parse(s))),
+        onText("Duration", Dates, run: (s) => shown(Duration.parse(s))),
+        onText("Period", Dates, run: (s) => shown(Period.parse(s))),
+        onText("ZoneOffset", Dates, run: (s) => shown(ZoneOffset.parse(s))),
+        onText("zoneId", ["Europe/Amsterdam", "+01:00", "UTC+3", "GMT-0:30"], run: (s) => shown(zoneId(s))),
+        onText("Year", Dates, run: (s) => shown(Year.parse(s))),
+        onText("YearMonth", Dates, run: (s) => shown(YearMonth.parse(s))),
+        onText("MonthDay", Dates, run: (s) => shown(MonthDay.parse(s))),
+        onText("Interval", Dates, run: (s) => shown(Interval.parse(s))),
+        onText("pattern", Patterns, run: (s) => ok(readPattern(s))),
+        onText(
+            "text by pattern",
+            ["26 Dec 2026 10:15:30.120"],
+            run: (s) => shown(LocalDateTime.parse(s, pattern: "d MMM uuuu HH:mm:ss.SSS")),
+        ),
+        onText(
+            "text by yyyy",
+            ["2026-12-26"],
+            run: (s) => shown(LocalDate.parse(s, pattern: "yyyy-MM-dd")) or shown(LocalDate.parse(s, pattern: "YYYY-ww-e")),
+        ),
+        onText("ofBase64", ["aGVsbG8=", "aGVsbG8gdw==", "_-8"], run: (s) => ok(ofBase64(s)) or ok(ofBase64Url(s))),
+        onText("ofHex", ["00ffA9"], run: (s) => ok(ofHex(s))),
+        onText(
+            "percentDecode",
+            ["a%20b%C3%A9+c=1&d"],
+            run: (s) => ok(s.percentDecode()) or ok(s.formDecode()) or ok(s.formFields()) or s.lenientPercentDecode() = s.lenientFormDecode() or s.lenientFormFields() = [],
+        ),
+        onText("Url", Urls, run: (s) => shown(Url.parse(s))),
+        onText(
+            "Url.resolve",
+            Urls,
+            run: (s) => shown(Url.parse("https://a.b/c/d?e").value().resolve(s)) or parseQuery(s) = [],
+        ),
+        onText("Address", Urls, run: (s) => shown(Address.parse(s))),
+        onText("Path", ["/a/../b/./c.txt", "C:\\x\\..\\y.z", "\\\\h\\s\\f", "~/.x"], run: paths),
+        onText("Unicode", ["e\u{301}😀👨‍👩‍👧 x", "한국어 ﬁ"], run: texts),
+        onText("Json", Jsons, run: (s) => shown(JsonValue.parse(s))),
+        onText(
+            "Json decode",
+            Jsons,
+            run: (s) => ok(JsonCodec::decode[List[List[Integer]]](s)) or ok(JsonCodec::decode[Map[String, Real]](s)),
+        ),
+        onText("OAuth2 token", Tokens, run: (s) => ok(Token.parse(s, now))),
+        onText("OAuth2 device", Tokens, run: (s) => ok(DeviceCode.parse(s, now))),
+        onText("OAuth2 provider", Tokens, run: (s) => ok(Provider.parse(s, issuer: "https://e.org"))),
+        onText("Toml", Tomls, run: (s) => shown(TomlValue.parse(s))),
+        onText("Xml", Xmls, run: (s) => ok(Document.parse(s))),
+        onText("Csv", Csvs, run: (s) => ok(Csv::parse(s))),
+        onText("Md4c", Marks, run: (s) => Md4c::parse(s) = [] and s.decodeEntity() = ""),
+        onText("PasthonSource", Sources, run: (s) => s.commaSeparated() = [] or "{TypeName.parse(s)}" = ""),
+        onText("Snippets", Snips, run: (s) => ok(parseSnippet(s))),
+    ]
+
+function paths(s: String): Boolean
+    var some := false
+    for style in [PathStyle.Posix, PathStyle.Windows] do
+        let p := path(s, style)
+        let q := p.normalize().resolve(p.name()).parent()
+        if "{q}{p.stem()}{p.extension()}{p.root()}{p.names()}" <> "" and q.relativeTo(p) is Some(_) then some := true
+    return some
+
+function texts(s: String): Boolean
+    var n := s.displayWidth() + s.toGraphemes().length() + s.fit(3).pad(5).byteLength()
+    for form in NormalForm do n := n + s.normalize(form).byteLength()
+    return n > 0
+
+function reads(bs: List[Byte]): Boolean
+    var n := 0
+    for way := 0 to 7 do
+        var r := byteReader(bs)
+        for turn := 1 to 4 do
+            let good := case way of
+                0: r.readVarUInt() is Ok(_)
+                1: r.readVarInt() is Ok(_)
+                2: r.readVarZigzag() is Ok(_)
+                3: r.readSizedBytes() is Ok(_)
+                4: r.readSizedString() is Ok(_)
+                5: r.readInt64Be() is Ok(_)
+                6: r.readRealLe() is Ok(_)
+                else: r.readUInt16Be() is Ok(_)
+            if good then n := n + 1
+    return n > 0
+
+function byteSources(): List[ByteTarget]
+    let text := for i := 1 to 300 do Byte(i * i mod 97)
+    return [
+        onBytes(
+            "Zlib",
+            for f in [Format.Zlib, Format.Gzip, Format.Raw], l in [0, 1, 9] do text.compress(l, format: f),
+            run: unzips,
+        ),
+        onBytes("Binary", Numbered, run: reads),
+        onBytes("Mvt", [Tile], run: (bs) => ok(readTile(bs))),
+        onBytes("ofUtf8", Utf, run: (bs) => ok(ofUtf8(bs)) or ok(ofUtf16Le(bs)) or ok(ofUtf16Be(bs))),
+    ]
+
+function unzips(bs: List[Byte]): Boolean
+    var good := false
+    for f in [Format.Detect, Format.Raw, Format.Zlib] do
+        if bs.decompress(f, maxSize: Some(100000)) is Ok(_) then good := true
+    return good
+
+const
+    Numbered: List[List[Byte]] = [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [3, 65, 66, 67, 200, 1]]
+    Utf: List[List[Byte]] = [[65, 195, 169, 240, 159, 152, 128]]
+
+    { One layer "a", a feature with a tag and a line. }
+    Tile: List[Byte] = [
+        26, 34, 120, 2, 10, 1, 97, 18, 16, 8, 1, 18, 2, 0, 0, 24, 2, 34, 6, 9, 2, 2, 10, 4, 4, 0, 26, 1, 107, 34, 3, 10,
+        1, 118, 40, 128, 32,
+    ]
+
+var seen: Map[String, Boolean] := [:]
+procedure told(var seen: Map[String, Boolean], name, input: String, p: Panic)
+    let what := "{name}: {p}"
+    if what in seen then return
+    seen[what] := true
+    writeln("{what}\n    with {toLiteral(input)}")
+
+function toLiteral(s: String): String
+    return PasthonSource::literal(if s.byteLength() > 300 then s.slice(0, stop: 100) else s)
+
+let given := args()
+if given.length() <> 2 then
+    writeError("usage: BadInput SEED TURNS\n")
+    halt(2)
+let turns := Integer.parse(given[1]).value()
+var g := generator(Integer.parse(given[0]).value())
+for t in sources() do
+    var good := 0
+    for turn := 1 to turns do
+        let s := damaged(var g, seed: g.randomFrom(t.seeds))
+        case calm t.run(s) of
+            Ok(b): if b then good := good + 1
+            Err(p): told(var seen, t.name, input: s, p: p)
+    writeln("{t.name}: {good} of {turns} accepted")
+for t in byteSources() do
+    var good := 0
+    for turn := 1 to turns do
+        let s := damaged(var g, seed: g.randomFrom(t.seeds))
+        case calm t.run(s) of
+            Ok(b): if b then good := good + 1
+            Err(p): told(var seen, t.name, input: s.toHex(), p: p)
+    writeln("{t.name}: {good} of {turns} accepted")
+if seen.length() > 0 then halt(1)
