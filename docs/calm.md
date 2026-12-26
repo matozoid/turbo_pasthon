@@ -109,6 +109,8 @@ closed everything once.
 - **`defer` and `destroy` run on every panic and on `halt`**, also without a `calm` (the user asked why not; "people write `defer` with the expectation that these get used, not
   ignored"). The old rule said that the system takes everything back, but it doesn't put the terminal back or remove a temporary directory. The message is written first. `calm`
   doesn't catch a `halt`. After a fault that says memory is wrong nothing runs, as before. Open: what the other threads do meanwhile.
+- **The table is in every program with a `destroy`**, not only in one with `calm`, so that `destroy` always runs (the user). Without it `destroy` would depend on whether there is a `calm`
+  somewhere; on a list as `defer` has, it could run in the wrong order. It costs 11 to 13% in size.
 - **Go on with `calm`** on the branch, with a `defer` that uses the variables themselves and not copies of them.
 - **A feature of the language, as `try` is**, and not a routine of std (Claude's first proposal, `catchPanic(f)`).
 - **The word is `calm`**, the opposite of a panic (the user's idea). Not `catch`, which sounds as if it belongs with `try` (the user), and which who knows Java would
