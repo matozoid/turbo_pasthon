@@ -1,0 +1,44 @@
+unit CalmRuntime
+
+{ What `calm` is made of (SPEC §9.5). It is for the compiler, not for programs: `calm f()` is
+  `calmed(() => f())`, and for a procedure `quieted(() => f())`. }
+
+uses Strings
+
+type
+    Kept[T] = record
+        value: Option[T]
+
+external "pst"
+    { Calls `run`. Gives "", or the text of the panic that ended it. }
+    function guarded(run: procedure()): String
+
+{ What `run` gives, or the panic that ended it. }
+function calmed[T](run: function(): T): Result[T, Panic]
+    let kept: ref Kept[T] := new(Kept(value: None))
+    let text := guarded(() => kept.keep(run()))
+    return if text = "" then Ok(kept.value.value()) else Err(ofText(text))
+
+{ The same for a procedure. }
+procedure quieted(run: procedure()): Err[Panic]
+    let text := guarded(run)
+    if text <> "" then return Err(ofText(text))
+
+procedure keep[T](var self: Kept[T], x: T)
+    self.value := Some(x)
+
+{ The parts of `text`, as a panic writes it: `panic P0001: message`, which can have more lines, and then a line
+  `    at Main.pst:12:15` for each place. }
+function ofText(text: String): Panic
+    var message: List[String] := []
+    var places: List[String] := []
+    for line in text.toLines() do
+        if line.startsWith("    at ") then places.add(line.trim().replaceFirst("at ", replacement: ""))
+        else if line.trim() <> "" then message.add(line)
+    let whole := message.join(separator: "\n").replaceFirst("panic ", replacement: "")
+    let known := whole.startsWith("P") and whole.byteLength() > 7 and whole.slice(5, whole.byteLength()).startsWith(": ")
+    return Panic(
+        code: if known then whole.slice(0, 5) else "",
+        message: if known then whole.slice(7, whole.byteLength()) else whole,
+        place: places.join(separator: "\n"),
+    )

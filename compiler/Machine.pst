@@ -21,6 +21,8 @@ uses Strings, X86, Layout, Ir, Registers
 const
     { The places from here on are the words where the next call has its arguments on the stack. }
     StackAt = 1000
+    { The routines of the runtime that may call one of the program: its `equals`, `hash` or `destroy`. }
+    MayCallBack = ["rt_eq", "rt_hash", "rt_list_resize"]
 
 type
     { A jump of 32 bits to a block, at `at` in the code. }
@@ -59,8 +61,16 @@ type
         slow: List[Slow] := []
         { The labels of the panics, by the numbers of their texts. }
         panics: Map[Integer, String] := [:]
+        { For each instruction that can panic, the places of what is owned there (`Lay.unwinding`), and the
+          jumps to a panic, each of which gets a call of its own: where it goes, to what, and for which one. }
+        stubs: List[Stub] := []
         { The block after the one being written; -1 if there is none. }
         next: Integer := -1
+
+    Stub = record
+        label: String
+        goal: String
+        v: Integer
 
     { A value that goes to a place: one of the moves that are done as if all at once. }
     Move = record
@@ -88,6 +98,10 @@ export procedure write(self: ref Lay, f: ref Fun, p: Allocation)
             w.instruction(Integer(f.code[i]))
     for s in w.slow do
         w.slowPath(s)
+    for s in w.stubs do
+        a.label(s.label)
+        a.call(s.goal)
+        w.landing(s.v)
     for j in w.jumps do
         a.patch32(j.at, value: w.starts[j.block] - (j.at + 4))
 
@@ -460,9 +474,26 @@ function panicLabel(var self: Writer, n: Integer): String
     self.panics[n] := label
     return label
 
+{ The same for the instruction `v`: with `calm` a panic has to know which one it was. }
+function panicAt(var self: Writer, n, v: Integer): String
+    let goal := self.panicLabel(n)
+    if not self.l.unwinding then return goal
+    let label := self.a.newLabel("at")
+    self.stubs.add(Stub(label: label, goal: goal, v: v))
+    return label
+
+{ A panic below the call `v`, which has just been written, finds here what to clean up. }
+procedure landing(self: Writer, v: Integer)
+    if self.p.owners.get(v) is Some(o) then
+        let places := concat(for u in o.values do self.at(u), for s in o.slots do self.p.slots[s.first] + s.second)
+        self.l.unwinds.add(Unwind(at: self.a.code.length(), owned: places, saved: self.p.saved))
+
 procedure check(var self: Writer, v: Integer)
     let f := self.f
-    let label := self.panicLabel(f.n[v])
+    let label := self.panicAt(f.n[v], v)
+    if self.l.faults and not f.name.startsWith("Worker") then
+        self.a.call(self.l.runtime("rt_fault"))
+        self.a.jumpIf(IfNotEqual, label)
     let c := f.xOf(v)
     let double := self.isDouble(c)
     let cond := self.conditionFor(c)
@@ -596,7 +627,7 @@ procedure instruction(var self: Writer, v: Integer)
             a.ret()
         Panic:
             if n >= 0 then
-                a.jmp(self.panicLabel(n))
+                a.jmp(self.panicAt(n, v))
         else:
             assert false, "no code for {f.line(v)}"
 
@@ -681,7 +712,7 @@ function inexact(op: Op): Op
 procedure exact(var self: Writer, v: Integer)
     let f := self.f
     let unsigned := f.isUnsigned(v)
-    let label := self.panicLabel(f.n[v] div 2)
+    let label := self.panicAt(f.n[v] div 2, v)
     if unsigned and f.op[v] = Op.MulExact then
         self.load(Rax, f.xOf(v))
         self.withOperand(OpUnary, 4, f.yOf(v))
@@ -770,7 +801,7 @@ procedure division(var self: Writer, v: Integer)
         let normal := self.over(cond: IfNotEqual)
         a.neg(Rax)
         if exact then
-            a.jumpIf(IfOverflow, self.panicLabel(f.n[v] div 2))
+            a.jumpIf(IfOverflow, self.panicAt(f.n[v] div 2, v))
         a.xor32(Rdx, Rdx)
         let ready := self.over()
         self.land(normal)
@@ -1103,6 +1134,7 @@ procedure keepingReals(self: Writer, v: Integer, routine: String)
     for i, r in regs.indexed() do
         a.inMem(OpMovsdStore, r - XmmAt, Rbp, disp: self.p.room + 8 * i, wide: false)
     self.callRuntime(v, routine)
+    self.landing(v)
     for i, r in regs.indexed() do
         a.inMem(OpMovsdLoad, r - XmmAt, Rbp, disp: self.p.room + 8 * i, wide: false)
 
@@ -1193,7 +1225,8 @@ procedure call(self: Writer, v: Integer)
         if f.z[v] >= Int32(0) then
             self.load(R10, f.zOf(v))
         if f.op[v] = Op.CallRuntime then
-            self.callRuntime(v, name)
+            self.callRuntime(v, if self.l.unwinding and name in MayCallBack then "{name}_framed" else name)
         else
             a.call(name)
+    self.landing(v)
     self.result(v, Rax)

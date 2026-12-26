@@ -28,7 +28,7 @@ exit 0
 once('Ctrl-C without a Signals ends the program\nexit 58\n', 'Ctrl-C without a Signals ends the program\nexit 130\n')
 lines = t.split('\n')
 i = lines.index('exit 130')
-for _ in range(2):  # in the main thread, then in another one
+for _ in range(3):  # in the main thread, in another one, and in a `calm`
     j = i + 1
     while not lines[j].startswith('exit '):
         j += 1

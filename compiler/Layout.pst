@@ -135,6 +135,14 @@ type
         { Raised in a standard unit, so also shows where the program called it. }
         export std: Boolean
 
+    { A place in the code where a call comes back or a `Check` fails, and what the routine has there: the
+      places of the values that it owns (`Registers`), the newest first, and the registers that it keeps,
+      with where in its frame. Only if the program has a `calm`. }
+    export Unwind = record
+        export at: Integer
+        export owned: List[Integer]
+        export saved: List[Pair[Integer, Integer]]
+
     { A field of a C record: its name, type and offset. }
     export CField = record
         export name: String
@@ -157,6 +165,32 @@ type
         export targs: List[Type]
         export sites: Map[Integer, String]
 
+    { One step from a block to a place in it, which is at `at` (`memoryAt`): a field, or the
+      element `index` of a list, which `span` names. From a map of type `map` it is the value
+      of the key `key`, whose entry is `index` once it is found. }
+    export Step = record
+        export at: Integer
+        export index: Integer := -1
+        export span: Span := noSpan()
+        { In C's memory, whose places are inside each other: a field of a record there, or the
+          element `index` of one of its arrays, which has `count` of `size` bytes. }
+        export inside: Boolean := false
+        export count: Integer := 0
+        export size: Integer := 0
+        export map: Type := noneT()
+        export key: Integer := -1
+
+    { A place that is changed: the variable at place `root` in `now`, the value in the box
+      `box`, or what is at the address `raw` (`at`), in C's memory if `c`; and the steps from
+      there. }
+    export Spot = record
+        export root: Integer := -1
+        export box: Integer := -1
+        export raw: Integer := -1
+        export at: Integer := 0
+        export c: Boolean := false
+        export steps: List[Step] := []
+
     { A lambda to compile as a routine at `label`: its function type `ty`, the variables
       it captures, in its block's order, and the generic context it is written in. }
     export Lam = record
@@ -171,6 +205,13 @@ type
         { The routines whose bodies are being written where they are called, with this lambda in
           the innermost: one that calls itself in the lambda isn't written there again. }
         export placing: List[Callee] := []
+        { The body of a `defer` instead of the lambda's, for a panic or `halt` (`Lower::putOff`). }
+        export later: Option[Block] := None
+        { For each of `captures` of that, whether its block has the address of the variable, not the value. }
+        export inPlace: List[Boolean] := []
+        { For one of `captures` that is a part of a variable or of what is in a box, how to get there from the
+          address in the block. }
+        export spots: Map[Integer, Spot] := [:]
 
     { A routine used as a value of function type `ty`: its label. }
     export Taken = record
@@ -245,6 +286,16 @@ type
         export uncounted: Boolean
         { Whether the program can start threads (`WorkerRuntime`). }
         export threads: Boolean
+        { Whether a panic goes up through the routines to let go of what they own: the program has a `calm`
+          (`CalmRuntime`), or a `destroy`, which a panic and `halt` run too. And what is to be cleaned up at each place. }
+        export unwinding: Boolean
+        export catches: Boolean
+        export unwinds: List[Unwind]
+        { Whether a routine puts a `defer` on the list. }
+        export defers: Boolean
+        { A test of it: `PST_CALM=faults` makes the first check in the first `calm` fail, the second in the
+          second, and so on. }
+        export faults: Boolean
         { `pst release --profile`: a frame for every runtime routine (`emitRuntime`) and
           C call, so that profilers can walk the stack. }
         export profile: Boolean
@@ -1505,11 +1556,42 @@ export function substOf(self: Lay, callee: Callee): Subst
   `most` expressions. }
 export function small(var self: Lay, sym: ref Symbol, node: Routine, most: Integer := InPlaceMax): Boolean
     if not (sym.id in self.weights) then
-        var left := InPlaceMax
+        var left := if node.body.stmts.putsOff() then -1 else InPlaceMax
         for e in node.body.bodyExprs() do
             e.weigh(var left)
         self.weights[sym.id] := InPlaceMax - left
     return self.weights[sym.id] <= most
+
+{ Adds what each `defer` in the statements `ss` puts off, also of those in blocks and expressions in them. }
+export procedure addDeferred(var self: List[Block], ss: List[Stmt])
+    for s in ss do
+        if s is Defer(x) then self.add(Block(span: x.span, stmts: x.body.armStmts()))
+        for b in s.innerBlocks() do self.addDeferred(b.stmts)
+        for e in s.ownExprs() do self.addDeferredIn(e)
+
+export procedure addDeferredIn(var self: List[Block], e: Expr)
+    case e of
+        BlockValue(x): self.addDeferred(x.body.stmts)
+        ForExpr(x): self.addDeferred([x.loop])
+        Lambda(x): self.addDeferredIn(x.body)
+        else: pass
+    for k in e.exprKids() do self.addDeferredIn(k)
+
+function putsOff(self: List[Stmt]): Boolean
+    var bodies: List[Block] := []
+    bodies.addDeferred(self)
+    return bodies.length() > 0
+
+{ The blocks in the statement `self`, but for that of a `defer`. }
+export function innerBlocks(self: Stmt): List[Block]
+    case self of
+        If(x): return concat(for b in x.branches do b.body, if x.elseBody is Some(b) then [b] else [])
+        While(x): return [x.body]
+        Repeat(x): return [x.body]
+        ForRange(x): return [x.body]
+        ForIn(x): return [x.body]
+        Case(x): return for arm in x.arms do (if arm.body is Block(b) then b else Block(span: x.span, stmts: []))
+        else: return []
 
 { Takes the number of expressions in `self` off `left`, stopping below 0. }
 export procedure weigh(self: Expr, var left: Integer)

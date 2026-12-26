@@ -28,6 +28,8 @@ type
         export funcTypes: List[FuncType]
         { Where the `else`s of `if` statements that stand on the line of their `then` start. }
         export lineElses: Set[Integer]
+        { Whether it has a `calm`. }
+        export calms: Boolean
 
     { A syntax error that unwinds to the nearest line list; it is already reported. }
     Failed = record
@@ -121,6 +123,7 @@ type
         lineElses: Set[Integer] := []
         { Where a first parameter called `this` starts (E0055). }
         formerSelves: Set[Integer] := []
+        calms: Boolean := false
 
 { Parses `text`, the contents of `file`. }
 export function parse(text: String, file: String := "<input>"): ParseResult
@@ -172,6 +175,7 @@ export function parse(text: String, file: String := "<input>"): ParseResult
         src: lexed.src,
         funcTypes: p.funcTypes,
         lineElses: p.lineElses,
+        calms: p.calms,
     )
 
 { E0055, once for the file, if the first parameter of a routine is called `this`, as `self` was up
@@ -751,6 +755,7 @@ function wordUses(): Map[String, Pair[String, String]]
         "and": Pair(first: "a and b", second: "both"),
         "assert": Pair(first: "assert n > 0", second: "check"),
         "break": Pair(first: "if done then break", second: "stop"),
+        "calm": Pair(first: "let x := calm f()", second: "quiet"),
         "case": Pair(first: "case x of", second: "choice"),
         "const": Pair(first: "const Max = 9", second: "constant"),
         "continue": Pair(first: "if skip then continue", second: "proceed"),
@@ -2319,7 +2324,7 @@ function isAssignable(self: Expr): Boolean
 function canStandAlone(self: Expr): Boolean
     return case self of
         Call(_), ErrorExpr(_): true
-        Unary(u): u.op = "try"
+        Unary(u): u.op = "try" or u.op = "calm"  { the second gives a `Result`: E0502 }
         else: false
 
 { The span of the operator, if `self` is `a = b`. }
@@ -3417,6 +3422,25 @@ function unary(self: ref State): Parsed[Expr]
             id: self.newId(),
             op: op.text,
             operand: operand,
+        ))
+    if self.at(TokenKind.Ident) and self.peek().text = "catch" and self.peek(1).kind = TokenKind.Ident then
+        let word := self.peek().span
+        self.reportWith(
+            "E0040",
+            word,
+            message: "there is no 'catch': 'calm f()' gives a 'Result', in which a panic is an 'Err'",
+            fixes: [Fix(description: "write 'calm'", edits: [Edit(span: word, text: "calm")])],
+        )
+        self.toks[self.i].kind := TokenKind.KwCalm
+    if self.at(TokenKind.KwCalm) then
+        let word := self.advance()
+        self.calms := true
+        let body := try self.unary()
+        return Ok(Unary(
+            span: join(word.span, b: body.exprSpan()),
+            id: self.newId(),
+            op: "calm",
+            operand: Lambda(span: body.exprSpan(), id: self.newId(), params: [], body: body),
         ))
     let e := try self.primary()
     return self.postfix(e)

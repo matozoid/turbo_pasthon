@@ -253,6 +253,9 @@ numbers below with "off" or "from the tree" are of.
   `build.random` does 12. After a change, do a few thousand by hand, with some passes left out too:
   `build/pst release tests/RandomPrograms.pst -o random`, then `mkdir r; ./random build/pst 1 3000 r`,
   and with `--windows` for Wine.
+- **Wrong input**: `tests/BadInput.pst` damages texts and bytes at random, gives them to what std and lib read from outside,
+  each in a `calm`, and writes every panic. `build/pst release tests/BadInput.pst -o bad; ./bad 1 60000` takes some ten seconds. The case
+  `build.bad-input` does 1000 for each reader. A new reader gets a line in `sources` or `byteSources` there.
 - **The second way to compare with** is the compiler of commit fdbaeb03, which wrote routines straight from
   the tree. `PST=~/v0.15/pst scripts/build-commit.sh fdbaeb03 ref` builds it, with the release v0.15 as the
   seed, and `./random build/pst 1 3000 --reference ref/pst r` compares the release builds, the debug builds

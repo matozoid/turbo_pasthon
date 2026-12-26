@@ -28,6 +28,8 @@ const
     CalleeSaved = [Rbx, R12, R13, R14, R15]
     { More than there are of a kind, for `places`. }
     export EveryRegister = 99
+    { The routines of the runtime after which the slot that they got first still has its value. }
+    KeepsSlot = ["rt_list_append", "rt_list_resize", "rt_list_carry", "rt_str_append"]
     { What a value has to be worth for a register that the routine has to keep first. }
     SavingCost = 2
     { A use in a loop counts 8 times as much as one outside it, up to this many loops. }
@@ -64,8 +66,17 @@ type
         export frame: Integer
         export aligned: Boolean
 
+        { What is owned where a panic can start or come by (`owners`); empty if nothing is done with that. }
+        export owners: Map[Integer, Owners]
+
+    { The owned values at an instruction, the newest first, and those in slots: which slot, and where in it. }
+    export Owners = record
+        export values: List[Integer]
+        export slots: List[Pair[Integer, Integer]]
+
     Scan = record
         f: ref Fun
+        owners: Map[Integer, Owners]
         { How many registers of each kind there are: general ones that a call destroys, those
           that it doesn't, and xmm ones. }
         few: Integer
@@ -96,6 +107,68 @@ export function argumentAt(i: Integer): Integer
 export function argumentAtC(c: Char): Integer
     if c >= 'a' and c <= 'f' then return argumentAt(Integer(c) - Integer('a'))
     return if c >= 'A' and c <= 'H' then XmmAt + Integer(c) - Integer('A') else -1
+
+{ Follows the owned values through the routine, as `Ir::check` does, and those that are in a slot for a
+  call of the runtime or C: they are its callee's while it runs. For each instruction that a panic can start
+  or come by at, what is owned there. }
+export function owners(f: ref Fun): Map[Integer, Owners]
+    var out: Map[Integer, Owners] := [:]
+    var starts: Map[Integer, List[Integer]] := [:]
+    var inSlots: Map[Integer, List[Pair[Integer, Integer]]] := [:]
+    for b32 in f.order do
+        let b := Integer(b32)
+        var owned := starts.getOr(b, [])
+        { A slot and where in it. }
+        var slots := inSlots.getOr(b, [])
+        for i := Integer(f.first[b]) to Integer(f.last[b]) - 1 do
+            let v := Integer(f.code[i])
+            let op := f.op[v]
+            var lent: List[Integer] := []
+            if op = Op.CallRuntime or op = Op.CallC then
+                for k := 0 to f.yOf(v) - 1 do
+                    if f.slotOf(Integer(f.args[f.xOf(v) + k])) is Some(at) then
+                        lent.add(at.first)
+            if op <> Op.Return and f.consumed(v) >= 0 then
+                owned.without(f.consumed(v))
+            if op = Op.Append then owned.without(f.yOf(v))
+            if op in [Op.Check, Op.Call, Op.CallValue, Op.CallRuntime, Op.Panic] or isExact(op) or op = Op.Drop and (f.n[v] and MayRunHook) <> 0 then
+                out[v] := Owners(
+                    values: for u in owned.reversed() do u,
+                    slots: for at in slots do if not (at.first in lent) then at,
+                )
+            if op = Op.Store and f.ty[f.zOf(v)] = Ty.Owned and f.yOf(v) < 0 and f.slotOf(f.xOf(v)) is Some(at) then
+                slots.add(Pair(first: at.first, second: at.second + dispOf(f.n[v])))
+            if op = Op.Load and f.ty[v] <> Ty.Borrowed and f.yOf(v) < 0 and f.slotOf(f.xOf(v)) is Some(at) then
+                let gone := Pair(first: at.first, second: at.second + dispOf(f.n[v]))
+                slots := for s in slots do if s <> gone then s
+            if op = Op.CallC or op = Op.CallRuntime then
+                let kept := (
+                    if op = Op.CallRuntime and f.texts[f.n[v]] in KeepsSlot and lent.length() > 0 then lent[0]
+                    else -1
+                )
+                slots := for s in slots do if s.first = kept or not (s.first in lent) then s
+            if f.ty[v] = Ty.Owned then owned.add(v)
+        for e in f.edgesOf(b) do
+            let goal := Integer(f.goal[e])
+            if goal in starts then continue
+            var left := owned
+            for k, p in f.paramsOf(goal).indexed() do
+                if f.ty[p] = Ty.Owned then
+                    left.without(Integer(f.args[Integer(f.given[e]) + k]))
+            starts[goal] := left
+            inSlots[goal] := slots
+    return out
+
+procedure without(var self: List[Integer], v: Integer)
+    if self.indexOf(v) is Some(i) then self.remove(i)
+
+{ The slot that `v` is an address in, and how far. }
+function slotOf(self: Fun, v: Integer): Option[Pair[Integer, Integer]]
+    if v < 0 then return None
+    if self.op[v] = Op.Slot then return Some(Pair(first: self.n[v], second: 0))
+    if self.op[v] = Op.Address and self.yOf(v) < 0 and self.xOf(v) >= 0 and self.op[self.xOf(v)] = Op.Slot then
+        return Some(Pair(first: self.n[self.xOf(v)], second: dispOf(self.n[v])))
+    return None
 
 { ------------------------------------------------------ what instructions need }
 
@@ -214,9 +287,10 @@ function none(): List[Int32]
 
 { The places of the values of `f`. With `few`, only so many registers of each kind are given out
   (`Scan.few`), which is for tests: then a small routine also has values in the frame. }
-export function places(f: ref Fun, few: Integer := EveryRegister): Allocation
+export function places(f: ref Fun, few: Integer := EveryRegister, owners: Map[Integer, Owners] := [:]): Allocation
     let s := new(Scan(
         f: f,
+        owners: owners,
         few: few,
         fused: f.fusedValues(),
         from: for _ in f.op do None32,
@@ -259,6 +333,9 @@ procedure measure(var self: Scan)
             self.weigh(v)
             if not self.fused[v] then
                 self.reads(v, i)
+            { A panic lets go of what is owned, also where nothing else comes after, as after `halt`. }
+            if self.owners.get(v) is Some(o) then
+                for u in o.values do self.use(u, 2 * i + 2)
             let lost := Integer(f.destroys(v))
             if lost > 0 then
                 self.points[lost].add(Int32(2 * i + 1))
@@ -480,6 +557,7 @@ function frame(var self: Scan, kept: List[Integer]): Allocation
         at: self.at,
         fused: self.fused,
         saved: saved,
+        owners: self.owners,
         slots: slots,
         reals: reals,
         room: -size,
@@ -555,6 +633,8 @@ procedure step(var self: PlaceCheck, v: Integer)
     for i := 0 to 31 do
         if isLost(i, lost) then
             self.has[i] := None32
+    if self.a.owners.get(v) is Some(o) then
+        for u in o.values do self.isThere(u, v)
     if f.ty[v] = Ty.Nothing then return
     if self.a.at[v] <> Int32(Nowhere) and f.op[v] <> Op.Param then
         self.has[index(Integer(self.a.at[v]))] := Int32(v)

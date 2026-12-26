@@ -10,6 +10,16 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
 2. `NEW check -r .`, and change what it names (below); `NEW query explain CODE` tells what a code means.
 3. `NEW fmt -r .`, and run the program's tests.
 
+## The language
+
+- **`calm` is a word of the language** (#493, SPEC §9.5): `calm e` does `e`, and gives a panic in it as an `Err`. A variable, a routine or a field of the
+  program's own called `calm` needs another name; `NEW check` gives `E0040` there. Nothing else has to change. `docs/writing-pasthon.md` says when to use
+  it: around a whole request, job or click, and not in place of a check.
+- **`defer` and `destroy` also run when the program ends with a panic or with `halt`** (SPEC §7.8, §11.1), on Linux and on Windows. What they
+  do is done after the text of the panic. A program that called its own cleaning up before `halt` as well as in a `defer` now does it twice, so take the
+  first away. A test that compares what a program writes as it panics or halts may have to be recorded again.
+- A stack that is full (`P0013`) and memory that can't be trusted (`P0014`, `P0016`, `P0017`) still end the program at once.
+
 ## The standard units
 
 - **`System` is divided** (#482) into `System`, `Lists`, `Maps`, `Sets`, `Options` and `Iterators`. Every file has all six without `uses`, so

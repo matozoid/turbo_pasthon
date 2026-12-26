@@ -272,14 +272,14 @@ compiler doesn't check:
 These words are part of the language. Only a field can be named with one:
 
 ```
-and        assert     break      case       const      continue   defer
-div        do         downto     else       enum       export     external
-false      for        function   if         in         is         let
-mod        not        of         or         pass       procedure  record
-ref        repeat     requires   return     self       Self       shl
-shr        then       to         trait      true       try        type
-unsafe     until      uses       var        while      xor        deref
-_
+and        assert     break      calm       case       const      continue
+defer      div        do         downto     else       enum       export
+external   false      for        function   if         in         is
+let        mod        not        of         or         pass       procedure
+record     ref        repeat     requires   return     self       Self
+shl        shr        then       to         trait      true       try
+type       unsafe     until      uses       var        while      xor
+deref      _
 ```
 
 A field may have the name that something outside the program gives it, such as the `type` of a
@@ -3649,8 +3649,8 @@ defer _ := f.close()
 
 - It takes one statement, or an indented block.
 - Deferred statements run in reverse order: the last one first.
-- They run at the end of the block and on `return`, `break`, `continue` and a `try` that
-  returns, but not on a panic or a `halt`.
+- They run at the end of the block, on `return`, `break`, `continue` and a `try` that
+  returns, and on a panic and a `halt` (§12).
 - A deferred statement can't leave itself: no `return` or `try` in it, and no `break` or
   `continue` of a loop outside it (`E0507`).
 
@@ -3930,7 +3930,7 @@ The operators are a fixed set. One that stands lower in this table binds tighter
 | 4 | `=` `<>` `<` `<=` `>` `>=` `in` `is` | see below; not chained: `a < b < c` is an error (`E0043`) |
 | 5 | `+` `-` | numbers, or sets (§4.5) |
 | 6 | `*` `/` `div` `mod` `shl` `shr` | numbers; `*` also sets (§4.5) |
-| 7 | unary `-`, `try` | a number; an `Option` or a `Result` (§9.2) |
+| 7 | unary `-`, `try`, `calm` | a number; an `Option` or a `Result` (§9.2); any call or value (§9.5) |
 | 8 | call `()`, index `[]`, field `.`, name of a unit `::` (§3.5) | |
 
 ```pascal
@@ -4511,6 +4511,44 @@ Bodies as blocks:
 - There is no warning where the rewrite would lose a comment, where the loop reads the list,
   for an `if` in a loop in a loop, or where it would read worse in the ways of `W0801` (§9.3).
 
+### 9.5 calm
+
+`calm e` works out `e`. If that panics (§12), the panic becomes an error of the type `Panic`, and the program goes on:
+
+```pascal
+case calm handle(request) of
+    Ok(response): send(response)
+    Err(p): writelnError("{request.path}: {p}")
+```
+
+| `e` | `calm e` |
+|---|---|
+| gives a `T` | a `Result[T, Panic]` |
+| gives a `Result[T, E]` | a `Result[T, E \| Panic]`; a `Result[T, E]` if `E` has `Panic` already |
+| a procedure | a `Result[Done, Panic]` |
+| a procedure that can fail with an `E` | a `Result[Done, E \| Panic]` |
+
+`Panic` is a record of `Options`, so every file has it. Its fields are `code`, as `P0001`; `message`; and `place`, as `Main.pst:12:15`, with a
+second line for where std was called if it is in std. `"{p}"` is the text that the panic would have written.
+
+**Details**
+
+- Before `calm` gives its `Err`, the deferred statements that wait in `e` run, and what `e` owns is let go of (§12). Nothing is written.
+- `calm` binds as `try` does: `calm f(x).g()` is about all of it, and `calm a + b` is `(calm a) + b`. An `if` or `case` after it is in parentheses.
+- `try calm f()` gives a panic of `f` to the caller as an error.
+- `e` can't change a variable of the routine that `calm` is in (`E0341`), which a panic would leave half changed. What is behind
+  a `ref` can be changed, and then stays as it was when the panic came.
+- No `try` in `e` (`E0507`): do it before.
+- As the value is a `Result`, it can't be ignored (`E0502`).
+
+What it doesn't catch, so that the program ends:
+
+- `halt`, which is no fault.
+- `P0013` to `P0017`: no stack, memory that can't be trusted, or threads that wait for each other.
+- A panic in another worker or job. Each has its own `calm`: `jobs.add(() => calm f())`.
+- A panic in a routine that a C function called (§10.3), as C's own cleaning up would be skipped. A `calm` in that routine does catch it.
+- A panic in a deferred statement or destroy hook that runs because of a first one.
+
 ---
 
 ## 10. C interoperability
@@ -4967,7 +5005,7 @@ Destroy hooks:
 - `Weak` references already give `None` while it runs. After it, what the record holds is
   released and the memory is freed.
 - Releasing a record releases the `ref`s in it, which can run their hooks in turn.
-- It doesn't run on a panic or `halt`: the process ends, and the system takes everything back.
+- It also runs on a panic and on `halt` (§12).
 - A `ref` isn't moved from one owner to another: only the count says who owns a value.
 - `self: R` and `var self: R` make no copy: `file.size()` through a `ref File` hands over the record that it refers to (§6.6),
   and the `ref` before the dot keeps it alive during the call. A `self: R` can't be assigned to, kept, given back or captured by a
@@ -5154,7 +5192,7 @@ panic P0005: value on None
 | `P0017` | 'duplicate' of a resource record gave one that the thread still refers to, not a new one (§11.2) |
 | `P0020` | `assert` failed; a debug build shows the two values that it compared (§7.10) |
 
-`halt(code)` ends the program at once, with that exit status.
+`halt(code)` ends the program, with that exit status.
 
 **Details**
 
@@ -5164,7 +5202,14 @@ panic P0005: value on None
   is shown.
 - A `requires` or `assert` quotes the condition that failed, and an `assert` its message and, in
   a debug build, the two values that it compared (§7.10).
-- Deferred statements (§7.8) and destroy hooks (§11.1) don't run on a panic or a `halt`.
+- On a panic and on `halt` the deferred statements that wait (§7.8) run, and what the routines own is let go of, with
+  the destroy hooks for it (§11.1): the last first, as if each routine returned. A panic writes its text before that.
+- That is for the thread that panics or calls `halt`. The other threads end where they are, and nothing of theirs runs.
+- Nothing runs after `P0013`, `P0014`, `P0016` and `P0017`: there is no stack left, or the memory can't be trusted.
+- A panic in a deferred statement or destroy hook that runs because of a panic or `halt` writes its text too. The deferred
+  statements that are left still run, but no other hooks, and the program ends with 70.
+- Where a C function called back into the program (§10.3), what is above it on the stack is not let go of; its deferred statements do run.
+- `calm` (§9.5) stops a panic, and the program goes on. It doesn't stop a `halt`.
 
 ---
 
@@ -7867,7 +7912,7 @@ CODE` gives the same line.
 | `E0504` | `break` or `continue` outside a loop (§7.7) |
 | `E0505` | `try` on something that can't fail: a value that is no `Option` or `Result`, or a loop (§9.2, §7.5) |
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
-| `E0507` | a deferred statement that would leave: a `return`, a `try`, or a `break` or `continue` of a loop around it (§7.8) |
+| `E0507` | a deferred statement that would leave: a `return`, a `try`, or a `break` or `continue` of a loop around it (§7.8); a `try` in what `calm` is about (§9.5) |
 | `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error (§9.2) |
 | `E0509` | a procedure with another type after its parameters than `Err[E]` (§6.1); fix: `Err[E]` for `Result[Done, E]`, and else `function` |
 | `E0510` | a call that fits two overloads equally well (§6.7); if they only differ in what they give, write the type before the dot, `Instant.parse(text)` (§4.10) |
