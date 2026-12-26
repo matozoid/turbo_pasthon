@@ -259,6 +259,8 @@ Not a `let` for each step only to make lines short.
 
 ## Statements
 
+- Must something be undone or closed, whatever happens? Then `defer` on the line after it was made: `let dir := try tempDirectory()`, `defer _ := dir.removeTree()`. It runs where its block
+  ends, also by `return`, `try`, a panic or `halt`. A signal, as of Ctrl-C, ends a program without that, unless it takes the signal itself (`Signals`).
 - `if c then`, `while c do`, `for x in xs do`, `for i := 1 to n do` (`downto` to count
   down). Not `elif`: write `else if`. An empty body is `pass`.
 - One call, assignment, `try`, `return`, `break` or `continue` can stay on that line:
@@ -688,7 +690,7 @@ Not a `let` for each step only to make lines short.
   `Integer`, ignoring that is `E0502`, as for a call: `_ := try f()`.
 - Is there one piece of work that a bug in the program may cost, while the rest goes on: one request of a server, one of many files, one
   click? Then `calm` around that whole piece, at one place. It makes an `Err(Panic(...))` of a panic, such as an index out of bounds, after the
-  `defer`s and `destroy`s have run:
+  `defer`s and `destroy`s have run. `"{p}"` is its text and, on a line of its own, the place:
 
   ```pascal
   case calm handle(request) of
@@ -698,7 +700,8 @@ Not a `let` for each step only to make lines short.
   ```
 
   Can the input be wrong, a number that someone types, an index or key from a file? Then no `calm`, but what gives an `Option` or a `Result`:
-  `Integer.parse(text)`, `m.get(key)`, and for an index `if i < xs.length()`. Is it a program that does one thing? Then no `calm` either: the panic ends it and says where.
+  `Integer.parse(text)`, `m.get(key)`, and for an index `if i < xs.length()`. Does someone else's code that you call lack such a check? Then
+  that is a bug in it, for `calm`. Is it a program that does one thing? Then no `calm` either: the panic ends it and says where, after its `defer`s and `destroy`s.
 - `calm f(x)` is a `Result[T, Panic]`, and one layer if `f` gives a `Result` itself. What it is about can't change a variable of this routine (`E0341`)
   and has no `try` in it (`E0507`). Does the piece of work need those? Then it is a function of its own, `answer`, and the one that is called says
   `return calm answer(r)`, with the result `Result[Response, String | Panic]`. A job has its own: `jobs.add(() => calm load(file))`. It doesn't catch `halt`.
