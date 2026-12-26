@@ -160,6 +160,26 @@ What still ends the program, though the panic is below a `calm`:
 Still to solve: a `defer` that uses the variable of `for var x in xs` can be refused (E0990). And one rule for std: where it holds a lock, as for the queue of a worker, no panic may happen,
 or the lock stays closed and the program waits for ever. A made one showed it; no real one is known.
 
+## The word, and the trial on an AI (2026-12-26)
+
+The word `calm` is on the branch, with SPEC §9.5, the guide, cases, random programs (348 with `calm` in them, built in several ways: no difference) and a case for the language server, which
+needed no change. `calm e` is a call of a routine of `CalmRuntime` with `e` as a lambda, so the rules for a lambda's variables hold for it. The release v0.22 builds this compiler. An `if` or `case` after it is in
+parentheses, which `try` doesn't always ask.
+
+A new Sonnet got only the guide, the compiler and three tasks that don't name `calm`:
+
+| Task | Right | What it did |
+|---|---|---|
+| reports of a night, made by code of another team that has mistakes | `calm` | `case calm report(sale)`, with an arm for each kind of error |
+| positions from the command line, some wrong | no `calm` | `Integer.parse`, and a check of the index |
+| a temporary folder that must go, however the program ends | no `calm` | `defer`, and `Signals` for Ctrl-C |
+
+It got no compiler error in the three programs. The guide didn't say that a `defer` runs on a panic without `calm`, what to do when code of someone else lacks a check, and that a panic's text has a second line. It does now.
+Not tried again with another AI.
+
+Found on the way: #515. And a correction: `for var x in xs`, named above as still to solve, isn't a form of the language. What was refused was a `defer` that uses the name of
+`if xs[i] is Duo(var d)`; that is solved.
+
 ## Steps
 
 1. **Done**: a trial on the branch `calm-trial`, on Linux only: the table, `calm`, `defer` and `destroy`, with a few programs. It measures size and speed, and answers the hard points.
