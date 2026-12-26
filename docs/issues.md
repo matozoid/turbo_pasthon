@@ -2340,6 +2340,24 @@ To find out, before anything is moved:
 The result is a proposal: the units, the order to split them off in, and what stays together. Only routines move; what they do stays the same, so the compiler that is built has to give
 the same programs, byte for byte. Not at the same time as #493, which changes `Lower.pst` a lot.
 
+### #518 A compiler with the units of another version panics, and doesn't say what is wrong
+
+compiler · bug · reported 2026-12-27, by the user, with seven times this output:
+
+```
+panic P0005: value on None
+    at System.pst:1123:15
+    called from Typecheck.pst:7670:12
+```
+
+Found the same day: v0.21 gives exactly this, for any program, when the `units` beside it are the std of today. With its own units it works. The compiler looks up something in `System` that isn't there any more (#472 and
+the split of `System.pst` changed it). Older compilers panic in the same way, at other lines. A language server that keeps running while `std` changes under it could get there too; that is not tried.
+
+Which program gave the user's output isn't known: no `pst` of that version was found on the computer.
+
+Proposal: `pst` compares the version of its units with its own when it starts, and says in one line that they differ, with both versions and the directory. A panic with a place in the compiler tells the user nothing.
+It helps from the release that has it: an older `pst` stays as it is.
+
 ## Closed
 
 ### #223 Lists and records as constants of enum fields and directive arguments
