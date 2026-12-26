@@ -74,7 +74,7 @@ tracks.
 
 ### #52 `Postgres`: a PostgreSQL client, on libpq
 
-library · request · low priority · reported 2026-12-06
+library · request · high priority · reported 2026-12-06
 
 A library on libpq (`libpq.so.5`), in `lib/postgres`: a connection as a resource
 record, queries with bound parameters, rows read as typed values, transactions,
@@ -85,6 +85,8 @@ non-blocking calls). Uses: web services and tools that work with a shared databa
 `timestamptz` as `Instant`, `uuid`, `jsonb`, arrays, null as `None`; the `SQLSTATE` of an error as a field; an error that tells a lost connection; a time
 limit for a statement, and a wait that ends when the worker is stopped. No pool: each worker has its own connection. Needed on this machine: libpq with
 its headers, and a PostgreSQL server for the tests.
+
+Decided with the user, 2026-12-26: high priority, and PostgreSQL with libpq's headers may be installed on this machine for it.
 
 ### #54 `Sdl3` and its companions: SDL3
 
@@ -803,6 +805,8 @@ and not decided. No single points of it are to be asked before that.
 2026-12-26, from #56: serving has an issue of its own, #489, to design with this. A service needs the client too, to fetch the keys of a login server.
 
 2026-12-26, from #57: widgetlink's toolkit wants one request at a time in a job, as is decided here. In a browser that is `fetch`, on macOS and iOS the system's own: the interface should leave room for those.
+
+Decided with the user, 2026-12-26: the client and the server (#489) are designed together, in one session.
 
 ### #346 What could still make release builds faster
 
@@ -2253,6 +2257,8 @@ To look at while building it:
 
 Open: whether a loop that is a statement takes the comma too. Then `break` has to have a meaning there: out of the innermost part, or out of the whole loop.
 
+Decided with the user, 2026-12-26: build it now, for `for` expressions only. The old form with two `for`s gets a warning with a fix. Loops that are statements stay as they are.
+
 ### #489 An HTTP server for services
 
 library · design · high priority · filed 2026-12-26, from #56
@@ -2276,6 +2282,8 @@ What a backend needs, for the design that the user makes with Claude (no form is
 
 Not needed first: TLS and HTTP/2, which a proxy in front does. docs/backend.md says why our own code on `Net` is recommended over
 libmicrohttpd and h2o, and that nghttp2 fits on `Net` later.
+
+Decided with the user, 2026-12-26: designed together with `Http` (#309), in one session: our own HTTP/1.1 on `Net`, with a proxy in front for TLS.
 
 ### #490 `JsonCodec`: an error names its field, and all errors come at once
 
@@ -2468,6 +2476,8 @@ What is there now: `requires` and `assert`, checked while running; the checkers 
 
 As outcome: which of the four is worth doing, judged by bugs that were really made here (the closed issues show which kind each was, and which of the four would have found it), a small trial of the best one, and
 issues for what follows. No prover or model checker is installed on this machine: ask before one is.
+
+The user, 2026-12-26: all four interest them, so the investigation looks at each.
 
 ## Closed
 
