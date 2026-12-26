@@ -1,0 +1,239 @@
+unit Sets
+
+{ `Set`, a set of any values that can be the keys of a map, and `BitSet`, one of small ordinal values. Every file has this unit without `uses`, as it has `System` (SPEC §3.5). }
+
+type
+    { Elements that are each there once: `Set`, `BitSet` and `SortedSet`. `add` and `remove`
+      do nothing when the element is there already, or isn't. }
+    export Distinct[T] = trait
+        function length(self): Integer
+        function contains(self, x: T): Boolean
+        function toList(self): List[T]
+        procedure add(var self, x: T)
+        procedure remove(var self, x: T)
+
+    { A set (SPEC §4.5), written `[a, b]`: the keys of a map whose values are all `true`.
+      It keeps the order in which the elements came. }
+    export Set[T: Hashable] = record
+        items: Map[T, Boolean]
+
+    { A set of ordinal values (SPEC §4.5), written `[a, b]`: 256 bits in 4 words, one
+      per possible element. Element `x` is bit `bitOf(x)`. }
+    export BitSet[T] = record
+        words: List[Integer]
+
+    export SetIterator[T: Hashable] = record
+        keys: KeyIterator[T, Boolean]
+
+    export BitSetIterator[T] = record
+        source: BitSet[T]
+        pos: Integer
+
+external "pst"
+    { The bit of a BitSet element: `Integer(x)` minus `Integer` of the first value of `T`. }
+    function bitOf[T](x: T): Integer
+    { The BitSet element whose bit is `i`. }
+    function ofBit[T](i: Integer): T
+
+{ Number of elements. }
+export function length[T: Hashable](self: Set[T]): Integer
+    return self.items.length()
+
+{ Adds `x` to the set, if it isn't in it yet. }
+export procedure add[T: Hashable](var self: Set[T], x: T)
+    self.items[x] := true
+
+{ Removes `x` from the set, if present. }
+export procedure remove[T: Hashable](var self: Set[T], x: T)
+    self.items.remove(x)
+
+{ `a + b`: the elements in `a`, in `b`, or in both. }
+function union[T: Hashable](a, b: Set[T]): Set[T]
+    for x in b do
+        a.add(x)
+    return a
+
+{ `a * b`: the elements in both `a` and `b`. }
+function intersection[T: Hashable](a, b: Set[T]): Set[T]
+    var s := emptySet[T]()
+    for x in a do
+        if x in b.items then
+            s.add(x)
+    return s
+
+{ `a - b`: the elements in `a` but not in `b`. }
+function difference[T: Hashable](a, b: Set[T]): Set[T]
+    var s := emptySet[T]()
+    for x in a do
+        if not (x in b.items) then
+            s.add(x)
+    return s
+
+{ `a <= b`: whether every element of `a` is in `b`. }
+function subset[T: Hashable](a, b: Set[T]): Boolean
+    for x in a do
+        if not (x in b.items) then return false
+    return true
+
+{ `a >= b`: whether every element of `b` is in `a`. }
+function superset[T: Hashable](a, b: Set[T]): Boolean
+    return subset(b, a)
+
+{ The elements as `[a, b]`, in iteration order, each by its `toString`. }
+export function toString[T: Hashable + Printable](self: Set[T]): String
+    var out := "["
+    for x in self do
+        if out <> "[" then
+            out := "{out}, "
+        out := "{out}{x}"
+    return "{out}]"
+
+{ `[]` as a set. }
+function emptySet[T: Hashable](): Set[T]
+    return Set(items: [:])
+
+{ `[a, b]` as a set adds its elements with this; `add` is overloaded. }
+procedure include[T: Hashable](var self: Set[T], x: T)
+    self.add(x)
+
+{ `x in s`. }
+function includes[T: Hashable](x: T, s: Set[T]): Boolean
+    return x in s.items
+
+{ Number of elements. }
+export function length[T](self: BitSet[T]): Integer
+    var n := 0
+    for w in self.words do
+        n := n + popCount(w)
+    return n
+
+{ Adds `x` to the set. }
+export procedure add[T](var self: BitSet[T], x: T)
+    self.includeBit(x)
+
+{ Removes `x` from the set, if present. }
+export procedure remove[T](var self: BitSet[T], x: T)
+    let b := bitOf(x)
+    self.words[b div 64] := self.words[b div 64] and not (1 shl (b mod 64))
+
+{ `a + b`: the elements in `a`, in `b`, or in both. }
+function bitUnion[T](a, b: BitSet[T]): BitSet[T]
+    var s := a
+    for i := 0 to 3 do
+        s.words[i] := a.words[i] or b.words[i]
+    return s
+
+{ `a * b`: the elements in both `a` and `b`. }
+function bitIntersection[T](a, b: BitSet[T]): BitSet[T]
+    var s := a
+    for i := 0 to 3 do
+        s.words[i] := a.words[i] and b.words[i]
+    return s
+
+{ `a - b`: the elements in `a` but not in `b`. }
+function bitDifference[T](a, b: BitSet[T]): BitSet[T]
+    var s := a
+    for i := 0 to 3 do
+        s.words[i] := a.words[i] and not b.words[i]
+    return s
+
+{ `a <= b`: whether every element of `a` is in `b`. }
+function bitSubset[T](a, b: BitSet[T]): Boolean
+    for i := 0 to 3 do
+        if (a.words[i] and not b.words[i]) <> 0 then return false
+    return true
+
+{ `a >= b`: whether every element of `b` is in `a`. }
+function bitSuperset[T](a, b: BitSet[T]): Boolean
+    return bitSubset(b, a)
+
+{ The elements as `[a, b]`, in `Integer` order, each by its `toString`. }
+export function toString[T: Printable](self: BitSet[T]): String
+    var out := "["
+    for x in self do
+        if out <> "[" then
+            out := "{out}, "
+        out := "{out}{x}"
+    return "{out}]"
+
+{ `[]` as a BitSet. }
+function emptyBitSet[T](): BitSet[T]
+    return BitSet(words: [0, 0, 0, 0])
+
+{ `[a, b]` as a BitSet adds its elements with this; `add` is overloaded. }
+procedure includeBit[T](var self: BitSet[T], x: T)
+    let b := bitOf(x)
+    self.words[b div 64] := self.words[b div 64] or (1 shl (b mod 64))
+
+{ `[low..high]` as a BitSet adds the elements from `low` to `high` with this. }
+procedure includeBitRange[T](var self: BitSet[T], low, high: T)
+    for b := bitOf(low) to bitOf(high) do
+        self.words[b div 64] := self.words[b div 64] or (1 shl (b mod 64))
+
+{ `x in s`. }
+function includesBit[T](x: T, s: BitSet[T]): Boolean
+    let b := bitOf(x)
+    return (s.words[b div 64] and (1 shl (b mod 64))) <> 0
+
+{ The elements of a set, in the order in which they came. }
+export function iter[T: Hashable](self: Set[T]): SetIterator[T]
+    return SetIterator(keys: self.items.iter())
+
+export function next[T: Hashable](var self: SetIterator[T]): Option[T]
+    return self.keys.next()
+
+{ The elements of a BitSet, in `Integer` order. }
+export function iter[T](self: BitSet[T]): BitSetIterator[T]
+    return BitSetIterator(source: self, pos: 0)
+
+export function next[T](var self: BitSetIterator[T]): Option[T]
+    while self.pos < 256 do
+        inc(var self.pos)
+        let b := self.pos - 1
+        if (self.source.words[b div 64] and (1 shl (b mod 64))) <> 0 then
+            return Some(ofBit[T](b))
+    return None
+
+{ The elements of a set, in iteration order. }
+export function toList[T: Hashable](self: Set[T]): List[T]
+    return self.items.keys()
+
+{ The elements of a BitSet, in `Integer` order. }
+export function toList[T](self: BitSet[T]): List[T]
+    return for x in self do x
+
+{ `x in s`, for code that is generic over the kind of set. }
+export function contains[T: Hashable](self: Set[T], x: T): Boolean
+    return includes(x, self)
+
+export function contains[T](self: BitSet[T], x: T): Boolean
+    return includesBit(x, self)
+
+test "sets"
+    var s: Set[String] := ["b", "a"]
+    s.add("c")
+    s.add("c")
+    s.remove("x")
+    assert s.length() = 3 and "c" in s and not ("x" in s)
+    s.remove("b")
+    let t: Set[String] := ["c", "d"]
+    assert s + t = ["d", "c", "a"]
+    assert s * t = ["c"]
+    assert s - t = ["a"]
+    assert ["c"] <= s and s >= ["c"] and not (s <= t)
+    let empty: Set[Integer] := []
+    assert empty.length() = 0 and empty.toString() = "[]"
+
+test "bit sets"
+    var s: BitSet[Byte] := [1, 2]
+    s.add(3)
+    s.add(3)
+    s.remove(1)
+    assert s.length() = 2 and 3 in s and not (1 in s)
+    let t: BitSet[Byte] := [3, 4]
+    assert s + t = [2, 3, 4]
+    assert s * t = [3]
+    assert s - t = [2]
+    assert [3] <= s and s >= [3] and not (s <= t)
+    let u: BitSet[Byte] := [4, 0]
+    assert u.toString() = "[0, 4]"

@@ -2087,6 +2087,8 @@ To find out, before a proposal:
   Pasthon. Whether that is a unit of its own that takes a `Matrix`, or changes what a `Matrix` is.
 - **The processor first**: what the vector instructions of x86-64 give for a product of matrices, measured against gcc.
 - Who would use it: the ports, and the samples of #388.
+- **An example, from the user, 2026-12-26**: Joda-Collect (https://www.joda.org/joda-collect/). Its one collection is a `Grid`, a table of any
+  values found by row and column, as Guava's `Table` but with integers for both. It comes dense and sparse, each mutable and immutable. It doesn't compute.
 
 ### #447 More of Unicode, when a program needs it: words, sentences and lines, names, look-alikes, order, direction
 
@@ -2111,52 +2113,6 @@ cleanup · filed 2026-12-25, from #478
 
 v0.21 refuses `try` of an `Option` in a test (`E0508`), and it builds the compiler with the units of std and `lib/json/Json.pst` that that
 uses. So their tests keep `let x := ....value()` until the release after it.
-
-### #482 Split `System.pst` into smaller units, imported everywhere as `System` is
-
-std · compiler · request · filed 2026-12-25, by the user
-
-`std/System.pst` has 1,795 lines about many things. It is to become several units, each about one, that every file has without `uses`, as
-it has `System` now. The parts it has today, by its own headings: lists, the operators as routines, maps, sets, bit sets, refs, `Option` and
-`Result`, iterators, consumers, parts of collections, directives, and values in a failed `assert`.
-
-To look at first:
-- The compiler knows `System` by name: 51 lines with `"System"`, in Typecheck (26), Layout (8), Resolve (7), Lower (4), Fmt, Types, Query and Emit.
-  Among them are which unit is always there, and where the types and routines that the compiler provides are declared (`external "pst"`).
-- What the parts use of each other that isn't exported, and whether they use each other in a circle.
-- `System::name` in programs, and what a routine that the language calls by itself needs: it stands in the unit of its type (`E0734`).
-- The seed builds the compiler with this checkout's std, and v0.21 has only `System` without `uses`. So this may need two steps: a release
-  that can have several such units, and the split after it.
-
-Decided with the user, 2026-12-25 (Claude's proposal): a unit for each type: `Lists`, `Maps`, `Sets` (with bit sets), `Options` (`Option` and
-`Result`), `Iterators` (with the consumers), and `System` for the rest: the operators, refs, directives and values in a failed `assert`.
-The user adds: look at the unit `Collections` too.
-
-Decided with the user, 2026-12-25 (Claude's proposals): what moves has one full name, that of its new unit; `System::toSet` is an error that names
-`Lists::toSet`, with a fix. `Collections` is divided in the same way: binary search goes to `Lists`; `Deques`, `PriorityQueues` and
-`SortedMaps` (with sorted sets) are units that need `uses`.
-
-Decided with the user, 2026-12-25: the unit `Collections` goes away, as it would have no collection in it. Its traits go with their types, and so are
-there without `uses`: `Sequence` in `Lists`, `Keyed` in `Maps`, `Distinct` in `Sets`, `Collection` in `System`. (Claude proposed a unit `CollectionTraits`, as a
-program's own type of such a name then has to be written with its unit; did has a `Sequence` and a `Collection`.)
-
-2026-12-25, **the compiler is ready for it**; the division itself waits for the next release, as the seed has to know of it. `CoreUnits` in
-compiler/Resolve.pst has the names of the units that every file gets without `uses`; one that std doesn't have is skipped, so the same compiler
-takes `System` whole and divided. What asked whether a routine or type is `System`'s asks `isCore` of its symbol now, which goes by the file and
-not by the name, as a program can have a unit `Lists` until then. `System::toSet` is `E0100` with `Lists::toSet` as its fix. A unit with the name of
-one that std has is `E0114`; a program may have it. Case check.core-units, with one such unit in a copy of std.
-
-Tried on the branch `system-split`: `System` divided by a script (scripts/divide-system.py, which can run again when `System` has changed) into
-`System` (642 lines), `Lists` (336), `Maps` (319), `Sets` (230), `Options` (109) and `Iterators` (175). They use each other in a circle, which only `uses` forbids.
-Std, lib and the compiler needed no change, and the compiler built with it builds itself byte for byte. In the test suite the messages have other files
-and lines, and four programs that write `System::None` or `System::Ok` need `Options::`.
-
-To do after the release: the division on master, SPEC §3.5 and what names `System` in SPEC and the guide, docs/renames, the cases again, and the binary search and
-the traits, which are in `System` until then, in `Lists`, `Maps` and `Sets`.
-
-2026-12-26, **`Collections` is divided**: `Deques`, `PriorityQueues` and `SortedMaps`, with the binary search and the traits in `System`, where they need no
-`uses`, as in the units they go to later. So a program changes its `uses` once. The test of the traits on every collection is the case
-build.collection-traits, as no unit has them all. An unknown type says its unit now, as an unknown routine did: "unknown name 'Deque'; it is in unit Deques".
 
 ### #483 After the next release: `W0815` for resource records, and `self: File` in std
 
@@ -2275,6 +2231,9 @@ connections of the thread stay open, and a C library may hold a lock.
 To decide: whether a program can ask that the owner of a worker gets its panic as a message, and starts a new one; and what happens
 to the heap and the resources of the one that ended. Recommended: leave it as it is for the first service, which starts again in about 16 ms;
 decide before one that strangers can reach; and only where a program asks for it, so that a bug is never hidden by itself.
+
+2026-12-26, the user: it always bothered them that in Pasthon nothing can be done about a panic, while in Java almost nothing can end a running program: everything can be caught, and
+the worst errors can be caught at a high level, to do something about them. So this isn't left as it is; the form is to be decided with the user.
 
 ### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
 
@@ -2459,6 +2418,56 @@ To be decided by the user first: whether it comes, and that it gives an iterator
 that a release build makes it as fast as the loop, as it does `indexed()`.
 
 ## Closed
+
+### #482 Split `System.pst` into smaller units, imported everywhere as `System` is
+
+std · compiler · request · closed 2026-12-26: done · filed 2026-12-25, by the user
+
+`std/System.pst` has 1,795 lines about many things. It is to become several units, each about one, that every file has without `uses`, as
+it has `System` now. The parts it has today, by its own headings: lists, the operators as routines, maps, sets, bit sets, refs, `Option` and
+`Result`, iterators, consumers, parts of collections, directives, and values in a failed `assert`.
+
+To look at first:
+- The compiler knows `System` by name: 51 lines with `"System"`, in Typecheck (26), Layout (8), Resolve (7), Lower (4), Fmt, Types, Query and Emit.
+  Among them are which unit is always there, and where the types and routines that the compiler provides are declared (`external "pst"`).
+- What the parts use of each other that isn't exported, and whether they use each other in a circle.
+- `System::name` in programs, and what a routine that the language calls by itself needs: it stands in the unit of its type (`E0734`).
+- The seed builds the compiler with this checkout's std, and v0.21 has only `System` without `uses`. So this may need two steps: a release
+  that can have several such units, and the split after it.
+
+Decided with the user, 2026-12-25 (Claude's proposal): a unit for each type: `Lists`, `Maps`, `Sets` (with bit sets), `Options` (`Option` and
+`Result`), `Iterators` (with the consumers), and `System` for the rest: the operators, refs, directives and values in a failed `assert`.
+The user adds: look at the unit `Collections` too.
+
+Decided with the user, 2026-12-25 (Claude's proposals): what moves has one full name, that of its new unit; `System::toSet` is an error that names
+`Lists::toSet`, with a fix. `Collections` is divided in the same way: binary search goes to `Lists`; `Deques`, `PriorityQueues` and
+`SortedMaps` (with sorted sets) are units that need `uses`.
+
+Decided with the user, 2026-12-25: the unit `Collections` goes away, as it would have no collection in it. Its traits go with their types, and so are
+there without `uses`: `Sequence` in `Lists`, `Keyed` in `Maps`, `Distinct` in `Sets`, `Collection` in `System`. (Claude proposed a unit `CollectionTraits`, as a
+program's own type of such a name then has to be written with its unit; did has a `Sequence` and a `Collection`.)
+
+2026-12-25, **the compiler is ready for it**; the division itself waits for the next release, as the seed has to know of it. `CoreUnits` in
+compiler/Resolve.pst has the names of the units that every file gets without `uses`; one that std doesn't have is skipped, so the same compiler
+takes `System` whole and divided. What asked whether a routine or type is `System`'s asks `isCore` of its symbol now, which goes by the file and
+not by the name, as a program can have a unit `Lists` until then. `System::toSet` is `E0100` with `Lists::toSet` as its fix. A unit with the name of
+one that std has is `E0114`; a program may have it. Case check.core-units, with one such unit in a copy of std.
+
+Tried on the branch `system-split`: `System` divided by a script (scripts/divide-system.py, which can run again when `System` has changed) into
+`System` (642 lines), `Lists` (336), `Maps` (319), `Sets` (230), `Options` (109) and `Iterators` (175). They use each other in a circle, which only `uses` forbids.
+Std, lib and the compiler needed no change, and the compiler built with it builds itself byte for byte. In the test suite the messages have other files
+and lines, and four programs that write `System::None` or `System::Ok` need `Options::`.
+
+To do after the release: the division on master, SPEC §3.5 and what names `System` in SPEC and the guide, docs/renames, the cases again, and the binary search and
+the traits, which are in `System` until then, in `Lists`, `Maps` and `Sets`.
+
+2026-12-26, **`Collections` is divided**: `Deques`, `PriorityQueues` and `SortedMaps`, with the binary search and the traits in `System`, where they need no
+`uses`, as in the units they go to later. So a program changes its `uses` once. The test of the traits on every collection is the case
+build.collection-traits, as no unit has them all. An unknown type says its unit now, as an unknown routine did: "unknown name 'Deque'; it is in unit Deques".
+
+2026-12-26: **done, with v0.22 as the seed.** `System` has 647 lines, `Lists` 459, `Maps` 362, `Sets` 239, `Options` 109 and `Iterators` 166. The binary
+search and `Sequence` are in `Lists`, `Keyed` in `Maps`, `Distinct` in `Sets`. No program here or in the applications needs a change: none writes `System::` or has a unit with
+one of these names. `W0819` names the unit that has the type. SPEC §3.5, §3.6 (the core units) and §14, the guide, docs/renames-v0.23.md. The script that divided it isn't kept.
 
 ### #510 `sort` does nothing to a list that is in order
 

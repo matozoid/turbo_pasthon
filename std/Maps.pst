@@ -1,0 +1,357 @@
+unit Maps
+
+{ `Map`, a hash map that keeps the order in which its keys came. Every file has this unit without `uses`, as it has `System` (SPEC §3.5). }
+
+const
+    { The most entries in a map without a hash table, and the parts of a slot of the table
+      of a larger one (`Map`). }
+    SmallMap = 4
+    TagBits = 28
+    TagMask = $FFFFFFF
+    { The slot of a removed entry: of no entry, so greater than 0 and less than any other. }
+    GoneSlot = 1
+
+type
+    { Values found by their key, one for each: `Map` and `SortedMap`. `keys` and `values`
+      are in the same order. }
+    export Keyed[K, V] = trait
+        function length(self): Integer
+        function get(self, key: K): Option[V]
+        function getOr(self, key: K, default: V): V
+        function keys(self): List[K]
+        function values(self): List[V]
+        procedure remove(var self, key: K)
+
+    { One map entry, yielded by `entries`. }
+    export Entry[K, V] = record
+        export key: K
+        export value: V
+
+    { A hash map (SPEC §4.5), written `[k: v]`. Entry `i` is `keys[i]` and `values[i]`, in
+      insertion order. A map of up to `SmallMap` entries has no `slots`: its keys are
+      compared one by one, without a hash, and a removed entry is taken out of the lists.
+      A larger one has a hash table in `slots`: open addressing with linear probing over a
+      power-of-2 length. 0 is a free slot, any other refers to an entry: its number plus 1,
+      above `TagBits` bits of the key's hash, which tell most other keys apart without
+      reading them, and where the entry goes in a larger table. There a removed entry
+      stays, its key and value emptied, its slot `GoneSlot` and `gone[i]` set, until
+      `rehash` drops it; `gone` is empty while there is none. }
+    export Map[K: Hashable, V] = record
+        keys: List[K]
+        values: List[V]
+        gone: List[Boolean]
+        slots: List[Integer]
+        count: Integer  { entries not removed }
+        first: Integer  { the entries before this one were all removed }
+
+    export KeyIterator[K: Hashable, V] = record
+        source: Map[K, V]
+        pos: Integer
+
+    export EntryIterator[K: Hashable, V] = record
+        source: Map[K, V]
+        pos: Integer
+
+    HashStep = record
+        before: Integer
+        next: Integer
+
+external "pst"
+    { Makes `self` unshared and `n` long (`n >= 0`). New elements are empty, not values
+      of `T`: the caller must fill them in before anything reads them. }
+    procedure resize[T](var self: List[T], n: Integer)
+    { Makes `self` unshared and element `i` empty, releasing its value. }
+    procedure vacate[T](var self: List[T], i: Integer)
+
+    { A hash of `x`, not negative. Equal values have equal hashes. }
+    function hashOf[T: Hashable](x: T): Integer
+
+{ Number of entries. }
+export function length[K: Hashable, V](self: Map[K, V]): Integer
+    return self.count
+
+{ The value of `key`, if present. }
+export function get[K: Hashable, V](self: Map[K, V], key: K): Option[V]
+    let e := find(self, key)
+    if e < 0 then return None
+    return Some(self.values[e])
+
+{ The value of `key`, or `default` if it is missing. }
+export function getOr[K: Hashable, V](self: Map[K, V], key: K, default: V): V
+    let e := find(self, key)
+    if e < 0 then return default
+    return self.values[e]
+
+{ The entries as `[k: v]`, in insertion order, each by its `toString`; `[:]` when empty. }
+export function toString[K: Hashable + Printable, V: Printable](self: Map[K, V]): String
+    if self.count = 0 then return "[:]"
+    var out := "["
+    var first := true
+    for k, v in self do
+        if not first then
+            out := "{out}, "
+        out := "{out}{k}: {v}"
+        first := false
+    return "{out}]"
+
+{ Removes `key` from the map, if present. }
+export procedure remove[K: Hashable, V](var self: Map[K, V], key: K)
+    if self.slots.length() = 0 then
+        let at := find(self, key)
+        if at < 0 then return
+        dec(var self.count)
+        self.keys.remove(at)
+        self.values.remove(at)
+        return
+    let i := slotOf(self, key, hashOf(key))
+    let e := (self.slots[i] shr TagBits) - 1
+    if e < 0 then return
+    dec(var self.count)
+    let mask := self.slots.length() - 1
+    self.slots[i] := if self.slots[(i + 1) and mask] = 0 then 0 else GoneSlot  { no search goes on past it }
+    if self.gone.length() < self.keys.length() then
+        self.gone.resize(self.slots.length())  { the new ones all false, also for entries to come }
+    self.gone[e] := true
+    if e = self.first then
+        while self.first < self.keys.length() and self.gone[self.first] do inc(var self.first)
+    self.keys.vacate(e)
+    self.values.vacate(e)
+
+{ Adds `key` with `value`, or does nothing if the map has the key, whatever its value: to
+  group, `people.putIfAbsent(city, [])` and then `people[city].add(name)`. }
+export procedure putIfAbsent[K: Hashable, V](var self: Map[K, V], key: K, value: V)
+    if self.keyEntry(key) < 0 then
+        self.values.add(value)
+
+{ `[:]`. }
+function emptyMap[K: Hashable, V](): Map[K, V]
+    return Map(keys: [], values: [], gone: [], slots: [], count: 0, first: 0)
+
+{ `self[key] := value`. }
+procedure put[K: Hashable, V](var self: Map[K, V], key: K, value: V)
+    let e := self.keyEntry(key)
+    if e >= 0 then
+        self.values[e] := value
+    else
+        self.values.add(value)
+
+{ Adds the value of the key that `keyEntry` just added. }
+procedure addValue[K: Hashable, V](var self: Map[K, V], value: V)
+    self.values.add(value)
+
+{ `key in m`. }
+function containsKey[K: Hashable, V](key: K, m: Map[K, V]): Boolean
+    return find(m, key) >= 0
+
+{ The entry of `key`, or -1. }
+function find[K: Hashable, V](m: Map[K, V], key: K): Integer
+    if m.slots.length() = 0 then
+        for e := 0 to m.keys.length() - 1 do
+            if m.keys[e] = key then return e
+        return -1
+    return (m.slots[slotOf(m, key, hashOf(key))] shr TagBits) - 1  { a free slot (0) gives -1 }
+
+{ Whether entry `e` was removed. }
+function isGone[K: Hashable, V](self: Map[K, V], e: Integer): Boolean
+    return e < self.gone.length() and self.gone[e]
+
+{ The entry of `key`. If there is none: -1, or with `insert` a new entry whose value is
+  empty, for the caller to fill in. }
+function entryOf[K: Hashable, V](var self: Map[K, V], key: K, insert: Boolean): Integer
+    if not insert then return find(self, key)
+    let e := self.keyEntry(key)
+    if e >= 0 then return e
+    self.values.resize(self.keys.length())
+    return self.keys.length() - 1
+
+{ The entry of `key`. If there is none, -1, with `key` added as the last one: the caller
+  adds its value. }
+function keyEntry[K: Hashable, V](var self: Map[K, V], key: K): Integer
+    let n := self.slots.length()
+    let e := self.keys.length()
+    if n = 0 and e < SmallMap then
+        let found := find(self, key)
+        if found >= 0 then return found
+    else
+        let h := hashOf(key)
+        if n = 0 then
+            let found := find(self, key)
+            if found >= 0 then return found
+        else
+            let i := slotOf(self, key, h)
+            let s := self.slots[i]
+            if s > 0 then return (s shr TagBits) - 1
+            if (e + 1) * 4 <= n * 3 then
+                self.slots[i] := ((e + 1) shl TagBits) + (h and TagMask)
+        if n = 0 or (e + 1) * 4 > n * 3 then
+            self.rehash()
+            self.slots.place(at: h, slot: ((self.keys.length() + 1) shl TagBits) + (h and TagMask))
+    self.keys.add(key)
+    inc(var self.count)
+    return -1
+
+{ The slot of `key`, whose hash is `h`: the one referring to its entry, or else the free
+  one where probing for it stops. }
+function slotOf[K: Hashable, V](m: Map[K, V], key: K, h: Integer): Integer
+    let mask := m.slots.length() - 1  { the length is a power of two }
+    let tag := h and TagMask
+    var i := h and mask
+    while true do
+        let s := m.slots[i]
+        if s = 0 then return i
+        if (s and TagMask) = tag and s <> GoneSlot and m.keys[(s shr TagBits) - 1] = key then
+            return i
+        i := (i + 1) and mask
+    return i
+
+{ Makes room in the table for more entries: one twice as large, or, if there are removed
+  entries, which are dropped, one at most 3/8 full, so that it can grow by as many again
+  before the next rehash (at 3/4 full). }
+procedure rehash[K: Hashable, V](var self: Map[K, V])
+    let old := self.slots
+    var n := max(2 * old.length(), 4 * SmallMap)
+    { The number of each entry once the removed ones are gone, if there are any. }
+    var places: List[Integer] := []
+    if self.gone.length() > 0 then
+        n := 4 * SmallMap
+        while n * 3 < self.count * 8 do
+            n := n * 2
+        places := self.dropGone()
+    var slots: List[Integer] := []
+    slots.resize(n)  { all 0: free }
+    if old.length() = 0 or n > TagMask then  { the tags don't say where }
+        for e := 0 to self.keys.length() - 1 do
+            let h := hashOf(self.keys[e])
+            slots.place(at: h, slot: ((e + 1) shl TagBits) + (h and TagMask))
+    else if places.length() > 0 then
+        for s in old do
+            if s > GoneSlot then
+                slots.place(at: s, slot: ((places[(s shr TagBits) - 1] + 1) shl TagBits) + (s and TagMask))
+    else
+        for s in old do
+            if s <> 0 then
+                var i := s and (n - 1)
+                while slots[i] <> 0 do
+                    i := (i + 1) and (n - 1)
+                slots[i] := s
+    self.slots := slots
+
+{ Takes the removed entries out of the lists of `self`. Gives for each entry its number after
+  it. }
+function dropGone[K: Hashable, V](var self: Map[K, V]): List[Integer]
+    var places: List[Integer] := []
+    places.resize(self.keys.length())
+    var kept := 0
+    for e := 0 to self.keys.length() - 1 do
+        places[e] := kept
+        if not self.isGone(e) then
+            if kept < e then
+                self.keys[kept] := self.keys[e]
+                self.values[kept] := self.values[e]
+            inc(var kept)
+    self.keys.resize(kept)
+    self.values.resize(kept)
+    self.gone := []
+    self.first := 0
+    return places
+
+{ Puts `slot` in the first free place from the one that the hash `at` gives. }
+procedure place(var self: List[Integer], at: Integer, slot: Integer)
+    let mask := self.length() - 1
+    var i := at and mask
+    while self[i] <> 0 do
+        i := (i + 1) and mask
+    self[i] := slot
+
+{ `a = b`: the same keys, with equal values, in any order. }
+function equals[K: Hashable, V: Equatable](a, b: Map[K, V]): Boolean
+    return mapEquals(a, b)
+
+{ A map's hash: the same for equal maps, whatever order their entries were added in. }
+procedure hash[K: Hashable, V: Hashable](var h: Hasher, m: Map[K, V])
+    var entries := 0
+    for e := 0 to m.keys.length() - 1 do
+        if not m.isGone(e) then
+            entries := entries xor hashOf(HashStep(before: hashOf(m.keys[e]), next: hashOf(m.values[e])))
+    h.combine(entries)
+
+{ The body of `equals` for maps, under the name the v0.6 compiler calls it by. }
+function mapEquals[K: Hashable, V: Equatable](a, b: Map[K, V]): Boolean
+    if a.count <> b.count then return false
+    for e := 0 to a.keys.length() - 1 do
+        if not a.isGone(e) then
+            let f := find(b, a.keys[e])
+            if f < 0 or b.values[f] <> a.values[e] then return false
+    return true
+
+{ The keys of a map, in insertion order. }
+export function iter[K: Hashable, V](self: Map[K, V]): KeyIterator[K, V]
+    return KeyIterator(source: self, pos: self.first)
+
+export function next[K: Hashable, V](var self: KeyIterator[K, V]): Option[K]
+    while self.pos < self.source.keys.length() do
+        inc(var self.pos)
+        if self.source.gone.length() = 0 or not self.source.isGone(self.pos - 1) then
+            return Some(self.source.keys[self.pos - 1])
+    return None
+
+{ The entries of a map, in insertion order. }
+export function entries[K: Hashable, V](self: Map[K, V]): EntryIterator[K, V]
+    return EntryIterator(source: self, pos: self.first)
+
+export function next[K: Hashable, V](var self: EntryIterator[K, V]): Option[Entry[K, V]]
+    while self.pos < self.source.keys.length() do
+        inc(var self.pos)
+        let e := self.pos - 1
+        if self.source.gone.length() = 0 or not self.source.isGone(e) then
+            return Some(Entry(key: self.source.keys[e], value: self.source.values[e]))
+    return None
+
+{ The keys, in insertion order. O(1) if nothing was removed since the map last grew. }
+export function keys[K: Hashable, V](self: Map[K, V]): List[K]
+    return present(self, self.keys)
+
+{ The values, in the order of their keys. O(1) as `keys` is. }
+export function values[K: Hashable, V](self: Map[K, V]): List[V]
+    return present(self, self.values)
+
+{ The items of `xs`, the keys or the values of `m`, whose entries aren't removed. }
+function present[K: Hashable, V, T](m: Map[K, V], xs: List[T]): List[T]
+    if xs.length() = m.count then return xs
+    return for e := 0 to xs.length() - 1 do if not m.isGone(e) then xs[e]
+
+test "maps"
+    var m: Map[String, Integer] := ["a": 1]
+    m["b"] := 2
+    m["a"] := 3
+    assert m.length() = 2
+    assert m.get("a") = Some(3)
+    assert m.get("z") is None
+    assert m.getOr("z", default: 7) = 7
+    m.remove("a")
+    m.remove("a")
+    assert m.length() = 1 and not ("a" in m)
+
+test "a map does what two lists do, in any order of steps"
+    var m: Map[Integer, String] := [:]
+    var keys: List[Integer] := []
+    var state := 1
+    for i := 1 to 6000 do
+        state := (state * 1103515245 + 12345) mod 2147483648
+        let key := state div 65536 mod 60
+        let step := state div 8192 mod 8
+        { It grows for a while, then keys go from the front. }
+        if step < 3 or i div 500 mod 2 = 0 and step < 5 then
+            if not (key in m) then keys.add(key)
+            m[key] := "{key}"
+        else if step < 6 then
+            m.remove(key)
+            keys := for k in keys do if k <> key then k
+        else if keys.length() > 0 then
+            m.remove(keys[0])
+            keys.remove(0)
+        assert m.length() = keys.length() and (key in m) = (key in keys)
+        if i mod 20 = 0 then
+            assert (for k in m do k) = keys
+            for k, v in m do
+                assert v = "{k}"

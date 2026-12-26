@@ -205,8 +205,8 @@ compiler doesn't check:
     variant in a `case` label needs none, as the type of the value says which is meant (§7.6).
   - A word that tells a type from the others of its unit stays: `ByteReader`, `UdpSocket`,
     `LocalDate`.
-  - An exported type doesn't have a name that `System` exports, as the name alone would then
-    be ambiguous wherever the unit is used: it is `ArchiveEntry`, as `System` has `Entry`.
+  - An exported type doesn't have a name that a core unit (§3.6) exports, as the name alone would then
+    be ambiguous wherever the unit is used: it is `ArchiveEntry`, as `Maps` has `Entry`.
   - So a union (§4.7) whose variants would be named as Pasthon's own types has its subject, as a
     word, before its own name and those of all its variants: `JsonValue = JsonNull |
     JsonBoolean | JsonString | ...`.
@@ -686,15 +686,15 @@ Finding a name:
   1. local variables and parameters, the innermost first;
   2. type parameters, and the members that their bounds require (§8.2);
   3. the declarations at the top level of the file;
-  4. the exports of the units in `uses`, and of `System`, which every file uses without saying
-     so.
+  4. the exports of the units in `uses`, and of the core units (§3.6), which every file has without
+     saying so.
 - What is found first hides what comes later. Routines are the exception: those of the file
   and of all units in `uses` with one name are overloads of each other, and that of the file goes
   first where two fit a call equally well (§6.7).
 - A name that two units in `uses` export is ambiguous without its unit (`E0110`). A `case`
   label is first looked up in the type of the value (§7.6).
-- `System` is in every file, so an exported type of another unit that has the name of a type of
-  `System`, such as `Order` or `Entry`, is ambiguous in each file that uses that unit, and has to
+- The core units are in every file, so an exported type of another unit that has the name of a type of
+  theirs, such as `Order` or `Entry`, is ambiguous in each file that uses that unit, and has to
   be written with its unit there. It gets warning `W0819` at its declaration, where its name is
   chosen; in its own unit it goes first, as any declaration of the file.
 - After its unit a name is never hidden: `Paths::path` is the routine, also where a parameter
@@ -811,8 +811,16 @@ The Windows target (not complete yet):
 The standard units (§14) are ordinary `.pst` files that come with the compiler. They are in
 `std/` in the repository, and in `units/` next to the `pst` executable once installed.
 
-`System` is the one that every file uses without saying so. It has the basic types and traits,
-`Option`, `Result`, `length` and so on.
+Six of them are the **core units**, which every file has without `uses`:
+
+| Core unit | Has |
+|---|---|
+| `System` | the basic types and traits, the numbers, `toString`, references, directives, `halt` |
+| `Lists` | `List` and `Array`, and the trait `Sequence` |
+| `Maps` | `Map`, and the trait `Keyed` |
+| `Sets` | `Set`, `BitSet`, and the trait `Distinct` |
+| `Options` | `Option` and `Result` |
+| `Iterators` | what `for` goes over, and what works on the items of any of it: `take`, `sum`, `any` |
 
 **What the compiler provides itself** is declared there too, in blocks `external "pst"`, as C
 functions are declared in theirs (§10.1). So hover, go to definition and `pst index` (§15.5)
@@ -833,7 +841,8 @@ external "pst"
 | Provided | In |
 |---|---|
 | the primitive types (§4.1) | `System` |
-| `List`, `Array`, `Weak` | `System` |
+| `List`, `Array` | `Lists` |
+| `Weak` | `System` |
 | the arithmetic of the numbers: `plus`, `minus`, `times`, `divide`, `negate` (§4.4) | `System` |
 | the traits `Equatable`, `Ordered`, `Hashable`, `Ordinal`, `Sendable` | `System` |
 | `CString`, `Ptr`, `Pointer` | `C` |
@@ -844,13 +853,17 @@ external "pst"
 - A type there is its name and its type parameters, without a definition. A trait is
   `= trait`, without members (with members it is `E0903`); the compiler decides which types
   satisfy it (§4.10).
-- The compiler knows them by these declarations only: one that `System` or `C` didn't declare
+- The compiler knows them by these declarations only: one that `System`, `Lists` or `C` didn't declare
   wouldn't be there. Other type parameters than the compiler gives the type, or a type
   without a definition in another `external` block, is `E0118`.
 - A file `System.pst` somewhere else, as in another checkout of the standard units, takes the
-  place of the standard `System` when it is checked, indexed or shown by the language server.
-  One without the types that the compiler reads there (those of literals, `Option`, `Result`,
-  `Order`, `Hasher`, `Map`, `BitSet`) is `E0125`: the name is taken.
+  place of the standard `System` when it is checked, indexed or shown by the language server. So does another core unit
+  with a `System.pst` beside it.
+  One without the types that the compiler reads there or in the other core units (those of literals, `Option`,
+  `Result`, `Order`, `Hasher`, `Map`, `BitSet`) is `E0125`: the name is taken.
+- The names of the core units are taken too: any other unit called `Lists` or `Maps` is `E0114`.
+- After its unit a name is that of the unit that has it: `Options::None`, `Lists::concat`. `System::None` is `E0100`, with the
+  right unit as its fix.
 
 ---
 
@@ -1427,15 +1440,15 @@ Sets:
 
 How they are made:
 
-- A `Map` is a record in `System` with lists of its keys and values, in order, and a table of
+- A `Map` is a record in `Maps` with lists of its keys and values, in order, and a table of
   slots that points into them, each with a part of the hash of its key. A removed entry stays as a mark, and the table is built
   again without those when it is three quarters full.
 - A `Set` is a record with a `Map` from its elements to `true`, a `BitSet` one with 256 bits,
   one for each possible element: element `x` is bit `Integer(x)`, less that of the first value
   of the type.
 - The compiler provides the literals, `m[k]`, `in`, the set operators, the hash and the place
-  of an element in the bits. Everything else is Pasthon in `System`.
-- `Map(...)`, `Set(...)` and `BitSet(...)` can't be written outside `System` (`E0308`).
+  of an element in the bits. Everything else is Pasthon in `Maps` and `Sets`.
+- `Map(...)`, `Set(...)` and `BitSet(...)` can't be written outside their units (`E0308`).
 
 #### 4.5.1 Strings are iterated, not indexed
 
@@ -1495,7 +1508,7 @@ Lists:
   compiler writes `add` and `append` in place. (To grow by half instead measured the same, in
   time and in memory: on Linux, `realloc` grows a large block in place.)
 - The compiler provides the block, the indexing, `length` and the growing. The other routines
-  are Pasthon in `System`.
+  are Pasthon in `Lists`.
 
 Strings:
 
@@ -1650,7 +1663,7 @@ Writing a union:
 - Messages show a union as it is written where its type comes from: at the parameter, field,
   result or variable that was declared with it, by name or as `Cat | Dog`. Where the type was
   inferred, as that of `[Circle(r: 2.0), Rect(w: 1.0, h: 3.0)]`, they show its variants,
-  `Circle | Rect`, or `Option[T]` and `Result[T, E]` for those of `System`. A name that another unit
+  `Circle | Rect`, or `Option[T]` and `Result[T, E]` for those of `Options`. A name that another unit
   has for the same variants is never shown for it.
 
 Declaring a union:
@@ -1701,7 +1714,7 @@ What the language calls for a union:
 - Each unit that declares a union with the same variants has a name for the one type, and can
   declare them. If two of them declare the same one, that is `E0731` as soon as both units are in one
   program. It is so for an instance too: `Maybe = None | Some[Integer]` is an `Option[Integer]`,
-  for which `System` has the `toString`.
+  for which `Options` has the `toString`.
 
 Where a union is expected:
 
@@ -1763,7 +1776,7 @@ Several values without an expected type:
 ### 4.8 Option and Result
 
 An `Option[T]` is a `T` or nothing, and a `Result[T, E]` a `T` or an error. They are ordinary
-unions, declared in `System`:
+unions, declared in `Options`:
 
 ```pascal
 type
@@ -1807,7 +1820,7 @@ case half(7) of
   on them only, an `if` without `else` gives an `Option` (§9.3), and a `for` expression with
   `try` gives a `Result` (§9.4). Any other union is taken apart with `case` and `is`; where it
   says what went wrong, it is the `E` of a `Result`.
-- An `Option[T]` has an order if `T` is `Ordered` (§4.10), by the `compare` that `System` declares
+- An `Option[T]` has an order if `T` is `Ordered` (§4.10), by the `compare` that `Options` declares
   for it (§4.7): `tasks.sort(key: t => t.due)` puts those without a `due` first, as the empty text
   comes before every other. To have them last, sort with a comparison of your own,
   `tasks.sort(less: sooner)`. A `Result` has no order.
@@ -1933,7 +1946,7 @@ let items := try List[Item].read("pen,ink")
 
 Where only one function fits, its name alone will do: `read(text)`.
 
-`System` has these:
+These need no `uses`:
 
 | Trait | A type has it if | Asked by |
 |---|---|---|
@@ -2041,9 +2054,9 @@ What the language calls by itself:
 
 - The unit of a type is the one that declares it, for a union each that has a name for it (§4.7), for
   a `ref` that of what it refers to, and
-  `System` or `C` for what they declare: numbers, `String`, `List[Order]`, function types. An
+  `System`, `Lists` or `C` for what they declare: numbers, `String`, function types, `List[Order]`. An
   alias is the type that it stands for. Of an operator with two operands it is the unit of either.
-- Only `System` has such a routine for any type, such as the `iter` of an iterator. In another
+- Only a core unit has such a routine for any type, such as the `iter` of an iterator. In another
   unit one whose `self` is a type parameter is `E0734`.
 - The `self` of a `next` is `var`, or a `ref`, which needs none: `function next(self: ref Cursor): Option[Integer]`.
 - The form leaves the names of the parameters free. A routine for a generic type can have type
@@ -2068,7 +2081,7 @@ Where a routine is looked for because of a type:
 - Of those a choice is made as between overloads (§6.7). Two that fit equally well are an error
   where the trait is checked: `E0421` in a string, `E0700` for a bound, `E0350` for a loop.
 
-The traits of `System`:
+These traits:
 
 - `Equatable`, `Ordered`, `Hashable`, `Ordinal` and `Sendable` follow from what the type is
   made of, or from its own operator routines `equals`, `compare` and `hash` (§4.4). A record is
@@ -2312,7 +2325,7 @@ for n in numbers do
 writeln("{numbers.sum()} {numbers.any(n => n > 70)}")       { 88 true }
 ```
 
-Every collection is an `Iterable`, and so is an iterator itself. The traits are in `System`:
+Every collection is an `Iterable`, and so is an iterator itself. The traits are in `Iterators`:
 
 ```pascal
 type
@@ -2387,7 +2400,7 @@ for i, line in lines.indexed() do             { Indexed[T] }
 for name, _, age in people do                 { the second field isn't needed }
 ```
 
-**The routines of `System`** take any `Iterable`. Some give an iterator, which does nothing until
+**The routines of `Iterators`** take any `Iterable`. Some give an iterator, which does nothing until
 its items are asked for, and others go through the items to the end. So work on items is put
 together with the dot:
 
@@ -3199,7 +3212,7 @@ Within each of them, the least general one goes first:
 | generic | `sum[T](self: Stack[T])` |
 | generic, and the first parameter can be any type that has its bounds | `sum[J: Iterator[Integer], C: Iterable[J]](self: C)` |
 
-So a type can have a routine of its own beside the general one of `System`.
+So a type can have a routine of its own beside the general one of a core unit.
 
 If two are still equal, the one goes first whose calls the other would all take too:
 
@@ -3214,7 +3227,7 @@ writeln(kind(1, other: ["a"]))        { any two }
 ```
 
 If they are still equal, the one that the file declares goes before one of a unit in `uses` or of
-`System`:
+a core unit:
 
 ```pascal
 uses Shapes                           { exports a describe(x: Integer) too }
@@ -3874,7 +3887,7 @@ The routines of the bounds:
 - They are routines like others, `area(self): Real` being a routine `area` of a `T`. A call
   chooses among those of all bounds and the routines in sight, as between overloads (§6.7): in
   `[T, S: Sequence[T]](s: S, xs: List[T])`, `s.length()` is that of the bound, and
-  `xs.length()` that of `System`.
+  `xs.length()` that of `Lists`.
 - They don't go before the others, nor those of the file before them. Two that fit equally well are
   `E0510`, also if they come from two bounds.
 - They do hide a name in sight that isn't a routine.
@@ -5033,7 +5046,7 @@ again.
   so the receiver always has a value of its own.
 - Each worker is a thread of the system. A group of jobs starts as many as it needs, `atOnce` at
   most, and these do one job after the other.
-- `Stopped` of `System` is the error of what ended because its worker was asked to stop; written,
+- `Stopped` of `Options` is the error of what ended because its worker was asked to stop; written,
   it is `Stopped`, as in `Err(Stopped)`. Where a unit gives errors as text, it is "the job or worker
   was asked to stop". Once asked, it stays so, and each later wait ends at once too.
 - A stop ends what waits in `Workers`, `wait` of `Sources`, `Net` and `readKey` of `Terminal`, the
@@ -5116,7 +5129,7 @@ One in a standard unit also shows where the program called it:
 
 ```
 panic P0005: value on None
-    at System.pst:896:15
+    at Options.pst:40:15
     called from Main.pst:7:9
 ```
 
@@ -5257,7 +5270,7 @@ comment on each routine, and the editor and `pst query` show them (§15).
 
 | Unit | For |
 |---|---|
-| `System` | the core of the language; every unit uses it without asking |
+| `System`, `Lists`, `Maps`, `Sets`, `Options`, `Iterators` | the core of the language, which every file has without `uses` (§3.6) |
 | `IO` | text on the console |
 | `Files`, `Paths`, `Streams` | files and directories, their names, data in pieces |
 | `Env`, `Args`, `Processes`, `Signals` | the arguments and environment of the program, other programs, being told to stop |
@@ -5281,7 +5294,7 @@ fail (§6.1) if there is nothing to give. Where nothing else is said,
 a unit is written in Pasthon, on the C library where it needs the system. Only a standard unit
 can declare what the compiler itself implements (`external "pst"`, §3.6).
 
-**`System`**
+**The core units**
 
 | What | Names |
 |---|---|
@@ -5743,7 +5756,7 @@ let next := try u.resolve("../about")
   `u.queryValue(key)`, `u.withQuery(parameters)`, and for the text alone `parseQuery(query)`
   and `buildQuery(parameters)`. They are encoded as form data: `+` for a space, `%7E` for `~`.
 
-**`Deques`, `PriorityQueues` and `SortedMaps`** have the collections that `System` hasn't.
+**`Deques`, `PriorityQueues` and `SortedMaps`** have the collections that the core units haven't.
 
 ```pascal
 var jobs: Deque[String] := deque()
@@ -5780,7 +5793,7 @@ var queue: PriorityQueue[Task] := priorityQueue((a, b) => a.due < b.due)
   `xs.lowerBound(x)` the first place whose element isn't below `x`, and `xs.upperBound(x)` the
   first whose element is above it.
 
-The traits are in `System`, for code that is generic over the kind of collection, those of the language
+The traits need no `uses` (§3.6), and are for code that is generic over the kind of collection, those of the language
 too. All but `PriorityQueue`, whose elements only come in order by taking them out, are an
 `Iterable` (§4.14) as well:
 
@@ -7800,7 +7813,7 @@ CODE` gives the same line.
 | `E0122` | `uses X from "directory"`, where the directory doesn't exist (§3.5) |
 | `E0123` | two units take `X` from different places (§3.5); fix: the program says which one |
 | `E0124` | a unit named twice in one `uses` (§3.2) |
-| `E0125` | a file `System.pst` of your own, without the types that the compiler reads in `System` (§3.6); fix: another name |
+| `E0125` | a file `System.pst` of your own, without the types that the compiler reads in the core units (§3.6); fix: another name |
 | `E0126` | `::` after something that isn't a unit: what is in a type or a value follows a dot (§3.5); fix: write the dot |
 | `E0127` | a dot after a unit, `Net.Address` (§3.5); fix: `Net::Address` |
 | `E0201` | a variable without a value: write `let x := value` (§5.2) |
@@ -7992,7 +8005,7 @@ run` or `pst test`.
 | `W0816` | a `frozen let` in a loop, which takes new memory each time (§11.2); fix: load it before the loop |
 | `W0817` | a `case` label over a union that is never reached, as the labels before it, with patterns in them, take every value that it fits (§7.6) |
 | `W0818` | a routine of `self` with the name of a field that holds a function, of a record of another unit (§6.6): the call with the dot is the field's, and the routine is only reached as `name(b, ...)` |
-| `W0819` | an exported type with the name of a type of `System` (§3.5): each file that uses its unit has to write the unit before it |
+| `W0819` | an exported type with the name of a type of a core unit (§3.5): each file that uses its unit has to write the unit before it |
 | `W0820` | a branch of an `if` or `case` expression, or the body of a `for` expression, written as a block of more than 10 lines (§9.3, §9.4): a routine of its own reads better |
 | `W0821` | a `var` that only copies a field, or what an `Option` or another variant holds, is changed and is put back into it (§6.2); fix: change the field itself, `var self.buffer`, or name its place, `o is Some(var l)` |
 | `W0822` | a routine that calls itself on every way through it, so that it never ends (§6.7), often as its name hides one of a unit in `uses` that was meant: another name for it, or the unit before the call |

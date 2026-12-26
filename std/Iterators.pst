@@ -1,0 +1,166 @@
+unit Iterators
+
+{ What `for` can go over, and what can be done with the items of any of it. Every file has this unit without `uses`, as it has `System` (SPEC §3.5). }
+
+type
+    { A source of values, read with `next` (SPEC §4.14). }
+    export Iterator[T] = trait
+        function next(var self): Option[T]
+
+    { A source of values that can fail to give one, read with `next`: a loop over it is a
+      `try for`, or a `for` expression that gives a `Result` (SPEC §4.14). }
+    export FallibleIterator[T, E] = trait
+        function next(var self): Result[Option[T], E]
+
+    { What a `for` loop can go over, and `any`, `sum`, `take` and others take: `iter`
+      makes the iterator `J` of it, an `Iterator[T]` or a `FallibleIterator[T, E]`. Every
+      collection has one, and so do `String` and an iterator, which gives itself. Ask for
+      its items with `[T, J: Iterator[T], C: Iterable[J]]` (SPEC §4.14). }
+    export Iterable[J] = trait
+        function iter(self): J
+
+    { Two values side by side, yielded by `zip`. }
+    export Pair[A, B] = record
+        export first: A
+        export second: B
+
+    { A value and its position, yielded by `indexed`. }
+    export Indexed[T] = record
+        export index: Integer
+        export value: T
+
+    export TakeIterator[I] = record
+        source: I
+        left: Integer
+
+    export SkipIterator[I] = record
+        source: I
+        left: Integer
+
+    export ZipIterator[I, J] = record
+        a: I
+        b: J
+
+    export IndexedIterator[I] = record
+        source: I
+        index: Integer
+
+{ An iterator gives itself: it can be where an `Iterable` is asked for. }
+export function iter[T, I: Iterator[T]](self: I): I
+    return self
+
+export function iter[T, E, I: FallibleIterator[T, E]](self: I): I
+    return self
+
+{ Yields the first `n` values. }
+export function take[T, J: Iterator[T], C: Iterable[J]](self: C, n: Integer): TakeIterator[J]
+    return TakeIterator(source: self.iter(), left: n)
+
+export function next[T, I: Iterator[T]](var self: TakeIterator[I]): Option[T]
+    if self.left <= 0 then return None
+    dec(var self.left)
+    return self.source.next()
+
+{ Yields all but the first `n` values. }
+export function skip[T, J: Iterator[T], C: Iterable[J]](self: C, n: Integer): SkipIterator[J]
+    return SkipIterator(source: self.iter(), left: n)
+
+export function next[T, I: Iterator[T]](var self: SkipIterator[I]): Option[T]
+    while self.left > 0 do
+        dec(var self.left)
+        if self.source.next() is None then return None
+    return self.source.next()
+
+{ Yields pairs until either side ends. }
+export function zip[A, B, I: Iterator[A], J: Iterator[B], C: Iterable[I], D: Iterable[J]](
+    a: C,
+    b: D,
+): ZipIterator[I, J]
+    return ZipIterator(a: a.iter(), b: b.iter())
+
+export function next[A, B, I: Iterator[A], J: Iterator[B]](
+    var self: ZipIterator[I, J],
+): Option[Pair[A, B]]
+    case self.a.next() of
+        Some(x): return if self.b.next() is Some(y) then Pair(first: x, second: y)
+        None:
+            _ := self.b.next()
+            return None
+
+{ Yields each value with its position, starting at 0. }
+export function indexed[T, J: Iterator[T], C: Iterable[J]](self: C): IndexedIterator[J]
+    return IndexedIterator(source: self.iter(), index: 0)
+
+export function next[T, I: Iterator[T]](var self: IndexedIterator[I]): Option[Indexed[T]]
+    case self.source.next() of
+        Some(s):
+            inc(var self.index)
+            return Some(Indexed(index: self.index - 1, value: s))
+        None: return None
+
+{ All values, in order. }
+export function collect[T, J: Iterator[T], C: Iterable[J]](self: C): List[T]
+    return for x in self do x
+
+{ Number of values of an iterator; a collection has `length()`. }
+export function count[T, I: Iterator[T]](self: I): Integer
+    var n := 0
+    for _ in self do
+        inc(var n)
+    return n
+
+{ Sum of the values. }
+export function sum[J: Iterator[Integer], C: Iterable[J]](self: C): Integer
+    var total := 0
+    for x in self do
+        total := total + x
+    return total
+
+export function sum[J: Iterator[Real], C: Iterable[J]](self: C): Real
+    var total := 0.0
+    for x in self do
+        total := total + x
+    return total
+
+{ Whether `predicate` holds for some value. }
+export function any[T, J: Iterator[T], C: Iterable[J]](self: C, predicate: function(T): Boolean): Boolean
+    for x in self do
+        if predicate(x) then return true
+    return false
+
+{ Whether `predicate` holds for every value. }
+export function all[T, J: Iterator[T], C: Iterable[J]](self: C, predicate: function(T): Boolean): Boolean
+    for x in self do
+        if not predicate(x) then return false
+    return true
+
+{ Number of values for which `predicate` holds. }
+export function count[T, J: Iterator[T], C: Iterable[J]](self: C, predicate: function(T): Boolean): Integer
+    var n := 0
+    for x in self do
+        if predicate(x) then inc(var n)
+    return n
+
+{ The first value where `predicate` holds. }
+export function find[T, J: Iterator[T], C: Iterable[J]](self: C, predicate: function(T): Boolean): Option[T]
+    for x in self do
+        if predicate(x) then return Some(x)
+    return None
+
+function isEven(x: Integer): Boolean
+    return x mod 2 = 0
+
+test "iterators"
+    let xs := [1, 2, 3, 4]
+    assert (for x in xs do x * 2) = [2, 4, 6, 8]
+    assert (for x in xs do if isEven(x) then x) = [2, 4]
+    assert xs.take(n: 2).collect() = [1, 2]
+    assert xs.skip(n: 3).collect() = [4]
+    assert xs.iter().count() = 4 and xs.sum() = 10
+    assert xs.any(predicate: isEven) and not xs.all(predicate: isEven)
+    assert xs.count(predicate: isEven) = 2 and xs.count(predicate: x => x > 9) = 0
+    assert xs.find(predicate: isEven) = Some(2)
+    var n := 0
+    for p in xs.indexed() do
+        n := n + p.index * p.value
+    assert n = 20

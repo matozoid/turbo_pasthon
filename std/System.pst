@@ -1,111 +1,27 @@
 unit System
 
-{ The core unit. Every file uses it implicitly (SPEC §3.5).
+{ What every file has without `uses`, with the units `Lists`, `Maps`, `Sets`, `Options` and `Iterators` (SPEC §3.5).
 
   What is in an `external "pst"` block the compiler supplies: the types and traits that
   have no definition there, and the routines. }
 
-const
-    { The most entries in a map without a hash table, and the parts of a slot of the table
-      of a larger one (`Map`). }
-    SmallMap = 4
-    TagBits = 28
-    TagMask = $FFFFFFF
-    { The slot of a removed entry: of no entry, so greater than 0 and less than any other. }
-    GoneSlot = 1
-
 type
     { Signed 64-bit integer. }
     export Integer = Int64
+
     { IEEE-754 64-bit floating point. }
     export Real = Real64
+
     export Byte = UInt8
-
-    { A present value. }
-    export Some[T] = distinct T
-    { No value. }
-    export None = record
-    export Option[T] = Some[T] | None
-
-    { A successful result. }
-    export Ok[T] = distinct T
-    { A failed result. }
-    export Err[E] = distinct E
-    export Result[T, E] = Ok[T] | Err[E]
-    { What a `Result` holds when there is nothing to give: a call of a
-      `procedure ...: Err[String]` is a `Result[Done, String]` (SPEC §6.1). }
-    export Done = record
-    { The error of what ended because its worker was asked to stop (SPEC §11.2). }
-    export Stopped = record
 
     { A type with a text form. }
     export Printable = trait
         function toString(self): String
 
-    { A source of values, read with `next` (SPEC §4.14). }
-    export Iterator[T] = trait
-        function next(var self): Option[T]
-
-    { A source of values that can fail to give one, read with `next`: a loop over it is a
-      `try for`, or a `for` expression that gives a `Result` (SPEC §4.14). }
-    export FallibleIterator[T, E] = trait
-        function next(var self): Result[Option[T], E]
-
-    { What a `for` loop can go over, and `any`, `sum`, `take` and others take: `iter`
-      makes the iterator `J` of it, an `Iterator[T]` or a `FallibleIterator[T, E]`. Every
-      collection has one, and so do `String` and an iterator, which gives itself. Ask for
-      its items with `[T, J: Iterator[T], C: Iterable[J]]` (SPEC §4.14). }
-    export Iterable[J] = trait
-        function iter(self): J
-
     { What every collection has: `List`, `Array`, `Map`, `Set`, `BitSet` and those of the
       units `Deques`, `PriorityQueues` and `SortedMaps`. }
     export Collection = trait
         function length(self): Integer
-
-    { Elements in an order of their own, at the positions 0 to `length - 1`: `List`, `Array`
-      and `Deque`. }
-    export Sequence[T] = trait
-        function length(self): Integer
-        { None if it is empty. }
-        function first(self): Option[T]
-        function last(self): Option[T]
-        { `P0001` if there is no such element. }
-        function elementAt(self, index: Integer): T
-
-    { Values found by their key, one for each: `Map` and `SortedMap`. `keys` and `values`
-      are in the same order. }
-    export Keyed[K, V] = trait
-        function length(self): Integer
-        function get(self, key: K): Option[V]
-        function getOr(self, key: K, default: V): V
-        function keys(self): List[K]
-        function values(self): List[V]
-        procedure remove(var self, key: K)
-
-    { Elements that are each there once: `Set`, `BitSet` and `SortedSet`. `add` and `remove`
-      do nothing when the element is there already, or isn't. }
-    export Distinct[T] = trait
-        function length(self): Integer
-        function contains(self, x: T): Boolean
-        function toList(self): List[T]
-        procedure add(var self, x: T)
-        procedure remove(var self, x: T)
-
-    { Two values side by side, yielded by `zip`. }
-    export Pair[A, B] = record
-        export first: A
-        export second: B
-
-    { A value and its position, yielded by `indexed`. }
-    export Indexed[T] = record
-        export index: Integer
-        export value: T
-
-    { One map entry, yielded by `entries`. }
-    export Entry[K, V] = record
-        export key: K
-        export value: V
 
     { How one value compares to another: what an operator `compare` gives (SPEC §4.4). }
     export Order = (Less, Equal, Greater)
@@ -118,75 +34,9 @@ type
         before: Integer
         next: Integer
 
-    { A hash map (SPEC §4.5), written `[k: v]`. Entry `i` is `keys[i]` and `values[i]`, in
-      insertion order. A map of up to `SmallMap` entries has no `slots`: its keys are
-      compared one by one, without a hash, and a removed entry is taken out of the lists.
-      A larger one has a hash table in `slots`: open addressing with linear probing over a
-      power-of-2 length. 0 is a free slot, any other refers to an entry: its number plus 1,
-      above `TagBits` bits of the key's hash, which tell most other keys apart without
-      reading them, and where the entry goes in a larger table. There a removed entry
-      stays, its key and value emptied, its slot `GoneSlot` and `gone[i]` set, until
-      `rehash` drops it; `gone` is empty while there is none. }
-    export Map[K: Hashable, V] = record
-        keys: List[K]
-        values: List[V]
-        gone: List[Boolean]
-        slots: List[Integer]
-        count: Integer  { entries not removed }
-        first: Integer  { the entries before this one were all removed }
-
-    { A set (SPEC §4.5), written `[a, b]`: the keys of a map whose values are all `true`.
-      It keeps the order in which the elements came. }
-    export Set[T: Hashable] = record
-        items: Map[T, Boolean]
-
-    { A set of ordinal values (SPEC §4.5), written `[a, b]`: 256 bits in 4 words, one
-      per possible element. Element `x` is bit `bitOf(x)`. }
-    export BitSet[T] = record
-        words: List[Integer]
-
-    export SetIterator[T: Hashable] = record
-        keys: KeyIterator[T, Boolean]
-
-    export BitSetIterator[T] = record
-        source: BitSet[T]
-        pos: Integer
-
-    export KeyIterator[K: Hashable, V] = record
-        source: Map[K, V]
-        pos: Integer
-
-    export EntryIterator[K: Hashable, V] = record
-        source: Map[K, V]
-        pos: Integer
-
-    export ListIterator[T] = record
-        items: List[T]
-        pos: Integer
-
-    export ArrayIterator[T, N: Integer] = record
-        items: Array[T, N]
-        pos: Integer
-
     export CharIterator = record
         text: String
         pos: Integer
-
-    export TakeIterator[I] = record
-        source: I
-        left: Integer
-
-    export SkipIterator[I] = record
-        source: I
-        left: Integer
-
-    export ZipIterator[I, J] = record
-        a: I
-        b: J
-
-    export IndexedIterator[I] = record
-        source: I
-        index: Integer
 
 external "pst"
     type
@@ -232,18 +82,9 @@ external "pst"
         { Text that can't change, in UTF-8: `"total: {n}"` (SPEC §2.8). It is iterated, `for c in s`,
           not indexed (SPEC §4.5.1); its routines are in `Strings`. }
         export String
-
-        { A growable list of values of `T`, written `[a, b]`: `xs[i]`, from 0, is an element
-          (P0001 if there is none). A copy is a value of its own; the elements are copied
-          when one of the two changes (SPEC §4.5, §4.6). }
-        export List[T]
-        { `N` values of `T`, a number known when the program is compiled: `Array[Real, 3]`,
-          written `[a, b, c]` or made with `filled` (SPEC §4.5). }
-        export Array[T, N: Integer]
         { A reference to the box of a `ref T` that doesn't keep it alive, made with `weak(r)`:
           `w.get()` gives the `ref T` while there is one (SPEC §4.9). }
         export Weak[T]
-
         { A type whose values compare with `=` and `<>`. The compiler decides it, as for the
           traits below (SPEC §4.10): all types are but function types and those that hold one.
           A record can have its own `=`, a routine `equals` or `compare` (SPEC §4.4), and a union
@@ -266,32 +107,22 @@ external "pst"
           be seen (SPEC §11.2). }
         export Sendable = trait
 
-    { Number of elements. }
-    export function length[T](self: List[T]): Integer
-    export function length[T, N: Integer](self: Array[T, N]): Integer
-    { An `Array` of `N` copies of `value`; `N` usually comes from the expected type:
-      `let lengths: Array[Real, 64] := filled(0.0)`. }
-    export function filled[T, N: Integer](value: T): Array[T, N]
-
     { Adds 1 (or `n`) to an ordinal variable. }
     export procedure inc[T: Ordinal](var x: T)
     export procedure inc[T: Ordinal](var x: T, n: Integer)
     { Subtracts 1 (or `n`) from an ordinal variable. }
     export procedure dec[T: Ordinal](var x: T)
     export procedure dec[T: Ordinal](var x: T, n: Integer)
-
     { Allocates `value` on the heap. }
     export function new[T](value: T): ref T
     { A non-owning reference to `r`. }
     export function weak[T](r: ref T): Weak[T]
-
     export function toString(self: Integer): String
     export function toString(self: Real): String
     export function toString(self: Real32): String
     export function toString(self: Boolean): String
     export function toString(self: Char): String
     export function toString(self: String): String
-
     { From a real to an integer, rounded as named: `trunc` toward zero, `round` to the
       nearest (half away from zero), `floor` down and `ceil` up. Each panics (P0002)
       when the result isn't an `Integer`. The other conversions are written with the
@@ -300,7 +131,6 @@ external "pst"
     export function round(x: Real): Integer
     export function floor(x: Real): Integer
     export function ceil(x: Real): Integer
-
     { `a + b`: the addition of two numbers of one type, which the operator stands for as it does
       for a record's own `plus` (SPEC §4.4). So a number meets a trait that asks for one. A sum
       that the type can't hold panics (P0002) in a debug build; that of a `Bits` type wraps. }
@@ -366,27 +196,16 @@ external "pst"
     export function negate(a: Bits64): Bits64
     export function negate(a: Real32): Real32
     export function negate(a: Real): Real
-
     { Exits immediately with status `code`. Deferred statements do not run. }
     export procedure halt(code: Integer)
-
     { Panics with `message`, which starts with the panic code. }
     function fail[T](message: String): T
     function byteLength(s: String): Integer
     function charCount(s: String): Integer
     function decodeUtf8At(self: String, pos: Integer): Char
     function utf8Width(self: Char): Integer
-    { Makes `self` unshared and `n` long (`n >= 0`). New elements are empty, not values
-      of `T`: the caller must fill them in before anything reads them. }
-    procedure resize[T](var self: List[T], n: Integer)
-    { Makes `self` unshared and element `i` empty, releasing its value. }
-    procedure vacate[T](var self: List[T], i: Integer)
     { A hash of `x`, not negative. Equal values have equal hashes. }
     function hashOf[T: Hashable](x: T): Integer
-    { The bit of a BitSet element: `Integer(x)` minus `Integer` of the first value of `T`. }
-    function bitOf[T](x: T): Integer
-    { The BitSet element whose bit is `i`. }
-    function ofBit[T](i: Integer): T
     { The number of 1 bits of an integer of any type: `popCount($FF) = 8`,
       `popCount(-1) = 64`. }
     export function popCount[T](a: T): Integer
@@ -395,146 +214,6 @@ external "pst"
     { The box that `w` refers to; it must be `alive`. }
     function target[T](w: Weak[T]): ref T
 
-{ ---------------------------------------------------------------------- lists }
-
-{ Appends `x` to the end of `self`. }
-export procedure add[T](var self: List[T], x: T)
-    let n := self.length()
-    self.resize(n + 1)
-    self[n] := x
-
-{ Removes the element at `index`, moving the ones after it down. }
-export procedure remove[T](var self: List[T], index: Integer)
-    _ := self[index]  { P0001 if there is no such element }
-    let n := self.length()
-    if index < n - 1 then self.carry(index, target: n - 1)
-    self.resize(n - 1)
-
-{ Removes the last element (`P0001` if there is none). }
-export procedure removeLast[T](var self: List[T])
-    let n := self.length()
-    _ := self[n - 1]  { P0001 if there is no such element }
-    self.resize(n - 1)
-
-{ Inserts `x` at `index`, moving the elements from there up. `index` may be `xs.length()`,
-  which appends. }
-export procedure insert[T](var self: List[T], index: Integer, x: T)
-    let n := self.length()
-    if index <> n then
-        _ := self[index]  { P0001 if there is no such position }
-    self.add(x)
-    if index <> n then self.carry(n, target: index)
-
-{ Moves the element at `start` to `target`, those between one place up or down. Both are places
-  in `self`. The compiler puts a move of the memory in place of a call; the body is what that
-  does, for a compiler that doesn't know it yet: the release that builds this one. }
-procedure carry[T](var self: List[T], start, target: Integer)
-    let x := self[start]
-    if start < target then
-        for i := start to target - 1 do self[i] := self[i + 1]
-    else
-        for i := start downto target + 1 do self[i] := self[i - 1]
-    self[target] := x
-
-{ Sorts `self` into ascending order. Equal elements keep their order. A merge sort:
-  O(n log n) comparisons, and O(n) for a list that is in order. }
-export procedure sort[T: Ordered](var self: List[T])
-    let n := self.length()
-    var inOrder := 1
-    while inOrder < n and not (self[inOrder] < self[inOrder - 1]) do inc(var inOrder)
-    if inOrder >= n then return
-    var src := self
-    var dst := self
-    var width := 1
-    while width < n do
-        var lo := 0
-        while lo < n do
-            let mid := min(lo + width, n)
-            let hi := min(lo + 2 * width, n)
-            var i := lo
-            var j := mid
-            for k := lo to hi - 1 do
-                if j < hi and (i >= mid or src[j] < src[i]) then
-                    dst[k] := src[j]
-                    j := j + 1
-                else
-                    dst[k] := src[i]
-                    i := i + 1
-            lo := hi
-        let t := src
-        src := dst
-        dst := t
-        width := 2 * width
-    self := src
-
-{ Sorts `self` so that no element is `less` than one before it, as the other `sort` does. }
-export procedure sort[T](var self: List[T], less: function(T, T): Boolean)
-    let n := self.length()
-    var inOrder := 1
-    while inOrder < n and not less(self[inOrder], self[inOrder - 1]) do inc(var inOrder)
-    if inOrder >= n then return
-    var src := self
-    var dst := self
-    var width := 1
-    while width < n do
-        var lo := 0
-        while lo < n do
-            let mid := min(lo + width, n)
-            let hi := min(lo + 2 * width, n)
-            var i := lo
-            var j := mid
-            for k := lo to hi - 1 do
-                if j < hi and (i >= mid or less(src[j], src[i])) then
-                    dst[k] := src[j]
-                    j := j + 1
-                else
-                    dst[k] := src[i]
-                    i := i + 1
-            lo := hi
-        let t := src
-        src := dst
-        dst := t
-        width := 2 * width
-    self := src
-
-{ Sorts `self` by the `key` of each element, ascending, as the other `sort` does. Each
-  key is computed once. }
-export procedure sort[T, K: Ordered](var self: List[T], key: function(T): K)
-    let n := self.length()
-    var src := self
-    var dst := self
-    var srcKeys := for x in self do key(x)
-    var inOrder := 1
-    while inOrder < n and not (srcKeys[inOrder] < srcKeys[inOrder - 1]) do inc(var inOrder)
-    if inOrder >= n then return
-    var dstKeys := srcKeys
-    var width := 1
-    while width < n do
-        var lo := 0
-        while lo < n do
-            let mid := min(lo + width, n)
-            let hi := min(lo + 2 * width, n)
-            var i := lo
-            var j := mid
-            for k := lo to hi - 1 do
-                if j < hi and (i >= mid or srcKeys[j] < srcKeys[i]) then
-                    dst[k] := src[j]
-                    dstKeys[k] := srcKeys[j]
-                    j := j + 1
-                else
-                    dst[k] := src[i]
-                    dstKeys[k] := srcKeys[i]
-                    i := i + 1
-            lo := hi
-        let t := src
-        src := dst
-        dst := t
-        let tk := srcKeys
-        srcKeys := dstKeys
-        dstKeys := tk
-        width := 2 * width
-    self := src
-
 { The smaller of `a` and `b`. }
 export function min[T: Ordered](a, b: T): T
     return if b < a then b else a
@@ -542,57 +221,6 @@ export function min[T: Ordered](a, b: T): T
 { The larger of `a` and `b`. }
 export function max[T: Ordered](a, b: T): T
     return if b > a then b else a
-
-{ ------------------------------------------------------------- binary search }
-
-{ The position of the first element of the sorted `self` that isn't below `x`, or
-  `xs.length()`: where `x` goes to keep `self` sorted, before the elements equal to it.
-  O(log n). }
-export function lowerBound[T: Ordered](self: List[T], x: T): Integer
-    var lo := 0
-    var hi := self.length()
-    while lo < hi do
-        let mid := (lo + hi) div 2
-        if self[mid] < x then
-            lo := mid + 1
-        else
-            hi := mid
-    return lo
-
-{ The position of the first element of the sorted `self` above `x`, or `xs.length()`: where
-  `x` goes to keep `self` sorted, after the elements equal to it. O(log n). }
-export function upperBound[T: Ordered](self: List[T], x: T): Integer
-    var lo := 0
-    var hi := self.length()
-    while lo < hi do
-        let mid := (lo + hi) div 2
-        if self[mid] <= x then
-            lo := mid + 1
-        else
-            hi := mid
-    return lo
-
-{ The position of an element of the sorted `self` equal to `x`, the first if there are
-  several, if any. O(log n). }
-export function binarySearch[T: Ordered](self: List[T], x: T): Option[Integer]
-    let i := self.lowerBound(x)
-    if i < self.length() and self[i] = x then return Some(i)
-    return None
-
-test "binary search finds elements and where they go"
-    let xs := [1, 3, 3, 3, 7, 9]
-    assert xs.binarySearch(3) = Some(1)
-    assert xs.binarySearch(9) = Some(5)
-    assert xs.binarySearch(4) is None
-    assert xs.binarySearch(0) is None and xs.binarySearch(10) is None
-    assert xs.lowerBound(3) = 1 and xs.upperBound(3) = 4
-    assert xs.lowerBound(0) = 0 and xs.upperBound(9) = 6
-    assert xs.lowerBound(8) = 5 and xs.upperBound(8) = 5
-    let none: List[String] := []
-    assert none.binarySearch("a") is None and none.lowerBound("a") = 0
-    assert lowerBound(["ant", "bee", "cow"], "bat") = 1
-
-{ ------------------------------------------------- the operators as routines }
 
 { The order of `a` and `b`, as the `compare` of a record gives it (SPEC §4.4), for the types whose
   `<` the compiler does itself: the integers, `Char`, `Boolean` and the members of an enum, and
@@ -632,70 +260,10 @@ test "min and max"
     assert min(2, 7) = 2 and max(2, 7) = 7 and min(-1, -1) = -1
     assert min('b', 'a') = 'a' and max(2.5, 1.0) = 2.5 and max("a", "b") = "b"
 
-{ A new list: `a` followed by `b`. }
-export function concat[T](a, b: List[T]): List[T]
-    a.append(b)
-    return a
-
-{ Adds the elements of `ys` after those of `self`, in place: building a list from parts this
-  way copies each element once, where `self := concat(xs, ys)` copies `self` every time. }
-export procedure append[T](var self: List[T], ys: List[T])
-    let n := self.length()
-    let m := ys.length()
-    self.resize(n + m)
-    for i := 0 to m - 1 do
-        self[n + i] := ys[i]
-
-{ The elements from `start` up to (not including) `stop`, as a new list, as `slice` of a
-  `String` gives a part of a text: `xs.slice(2, stop: 5)` has three. }
-export function slice[T](self: List[T], start, stop: Integer): List[T]
-    assert 0 <= start and start <= stop and stop <= self.length(), "slice: {start} to {stop} of {self.length()} elements"
-    var out: List[T] := []
-    out.resize(stop - start)
-    for i := start to stop - 1 do
-        out[i - start] := self[i]
-    return out
-
-{ The elements of `self` `count` times over, as `repeated` of a `String`: `[0].repeated(count: n)`
-  is a list of `n` zeros. }
-export function repeated[T](self: List[T], count: Integer): List[T]
-    assert count >= 0, "repeated: count is {count}"
-    let n := self.length()
-    var out: List[T] := []
-    out.resize(n * count)
-    for k := 0 to count - 1 do
-        for i := 0 to n - 1 do
-            out[k * n + i] := self[i]
-    return out
-
-{ `x in xs`, for an `Array` too. }
-function isAmong[T: Equatable](x: T, xs: List[T]): Boolean
-    for y in xs do
-        if y = x then return true
-    return false
-
 { The text that `"{x}"` writes for a value of an integer type or an enum: the name of its member,
   unless the enum has a `toString` of its own. }
 export function toString[T: Ordinal + Printable](self: T): String
     return "{self}"
-
-{ The items as `[a, b]`, each by its `toString`. }
-export function toString[T: Printable](self: List[T]): String
-    var s := "["
-    for i := 0 to self.length() - 1 do
-        if i > 0 then
-            s := "{s}, "
-        s := "{s}{self[i]}"
-    return "{s}]"
-
-{ The same for an `Array`. }
-export function toString[T: Printable, N: Integer](self: Array[T, N]): String
-    var s := "["
-    for i := 0 to self.length() - 1 do
-        if i > 0 then
-            s := "{s}, "
-        s := "{s}{self[i]}"
-    return "{s}]"
 
 { `self` padded with spaces to `width` characters: in front when `width` is positive, after
   it when negative, as `{x:8}` and `{x:-8}` do. A longer `self` stays as it is. }
@@ -835,205 +403,6 @@ function sideOf(name: String, lines: List[String], from, count: Integer): String
         out := "{out}    {lines[i]}\n"
     return out
 
-{ ----------------------------------------------------------------------- maps }
-
-{ Number of entries. }
-export function length[K: Hashable, V](self: Map[K, V]): Integer
-    return self.count
-
-{ The value of `key`, if present. }
-export function get[K: Hashable, V](self: Map[K, V], key: K): Option[V]
-    let e := find(self, key)
-    if e < 0 then return None
-    return Some(self.values[e])
-
-{ The value of `key`, or `default` if it is missing. }
-export function getOr[K: Hashable, V](self: Map[K, V], key: K, default: V): V
-    let e := find(self, key)
-    if e < 0 then return default
-    return self.values[e]
-
-{ The entries as `[k: v]`, in insertion order, each by its `toString`; `[:]` when empty. }
-export function toString[K: Hashable + Printable, V: Printable](self: Map[K, V]): String
-    if self.count = 0 then return "[:]"
-    var out := "["
-    var first := true
-    for k, v in self do
-        if not first then
-            out := "{out}, "
-        out := "{out}{k}: {v}"
-        first := false
-    return "{out}]"
-
-{ Removes `key` from the map, if present. }
-export procedure remove[K: Hashable, V](var self: Map[K, V], key: K)
-    if self.slots.length() = 0 then
-        let at := find(self, key)
-        if at < 0 then return
-        dec(var self.count)
-        self.keys.remove(at)
-        self.values.remove(at)
-        return
-    let i := slotOf(self, key, hashOf(key))
-    let e := (self.slots[i] shr TagBits) - 1
-    if e < 0 then return
-    dec(var self.count)
-    let mask := self.slots.length() - 1
-    self.slots[i] := if self.slots[(i + 1) and mask] = 0 then 0 else GoneSlot  { no search goes on past it }
-    if self.gone.length() < self.keys.length() then
-        self.gone.resize(self.slots.length())  { the new ones all false, also for entries to come }
-    self.gone[e] := true
-    if e = self.first then
-        while self.first < self.keys.length() and self.gone[self.first] do inc(var self.first)
-    self.keys.vacate(e)
-    self.values.vacate(e)
-
-{ Adds `key` with `value`, or does nothing if the map has the key, whatever its value: to
-  group, `people.putIfAbsent(city, [])` and then `people[city].add(name)`. }
-export procedure putIfAbsent[K: Hashable, V](var self: Map[K, V], key: K, value: V)
-    if self.keyEntry(key) < 0 then
-        self.values.add(value)
-
-{ `[:]`. }
-function emptyMap[K: Hashable, V](): Map[K, V]
-    return Map(keys: [], values: [], gone: [], slots: [], count: 0, first: 0)
-
-{ `self[key] := value`. }
-procedure put[K: Hashable, V](var self: Map[K, V], key: K, value: V)
-    let e := self.keyEntry(key)
-    if e >= 0 then
-        self.values[e] := value
-    else
-        self.values.add(value)
-
-{ Adds the value of the key that `keyEntry` just added. }
-procedure addValue[K: Hashable, V](var self: Map[K, V], value: V)
-    self.values.add(value)
-
-{ `key in m`. }
-function containsKey[K: Hashable, V](key: K, m: Map[K, V]): Boolean
-    return find(m, key) >= 0
-
-{ The entry of `key`, or -1. }
-function find[K: Hashable, V](m: Map[K, V], key: K): Integer
-    if m.slots.length() = 0 then
-        for e := 0 to m.keys.length() - 1 do
-            if m.keys[e] = key then return e
-        return -1
-    return (m.slots[slotOf(m, key, hashOf(key))] shr TagBits) - 1  { a free slot (0) gives -1 }
-
-{ Whether entry `e` was removed. }
-function isGone[K: Hashable, V](self: Map[K, V], e: Integer): Boolean
-    return e < self.gone.length() and self.gone[e]
-
-{ The entry of `key`. If there is none: -1, or with `insert` a new entry whose value is
-  empty, for the caller to fill in. }
-function entryOf[K: Hashable, V](var self: Map[K, V], key: K, insert: Boolean): Integer
-    if not insert then return find(self, key)
-    let e := self.keyEntry(key)
-    if e >= 0 then return e
-    self.values.resize(self.keys.length())
-    return self.keys.length() - 1
-
-{ The entry of `key`. If there is none, -1, with `key` added as the last one: the caller
-  adds its value. }
-function keyEntry[K: Hashable, V](var self: Map[K, V], key: K): Integer
-    let n := self.slots.length()
-    let e := self.keys.length()
-    if n = 0 and e < SmallMap then
-        let found := find(self, key)
-        if found >= 0 then return found
-    else
-        let h := hashOf(key)
-        if n = 0 then
-            let found := find(self, key)
-            if found >= 0 then return found
-        else
-            let i := slotOf(self, key, h)
-            let s := self.slots[i]
-            if s > 0 then return (s shr TagBits) - 1
-            if (e + 1) * 4 <= n * 3 then
-                self.slots[i] := ((e + 1) shl TagBits) + (h and TagMask)
-        if n = 0 or (e + 1) * 4 > n * 3 then
-            self.rehash()
-            self.slots.place(at: h, slot: ((self.keys.length() + 1) shl TagBits) + (h and TagMask))
-    self.keys.add(key)
-    inc(var self.count)
-    return -1
-
-{ The slot of `key`, whose hash is `h`: the one referring to its entry, or else the free
-  one where probing for it stops. }
-function slotOf[K: Hashable, V](m: Map[K, V], key: K, h: Integer): Integer
-    let mask := m.slots.length() - 1  { the length is a power of two }
-    let tag := h and TagMask
-    var i := h and mask
-    while true do
-        let s := m.slots[i]
-        if s = 0 then return i
-        if (s and TagMask) = tag and s <> GoneSlot and m.keys[(s shr TagBits) - 1] = key then
-            return i
-        i := (i + 1) and mask
-    return i
-
-{ Makes room in the table for more entries: one twice as large, or, if there are removed
-  entries, which are dropped, one at most 3/8 full, so that it can grow by as many again
-  before the next rehash (at 3/4 full). }
-procedure rehash[K: Hashable, V](var self: Map[K, V])
-    let old := self.slots
-    var n := max(2 * old.length(), 4 * SmallMap)
-    { The number of each entry once the removed ones are gone, if there are any. }
-    var places: List[Integer] := []
-    if self.gone.length() > 0 then
-        n := 4 * SmallMap
-        while n * 3 < self.count * 8 do
-            n := n * 2
-        places := self.dropGone()
-    var slots: List[Integer] := []
-    slots.resize(n)  { all 0: free }
-    if old.length() = 0 or n > TagMask then  { the tags don't say where }
-        for e := 0 to self.keys.length() - 1 do
-            let h := hashOf(self.keys[e])
-            slots.place(at: h, slot: ((e + 1) shl TagBits) + (h and TagMask))
-    else if places.length() > 0 then
-        for s in old do
-            if s > GoneSlot then
-                slots.place(at: s, slot: ((places[(s shr TagBits) - 1] + 1) shl TagBits) + (s and TagMask))
-    else
-        for s in old do
-            if s <> 0 then
-                var i := s and (n - 1)
-                while slots[i] <> 0 do
-                    i := (i + 1) and (n - 1)
-                slots[i] := s
-    self.slots := slots
-
-{ Takes the removed entries out of the lists of `self`. Gives for each entry its number after
-  it. }
-function dropGone[K: Hashable, V](var self: Map[K, V]): List[Integer]
-    var places: List[Integer] := []
-    places.resize(self.keys.length())
-    var kept := 0
-    for e := 0 to self.keys.length() - 1 do
-        places[e] := kept
-        if not self.isGone(e) then
-            if kept < e then
-                self.keys[kept] := self.keys[e]
-                self.values[kept] := self.values[e]
-            inc(var kept)
-    self.keys.resize(kept)
-    self.values.resize(kept)
-    self.gone := []
-    self.first := 0
-    return places
-
-{ Puts `slot` in the first free place from the one that the hash `at` gives. }
-procedure place(var self: List[Integer], at: Integer, slot: Integer)
-    let mask := self.length() - 1
-    var i := at and mask
-    while self[i] <> 0 do
-        i := (i + 1) and mask
-    self[i] := slot
-
 { Feeds `x` into the hash `self` is building (SPEC §4.4). }
 export procedure combine[T: Hashable](var self: Hasher, x: T)
     self.state := hashOf(HashStep(before: self.state, next: hashOf(x)))
@@ -1045,302 +414,9 @@ function newHasher(): Hasher
 function hashed(self: Hasher): Integer
     return self.state
 
-{ `a = b`: the same keys, with equal values, in any order. }
-function equals[K: Hashable, V: Equatable](a, b: Map[K, V]): Boolean
-    return mapEquals(a, b)
-
-{ A map's hash: the same for equal maps, whatever order their entries were added in. }
-procedure hash[K: Hashable, V: Hashable](var h: Hasher, m: Map[K, V])
-    var entries := 0
-    for e := 0 to m.keys.length() - 1 do
-        if not m.isGone(e) then
-            entries := entries xor hashOf(HashStep(before: hashOf(m.keys[e]), next: hashOf(m.values[e])))
-    h.combine(entries)
-
-{ The body of `equals` for maps, under the name the v0.6 compiler calls it by. }
-function mapEquals[K: Hashable, V: Equatable](a, b: Map[K, V]): Boolean
-    if a.count <> b.count then return false
-    for e := 0 to a.keys.length() - 1 do
-        if not a.isGone(e) then
-            let f := find(b, a.keys[e])
-            if f < 0 or b.values[f] <> a.values[e] then return false
-    return true
-
-{ ----------------------------------------------------------------------- sets }
-
-{ Number of elements. }
-export function length[T: Hashable](self: Set[T]): Integer
-    return self.items.length()
-
-{ Adds `x` to the set, if it isn't in it yet. }
-export procedure add[T: Hashable](var self: Set[T], x: T)
-    self.items[x] := true
-
-{ Removes `x` from the set, if present. }
-export procedure remove[T: Hashable](var self: Set[T], x: T)
-    self.items.remove(x)
-
-{ `a + b`: the elements in `a`, in `b`, or in both. }
-function union[T: Hashable](a, b: Set[T]): Set[T]
-    for x in b do
-        a.add(x)
-    return a
-
-{ `a * b`: the elements in both `a` and `b`. }
-function intersection[T: Hashable](a, b: Set[T]): Set[T]
-    var s := emptySet[T]()
-    for x in a do
-        if x in b.items then
-            s.add(x)
-    return s
-
-{ `a - b`: the elements in `a` but not in `b`. }
-function difference[T: Hashable](a, b: Set[T]): Set[T]
-    var s := emptySet[T]()
-    for x in a do
-        if not (x in b.items) then
-            s.add(x)
-    return s
-
-{ `a <= b`: whether every element of `a` is in `b`. }
-function subset[T: Hashable](a, b: Set[T]): Boolean
-    for x in a do
-        if not (x in b.items) then return false
-    return true
-
-{ `a >= b`: whether every element of `b` is in `a`. }
-function superset[T: Hashable](a, b: Set[T]): Boolean
-    return subset(b, a)
-
-{ The elements as `[a, b]`, in iteration order, each by its `toString`. }
-export function toString[T: Hashable + Printable](self: Set[T]): String
-    var out := "["
-    for x in self do
-        if out <> "[" then
-            out := "{out}, "
-        out := "{out}{x}"
-    return "{out}]"
-
-{ `[]` as a set. }
-function emptySet[T: Hashable](): Set[T]
-    return Set(items: [:])
-
-{ `[a, b]` as a set adds its elements with this; `add` is overloaded. }
-procedure include[T: Hashable](var self: Set[T], x: T)
-    self.add(x)
-
-{ `x in s`. }
-function includes[T: Hashable](x: T, s: Set[T]): Boolean
-    return x in s.items
-
-{ ------------------------------------------------------------------- bit sets }
-
-{ Number of elements. }
-export function length[T](self: BitSet[T]): Integer
-    var n := 0
-    for w in self.words do
-        n := n + popCount(w)
-    return n
-
-{ Adds `x` to the set. }
-export procedure add[T](var self: BitSet[T], x: T)
-    self.includeBit(x)
-
-{ Removes `x` from the set, if present. }
-export procedure remove[T](var self: BitSet[T], x: T)
-    let b := bitOf(x)
-    self.words[b div 64] := self.words[b div 64] and not (1 shl (b mod 64))
-
-{ `a + b`: the elements in `a`, in `b`, or in both. }
-function bitUnion[T](a, b: BitSet[T]): BitSet[T]
-    var s := a
-    for i := 0 to 3 do
-        s.words[i] := a.words[i] or b.words[i]
-    return s
-
-{ `a * b`: the elements in both `a` and `b`. }
-function bitIntersection[T](a, b: BitSet[T]): BitSet[T]
-    var s := a
-    for i := 0 to 3 do
-        s.words[i] := a.words[i] and b.words[i]
-    return s
-
-{ `a - b`: the elements in `a` but not in `b`. }
-function bitDifference[T](a, b: BitSet[T]): BitSet[T]
-    var s := a
-    for i := 0 to 3 do
-        s.words[i] := a.words[i] and not b.words[i]
-    return s
-
-{ `a <= b`: whether every element of `a` is in `b`. }
-function bitSubset[T](a, b: BitSet[T]): Boolean
-    for i := 0 to 3 do
-        if (a.words[i] and not b.words[i]) <> 0 then return false
-    return true
-
-{ `a >= b`: whether every element of `b` is in `a`. }
-function bitSuperset[T](a, b: BitSet[T]): Boolean
-    return bitSubset(b, a)
-
-{ The elements as `[a, b]`, in `Integer` order, each by its `toString`. }
-export function toString[T: Printable](self: BitSet[T]): String
-    var out := "["
-    for x in self do
-        if out <> "[" then
-            out := "{out}, "
-        out := "{out}{x}"
-    return "{out}]"
-
-{ `[]` as a BitSet. }
-function emptyBitSet[T](): BitSet[T]
-    return BitSet(words: [0, 0, 0, 0])
-
-{ `[a, b]` as a BitSet adds its elements with this; `add` is overloaded. }
-procedure includeBit[T](var self: BitSet[T], x: T)
-    let b := bitOf(x)
-    self.words[b div 64] := self.words[b div 64] or (1 shl (b mod 64))
-
-{ `[low..high]` as a BitSet adds the elements from `low` to `high` with this. }
-procedure includeBitRange[T](var self: BitSet[T], low, high: T)
-    for b := bitOf(low) to bitOf(high) do
-        self.words[b div 64] := self.words[b div 64] or (1 shl (b mod 64))
-
-{ `x in s`. }
-function includesBit[T](x: T, s: BitSet[T]): Boolean
-    let b := bitOf(x)
-    return (s.words[b div 64] and (1 shl (b mod 64))) <> 0
-
-{ ----------------------------------------------------------------------- refs }
-
 { The referenced value, unless the last strong reference to it went away. }
 export function get[T](self: Weak[T]): Option[ref T]
     if alive(self) then return Some(target(self))
-    return None
-
-{ ---------------------------------------------------------- Option and Result }
-
-{ The value; panics with `P0005` on `None`. }
-export function value[T](self: Option[T]): T
-    return case self of
-        Some(s): s
-        None: fail[T]("P0005: value on None")
-
-{ The value; panics with `P0005` on `Err`, and says the error. }
-export function value[T, E](self: Result[T, E]): T
-    return case self of
-        Ok(v): v
-        Err(e): fail[T]("P0005: value on Err: {assertShown(e, depth: 0)}")
-
-{ The value, or `default` on `None`. }
-export function getOr[T](self: Option[T], default: T): T
-    return case self of
-        Some(s): s
-        None: default
-
-{ The value, or `default` on `Err`. }
-export function getOr[T, E](self: Result[T, E], default: T): T
-    return case self of
-        Ok(v): v
-        Err(_): default
-
-{ `None` comes before every `Some`, as the empty text before every other, and two `Some`s go by what
-  they hold. To have what is missing last, sort with a comparison of your own. }
-export function compare[T: Ordered](a, b: Option[T]): Order
-    case a of
-        Some(x):
-            case b of
-                Some(y): return if x < y then Order.Less else if x <= y then Order.Equal else Order.Greater
-                None: return Order.Greater
-        None:
-            return if b is None then Order.Equal else Order.Less
-
-{ `Some(x)` or `None`, the value by its `toString`. }
-export function toString[T: Printable](self: Option[T]): String
-    return case self of
-        Some(s): "Some({s})"
-        None: "None"
-
-{ `Ok(x)` or `Err(e)`, the value or error by its `toString`. }
-export function toString[T: Printable, E: Printable](self: Result[T, E]): String
-    return case self of
-        Ok(v): "Ok({v})"
-        Err(e): "Err({e})"
-
-{ `Done`: so that what a procedure that can fail gives can be shown, as `Ok(Done)`. }
-export function toString(self: Done): String
-    return "Done"
-
-{ `Stopped`: so that what `wait` or `send` gives can be shown, as `Err(Stopped)`. }
-export function toString(self: Stopped): String
-    return "Stopped"
-
-test "the text of a Result of Done"
-    let fine: Result[Done, String] := Ok(Done)
-    let failed: Result[Done, String] := Err("no such file")
-    assert "{fine}" = "Ok(Done)" and "{failed}" = "Err(no such file)" and "{Done}" = "Done"
-    let stopped: Result[List[Integer], Stopped] := Err(Stopped)
-    assert "{stopped}" = "Err(Stopped)"
-
-{ ------------------------------------------------------------------ iterators }
-
-export function iter[T](self: List[T]): ListIterator[T]
-    return ListIterator(items: self, pos: 0)
-
-export function next[T](var self: ListIterator[T]): Option[T]
-    if self.pos >= self.items.length() then return None
-    let x := self.items[self.pos]
-    inc(var self.pos)
-    return Some(x)
-
-export function iter[T, N: Integer](self: Array[T, N]): ArrayIterator[T, N]
-    return ArrayIterator(items: self, pos: 0)
-
-export function next[T, N: Integer](var self: ArrayIterator[T, N]): Option[T]
-    if self.pos >= self.items.length() then return None
-    let x := self.items[self.pos]
-    inc(var self.pos)
-    return Some(x)
-
-{ The elements of a set, in the order in which they came. }
-export function iter[T: Hashable](self: Set[T]): SetIterator[T]
-    return SetIterator(keys: self.items.iter())
-
-export function next[T: Hashable](var self: SetIterator[T]): Option[T]
-    return self.keys.next()
-
-{ The elements of a BitSet, in `Integer` order. }
-export function iter[T](self: BitSet[T]): BitSetIterator[T]
-    return BitSetIterator(source: self, pos: 0)
-
-export function next[T](var self: BitSetIterator[T]): Option[T]
-    while self.pos < 256 do
-        inc(var self.pos)
-        let b := self.pos - 1
-        if (self.source.words[b div 64] and (1 shl (b mod 64))) <> 0 then
-            return Some(ofBit[T](b))
-    return None
-
-{ The keys of a map, in insertion order. }
-export function iter[K: Hashable, V](self: Map[K, V]): KeyIterator[K, V]
-    return KeyIterator(source: self, pos: self.first)
-
-export function next[K: Hashable, V](var self: KeyIterator[K, V]): Option[K]
-    while self.pos < self.source.keys.length() do
-        inc(var self.pos)
-        if self.source.gone.length() = 0 or not self.source.isGone(self.pos - 1) then
-            return Some(self.source.keys[self.pos - 1])
-    return None
-
-{ The entries of a map, in insertion order. }
-export function entries[K: Hashable, V](self: Map[K, V]): EntryIterator[K, V]
-    return EntryIterator(source: self, pos: self.first)
-
-export function next[K: Hashable, V](var self: EntryIterator[K, V]): Option[Entry[K, V]]
-    while self.pos < self.source.keys.length() do
-        inc(var self.pos)
-        let e := self.pos - 1
-        if self.source.gone.length() = 0 or not self.source.isGone(e) then
-            return Some(Entry(key: self.source.keys[e], value: self.source.values[e]))
     return None
 
 { The characters of a string. }
@@ -1352,326 +428,6 @@ export function next(var self: CharIterator): Option[Char]
     let c := self.text.decodeUtf8At(self.pos)
     self.pos := self.pos + c.utf8Width()
     return Some(c)
-
-{ An iterator gives itself: it can be where an `Iterable` is asked for. }
-export function iter[T, I: Iterator[T]](self: I): I
-    return self
-
-export function iter[T, E, I: FallibleIterator[T, E]](self: I): I
-    return self
-
-{ Yields the first `n` values. }
-export function take[T, J: Iterator[T], C: Iterable[J]](self: C, n: Integer): TakeIterator[J]
-    return TakeIterator(source: self.iter(), left: n)
-
-export function next[T, I: Iterator[T]](var self: TakeIterator[I]): Option[T]
-    if self.left <= 0 then return None
-    dec(var self.left)
-    return self.source.next()
-
-{ Yields all but the first `n` values. }
-export function skip[T, J: Iterator[T], C: Iterable[J]](self: C, n: Integer): SkipIterator[J]
-    return SkipIterator(source: self.iter(), left: n)
-
-export function next[T, I: Iterator[T]](var self: SkipIterator[I]): Option[T]
-    while self.left > 0 do
-        dec(var self.left)
-        if self.source.next() is None then return None
-    return self.source.next()
-
-{ Yields pairs until either side ends. }
-export function zip[A, B, I: Iterator[A], J: Iterator[B], C: Iterable[I], D: Iterable[J]](
-    a: C,
-    b: D,
-): ZipIterator[I, J]
-    return ZipIterator(a: a.iter(), b: b.iter())
-
-export function next[A, B, I: Iterator[A], J: Iterator[B]](
-    var self: ZipIterator[I, J],
-): Option[Pair[A, B]]
-    case self.a.next() of
-        Some(x): return if self.b.next() is Some(y) then Pair(first: x, second: y)
-        None:
-            _ := self.b.next()
-            return None
-
-{ Yields each value with its position, starting at 0. }
-export function indexed[T, J: Iterator[T], C: Iterable[J]](self: C): IndexedIterator[J]
-    return IndexedIterator(source: self.iter(), index: 0)
-
-export function next[T, I: Iterator[T]](var self: IndexedIterator[I]): Option[Indexed[T]]
-    case self.source.next() of
-        Some(s):
-            inc(var self.index)
-            return Some(Indexed(index: self.index - 1, value: s))
-        None: return None
-
-{ ------------------------------------------------------------------ consumers }
-
-{ All values, in order. }
-export function collect[T, J: Iterator[T], C: Iterable[J]](self: C): List[T]
-    return for x in self do x
-
-{ Number of values of an iterator; a collection has `length()`. }
-export function count[T, I: Iterator[T]](self: I): Integer
-    var n := 0
-    for _ in self do
-        inc(var n)
-    return n
-
-{ Sum of the values. }
-export function sum[J: Iterator[Integer], C: Iterable[J]](self: C): Integer
-    var total := 0
-    for x in self do
-        total := total + x
-    return total
-
-export function sum[J: Iterator[Real], C: Iterable[J]](self: C): Real
-    var total := 0.0
-    for x in self do
-        total := total + x
-    return total
-
-{ Whether `predicate` holds for some value. }
-export function any[T, J: Iterator[T], C: Iterable[J]](self: C, predicate: function(T): Boolean): Boolean
-    for x in self do
-        if predicate(x) then return true
-    return false
-
-{ Whether `predicate` holds for every value. }
-export function all[T, J: Iterator[T], C: Iterable[J]](self: C, predicate: function(T): Boolean): Boolean
-    for x in self do
-        if not predicate(x) then return false
-    return true
-
-{ Number of values for which `predicate` holds. }
-export function count[T, J: Iterator[T], C: Iterable[J]](self: C, predicate: function(T): Boolean): Integer
-    var n := 0
-    for x in self do
-        if predicate(x) then inc(var n)
-    return n
-
-{ The first value where `predicate` holds. }
-export function find[T, J: Iterator[T], C: Iterable[J]](self: C, predicate: function(T): Boolean): Option[T]
-    for x in self do
-        if predicate(x) then return Some(x)
-    return None
-
-{ --------------------------------------------------------- parts of collections }
-
-{ The routines that `List`, `Array`, `Map`, `Set` and `BitSet` share with the
-  collections of `Deques`, `PriorityQueues` and `SortedMaps`. The traits `Sequence`, `Keyed` and `Distinct` say what each has. }
-
-{ The first element, if any. }
-export function first[T](self: List[T]): Option[T]
-    if self.length() = 0 then return None
-    return Some(self[0])
-
-export function first[T, N: Integer](self: Array[T, N]): Option[T]
-    if self.length() = 0 then return None
-    return Some(self[0])
-
-{ The last element, if any. }
-export function last[T](self: List[T]): Option[T]
-    if self.length() = 0 then return None
-    return Some(self[self.length() - 1])
-
-export function last[T, N: Integer](self: Array[T, N]): Option[T]
-    if self.length() = 0 then return None
-    return Some(self[self.length() - 1])
-
-{ `self[index]`, for code that is generic over the kind of collection. }
-export function elementAt[T](self: List[T], index: Integer): T
-    return self[index]
-
-export function elementAt[T, N: Integer](self: Array[T, N], index: Integer): T
-    return self[index]
-
-{ The index of the first element that is `x`, if any. O(n). }
-export function indexOf[T: Equatable](self: List[T], x: T): Option[Integer]
-    for i := 0 to self.length() - 1 do
-        if self[i] = x then return Some(i)
-    return None
-
-export function indexOf[T: Equatable, N: Integer](self: Array[T, N], x: T): Option[Integer]
-    for i := 0 to self.length() - 1 do
-        if self[i] = x then return Some(i)
-    return None
-
-{ The keys, in insertion order. O(1) if nothing was removed since the map last grew. }
-export function keys[K: Hashable, V](self: Map[K, V]): List[K]
-    return present(self, self.keys)
-
-{ The values, in the order of their keys. O(1) as `keys` is. }
-export function values[K: Hashable, V](self: Map[K, V]): List[V]
-    return present(self, self.values)
-
-{ The items of `xs`, the keys or the values of `m`, whose entries aren't removed. }
-function present[K: Hashable, V, T](m: Map[K, V], xs: List[T]): List[T]
-    if xs.length() = m.count then return xs
-    return for e := 0 to xs.length() - 1 do if not m.isGone(e) then xs[e]
-
-{ The elements of a set, in iteration order. }
-export function toList[T: Hashable](self: Set[T]): List[T]
-    return present(self.items, self.items.keys)
-
-{ The elements of a BitSet, in `Integer` order. }
-export function toList[T](self: BitSet[T]): List[T]
-    return for x in self do x
-
-{ The values, each once. }
-export function toSet[T: Hashable, J: Iterator[T], C: Iterable[J]](self: C): Set[T]
-    var out := emptySet[T]()
-    for x in self do
-        out.add(x)
-    return out
-
-{ `x in s`, for code that is generic over the kind of set. }
-export function contains[T: Hashable](self: Set[T], x: T): Boolean
-    return includes(x, self)
-
-export function contains[T](self: BitSet[T], x: T): Boolean
-    return includesBit(x, self)
-
-function lessByTens(a, b: Integer): Boolean
-    return a div 10 < b div 10
-
-function negated(x: Integer): Integer
-    return -x
-
-function tens(x: Integer): Integer
-    return x div 10
-
-function isEven(x: Integer): Boolean
-    return x mod 2 = 0
-
-test "list editing"
-    var xs := [1, 2, 3]
-    xs.add(4)
-    xs.remove(0)
-    assert xs = [2, 3, 4]
-    xs.insert(1, x: 9)
-    xs.insert(4, x: 5)
-    assert xs = [2, 9, 3, 4, 5]
-    xs.removeLast()
-    assert xs = [2, 9, 3, 4]
-    assert concat(xs, b: [1]) = [2, 9, 3, 4, 1]
-    assert 9 in xs and not (7 in xs)
-    assert [3, 9, 3].indexOf(3) = Some(0) and xs.indexOf(4) = Some(3) and xs.indexOf(7) is None
-    assert xs.slice(1, stop: 3) = [9, 3] and xs.slice(0, stop: 4) = xs and xs.slice(4, stop: 4).length() = 0
-    assert ["a", "b"].repeated(count: 3) = ["a", "b", "a", "b", "a", "b"] and [0].repeated(count: 0).length() = 0
-
-test "sort is stable"
-    var xs := [5, 3, 9, 1, 3, 0]
-    xs.sort()
-    assert xs = [0, 1, 3, 3, 5, 9]
-    var ys := [31, 12, 35, 10, 22]
-    ys.sort(less: lessByTens)
-    assert ys = [12, 10, 22, 31, 35]
-    var zs := [31, 12, 35, 10, 22]
-    zs.sort(key: tens)
-    assert zs = [12, 10, 22, 31, 35]
-    zs.sort(key: negated)
-    assert zs = [35, 31, 22, 12, 10]
-    var empty: List[Integer] := []
-    empty.sort()
-    empty.sort(key: tens)
-    assert empty.length() = 0
-
-test "a set of what gives items"
-    let s := [3, 1, 3].toSet()
-    assert s = [1, 3] and s.length() = 2 and s.toSet() = s
-    let none: List[String] := []
-    assert none.toSet().length() = 0 and "hello".toSet().length() = 4
-
-test "maps"
-    var m: Map[String, Integer] := ["a": 1]
-    m["b"] := 2
-    m["a"] := 3
-    assert m.length() = 2
-    assert m.get("a") = Some(3)
-    assert m.get("z") is None
-    assert m.getOr("z", default: 7) = 7
-    m.remove("a")
-    m.remove("a")
-    assert m.length() = 1 and not ("a" in m)
-
-test "parts of collections"
-    let array: Array[Integer, 3] := [5, 6, 7]
-    let none: List[Integer] := []
-    assert first([5, 6]) = Some(5) and last([5, 6]) = Some(6)
-    assert array.first() = Some(5) and array.last() = Some(7) and array.elementAt(1) = 6
-    assert none.first() is None and none.last() is None
-    var m := ["a": 1, "b": 2, "c": 3]
-    let before := m.keys()
-    assert before = ["a", "b", "c"] and m.values() = [1, 2, 3]
-    m.remove("b")
-    m["d"] := 4
-    assert m.keys() = ["a", "c", "d"] and m.values() = [1, 3, 4]
-    assert before = ["a", "b", "c"]
-    let s: Set[Integer] := [3, 1]
-    let bits: BitSet[Byte] := [3, 1]
-    assert s.toList() = [3, 1] and bits.toList() = [1, 3]
-    assert s.contains(3) and not bits.contains(2)
-
-test "sets"
-    var s: Set[String] := ["b", "a"]
-    s.add("c")
-    s.add("c")
-    s.remove("x")
-    assert s.length() = 3 and "c" in s and not ("x" in s)
-    s.remove("b")
-    let t: Set[String] := ["c", "d"]
-    assert s + t = ["d", "c", "a"]
-    assert s * t = ["c"]
-    assert s - t = ["a"]
-    assert ["c"] <= s and s >= ["c"] and not (s <= t)
-    let empty: Set[Integer] := []
-    assert empty.length() = 0 and empty.toString() = "[]"
-
-test "bit sets"
-    var s: BitSet[Byte] := [1, 2]
-    s.add(3)
-    s.add(3)
-    s.remove(1)
-    assert s.length() = 2 and 3 in s and not (1 in s)
-    let t: BitSet[Byte] := [3, 4]
-    assert s + t = [2, 3, 4]
-    assert s * t = [3]
-    assert s - t = [2]
-    assert [3] <= s and s >= [3] and not (s <= t)
-    let u: BitSet[Byte] := [4, 0]
-    assert u.toString() = "[0, 4]"
-
-test "options and results"
-    let some: Option[Integer] := Some(1)
-    let none: Option[Integer] := None
-    assert some is Some(_) and none is None
-    assert some.value() = 1 and none.getOr(5) = 5
-    let ok: Result[Integer, String] := Ok(2)
-    let err: Result[Integer, String] := Err("no")
-    assert ok is Ok(_) and err is Err(_)
-    assert ok.value() = 2 and err.getOr(6) = 6
-    assert "{some} {none} {ok} {err}" = "Some(1) None Ok(2) Err(no)"
-    let nested: Option[List[Integer]] := Some([1, 2])
-    assert nested.toString() = "Some([1, 2])"
-
-test "iterators"
-    let xs := [1, 2, 3, 4]
-    assert (for x in xs do x * 2) = [2, 4, 6, 8]
-    assert (for x in xs do if isEven(x) then x) = [2, 4]
-    assert xs.take(n: 2).collect() = [1, 2]
-    assert xs.skip(n: 3).collect() = [4]
-    assert xs.iter().count() = 4 and xs.sum() = 10
-    assert xs.any(predicate: isEven) and not xs.all(predicate: isEven)
-    assert xs.count(predicate: isEven) = 2 and xs.count(predicate: x => x > 9) = 0
-    assert xs.find(predicate: isEven) = Some(2)
-    var n := 0
-    for p in xs.indexed() do
-        n := n + p.index * p.value
-    assert n = 20
-
-{ ----------------------------------------------------------------- directives }
 
 { The compiler's directives (SPEC §5.3): the compiler reads these, and no unit may
   declare another directive of one of their names (`E0113`). }
@@ -1716,8 +472,6 @@ export directive[parameter] sendable
   `frozen let presets := loadPresets()`. It holds only what is `Sendable`, and means the same
   without the directive (SPEC §11.2). }
 export directive[let] frozen
-
-{ ------------------------------------------------- values in a failed assert }
 
 const
     { How a failed `assert` shows a value without a `toString` (SPEC §7.10): the levels of records
@@ -1896,67 +650,3 @@ function pathOf(kinds: List[Char], labels: List[String], places: List[Integer]):
         else if k = '[' then
             path := "{path}[{places[i]}]"
     return path
-
-test "insert and remove move what is after them, in a copy of its own"
-    for n in [1, 2, 3, 4, 5, 8, 9, 33] do
-        for at := 0 to n do
-            let texts := for i := 1 to n do "text {i}"
-            var changed := texts
-            changed.insert(at, x: "new")
-            assert changed.length() = n + 1 and changed[at] = "new" and texts.length() = n
-            for i := 0 to n - 1 do
-                assert texts[i] = "text {i + 1}" and changed[if i < at then i else i + 1] = texts[i]
-            changed.remove(at)
-            assert changed = texts
-            { elements of one byte }
-            let flags := for i := 1 to n do i mod 3 = 0
-            var others := flags
-            others.insert(at, x: true)
-            assert others[at]
-            others.remove(at)
-            assert others = flags
-
-test "a list in order stays as it is, and equal elements keep their order"
-    var xs := [1, 2, 2, 3]
-    xs.sort()
-    assert xs = [1, 2, 2, 3]
-    xs := [1, 2, 3, 0]
-    xs.sort()
-    assert xs = [0, 1, 2, 3]
-    { by the tens alone }
-    var tens := [21, 12, 23, 14]
-    tens.sort(key: n => n div 10)
-    assert tens = [12, 14, 21, 23]
-    tens := [12, 11, 23, 22]
-    tens.sort(less: (a, b) => a div 10 < b div 10)
-    assert tens = [12, 11, 23, 22]
-    tens := [23, 12, 22, 11]
-    tens.sort(less: (a, b) => a div 10 < b div 10)
-    assert tens = [12, 11, 23, 22]
-    var none: List[Integer] := []
-    none.sort()
-    assert none.length() = 0
-
-test "a map does what two lists do, in any order of steps"
-    var m: Map[Integer, String] := [:]
-    var keys: List[Integer] := []
-    var state := 1
-    for i := 1 to 6000 do
-        state := (state * 1103515245 + 12345) mod 2147483648
-        let key := state div 65536 mod 60
-        let step := state div 8192 mod 8
-        { It grows for a while, then keys go from the front. }
-        if step < 3 or i div 500 mod 2 = 0 and step < 5 then
-            if not (key in m) then keys.add(key)
-            m[key] := "{key}"
-        else if step < 6 then
-            m.remove(key)
-            keys := for k in keys do if k <> key then k
-        else if keys.length() > 0 then
-            m.remove(keys[0])
-            keys.remove(0)
-        assert m.length() = keys.length() and (key in m) = (key in keys)
-        if i mod 20 = 0 then
-            assert (for k in m do k) = keys
-            for k, v in m do
-                assert v = "{k}"

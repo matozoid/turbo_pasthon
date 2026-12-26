@@ -15,7 +15,8 @@ reference; `pst query explain CODE` explains an error code.
   `Files`. Text helpers (`split`, `toLines`, `join`, `trim`, `find`,
   `Integer.parse(text)`) come from `Strings`; `sqrt` from `Math` (`abs`, `min` and `max` are in
   `System`); files and directories from `Files`, `args()` and `env` from `Env`, running
-  programs from `Processes`. Only `System` is used implicitly. All units go in one `uses`, with
+  programs from `Processes`. Only `System`, `Lists`, `Maps`, `Sets`, `Options` and `Iterators` are
+  there without `uses`. All units go in one `uses`, with
   commas: `uses Files, IO, Paths` (`E0044`). What a unit offers, of std, lib
   or your own: `pst query symbols Strings`. Don't you know which unit has it? `pst query find sorted map`
   searches the names and comments of std and lib, and `pst query units` lists the units.
@@ -50,8 +51,8 @@ reference; `pst query explain CODE` explains an error code.
   `Terminal::Stream.Output`. It has to be where two units in `uses` have the name (`E0110`)
   or something nearer hides it. A dot is for what is in a type or a value (`Color.Red`,
   `p.x`); after a unit it is an error (`E0127`).
-- `System` is in every file, so an exported type named as one of it (`Order`, `Entry`, `Pair`,
-  `Done`) has to be written with its unit in every other file (`W0819`). Name it for what it
+- `System`, `Lists`, `Maps`, `Sets`, `Options` and `Iterators` are in every file. So no unit of yours has one of these
+  names (`E0114`), and an exported type named as one of theirs (`Order`, `Entry`, `Pair`, `Done`) has to be written with its unit in every other file (`W0819`). Name it for what it
   is in your program: `Request`, not `Order`.
 - Your own routine goes first where an imported one fits the call as well: write `describe(x)` for
   yours and `Shapes::describe(x)` for the other. No new name or prefix for yours is needed.
@@ -60,7 +61,7 @@ reference; `pst query explain CODE` explains an error code.
   `divide`, `negate`, `contains`, `elementAt` and `setElementAt` (SPEC §4.10). Then it stands in the
   unit of its type, in the one form that is called, and works in each unit, also without
   `uses Paths` and unexported. Does it take another parameter, give something else, or is the type
-  of another unit, as `List[Purchase]` is of `System`? Then it gets another name:
+  of another unit, as `List[Purchase]` is of `Lists`? Then it gets another name:
 
   ```pascal
   function toString(self: Purchase): String               { beside Purchase: for "{purchase}" }
