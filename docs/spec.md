@@ -4708,7 +4708,7 @@ unsafe procedure sortNumbers(var self: Array[Integer, 3])
 - Functions only go to C: as a parameter of an external routine, or as a field of a C record
   (§10.5). C can't give one to Pasthon, as its pointer isn't a Pasthon function value. So a
   function type as the result of an external routine, or in the type of a callback, is
-  `E0901`, and reading such a field of a C record is `E0907`.
+  `E0901`, and reading or calling such a field of a C record is `E0907`.
 - A callback has no `var` parameters (`E0901`). C passes a pointer there, which may be null or
   point to more than one value: the parameter is a `Ptr[T]`, read and changed with `deref`.
 
@@ -4798,7 +4798,7 @@ Function fields:
 
 - They are for C libraries with a struct of callbacks, such as `MD_PARSER` of md4c. They are
   set when the record is made, or by an assignment, to a top-level function or a lambda that
-  captures nothing (`E0808`), and are never read (`E0907`).
+  captures nothing (`E0808`), and are never read or called (`E0907`).
 
 How calls and callbacks pass values on Linux (System V):
 

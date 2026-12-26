@@ -2,11 +2,18 @@ unit Deques
 
 { A `Deque`: a row that grows and shrinks at both ends. }
 
+external "pst"
+    { As in `System`: `n` places, of which the new ones are empty, not values of `T`. }
+    procedure resize[T](var self: List[T], n: Integer)
+    { As in `System`: makes place `i` empty, letting go of its value. }
+    procedure vacate[T](var self: List[T], i: Integer)
+
 type
-    { A ring buffer: element `i` is at `items[(head + i) mod items.length()]`, for `i` below
-      `count`. The slots after the last element hold old values until they're reused. }
+    { A ring: element `i` is at place `head + i` of `places`, counted on from the start after the
+      end. Their number is a power of two, so that is a mask. The places without an element are
+      empty: what is taken out is let go of, and nothing may read them. }
     export Deque[T] = record
-        items: List[T]
+        places: List[T]
         head: Integer
         count: Integer
 
@@ -16,119 +23,111 @@ type
 
 { An empty deque. }
 export function deque[T](): Deque[T]
-    return Deque(items: [], head: 0, count: 0)
+    return Deque(places: [], head: 0, count: 0)
 
 { Number of elements. }
 export function length[T](self: Deque[T]): Integer
     return self.count
 
-{ Where element `i` is in `self.items`; -1, which panics `P0001` as an index, if there's no
+{ Where element `i` is in `self.places`; -1, which panics `P0001` as an index, if there's no
   such element. }
-function slot[T](self: Deque[T], i: Integer): Integer
+function place[T](self: Deque[T], i: Integer): Integer
     if i < 0 or i >= self.count then return -1
-    return (self.head + i) mod self.items.length()
+    return (self.head + i) and (self.places.length() - 1)
 
-{ The elements in order, from `items[0]`, when the buffer is full. }
-procedure unwrap[T](var self: Deque[T])
-    var items: List[T] := []
-    for i := 0 to self.count - 1 do
-        items.add(self.items[self.slot(i)])
-    self.items := items
-    self.head := 0
+{ Makes room in a full deque: twice as many places. The elements at the start, which came after
+  those at the end, move to after them. }
+procedure grow[T](var self: Deque[T])
+    let n := self.places.length()
+    self.places.resize(if n = 0 then 4 else 2 * n)
+    for i := 0 to self.head - 1 do
+        self.places[n + i] := self.places[i]
+        self.places.vacate(i)
 
 { Adds `x` after the last element. O(1), amortized. }
 export procedure pushBack[T](var self: Deque[T], x: T)
-    if self.count = self.items.length() then
-        self.unwrap()
-        self.items.add(x)
-    else
-        self.items[(self.head + self.count) mod self.items.length()] := x
+    if self.count = self.places.length() then self.grow()
+    self.places[(self.head + self.count) and (self.places.length() - 1)] := x
     inc(var self.count)
 
 { Adds `x` before the first element. O(1), amortized. }
 export procedure pushFront[T](var self: Deque[T], x: T)
-    if self.count = self.items.length() then
-        self.unwrap()
-        self.items.add(x)
-        self.head := self.count
-    else
-        self.head := (self.head + self.items.length() - 1) mod self.items.length()
-        self.items[self.head] := x
+    if self.count = self.places.length() then self.grow()
+    self.head := (self.head - 1) and (self.places.length() - 1)
+    self.places[self.head] := x
     inc(var self.count)
 
 { Takes out the first element, if any. O(1). }
 export function popFront[T](var self: Deque[T]): Option[T]
     if self.count = 0 then return None
-    let x := self.items[self.head]
-    self.head := (self.head + 1) mod self.items.length()
+    let x := self.places[self.head]
+    self.places.vacate(self.head)
+    self.head := (self.head + 1) and (self.places.length() - 1)
     dec(var self.count)
     return Some(x)
 
 { Takes out the last element, if any. O(1). }
 export function popBack[T](var self: Deque[T]): Option[T]
     if self.count = 0 then return None
-    let x := self.items[self.slot(self.count - 1)]
+    let i := self.place(self.count - 1)
+    let x := self.places[i]
+    self.places.vacate(i)
     dec(var self.count)
     return Some(x)
 
 { The first element, if any. }
 export function first[T](self: Deque[T]): Option[T]
-    if self.count = 0 then return None
-    return Some(self.items[self.head])
+    return if self.count = 0 then None else Some(self.places[self.head])
 
 { The last element, if any. }
 export function last[T](self: Deque[T]): Option[T]
-    if self.count = 0 then return None
-    return Some(self.items[self.slot(self.count - 1)])
+    return if self.count = 0 then None else Some(self.places[self.place(self.count - 1)])
 
 { `self[i]`: element `i`, counting from the front (`P0001` if there's no such element). }
 export function elementAt[T](self: Deque[T], i: Integer): T
-    return self.items[self.slot(i)]
+    return self.places[self.place(i)]
 
 { `self[i] := x` (`P0001` if there's no element `i`). }
 procedure setElementAt[T](var self: Deque[T], i: Integer, x: T)
-    self.items[self.slot(i)] := x
+    self.places[self.place(i)] := x
 
 { `x in d`: whether an element of `self` is `x`. O(n). }
 function contains[T: Equatable](self: Deque[T], x: T): Boolean
-    for i := 0 to self.count - 1 do
-        if self.items[self.slot(i)] = x then return true
-    return false
+    return self.indexOf(x) is Some(_)
 
 { The index of the first element that is `x`, if any. O(n). }
 export function indexOf[T: Equatable](self: Deque[T], x: T): Option[Integer]
-    for i := 0 to self.count - 1 do
-        if self.items[self.slot(i)] = x then return Some(i)
+    for i := 0 to self.length() - 1 do
+        if self[i] = x then return Some(i)
     return None
 
 { `a = b`: the same elements in the same order. }
 function equals[T: Equatable](a, b: Deque[T]): Boolean
-    if a.count <> b.count then return false
-    for i := 0 to a.count - 1 do
-        if a.items[a.slot(i)] <> b.items[b.slot(i)] then return false
+    if a.length() <> b.length() then return false
+    for i := 0 to a.length() - 1 do
+        if a[i] <> b[i] then return false
     return true
 
 procedure hash[T: Hashable](var h: Hasher, d: Deque[T])
-    h.combine(d.count)
-    for i := 0 to d.count - 1 do
-        h.combine(d.items[d.slot(i)])
+    h.combine(d.length())
+    for x in d do h.combine(x)
 
 { The elements, front to back: `for x in d`. }
 export function iter[T](self: Deque[T]): DequeIterator[T]
     return DequeIterator(source: self, pos: 0)
 
 export function next[T](var self: DequeIterator[T]): Option[T]
-    if self.pos >= self.source.count then return None
+    if self.pos >= self.source.length() then return None
     inc(var self.pos)
     return Some(self.source[self.pos - 1])
 
 { The elements as `[a, b]`, front to back. }
 export function toString[T: Printable](self: Deque[T]): String
     var out := "["
-    for i := 0 to self.count - 1 do
+    for i := 0 to self.length() - 1 do
         if i > 0 then
             out := "{out}, "
-        out := "{out}{self.items[self.slot(i)]}"
+        out := "{out}{self[i]}"
     return "{out}]"
 
 test "a deque takes elements at both ends"
@@ -150,7 +149,7 @@ test "a deque takes elements at both ends"
     let out := for x in d do x
     assert out = [0, 10, 2, 3, 4]
 
-test "a deque wraps around its buffer"
+test "a deque emptied from either end"
     var d := deque[String]()
     for i := 1 to 4 do
         d.pushBack("{i}")
@@ -181,3 +180,62 @@ test "deques with the same elements are equal"
     assert s.length() = 1
     b.pushBack(4)
     assert a <> b
+
+test "a deque used as a queue"
+    var d := deque[Integer]()
+    for i := 1 to 3 do d.pushFront(i)
+    assert (for i := 0 to 2 do d[i]) = [3, 2, 1]
+    for i := 1 to 100 do
+        d.pushBack(i)
+        assert d.popFront() is Some(_)
+    assert d.toString() = "[98, 99, 100]"
+
+type
+    { Counts in `closed` when it goes. }
+    Handle = resource record
+        closed: ref Count
+    Count = record
+        n: Integer
+
+procedure destroy(var self: Handle)
+    inc(var self.closed.n)
+
+test "a deque lets go of what is taken out"
+    let closed := new(Count(n: 0))
+    var d := deque[ref Handle]()
+    for i := 1 to 4 do d.pushBack(new(Handle(closed: closed)))
+    assert d.popFront() is Some(_) and closed.n = 1
+    assert d.popBack() is Some(_) and closed.n = 2
+    _ := d.popFront()
+    _ := d.popFront()
+    assert d.length() = 0 and closed.n = 4
+
+test "a deque does what a list does, in any order of steps"
+    var d := deque[String]()
+    var xs: List[String] := []
+    var state := 1
+    for i := 1 to 5000 do
+        state := (state * 1103515245 + 12345) mod 2147483648
+        { It grows for 200 steps, then shrinks for 200. }
+        case state div 65536 mod 8 of
+            0, 1:
+                d.pushBack("{i}")
+                xs.add("{i}")
+            2, 3:
+                d.pushFront("{i}")
+                xs.insert(0, x: "{i}")
+            4:
+                assert d.popFront() = (if xs.length() = 0 then None else Some(xs[0]))
+                if xs.length() > 0 then xs.remove(0)
+            5:
+                assert d.popBack() = xs.last()
+                if xs.length() > 0 then xs.removeLast()
+            else:
+                if i div 200 mod 2 = 1 and xs.length() > 0 then
+                    let kept := d
+                    assert d.popFront() = Some(xs[0])
+                    assert kept.length() = xs.length() and kept[0] = xs[0]
+                    xs.remove(0)
+        assert d.length() = xs.length()
+        if i mod 50 = 0 then
+            assert (for x in d do x) = xs

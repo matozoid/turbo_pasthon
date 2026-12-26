@@ -2363,30 +2363,6 @@ arm64 is what macOS, iOS, Android phones and small Linux computers have; macOS 2
 
 Architectures in the names of platform files (`X.linux-arm64.pst`) were named in #34, and are only to be added if a unit needs them.
 
-### #501 The compiler panics on a call of a C record's function field
-
-compiler · bug · filed 2026-12-26, from #57
-
-`pst check` accepts it, and `pst build` ends with `panic P0001: index out of bounds at Layout.pst:430:12`:
-
-```pascal
-program Field
-
-uses C
-
-external "libc.so.6"
-    type
-        Table = record
-            compare: function(CInt): CInt
-
-    function abs(n: CInt): CInt
-
-let t := Table(compare: abs)
-_ := t.compare(CInt(-3))
-```
-
-Reading the field, `let f := t.compare`, is `E0907`, so the call has to be too, until such calls are allowed (the issue on function pointers above).
-
 ### #503 Investigate: formal verification of Pasthon
 
 language · compiler · design · low priority · filed 2026-12-26, from the user
@@ -2449,27 +2425,6 @@ Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#
 2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
 user has read it.
 
-### #506 A `Deque` keeps what was taken out of it, so a popped file stays open
-
-std · bug · medium priority · filed 2026-12-26, from #138
-
-`popFront` and `popBack` give the element and move on, but its place in `items` keeps it until another one is put there ("the slots
-after the last element hold old values until they're reused", std/Deques.pst). A `ref` to a resource record is so not let go of. This
-program (`trials/138/DequeKeeps.pst` on the branch `collections-trial`) pushes handles `a` and `b`, pops both, and then
-says that the deque is empty:
-
-    took a
-    after the pop
-    the deque is empty: true
-      b closed
-      a closed
-
-Both close only when the deque itself goes. A large value stays in memory in the same way, and a `Weak` to it goes on giving it. Java's
-`ArrayDeque` empties the place (`es[h] = null`). `Map.remove` does so too here, with `vacate`.
-
-Asked: both pops empty the place. `vacate` is private to `System`, so `Deques` can't call it today: it needs a way for a unit of std
-to reach it. A test with a resource record whose `destroy` counts.
-
 ### #507 `insert` and `remove` of a `List` move the elements one by one: 21 times as slow as Java
 
 std · compiler · speed · medium priority · filed 2026-12-26, from #138
@@ -2510,6 +2465,8 @@ level, where moving the others up and putting it down once is enough. In ns an e
 
 It is no more code than now. Patch: `trials/138/138-deque-heap.patch` on the branch `collections-trial`, std only; the tests of both units pass. Best done together with the `Deque` that keeps its
 elements. Low, as only the example Runner has one of the two.
+
+2026-12-26: the `Deque` part is done with #506, in another form than the patch. The `PriorityQueue` part is left.
 
 ### #509 `remove` of a `Map` searches twice, and the first entry of a map is slow to find after removals
 
@@ -2552,6 +2509,58 @@ To be decided by the user first: whether it comes, and that it gives an iterator
 that a release build makes it as fast as the loop, as it does `indexed()`.
 
 ## Closed
+
+### #506 A `Deque` keeps what was taken out of it, so a popped file stays open
+
+std · bug · medium priority · closed 2026-12-26: fixed · filed 2026-12-26, from #138
+
+`popFront` and `popBack` give the element and move on, but its place in `items` keeps it until another one is put there ("the slots
+after the last element hold old values until they're reused", std/Deques.pst). A `ref` to a resource record is so not let go of. This
+program (`trials/138/DequeKeeps.pst` on the branch `collections-trial`) pushes handles `a` and `b`, pops both, and then
+says that the deque is empty:
+
+    took a
+    after the pop
+    the deque is empty: true
+      b closed
+      a closed
+
+Both close only when the deque itself goes. A large value stays in memory in the same way, and a `Weak` to it goes on giving it. Java's
+`ArrayDeque` empties the place (`es[h] = null`). `Map.remove` does so too here, with `vacate`.
+
+Asked: both pops empty the place. `vacate` is private to `System`, so `Deques` can't call it today: it needs a way for a unit of std
+to reach it. A test with a resource record whose `destroy` counts.
+
+2026-12-26: fixed: both pops empty the place, by a `vacate` that `Deques` declares for itself, which the compiler knows there as it does in `System`. While measuring, a second fault was found: with nothing taken out, each `pushBack` and
+`pushFront` on a full ring copied it whole, and it grew by one place, so five queues of a million elements weren't done in 100 seconds. The ring now doubles, and its size is a power of two, so a place is found without a division. In ns an
+element, before and after: a queue of 1,000 integers 13.3 and 11.1, of a million: not finished, and 12.4; a loop over it 3.1 after. Tried and left: two lists, one for each end (23.5; 47 with ten elements), and a ring of
+`Option`s (25.0).
+
+### #501 The compiler panics on a call of a C record's function field
+
+compiler · bug · closed 2026-12-26: fixed · filed 2026-12-26, from #57
+
+`pst check` accepts it, and `pst build` ends with `panic P0001: index out of bounds at Layout.pst:430:12`:
+
+```pascal
+program Field
+
+uses C
+
+external "libc.so.6"
+    type
+        Table = record
+            compare: function(CInt): CInt
+
+    function abs(n: CInt): CInt
+
+let t := Table(compare: abs)
+_ := t.compare(CInt(-3))
+```
+
+Reading the field, `let f := t.compare`, is `E0907`, so the call has to be too, until such calls are allowed (the issue on function pointers above).
+
+2026-12-26: fixed: the call is `E0907`, as reading the field is (SPEC §10.5). Case CInterop.function_fields.
 
 ### #488 A `for` expression of several parts: `for line in lines, w in line.split(" ") do w`, so that each `for` is one list
 
