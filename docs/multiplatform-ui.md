@@ -222,12 +222,14 @@ iOS needs Xcode 26 and a Mac (R23). Where a program states its name, icon and ve
 
 ## 9. The order of work
 
+Steps 1 to 4 are widgetlink's, and are asked for in its own tracker. Pasthon does what they need from the compiler, and steps 5 to 7.
+
 | | Step | Useful by itself |
 |---|---|---|
-| 1 | The protocol: §3, designed with the user | yes, for Java too |
-| 2 | The toolkit, and the display server on GTK; the yardstick on Linux (#495) | yes: programs with a window |
-| 3 | The display on Windows (#495, #496) | yes: the first way to a window there |
-| 4 | The page in the browser (#502) | yes: a screen on every device with a browser |
+| 1 | The protocol: §3 (widgetlink's 097) | yes, for Java too |
+| 2 | The toolkit, and the display server on GTK; the yardstick on Linux (widgetlink's 098) | yes: programs with a window |
+| 3 | The display on Windows (widgetlink's 099, and #496) | yes: the first way to a window there |
+| 4 | The page in the browser (widgetlink's 100) | yes: a screen on every device with a browser |
 | 5 | Function pointers from C (#497), then the runtime in Pasthon (#498) | yes: COM and plugins; less code |
 | 6 | arm64 with macOS (#500), or WebAssembly (#499): what a program needs first | yes |
 | 7 | Android and iOS | |

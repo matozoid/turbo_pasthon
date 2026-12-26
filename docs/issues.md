@@ -802,7 +802,7 @@ and not decided. No single points of it are to be asked before that.
 
 2026-12-26, from #56: serving has an issue of its own, #489, to design with this. A service needs the client too, to fetch the keys of a login server.
 
-2026-12-26, from #57: `Widgetlink` (#495) wants one request at a time in a job, as is decided here. In a browser that is `fetch`, on macOS and iOS the system's own: the interface should leave room for those.
+2026-12-26, from #57: widgetlink's toolkit wants one request at a time in a job, as is decided here. In a browser that is `fetch`, on macOS and iOS the system's own: the interface should leave room for those.
 
 ### #346 What could still make release builds faster
 
@@ -1059,7 +1059,7 @@ stop, so it waits for two things.
 #355 is built with `Sources` in place. Then did's loading is tried with workers, in a copy, and widgetlink's
 loop. If that reads well, `Sources` leaves the public part, with steps for the ports.
 
-2026-12-26, from #57: in `Widgetlink` (#495) the toolkit owns the loop and brings the answers of jobs in as messages, so a window together with something else needs no `wait`.
+2026-12-26, from #57: in widgetlink's toolkit for Pasthon (its issue 098) the toolkit owns the loop and brings the answers of jobs in as messages, so a window together with something else needs no `wait`.
 
 ### #372 What the AI trial of jobs and workers asks of std and the tools
 
@@ -2354,32 +2354,9 @@ Tried with the archives of Ubuntu 24.04 (SQLite, OpenSSL 3.0.13):
 Asked: the address of a shared library's function in an archive's data, through a relocation for the loader; and for 2 and 3 a program that
 works, or an error of the compiler. A service in one file is easier to deliver, but an image can carry the `.so` files, so this comes last.
 
-### #495 `Widgetlink`: windows on Linux and Windows, by widgetlink's protocol
-
-library · request · high priority · filed 2026-12-26, from #57
-
-A program can only have a window on Linux: `Gtk` names `libgtk-3.so.0`, and a build for Windows that calls it is `E0993`. The way chosen is widgetlink (`~/dev/widgetlink`,
-docs/multiplatform-ui.md), the user's own project: a program describes its windows in a protocol, and a display server shows them with the widgets of the platform.
-
-Asked for, in this order:
-
-1. **The protocol**, in widgetlink, designed with the user: text fields, tables with selection, removing and changing widgets, layout in half the height of the font, actions in place of
-   clicks, and which of the user's changes a command has seen (§3 of the report, with the numbers of widgetlink's issues).
-2. **The toolkit**, the unit `Widgetlink`: `run(state, window, update, first)`. A function gives the window from the state; the toolkit compares it with the one before, and sends the
-   commands for what changed. What the user does, and the answer of a job, come to `update` as messages. Nothing of a platform shows in it.
-3. **The display server on GTK**, widgetlink's own in Pasthon, with what the protocol gets.
-4. **A display server for Windows**, on `user32.dll` and `comctl32.dll`.
-
-The program of docs/multiplatform-ui.md §4 is the example, tested on both (Windows with Wine and on CI's Windows machine), and timed with a table of 10,000 rows. A screen reader has to find the
-widgets, and an input method and right-to-left text have to work in the text field: that is why the platform's widgets were chosen, so it is to be tried and not assumed.
-
-To design with the user: whether `Button[Message](...)` can do without its type, the focus when a page changes, several windows, and whether a program may hold its display itself (§1).
-
-Decided with the user, 2026-12-26: widgetlink is the way, with its words and not those of another toolkit (the first draft was called `Views`).
-
 ### #496 A program with a window on Windows: no console, a manifest, an icon
 
-tooling · request · medium priority · filed 2026-12-26, from #57; needed by #495
+tooling · request · medium priority · filed 2026-12-26, from #57; needed by widgetlink's display server for Windows (its issue 099)
 
 `Pe` writes each `.exe` as a console program (`SubsystemConsole`), so one that has a window gets a black console window too when it is started from the desktop. The
 image has no resources either: without a manifest Windows gives a program the old look of its widgets and scales its window up blurred on a sharp screen,
@@ -2430,9 +2407,9 @@ A program for a browser runs on every device, without a store, a signature or an
 - **std:** the units that docs/platforms.md gives a system without files, processes and sockets, which has no column for a browser yet.
 - **Workers:** each a Web Worker with a copy of the program and memory of its own, whose messages are copied. Waiting in it is by JSPI (Chrome 137, Firefox 153, Safari 27). To be tried
   first, as it decides whether `Workers` can keep its interface.
-- **The screen:** the page of #502 as the display.
+- **The screen:** widgetlink's page (its issue 100) as the display.
 
-A page can show a program that runs elsewhere without this (#502), so this is only for programs that run in the page itself. It needn't come before arm64 (#500).
+A page can show a program that runs elsewhere without this, so this is only for programs that run in the page itself. It needn't come before arm64 (#500).
 
 ### #500 Building for arm64: Linux first, then macOS
 
@@ -2444,7 +2421,7 @@ arm64 is what macOS, iOS, Android phones and small Linux computers have; macOS 2
    `X86` today, and `CFunction` names x86-64's registers. It needs no new system, and CI can have arm64 Linux.
 2. **macOS:** a `Mach-O` unit beside `Elf` and `Pe`, the simple signature without which arm64 Macs start nothing, Apple's rule for `...` (always on the stack), and std's platform files.
    Declaring `objc_msgSend` once for each form passes `pst check --target macos`, so AppKit needs nothing new from the language.
-3. **The screen:** a display server of widgetlink on AppKit (#495).
+3. **The screen:** a display server of widgetlink on AppKit, which is widgetlink's work.
 
 Architectures in the names of platform files (`X.linux-arm64.pst`) were named in #34, and are only to be added if a unit needs them.
 
@@ -2472,9 +2449,11 @@ _ := t.compare(CInt(-3))
 
 Reading the field, `let f := t.compare`, is `E0907`, so the call has to be too, until such calls are allowed (the issue on function pointers above).
 
+## Closed
+
 ### #502 A display server of widgetlink in the browser
 
-library · request · medium priority · filed 2026-12-26, from #57; after #495
+library · request · medium priority · closed 2026-12-26: moved to widgetlink · filed 2026-12-26, from #57; after #495
 
 The program runs on a server or on the user's own machine, and a page in the browser is its display server: it gets the commands, makes HTML elements, and sends back what the user does. It needs no
 new target of the compiler, and gives a screen on every device with a browser.
@@ -2490,7 +2469,32 @@ Asked for, after the design with the user:
 
 Decided with the user, 2026-12-26: one protocol, widgetlink's; and a browser may be a display of widgetlink.
 
-## Closed
+2026-12-26: widgetlink's issue 100.
+
+### #495 `Widgetlink`: windows on Linux and Windows, by widgetlink's protocol
+
+library · request · high priority · closed 2026-12-26: moved to widgetlink · filed 2026-12-26, from #57
+
+A program can only have a window on Linux: `Gtk` names `libgtk-3.so.0`, and a build for Windows that calls it is `E0993`. The way chosen is widgetlink (`~/dev/widgetlink`,
+docs/multiplatform-ui.md), the user's own project: a program describes its windows in a protocol, and a display server shows them with the widgets of the platform.
+
+Asked for, in this order:
+
+1. **The protocol**, in widgetlink, designed with the user: text fields, tables with selection, removing and changing widgets, layout in half the height of the font, actions in place of
+   clicks, and which of the user's changes a command has seen (§3 of the report, with the numbers of widgetlink's issues).
+2. **The toolkit**, the unit `Widgetlink`: `run(state, window, update, first)`. A function gives the window from the state; the toolkit compares it with the one before, and sends the
+   commands for what changed. What the user does, and the answer of a job, come to `update` as messages. Nothing of a platform shows in it.
+3. **The display server on GTK**, widgetlink's own in Pasthon, with what the protocol gets.
+4. **A display server for Windows**, on `user32.dll` and `comctl32.dll`.
+
+The program of docs/multiplatform-ui.md §4 is the example, tested on both (Windows with Wine and on CI's Windows machine), and timed with a table of 10,000 rows. A screen reader has to find the
+widgets, and an input method and right-to-left text have to work in the text field: that is why the platform's widgets were chosen, so it is to be tried and not assumed.
+
+To design with the user: whether `Button[Message](...)` can do without its type, the focus when a page changes, several windows, and whether a program may hold its display itself (§1).
+
+Decided with the user, 2026-12-26: widgetlink is the way, with its words and not those of another toolkit (the first draft was called `Views`).
+
+2026-12-26: the user keeps widgetlink's work in widgetlink. Its issues 097 (the protocol), 098 (the toolkit) and 099 (Windows) ask for this; Pasthon provides what they need, first #496.
 
 ### #57 Investigate: a multiplatform UI, as Kotlin Multiplatform has
 
@@ -2540,7 +2544,7 @@ yardstick (a list with a detail view, text input and a network call, on two plat
 besides Linux), and the issues it finds.
 
 2026-12-26, investigated (an agent, and a look at widgetlink that the user asked for): docs/multiplatform-ui.md. Decided with the user: widgetlink is the way. Its protocol is completed, and Pasthon gets
-a toolkit for it and display servers. The order of work is in §9. Filed from it: #495 to #502. Android and iOS get theirs when arm64 is there.
+a toolkit for it and display servers. The order of work is in §9. Filed from it: #496 to #501 here, and 097 to 100 in widgetlink's own tracker. Android and iOS get theirs when arm64 is there.
 
 ### #56 Investigate: what building enterprise backend software takes
 
