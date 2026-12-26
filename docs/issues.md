@@ -2446,6 +2446,9 @@ issues for Pasthon are made from it before the user has read it.
 
 Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#489) waits for this.
 
+2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
+user has read it.
+
 ### #506 A `Deque` keeps what was taken out of it, so a popped file stays open
 
 std · bug · medium priority · filed 2026-12-26, from #138
