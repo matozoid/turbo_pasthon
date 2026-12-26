@@ -135,6 +135,14 @@ type
         { Raised in a standard unit, so also shows where the program called it. }
         export std: Boolean
 
+    { A place in the code where a call comes back or a `Check` fails, and what the routine has there: the
+      places of the values that it owns (`Registers`), the newest first, and the registers that it keeps,
+      with where in its frame. Only if the program has a `calm`. }
+    export Unwind = record
+        export at: Integer
+        export owned: List[Integer]
+        export saved: List[Pair[Integer, Integer]]
+
     { A field of a C record: its name, type and offset. }
     export CField = record
         export name: String
@@ -171,6 +179,8 @@ type
         { The routines whose bodies are being written where they are called, with this lambda in
           the innermost: one that calls itself in the lambda isn't written there again. }
         export placing: List[Callee] := []
+        { The body of a `defer`, for a panic that is caught (`putOff`), instead of the lambda's. }
+        export later: Option[Block] := None
 
     { A routine used as a value of function type `ty`: its label. }
     export Taken = record
@@ -245,6 +255,12 @@ type
         export uncounted: Boolean
         { Whether the program can start threads (`WorkerRuntime`). }
         export threads: Boolean
+        { Whether the program has a `calm` (`CalmRuntime`), and what is to be cleaned up at each place. }
+        export calm: Boolean
+        export unwinds: List[Unwind]
+        { A test of it: `PST_CALM=faults` makes the first check in the first `calm` fail, the second in the
+          second, and so on. }
+        export faults: Boolean
         { `pst release --profile`: a frame for every runtime routine (`emitRuntime`) and
           C call, so that profilers can walk the stack. }
         export profile: Boolean
@@ -822,6 +838,14 @@ export function boxDesc(var self: Lay, t: Type, span: Span): String
             let twin := self.stubLabel("twin", target: self.labelOf(span, d, [], sites: [:]))
             self.a.codeRef(self.descs[k], offset: DTwin, label: twin)
     return self.descs[k]
+
+{ The descriptor of a box with a procedure, of type `t`, that runs when the box goes (`Lower::putOff`). }
+export function laterDesc(var self: Lay, t: Type): String
+    if not ("later" in self.descs) then
+        let label := self.a.newLabel("drop")
+        self.drops.add(BoxDrop(label: label, hook: self.runtime("rt_later")))
+        _ := self.descriptor("later", [t, builtin("Weak", [t])], name: "defer", drop: label)
+    return self.descs["later"]
 
 { The label of a stub around an operator routine, made once per kind and target. }
 function stubLabel(

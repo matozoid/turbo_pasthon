@@ -38,8 +38,8 @@ unit Emit
   What the compiler can't write code for is reported as `E0990` (`Lay::unsupported`). }
 
 uses (
-    Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Layout, Backend, Paths, X86, Elf, Pe, Link,
-    Decimal
+    Strings, Env, IO, Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Layout, Backend, Paths, X86, Elf,
+    Pe, Link, Decimal
 )
 
 const
@@ -273,6 +273,7 @@ export function build(
     var named: Map[String, String] := [:]
     { Whether a unit that the program uses can start threads. }
     var threads := false
+    var calm := false
     var blockOf: Map[String, String] := [:]
     for u in r.units do
         let own := ownTarget(u.path)
@@ -284,6 +285,8 @@ export function build(
                         library["{u.path}:{xd.id}"] := lib
                         if lib = "pst" and xd.sig.name.name in ForThreads then
                             threads := true
+                        if lib = "pst" and xd.sig.name.name = "guarded" then
+                            calm := true
                         if lib = "" then
                             named["{u.path}:{xd.id}"] := b.librariesNamed(own: own)
                             blockOf["{u.path}:{xd.id}"] := "{u.path}:{b.span.start}"
@@ -299,6 +302,9 @@ export function build(
         strict: checked,
         uncounted: checked or ir.counts or ir.threads or threads,
         threads: ir.threads or threads,
+        calm: calm,
+        unwinds: [],
+        faults: calm and wantsFaults(),
         consts: [],
         dropCache: [:],
         apartCache: [:],
@@ -334,6 +340,9 @@ export function build(
     ))
     let g := new(Em(l: l, ir: ir, env: env, a: a, tests: tests))
     return g.run()
+
+function wantsFaults(): Boolean
+    return env("PST_CALM") = Some("faults")
 
 { What types and names outside routines mean in `file`. }
 function contextIn(file: String): ref Context
@@ -423,9 +432,16 @@ function run(var self: Em): Built
         self.opStub(st)
     for p in self.l.panics do
         a.label(p.label)
+        if self.l.calm then  { called, so that `rt_throw` finds which one it is }
+            a.push(Rdx)
+            a.push(Rsi)
         a.leaData(Rsi, label: a.data(p.message))
         a.movImm(Rdx, value: p.message.length())
-        if p.std then
+        if self.l.calm then
+            a.push(Rax)
+            a.storeImm(Rsp, disp: 0, value: if p.std then 1 else 0)
+            a.jmp(self.l.runtime("rt_throw"))
+        else if p.std then
             a.jmp(self.l.runtime("rt_panic_std"))
         else
             a.jmp(self.l.runtime("rt_panic"))
@@ -1014,6 +1030,8 @@ procedure emitRuntime(var self: Em)
                 self.runtimeRoutine(name)
     if self.l.checked and "rt_leak" in self.l.used then
         self.sites()
+    if self.l.calm then
+        self.unwindTable()
 
 { The table that maps the return addresses the runtime records (`callRuntime`) to
   places, at data label `.sites`: a word with the number of entries, then per entry
@@ -1089,8 +1107,15 @@ procedure runtimeRoutine(var self: Em, name: String)
     case name of
         "rt_write": self.rtWrite()
         "rt_write_str": self.rtWriteStr()
-        "rt_panic": self.rtPanic()
-        "rt_panic_std": self.rtPanicStd()
+        "rt_panic": if self.l.calm then self.toThrow(std: false) else self.rtPanic()
+        "rt_panic_std": if self.l.calm then self.toThrow(std: true) else self.rtPanicStd()
+        "rt_panic_last": self.rtPanic()
+        "rt_panic_last_std": self.rtPanicStd()
+        "rt_calm": self.rtCalm()
+        "rt_throw": self.rtThrow()
+        "rt_unwind_at": self.rtUnwindAt()
+        "rt_later": self.rtLater()
+        "rt_fault": self.rtFault()
         "rt_release": self.rtRelease()
         "rt_retain": self.rtRetain()
         "rt_keep": self.rtKeep()
@@ -1634,6 +1659,322 @@ procedure rtWriteStr(var self: Em)
     self.callRuntime("rt_write")
     self.drop(1)
     a.ret()
+
+{ ----------------------------------------------------------------------- calm }
+
+{ A panic below a `calm` goes up through the routines (SPEC §12, docs/calm.md). The table `.unwinds` says for
+  each place where one can start or come by what the routine owns there; nothing is done for it while
+  there is none. The words `calm`, the frame of the innermost `rt_calm`, and `cleaning`, whether a panic is
+  going up, are the thread's. }
+
+{ `rt_panic` when the program has a `calm`: called with the message (rsi, rdx), as before. }
+procedure toThrow(self: Em, std: Boolean)
+    let a := self.a
+    a.push(Rdx)
+    a.push(Rsi)
+    a.push(Rax)
+    a.storeImm(Rsp, disp: 0, value: if std then 1 else 0)
+    a.jmp(self.l.runtime("rt_throw"))
+
+{ Calls the function value rdi, a procedure. rax := "", or the text of the panic that ended it. }
+procedure rtCalm(self: Em)
+    let a := self.a
+    let kept := [Rbx, R12, R13, R14, R15]
+    a.push(Rbp)
+    a.mov(Rbp, Rsp)
+    a.pushAll(kept)
+    a.loadWord(Rax, name: "calm")
+    a.push(Rax)
+    a.loadWord(Rax, name: "caller")
+    a.push(Rax)
+    a.storeWord("calm", src: Rbp)
+    if self.l.faults then
+        a.loadGlobal(Rax, name: "faultTurn")
+        a.addImm(Rax, value: Integer.parse(env("PST_CALM_STEP").getOr("1")).getOr(1))
+        a.storeGlobal("faultTurn", src: Rax)
+        a.storeGlobal("faultLeft", src: Rax)
+    a.mov(R10, Rdi)
+    a.load(R11, R10, disp: Fields)
+    a.add(R11, R10)
+    a.callReg(R11)
+    a.label("rt_calm.back")
+    a.leaData(Rax, label: self.l.literal(""))
+    a.label("rt_calm.out")
+    a.lea(Rsp, Rbp, disp: -56)
+    a.pop(Rcx)
+    a.storeWord("caller", src: Rcx)
+    a.pop(Rcx)
+    a.storeWord("calm", src: Rcx)
+    a.popAll(kept)
+    a.pop(Rbp)
+    a.ret()
+
+{ A panic with the message (rsi, rdx). On the stack: whether it is one of a standard unit, what rsi and rdx had, and
+  the address of the place. First it looks whether each routine up to the `calm` is known; if not, as below
+  C or a destroy hook, the program ends as without it. Then it lets go of what each has. }
+procedure rtThrow(self: Em)
+    let a := self.a
+    let last := a.newLabel("th")
+    let user := a.newLabel("th")
+    let known := a.newLabel("th")
+    let find := a.newLabel("th")
+    let plain := a.newLabel("th")
+    let each := a.newLabel("th")
+    let one := a.newLabel("th")
+    let inFrame := a.newLabel("th")
+    let drop := a.newLabel("th")
+    let owned := a.newLabel("th")
+    let back := a.newLabel("th")
+    let done := a.newLabel("th")
+    let up := a.newLabel("th")
+    a.lea(Rsp, Rsp, disp: -128)  { the registers, each at its number }
+    for r := 0 to 15 do
+        if r <> Rsp then a.store(Rsp, disp: 8 * r, src: r)
+    a.mov(Rbx, Rsi)
+    a.mov(R12, Rdx)
+    a.mov(R13, Rsp)
+    a.load(Rax, R13, disp: 136)
+    a.store(R13, disp: 8 * Rsi, src: Rax)
+    a.load(Rax, R13, disp: 144)
+    a.store(R13, disp: 8 * Rdx, src: Rax)
+    a.loadWord(Rax, name: "calm")
+    a.testR(Rax, Rax)
+    a.jcc("e", label: last)
+    a.loadWord(Rax, name: "cleaning")
+    a.testR(Rax, Rax)
+    a.jcc("ne", label: last)
+    a.mov(R14, Rbp)
+    a.load(R15, R13, disp: 152)
+    a.label(find)
+    a.leaCode(Rax, label: "rt_calm.back")
+    a.cmp(R15, Rax)
+    a.jcc("e", label: known)
+    a.mov(Rdi, R15)
+    self.callRuntime("rt_unwind_at")
+    a.testR(Rax, Rax)
+    a.jcc("e", label: last)
+    a.load(R15, R14, disp: 8)
+    a.load(R14, R14)
+    a.jmp(find)
+    a.label(last)
+    a.mov(Rsi, Rbx)
+    a.mov(Rdx, R12)
+    a.load(Rax, R13, disp: 128)
+    a.testR(Rax, Rax)
+    a.jcc("e", label: user)
+    a.jmp(self.l.runtime("rt_panic_last_std"))
+    a.label(user)
+    a.jmp(self.l.runtime("rt_panic_last"))
+    { The text, before what it is in goes. }
+    a.label(known)
+    a.mov(Rdi, Rbx)
+    a.mov(Rsi, R12)
+    self.callRuntime("rt_str_from")
+    a.load(Rcx, R13, disp: 128)
+    a.testR(Rcx, Rcx)
+    a.jcc("e", label: plain)
+    a.loadWord(Rdi, name: "caller")
+    a.testR(Rdi, Rdi)
+    a.jcc("e", label: plain)
+    a.push(Rax)
+    a.leaData(Rax, label: self.l.literal("    called from "))
+    a.push(Rax)
+    self.callRuntime("rt_from_cstring")
+    a.push(Rax)
+    a.leaData(Rax, label: self.l.literal("\n"))
+    a.push(Rax)
+    a.mov(Rdi, Rsp)
+    a.lea(Rsi, Rsp, disp: 32)
+    self.callRuntime("rt_concat")
+    a.mov(Rsp, R13)
+    a.label(plain)
+    a.store(R13, disp: 8 * Rsp, src: Rax)
+    a.movImm(Rax, value: 1)
+    a.storeWord("cleaning", src: Rax)
+    a.mov(R14, Rbp)
+    a.load(R15, R13, disp: 152)
+    { Each routine: rbx goes through what the table says of the place r15, r14 is its frame. }
+    a.label(each)
+    a.leaCode(Rax, label: "rt_calm.back")
+    a.cmp(R15, Rax)
+    a.jcc("e", label: done)
+    a.mov(Rdi, R15)
+    self.callRuntime("rt_unwind_at")
+    a.mov(Rbx, Rax)
+    a.loadW(R12, Rbx, disp: 0, bits: 32, signed: true)
+    a.addImm(Rbx, value: 4)
+    a.label(one)
+    a.testR(R12, R12)
+    a.jcc("e", label: owned)
+    a.loadW(Rax, Rbx, disp: 0, bits: 32, signed: true)
+    a.testR(Rax, Rax)
+    a.jcc("l", label: inFrame)
+    a.shlImm(Rax, n: 3)
+    a.add(Rax, R13)
+    a.load(Rdi, Rax)
+    a.jmp(drop)
+    a.label(inFrame)
+    a.add(Rax, R14)
+    a.load(Rdi, Rax)
+    a.label(drop)
+    self.callRuntime("rt_release")
+    a.addImm(Rbx, value: 4)
+    a.decR(R12)
+    a.jmp(one)
+    a.label(owned)
+    a.loadW(R12, Rbx, disp: 0, bits: 32, signed: true)
+    a.addImm(Rbx, value: 4)
+    a.label(back)
+    a.testR(R12, R12)
+    a.jcc("e", label: up)
+    a.loadW(Rax, Rbx, disp: 4, bits: 32, signed: true)
+    a.add(Rax, R14)
+    a.load(Rcx, Rax)
+    a.loadW(Rax, Rbx, disp: 0, bits: 32, signed: true)
+    a.shlImm(Rax, n: 3)
+    a.add(Rax, R13)
+    a.store(Rax, disp: 0, src: Rcx)
+    a.addImm(Rbx, value: 8)
+    a.decR(R12)
+    a.jmp(back)
+    a.label(up)
+    a.load(R15, R14, disp: 8)
+    a.load(R14, R14)
+    a.jmp(each)
+    a.label(done)
+    a.xor32(Rax, Rax)
+    a.storeWord("cleaning", src: Rax)
+    a.load(Rax, R13, disp: 8 * Rsp)
+    a.mov(Rbp, R14)
+    a.jmp("rt_calm.out")
+
+{ The destroy hook of what `Lower::putOff` makes: does the deferred statement, the procedure at rdi, if it is
+  still there. }
+procedure rtLater(self: Em)
+    let a := self.a
+    let done := a.newLabel("la")
+    a.load(R10, Rdi)
+    a.testR(R10, R10)
+    a.jcc("e", label: done)
+    a.load(R11, R10, disp: Fields)
+    a.add(R11, R10)
+    a.callReg(R11)
+    a.label(done)
+    a.ret()
+
+{ Before a check, for `Lay.faults`: "not equal" if it is to fail. Changes no register. }
+procedure rtFault(self: Em)
+    let a := self.a
+    let no := a.newLabel("fa")
+    let done := a.newLabel("fa")
+    let find := a.newLabel("fa")
+    let yes := a.newLabel("fa")
+    let kept := [Rax, Rcx, Rdx, Rsi, Rdi, R8, R9, R10, R11, R14]
+    a.pushAll(kept)
+    a.loadWord(Rax, name: "calm")
+    a.testR(Rax, Rax)
+    a.jcc("e", label: no)
+    a.loadWord(Rax, name: "cleaning")
+    a.testR(Rax, Rax)
+    a.jcc("ne", label: no)
+    a.loadGlobal(Rax, name: "faultLeft")
+    a.decR(Rax)
+    a.storeGlobal("faultLeft", src: Rax)
+    a.testR(Rax, Rax)
+    a.jcc("g", label: no)
+    a.mov(R14, Rbp)
+    a.label(find)
+    a.load(Rdi, R14, disp: 8)
+    a.load(R14, R14)
+    a.leaCode(Rax, label: "rt_calm.back")
+    a.cmp(Rdi, Rax)
+    a.jcc("e", label: yes)
+    self.callRuntime("rt_unwind_at")
+    a.testR(Rax, Rax)
+    a.jcc("ne", label: find)
+    a.movImm(Rax, value: 1)
+    a.storeGlobal("faultLeft", src: Rax)
+    a.jmp(no)
+    a.label(yes)
+    a.movImm(Rax, value: 1 shl 40)
+    a.storeGlobal("faultLeft", src: Rax)
+    a.testR(Rax, Rax)
+    a.jmp(done)
+    a.label(no)
+    a.xor32(Rax, Rax)
+    a.label(done)
+    a.popAll(kept)
+    a.ret()
+
+{ rax := what the table says of the address rdi, or 0. }
+procedure rtUnwindAt(self: Em)
+    let a := self.a
+    let top := a.newLabel("ua")
+    let upper := a.newLabel("ua")
+    let none := a.newLabel("ua")
+    let found := a.newLabel("ua")
+    a.leaCode(Rcx, label: "rt_calm.back")
+    a.sub(Rdi, Rcx)
+    a.leaData(Rcx, label: ".unwinds")
+    a.xor32(Rsi, Rsi)
+    a.load(Rdx, Rcx)
+    a.addImm(Rcx, value: 8)
+    a.label(top)
+    a.cmp(Rsi, Rdx)
+    a.jcc("ae", label: none)
+    a.lea(Rax, Rsi, disp: 0)
+    a.add(Rax, Rdx)
+    a.shrImm(Rax, n: 1)
+    a.mov(R8, Rax)
+    a.shlImm(R8, n: 3)
+    a.add(R8, Rcx)
+    a.loadW(R9, R8, disp: 0, bits: 32, signed: true)
+    a.cmp(R9, Rdi)
+    a.jcc("e", label: found)
+    a.jcc("g", label: upper)
+    a.mov(Rsi, Rax)
+    a.incR(Rsi)
+    a.jmp(top)
+    a.label(upper)
+    a.mov(Rdx, Rax)
+    a.jmp(top)
+    a.label(found)
+    a.loadW(Rax, R8, disp: 4, bits: 32, signed: true)
+    a.add(Rax, Rcx)
+    a.ret()
+    a.label(none)
+    a.xor32(Rax, Rax)
+    a.ret()
+
+{ The data `.unwinds`: how many places there are, and for each its distance from `rt_calm.back` and that of what it says
+  from after that number; then what those say, each once: how many owned values there are, and their places; how
+  many registers the routine keeps, and each with where in the frame. All but the first of 32 bits. }
+procedure unwindTable(self: Em)
+    let a := self.a
+    let base := a.labels["rt_calm.back"]
+    let all := self.l.unwinds
+    var said: Map[String, Integer] := [:]
+    var texts: List[Byte] := []
+    var bs: List[Byte] := []
+    bs.putLE(all.length(), n: 8)
+    for u in all do
+        let key := "{u.owned} {for s in u.saved do s.first}{for s in u.saved do s.second}"
+        let at := said.get(key).getOr(texts.length())
+        if at = texts.length() then
+            said[key] := at
+            texts.putLE(u.owned.length(), n: 4)
+            for p in u.owned do texts.putLE(p, n: 4)
+            texts.putLE(u.saved.length(), n: 4)
+            for s in u.saved do
+                texts.putLE(s.first, n: 4)
+                texts.putLE(s.second, n: 4)
+        bs.putLE(u.at - base, n: 4)
+        bs.putLE(8 * all.length() + at, n: 4)
+    a.namedData(".unwinds", concat(bs, texts), align: 8)
+    if env("PST_CALM") is Some(_) then
+        writelnError(
+            "calm: {all.length()} places, {bs.length() + texts.length()} bytes of table, {said.length()} different",
+        )
 
 { Writes the message (rsi, rdx) to stderr and exits with status 70. }
 procedure rtPanic(var self: Em)
