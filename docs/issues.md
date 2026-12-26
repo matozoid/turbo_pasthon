@@ -1093,6 +1093,8 @@ Asked: a mark for the field that is the text of its element, beside `xmlAttribut
 `xmlText[Amount, Decimal]((a) => a.value)`; the name is the user's to choose. And `readString` on an element with
 attributes that nobody read should say so, naming the element, unless `skipUnknown`.
 
+Decided by the user, 2026-12-27, from options that Claude gave: the mark is `xmlText`; and an element read as text whose attribute nobody read is an error that names the element and the attribute, unless `skipUnknown`.
+
 ### #394 Messages that don't name the repair, met while writing Ledger
 
 diagnostics · filed 2026-12-20, from the sample Ledger (#388); after #387
@@ -2148,6 +2150,8 @@ Tried with the archives of Ubuntu 24.04 (SQLite, OpenSSL 3.0.13):
 Asked: the address of a shared library's function in an archive's data, through a relocation for the loader; and for 2 and 3 a program that
 works, or an error of the compiler. A service in one file is easier to deliver, but an image can carry the `.so` files, so this comes last.
 
+Decided by the user, 2026-12-27: both must work, `sqlite3` and `crypto`. A clear error for `crypto` isn't enough; the issue stays open until it works.
+
 ### #496 A program with a window on Windows: no console, a manifest, an icon
 
 tooling · request · medium priority · filed 2026-12-26, from #57; needed by widgetlink's display server for Windows (its issue 099)
@@ -2357,6 +2361,8 @@ The user, 2026-12-27: "it is gone after bootstrap". So it was a checkout with a 
 
 Proposal: `pst` compares the version of its units with its own when it starts, and says in one line that they differ, with both versions and the directory, and in a checkout that `scripts/bootstrap.sh` solves it. A panic with a place in the compiler tells the user nothing.
 It helps from the release that has it: an older `pst` stays as it is.
+
+Decided by the user, 2026-12-27, from options that Claude gave: `pst` stops with one error, with both versions and the directory, and in a checkout names `scripts/bootstrap.sh`.
 
 ### #520 Investigate: check only what an edit touched, for the language server
 
