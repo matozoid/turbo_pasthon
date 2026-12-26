@@ -161,7 +161,7 @@ Windows needed nothing of its own (2026-12-26): the runtime goes up through the 
 `tests/cases/build.calm` do the same there under Wine, in both builds, also with panics in 16 jobs at once and in a routine that C calls. CI runs a part on Windows
 itself (`tests/windows`), with a full stack in a `calm`, which stays P0013.
 
-Still to solve: a `defer` that uses the variable of `for var x in xs` can be refused (E0990). And one rule for std: where it holds a lock, as for the queue of a worker, no panic may happen,
+One rule for std: where it holds a lock, as for the queue of a worker, no panic may happen,
 or the lock stays closed and the program waits for ever. A made one showed it; no real one is known.
 
 ## The word, and the trial on an AI (2026-12-26)
@@ -183,6 +183,11 @@ Not tried again with another AI.
 
 Found on the way: #515. And a correction: `for var x in xs`, named above as still to solve, isn't a form of the language. What was refused was a `defer` that uses the name of
 `if xs[i] is Duo(var d)`; that is solved.
+
+**Wrong input from outside** (2026-12-26): `tests/BadInput.pst` gave 11 million damaged texts and bytes to 48 readers of std and lib, each in a `calm`. Two of them
+panicked, `Url.parse` (#516) and the times of `OAuth2` (#517); both are solved, and 10 million more gave nothing. Nesting 200,000 deep and huge exponents are an `Err` in
+`Json`, `Toml`, `Xml` and `Decimal`. One panic stays on purpose: a pattern of `Pcre2` that repeats a repetition can need more steps than PCRE2 takes, and its comment says so.
+Not tried: `Curl`, `Net`, `Sqlite`, `LibArchive` and what `Gtk` gives.
 
 ## Steps
 
