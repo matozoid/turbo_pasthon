@@ -1,6 +1,6 @@
 # Taking a record apart in a `case` (#402)
 
-An investigation, 2026-12-27. Nothing is decided. The user asked to compare with functional languages and Scala.
+An investigation, 2026-12-27. Decided with the user that day: it isn't built. The user asked to compare with functional languages and Scala.
 
 ## What other languages do
 
