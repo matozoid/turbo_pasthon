@@ -1536,7 +1536,7 @@ language · diagnostics · filed 2026-12-20, from the sample Lumen (#388); see #
 
 ### #402 Investigate: destructuring in a `case`
 
-language · investigate · filed 2026-12-20, asked by the user with #348
+language · investigate · question for the user · filed 2026-12-20, asked by the user with #348
 
 #348 lets the variants in a label nest and leaves the fields of a record out. To look into: whether a label, and an `is`,
 can take a record apart, giving names to its fields and asking things of them:
@@ -1564,6 +1564,9 @@ To find out and report, before a proposal to the user:
 - How often our own code and the samples of #388 would use it: count the places where a label is followed at once by reads of
   the fields of what it bound.
 - Whether it is one idea with `let Point(x, y) := p`, and whether that should then exist too.
+
+2026-12-27, investigated, with functional languages and Scala as the user asked: docs/destructuring.md. Most of them go to fields by name. `Circle(r):` names the whole record here, so fields by order
+would give one form two meanings. In our own code 100 of 4,528 patterns would gain, 87 of them in the compiler. Claude recommends not to build it now; the user decides.
 
 ### #404 Rethink: what a distinct type has without writing it, `=` and the hash
 
