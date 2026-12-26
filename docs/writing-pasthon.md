@@ -686,6 +686,21 @@ Not a `let` for each step only to make lines short.
   `Result[Done, String]`, which can be kept first: `let saved := c.save()`, later `try saved`.
   A function that gives `Result[Done, E]` is `E0517`. Where `try` leaves something, such as an
   `Integer`, ignoring that is `E0502`, as for a call: `_ := try f()`.
+- Is there one piece of work that a bug in the program may cost, while the rest goes on: one request of a server, one of many files, one
+  click? Then `calm` around that whole piece, at one place. It makes an `Err(Panic(...))` of a panic, such as an index out of bounds, after the
+  `defer`s and `destroy`s have run:
+
+  ```pascal
+  case calm handle(request) of
+      Ok(answer): send(answer)
+      Err(String(e)): send(refusal(e))              { handle said so }
+      Err(Panic(p)): writelnError("bug: {p}")       { p.code, p.message, p.place }
+  ```
+
+  Can the input be wrong, a number that someone types, an index or key from a file? Then no `calm`, but what gives an `Option` or a `Result`:
+  `Integer.parse(text)`, `m.get(key)`, and for an index `if i < xs.length()`. Is it a program that does one thing? Then no `calm` either: the panic ends it and says where.
+- `calm f(x)` is a `Result[T, Panic]`, and one layer if `f` gives a `Result` itself. What it is about can't change a variable of this routine (`E0341`)
+  and has no `try` in it (`E0507`). A job has its own: `jobs.add(() => calm load(file))`. It doesn't catch `halt`.
 - A lambda for a function is one expression, its value: one that also does something, as writing
   a line, is a routine of its own, given by its name.
 - A lambda has its own copy of the variables around it, and can't change them (`E0341`). Is something to be collected or counted

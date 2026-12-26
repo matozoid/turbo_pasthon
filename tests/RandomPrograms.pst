@@ -84,6 +84,10 @@ program RandomPrograms
   of the `Bits` types, whose `+`, `-` and `*` wrap around in a debug build too, and numbers are
   converted to and from them, which keeps the bits (SPEC §4.1). The reference doesn't know those.
 
+  If the seed gives 4 after `mod 11`, some values are made in a `calm` (SPEC §9.5), and some of those with an index that is
+  out of bounds half of the time. The reference doesn't know those. An overflow that only a debug build stops at ends the program
+  after what it was in has run its `defer`s, so then what the two builds write isn't compared.
+
   The case `build.random` does a few; after a change of a pass or of the registers, run it by
   hand with a few thousand. }
 
@@ -174,6 +178,8 @@ type
         { Whether it calls what the variants of a union share, and has a union with its own `=`. }
         shares: Boolean := false
         { Whether it has variables of the `Bits` types. }
+        { Whether a part of the values is made in a `calm`, some with a panic. }
+        calms: Boolean := false
         wraps: Boolean := false
         lines: List[String] := []
         { What can be read here. }
@@ -288,6 +294,7 @@ function expr(var self: Maker, ty: String, depth: Integer): String
             else: "freeze[{ty}]({self.expr(ty, d)})"
     if self.jobs and isSendable(ty) and self.roll(if self.inLoop > 0 then 60 else 12) = 0 then
         return "byJobs[{ty}]({self.roll(3)}, {self.job(ty)}, b: {self.job(ty)}, c: {self.job(ty)})"
+    if self.calms and not ty.startsWith("Result") and self.roll(8) = 0 then return self.calmed(ty, d)
     if self.blocks and self.roll(12) = 0 then return self.chosen(ty, d)
     if self.roll(8) = 0 then
         let tried := self.tried(ty, d)
@@ -333,6 +340,24 @@ function expr(var self: Maker, ty: String, depth: Integer): String
         "Color": return if self.roll(3) = 0 then "Color(({self.expr("Integer", d)}) and 1)" else self.leaf(ty)
         "Char": return if self.roll(3) = 0 then "Char(({self.expr("Integer", d)}) and 1023)" else self.leaf(ty)
         else: return self.integer(ty, d)
+
+{ A `ty` that is made in a `calm`, or another where that panics. }
+function calmed(var self: Maker, ty: String, d: Integer): String
+    let other := self.expr(ty, min(d, 1))
+    let result := self.result
+    self.result := ""  { no `try` in it }
+    let around := self.locals
+    self.locals := around.captured()
+    let e := self.expr(ty, d)
+    let n := self.expr("Integer", min(d, 1))
+    let failing := if self.blocks and ty = "Duo" then self.expr("Result[Duo, String]", d) else ""
+    self.locals := around
+    self.result := result
+    return case self.roll(5) of
+        0: "calmly(calm {e}, {other})"
+        1: "(if calm indexed({n}) is Ok(_) then {e} else {other})"
+        2: if failing <> "" then "calmDuo(calm {failing}, {other})" else "calmly(calm {e}, {other})"
+        else: "calmly(calm [{e}][({n}) and 1], {other})"
 
 { A `Purse`, often made by its operators. }
 function purse(var self: Maker, d: Integer): String
@@ -2850,6 +2875,34 @@ const
             return if b then x else w
 
         """
+    { For a seed that gives 4 after `mod 11`. An overflow, which only a debug build finds, ends the program. }
+    Calming = """
+        function calmly[T](r: Result[T, Panic], other: T): T
+            if r is Err(p) then stopped(p)
+            return case r of
+                Ok(x): x
+                Err(_): other
+
+        procedure stopped(p: Panic)
+            if p.code = "P0002" or p.code = "P0003" then
+                writeln("\{p}")
+                halt(70)
+            assert p.place <> "" and "\{p}".startsWith("panic \{p.code}: \{p.message}")
+
+        procedure indexed(n: Integer)
+            defer writeln("indexed")
+            assert [n, n][n and 3] = n
+
+        """
+    CalmingBlocks = """
+        function calmDuo(r: Result[Duo, String | Panic], other: Duo): Duo
+            if r is Err(Panic(p)) then stopped(p)
+            return case r of
+                Ok(x): x
+                Err(String(e)): Duo(a: other.a, s: e, xs: other.xs)
+                Err(Panic(_)): other
+
+        """
     { For an odd seed that gives 3 after `mod 7`: all that the language calls by itself. Its numbers
       stay small, so that no build panics for them. }
     Purses = """
@@ -3146,6 +3199,7 @@ function program_(seed: Integer, name: String): Pair[String, String]
         nests: seed mod 10 = 3 or seed mod 10 = 7,
         newer: seed mod 5 = 4,
         shares: seed mod 10 = 7 or seed mod 10 = 9,
+        calms: seed mod 11 = 4,
         wraps: seed mod 3 > 0 and (seed mod 10 = 2 or seed mod 10 = 6),
     )
     for t in [
@@ -3178,6 +3232,10 @@ function program_(seed: Integer, name: String): Pair[String, String]
         m.line(0, Purses)
     if m.shares then
         m.line(0, Sharing)
+    if m.calms then
+        m.line(0, Calming)
+        if m.blocks then
+            m.line(0, CalmingBlocks)
     if m.newer then
         m.line(0, Numeric)
         m.line(0, Parsing)
@@ -3423,7 +3481,10 @@ for seed := first to first + most - 1 do
         let status := Integer.parse(release.trim().split(separator: " ").last().getOr("")).getOr(0)
         if release <> plain or release.startsWith("not built") or status >= 124 then
             fault := "differs:\n--- {other.ir}\n{plain}--- {way.ir}\n{release}"
-        else if not release.startsWith(prefix: beforeChecks(withoutSides(debug))) then
+        else if not (
+            seed mod 11 = 4
+            and ["panic P0002", "panic P0003"].any(stop => debug.find(stop) is Some(_))
+        ) and not release.startsWith(prefix: beforeChecks(withoutSides(debug))) then
             fault := "differs in a debug build:\n--- release\n{release}--- debug\n{debug}"
         if fault = "" and (isKnown or few <> "") then
             let same := does(otherDebug, "build")
