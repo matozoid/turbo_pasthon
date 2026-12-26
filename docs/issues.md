@@ -2472,6 +2472,21 @@ the same programs, byte for byte. Not at the same time as #493, which changes `L
 
 ## Closed
 
+### #517 `OAuth2`: a huge `expires_in` or `interval` from a server is a panic
+
+lib · bug · high priority · filed 2026-12-26, found while testing #493 · closed 2026-12-26
+
+`Token.parse` and `DeviceCode.parse` counted the seconds in a server's answer on from now, so `"expires_in": 3922337203685408600` went past the last `Instant`: `P0020`. A number
+further away than some three hundred years, or an `interval` that long, is an `Err` now.
+
+### #516 `Url.parse`: a letter outside ASCII in the scheme is a panic
+
+std · bug · high priority · filed 2026-12-26, found while testing #493 · closed 2026-12-26
+
+`Url.parse("mailtéo:a@b")` must be an `Err`, but the text of the error took one byte of the `é`: `P0006`. The same in `resolve`. Now the error names the whole letter.
+
+Found with 11 million damaged inputs for the 48 readers of std and lib (numbers, dates, `Json`, `Toml`, `Xml`, `Zlib` and others): #516 and #517 were the only panics.
+
 ### #515 A key that is made for a `var` name is freed twice in a loop
 
 compiler · bug · high priority · filed 2026-12-26, found while testing #493 · closed 2026-12-26
