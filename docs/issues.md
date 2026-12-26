@@ -591,6 +591,19 @@ where the currency data comes from (ISO 4217's list, as `Time` takes its zones f
 system) and how it is kept current; what of Joda-Money's API to keep and what to name in
 Pasthon's way (§2.5).
 
+2026-12-26, the user: consider what Ledger has made for money too. Taken as the accounting program ledger-cli (https://ledger-cli.org, C++). From its manual and the
+comments in its source (`amount.h`, `balance.h`, `commodity.h`):
+
+- **A commodity, not a currency**: euros, shares, hours and kilobytes are all one. Joda-Money only has currencies of ISO 4217.
+- **Two types**: an amount is of one commodity, and adding another is an error. A *balance* may hold several at once, each kept apart: `10 EUR` and `5 AAPL`. Joda-Money
+  has nothing like it, and a program that adds up a purse or an account needs it.
+- **Exact inside, rounded when shown**: a product or a quotient keeps the digits it needs, and the commodity says how many are shown. `Money` rounds at each step.
+- **How a commodity is written** (the symbol before or after, the decimals, the thousands) is learned from how the user first wrote it. Handy in a program, but
+  hidden state for a library; here it would be part of the commodity.
+- **Prices with a time**: what one commodity was worth in another, so that a balance has a value on a date.
+
+To decide with the rest: whether the type is of a currency or of any unit, whether there is such a balance, and whether prices belong in it.
+
 ### #258 Consider: what of ThreeTen-Extra to port
 
 library · request · reported 2026-12-18, by the user
