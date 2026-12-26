@@ -29,6 +29,9 @@ client and server over `Net`'s sockets, with certificate checking on by default)
 passwords, tokens and signatures, encrypted files, HTTPS servers, any protocol over
 TLS. (libsodium is the smaller alternative for `Crypto`; OpenSSL has TLS too.)
 
+2026-12-26, from #56: a service needs a part of `Crypto` first: HMAC, comparing in constant time, scrypt and PBKDF2, and checking RS256 (#198). Argon2 where OpenSSL has
+it. `Tls` can wait, as a proxy in front of a service does it.
+
 ### #49 `Pango` and `PangoCairo`: text layout, on Pango
 
 library · request · medium priority · reported 2026-12-06
@@ -78,6 +81,11 @@ record, queries with bound parameters, rows read as typed values, transactions,
 `LISTEN`/`NOTIFY`, and the connection as a source for #32's `wait` (libpq's
 non-blocking calls). Uses: web services and tools that work with a shared database.
 
+2026-12-26, from #56 (docs/backend.md): this is the one thing that stops a first backend service. To add to what is asked: rows into records by `Reflect`; `numeric` as `Decimal`,
+`timestamptz` as `Instant`, `uuid`, `jsonb`, arrays, null as `None`; the `SQLSTATE` of an error as a field; an error that tells a lost connection; a time
+limit for a statement, and a wait that ends when the worker is stopped. No pool: each worker has its own connection. Needed on this machine: libpq with
+its headers, and a PostgreSQL server for the tests.
+
 ### #54 `Sdl3` and its companions: SDL3
 
 library · request · low priority · reported 2026-12-06
@@ -124,78 +132,6 @@ block. The ways to it:
 
 Plan: 2 first, to try Qt cheaply; 3 if Qt is to stay. Not urgent: `Gtk` covers native
 desktop programs.
-
-### #56 Investigate: what building enterprise backend software takes
-
-language · request · medium priority · reported 2026-12-06
-
-Find out what a team needs to write and run backend services in Pasthon (HTTP and
-messaging services over a database, deployed in containers), what of it exists, what
-is planned, and what is missing; then file the missing pieces as issues, in the order
-they block a first real service.
-
-Questions, with what is known today:
-
-- **Serving requests:** an HTTP/1.1 server (routing, headers, bodies, keep-alive,
-  limits), and HTTP/2 or a proxy in front. Nothing yet; `Net` (#43) and `Tls` (#48)
-  are the base, and a library such as libmicrohttpd or h2o could carry it.
-- **Concurrency:** many requests at once. Threads (§11.2) are designed but not built;
-  #32's single `wait` serves many connections from one loop. Is one loop per process,
-  with several processes, enough, or do threads come first?
-- **Data:** `Postgres` (#52), `Sqlite` (#46); connection pools, transactions across
-  calls, migrations, and mapping rows to records (#33). Money and exact decimals
-  (#41).
-- **Interfaces:** JSON (`Json`, #33's binding), OpenAPI documents written from the
-  code, request validation with errors per field, gRPC and protobuf (`Binary`, #38;
-  protobuf-c, or the C++ library through a C layer as #55).
-- **Messaging:** Kafka (librdkafka), RabbitMQ (rabbitmq-c), Redis (hiredis): all C, so
-  one unit per library.
-- **Security:** TLS, password hashing, JWT and OAuth2/OpenID Connect clients (#48),
-  secrets from the environment or files, never in logs.
-- **Running it:** configuration from files and the environment (#44), structured logs
-  (JSON lines), metrics (Prometheus' text format), tracing (OpenTelemetry), health and
-  readiness endpoints, graceful shutdown on `SIGTERM` (signals aren't in std yet).
-- **Delivery:** one executable plus its `.so` dependencies, a small container image,
-  reproducible builds, versioned remote units (§3.5) as the dependency manager.
-- **Working in a team:** tests against a real database, contracts (`requires`/
-  `ensures`) at service boundaries, the language server and `pst query` on a code base
-  of many units, compile times at that size.
-
-**Inspiration: Quarkus.** Its ideas fit Pasthon closely, and the write-up should say
-for each whether and how it carries over:
-
-- **Work at build time, not at start:** Quarkus moves what Java frameworks do when a
-  service starts (scanning, reflection, wiring, proxies) into the build, so a
-  service starts in milliseconds with little memory. Pasthon has no run-time
-  reflection to begin with; #33's generated codecs, and routes, injection and
-  configuration resolved by the compiler or a generator, are the same idea and
-  check at compile time.
-- **Dev mode and continuous testing:** a change is live on the next request, and the
-  affected tests run as you type. For Pasthon: `pst run --watch` that rebuilds and
-  restarts, and tests rerun from `pst query`'s call graph.
-- **Dev Services:** in development and tests, a PostgreSQL, Kafka or Redis that the
-  service needs is started in a container by itself, with nothing configured.
-- **One configuration:** one file, profiles (`dev`, `test`, `prod`), environment
-  variables overriding keys, checked against what the code reads, with defaults
-  and documentation written from the code.
-- **Extensions:** each integration (a database, a broker, OpenAPI, health, metrics,
-  JWT, fault tolerance) is a library that plugs into the build and the
-  configuration, all with one style; for Pasthon, units in `lib/` with shared
-  conventions.
-- **Standards it implements:** REST endpoints declared on routines (JAX-RS), build-time
-  dependency injection (ArC), entities with a simple active-record layer (Panache),
-  SmallRye's health, metrics, OpenAPI, fault tolerance (retry, timeout, circuit
-  breaker) and JWT, OpenTelemetry. Which of these are worth having, and as what in
-  a language without directives (#33's `reflection()` declarations, or syntax)?
-- **Imperative and reactive together:** request handlers written as plain blocking
-  code on worker threads, or on the event loop (Vert.x) for many connections, in one
-  service. For Pasthon: #32's loop and threads (§11.2), and which a handler runs on.
-- **A native executable** is Quarkus' heaviest step (GraalVM); Pasthon builds one
-  always, so small images and fast starts come for free.
-
-Outcome: a short write-up in `docs/` (what exists, what is planned, what is missing,
-with one small example service as the yardstick: a JSON API over PostgreSQL with
-authentication, logs and metrics) and the issues it finds.
 
 ### #57 Investigate: a multiplatform UI, as Kotlin Multiplatform has
 
@@ -616,6 +552,8 @@ In `Crypto` on OpenSSL (#48), or in Pasthon on `BigInt` (#196): the public-key s
 
 Where it comes from: the same question as #196. Nothing is waiting for it.
 
+2026-12-26, from #56: something waits for it now: the tokens of login servers (OpenID Connect), whose keys come as a modulus and an exponent in JSON, not only as PEM.
+
 ### #199 Building a shared library: a DLL or `.so` that exports C functions
 
 tooling · request · low priority · reported 2026-12-16, by the user, from a question
@@ -903,6 +841,8 @@ requests at once go by threads that share nothing (#355): a worker fetches and s
 
 2026-12-25: the user wants to design the unit `Http` themselves with Claude, from the start: the form sketched above is a proposal of the research
 and not decided. No single points of it are to be asked before that.
+
+2026-12-26, from #56: serving has an issue of its own, #489, to design with this. A service needs the client too, to fetch the keys of a login server.
 
 ### #346 What could still make release builds faster
 
@@ -1347,6 +1287,8 @@ writes `dispatch(var site: Site, request: Request)` for the routines of `Handler
 `Sites`. Neither `pst index` nor `PasthonSource` says what a unit has in `uses`, so the tool reads the `uses` clause
 from the text of the file and copies it (`usesOf` there). Asked as well: the `uses` of a unit in what `pst index` gives,
 and in `UnitDeclarations`.
+
+2026-12-26, from #56: a service meets this at once, as `Decimal` and `Instant` are types of other units.
 
 ### #399 Small things that std lacks, met while writing Lumen
 
@@ -2349,7 +2291,183 @@ To look at while building it:
 
 Open: whether a loop that is a statement takes the comma too. Then `break` has to have a meaning there: out of the innermost part, or out of the whole loop.
 
+### #489 An HTTP server for services
+
+library · design · high priority · filed 2026-12-26, from #56
+
+There is no HTTP server in lib. #96 was closed as a duplicate of #56, and #309 is about the client and leaves serving to #56. A
+program copies `Requests.pst` and `Responses.pst` of examples/wiki and writes its own loop. The trial service of docs/backend.md
+did so; its first loop had a fault that every such loop will have: four clients that each sent half a request kept
+all four workers busy, and the next one waited 4.8 s.
+
+What a backend needs, for the design that the user makes with Claude (no form is proposed here):
+
+- A request is read whole before it takes a worker; a silent connection costs no thread.
+- Bodies in chunks, both ways, and large bodies in pieces.
+- Safe defaults for the size of head and body, for times, and for the number of connections.
+- Every status and header; the client's address from proxies that the program names.
+- Handlers on workers that keep something of their own, such as a database connection.
+- Something around each request, for tokens, logs, metrics and a request's number.
+- A stop that finishes what runs, within a set time.
+- Handlers that can be tested without a socket.
+- Routes as directives, with the tool that reads them, as `Routes.pst` and `tools/RouteTable.pst` of the Wiki.
+
+Not needed first: TLS and HTTP/2, which a proxy in front does. docs/backend.md says why our own code on `Net` is recommended over
+libmicrohttpd and h2o, and that nghttp2 fits on `Net` later.
+
+### #490 `JsonCodec`: an error names its field, and all errors come at once
+
+library · request · medium priority · filed 2026-12-26, from #56
+
+`decode[NewPurchase]` of `{"item":1,"count":"x"}` gives `expected '"' at offset 8`. A missing field is named (`the field 'count' is
+missing at offset 14`), a wrong type isn't, and only the first error is given. The client of an API needs to know which field is wrong,
+and a form shows an error beside each field.
+
+Asked:
+
+- The path of the field in each error of a type or a codec of one's own: `items[2].price: 'x' is no amount`.
+- A way to get all errors of a text as a list of path and message, so that a service can answer 400 with them. An error of the syntax
+  still ends the reading.
+- No cost for a text that is right: the path is only made when something is wrong. (Not the places of values, which #412 declined.)
+- Codecs for `Decimal`, `Instant` and `LocalDate`, so that not each program has its own `Amount` and `Day`, as Ledger and the trial
+  have. To decide with it: a `Decimal` as a JSON text or a number.
+
+### #491 `Log` and `Metrics`: what a running service tells
+
+library · request · medium priority · filed 2026-12-26, from #56
+
+A service writes its log as one JSON object per line, for the program that collects it, and gives numbers to Prometheus. Both are
+written by hand now, 40 lines in the trial. `Display` has `logLine`, for people at a terminal, without fields.
+
+Asked, two units:
+
+- `Log`: a level, a message and named fields; JSON lines, or readable lines at a terminal; a lowest level that is set at the start.
+  From any job or worker, and from libraries. Fields that belong to a request, such as its number, are in each line written for it.
+- `Metrics`: counters, gauges and histograms with labels, that any job or worker adds to, and their text for Prometheus.
+
+The question to solve first: threads share nothing and there are no global variables, so where do the lowest level and the counters
+live? In the trial the workers send messages to the main thread, which counts. That works, but a library
+that wants to count something has to be given a `Sender`. `writeln` keeps lines whole with four jobs at once (tried, 8,000 lines).
+
+### #492 Settings as a record, from a file and the environment
+
+library · request · medium priority · filed 2026-12-26, from #56
+
+A service has its settings in a file and gets some from environment variables, above all secrets and addresses. Each program reads them by
+hand with `Toml` and `Env`: the trial took 32 lines for five settings, and stops at the first that is wrong.
+
+Asked: a record marked for `Reflect` is filled from a TOML file and then from the environment, whose variables go first. The name of a
+variable follows from the field (`SHOP_DATABASE_URL` for `database.url`). At the start, all errors at once: a key that the record doesn't have, a missing
+one without a default, a wrong type. A secret is read from the file that a variable names, and is of a type that writes itself as `***`.
+A tool or `--help` lists the settings from the doc comments of the fields. It needs a `Decoder` for TOML, which `Reflect` lacks.
+
+### #493 A panic in one request ends the whole service
+
+language · runtime · design · question for the user · filed 2026-12-26, from #56
+
+A panic in a job or worker ends the program (#355, point 11, which left the case of a server to #56). In the trial an index out of bounds in one
+handler ended the service with status 70: the client got no answer, nor would any other request that ran. Whoever finds such
+a request can send it again after each restart.
+
+As threads share nothing, the values of the others can't be half changed. But `defer` and `destroy` don't run on a panic, so files and
+connections of the thread stay open, and a C library may hold a lock.
+
+To decide: whether a program can ask that the owner of a worker gets its panic as a message, and starts a new one; and what happens
+to the heap and the resources of the one that ended. Recommended: leave it as it is for the first service, which starts again in about 16 ms;
+decide before one that strangers can reach; and only where a program asks for it, so that a bug is never hidden by itself.
+
+### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
+
+tooling · bug · medium priority · filed 2026-12-26, from #56
+
+Tried with the archives of Ubuntu 24.04 (SQLite, OpenSSL 3.0.13):
+
+1. `linkStatic(["sqlite3"])`, which docs/spec.md §10.1 has as its example, in a program that uses `Sqlite`: `E0992`, `libsqlite3.a(func.o) needs the
+   address of 'trunc' from a shared library in its data`. #190 was the same with `malloc` in libxml2, and was closed because its program
+   no longer needed it.
+2. `linkStatic(["crypto"])` in a program that calls `PKCS5_PBKDF2_HMAC`: the compiler panics, `P0008: missing map key at Link.pst:477`,
+   where a stub's name isn't in `got`.
+3. `linkStatic(["crypto"])` in a program that calls only `OPENSSL_cleanse`: it builds, and then says `undefined symbol: _GLOBAL_OFFSET_TABLE_`.
+
+Asked: the address of a shared library's function in an archive's data, through a relocation for the loader; and for 2 and 3 a program that
+works, or an error of the compiler. A service in one file is easier to deliver, but an image can carry the `.so` files, so this comes last.
+
 ## Closed
+
+### #56 Investigate: what building enterprise backend software takes
+
+language · request · medium priority · closed 2026-12-26: investigated · reported 2026-12-06
+
+Find out what a team needs to write and run backend services in Pasthon (HTTP and
+messaging services over a database, deployed in containers), what of it exists, what
+is planned, and what is missing; then file the missing pieces as issues, in the order
+they block a first real service.
+
+Questions, with what is known today:
+
+- **Serving requests:** an HTTP/1.1 server (routing, headers, bodies, keep-alive,
+  limits), and HTTP/2 or a proxy in front. Nothing yet; `Net` (#43) and `Tls` (#48)
+  are the base, and a library such as libmicrohttpd or h2o could carry it.
+- **Concurrency:** many requests at once. Threads (§11.2) are designed but not built;
+  #32's single `wait` serves many connections from one loop. Is one loop per process,
+  with several processes, enough, or do threads come first?
+- **Data:** `Postgres` (#52), `Sqlite` (#46); connection pools, transactions across
+  calls, migrations, and mapping rows to records (#33). Money and exact decimals
+  (#41).
+- **Interfaces:** JSON (`Json`, #33's binding), OpenAPI documents written from the
+  code, request validation with errors per field, gRPC and protobuf (`Binary`, #38;
+  protobuf-c, or the C++ library through a C layer as #55).
+- **Messaging:** Kafka (librdkafka), RabbitMQ (rabbitmq-c), Redis (hiredis): all C, so
+  one unit per library.
+- **Security:** TLS, password hashing, JWT and OAuth2/OpenID Connect clients (#48),
+  secrets from the environment or files, never in logs.
+- **Running it:** configuration from files and the environment (#44), structured logs
+  (JSON lines), metrics (Prometheus' text format), tracing (OpenTelemetry), health and
+  readiness endpoints, graceful shutdown on `SIGTERM` (signals aren't in std yet).
+- **Delivery:** one executable plus its `.so` dependencies, a small container image,
+  reproducible builds, versioned remote units (§3.5) as the dependency manager.
+- **Working in a team:** tests against a real database, contracts (`requires`/
+  `ensures`) at service boundaries, the language server and `pst query` on a code base
+  of many units, compile times at that size.
+
+**Inspiration: Quarkus.** Its ideas fit Pasthon closely, and the write-up should say
+for each whether and how it carries over:
+
+- **Work at build time, not at start:** Quarkus moves what Java frameworks do when a
+  service starts (scanning, reflection, wiring, proxies) into the build, so a
+  service starts in milliseconds with little memory. Pasthon has no run-time
+  reflection to begin with; #33's generated codecs, and routes, injection and
+  configuration resolved by the compiler or a generator, are the same idea and
+  check at compile time.
+- **Dev mode and continuous testing:** a change is live on the next request, and the
+  affected tests run as you type. For Pasthon: `pst run --watch` that rebuilds and
+  restarts, and tests rerun from `pst query`'s call graph.
+- **Dev Services:** in development and tests, a PostgreSQL, Kafka or Redis that the
+  service needs is started in a container by itself, with nothing configured.
+- **One configuration:** one file, profiles (`dev`, `test`, `prod`), environment
+  variables overriding keys, checked against what the code reads, with defaults
+  and documentation written from the code.
+- **Extensions:** each integration (a database, a broker, OpenAPI, health, metrics,
+  JWT, fault tolerance) is a library that plugs into the build and the
+  configuration, all with one style; for Pasthon, units in `lib/` with shared
+  conventions.
+- **Standards it implements:** REST endpoints declared on routines (JAX-RS), build-time
+  dependency injection (ArC), entities with a simple active-record layer (Panache),
+  SmallRye's health, metrics, OpenAPI, fault tolerance (retry, timeout, circuit
+  breaker) and JWT, OpenTelemetry. Which of these are worth having, and as what in
+  a language without directives (#33's `reflection()` declarations, or syntax)?
+- **Imperative and reactive together:** request handlers written as plain blocking
+  code on worker threads, or on the event loop (Vert.x) for many connections, in one
+  service. For Pasthon: #32's loop and threads (§11.2), and which a handler runs on.
+- **A native executable** is Quarkus' heaviest step (GraalVM); Pasthon builds one
+  always, so small images and fast starts come for free.
+
+Outcome: a short write-up in `docs/` (what exists, what is planned, what is missing,
+with one small example service as the yardstick: a JSON API over PostgreSQL with
+authentication, logs and metrics) and the issues it finds.
+
+2026-12-26, investigated (an agent): docs/backend.md. A JSON API with tokens, a log, metrics and a clean stop was written and run on SQLite, 412 lines and 402 of
+the Wiki's units for HTTP; the program is on the branch `backend-trial`. What stops a first service is `Postgres` (#52). Filed from it: #489 to #494.
 
 ### #486 A skill for Claude Code, and SPEC.md in `docs`
 
