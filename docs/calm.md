@@ -193,6 +193,6 @@ Not tried: `Curl`, `Net`, `Sqlite`, `LibArchive` and what `Gtk` gives.
 
 1. **Done**: a trial on the branch `calm-trial`, on Linux only: the table, `calm`, `defer` and `destroy`, with a few programs. It measures size and speed, and answers the hard points.
    It ends with a report, and the user decides whether to go on.
-2. All of it, with Windows, the end of the stack, the random programs, SPEC (§7.8, §9, §11.1 and §12), the guide, and a check that std and lib never panic on bad
+2. **Done** (2026-12-26, in master): all of it, with Windows, the end of the stack, the random programs, SPEC (§7.8, §9, §11.1 and §12), the guide, and a check that std and lib never panic on bad
    input from outside. The guide says when: at one place, around a whole request, job or click.
 3. The service of #489 uses it from the start.

@@ -2230,38 +2230,6 @@ variable follows from the field (`SHOP_DATABASE_URL` for `database.url`). At the
 one without a default, a wrong type. A secret is read from the file that a variable names, and is of a type that writes itself as `***`.
 A tool or `--help` lists the settings from the doc comments of the fields. It needs a `Decoder` for TOML, which `Reflect` lacks.
 
-### #493 A panic in one request ends the whole service
-
-language · runtime · design · question for the user · filed 2026-12-26, from #56
-
-A panic in a job or worker ends the program (#355, point 11, which left the case of a server to #56). In the trial an index out of bounds in one
-handler ended the service with status 70: the client got no answer, nor would any other request that ran. Whoever finds such
-a request can send it again after each restart.
-
-As threads share nothing, the values of the others can't be half changed. But `defer` and `destroy` don't run on a panic, so files and
-connections of the thread stay open, and a C library may hold a lock.
-
-To decide: whether a program can ask that the owner of a worker gets its panic as a message, and starts a new one; and what happens
-to the heap and the resources of the one that ended. Recommended: leave it as it is for the first service, which starts again in about 16 ms;
-decide before one that strangers can reach; and only where a program asks for it, so that a bug is never hidden by itself.
-
-2026-12-26, the user: it always bothered them that in Pasthon nothing can be done about a panic, while in Java almost nothing can end a running program: everything can be caught, and
-the worst errors can be caught at a high level, to do something about them. So this isn't left as it is; the form is to be decided with the user.
-
-2026-12-26, asked for by the user: a proposal. One routine, `catchPanic(f)`, gives a `Result[T, Panic]`; `defer` and `destroy` run on a panic that is
-caught; one that isn't ends the program as now. 
-
-2026-12-26, the user on the form: it should be a feature of the language, as `try` is, and not a routine. Not `catch`, which sounds as if it belongs with `try`, but
-`unpanic`, `calm` or `pacify`, as calm is the opposite of panic. Claude recommends `calm e`, a `Result[T, Panic]`: without a lambda, so it needs no #513, and a `calm` around what
-changes a variable of the routine is an error.
-
-Decided with the user, 2026-12-26: `calm`, with one `Result[T, E | Panic]` for both kinds of error, and a trial on the branch `calm-trial`: docs/calm.md.
-
-2026-12-26, the trial is done: it works, without cost in speed, and with 20% on the size of a program as large as the compiler that uses it (docs/calm.md). The user decides whether to
-go on. First to solve then: a panic in an `equals` or `hash` that the runtime calls, and a `defer` that changes a variable.
-
-Decided with the user, 2026-12-26: go on; and `defer` and `destroy` run on every panic and on `halt`, with or without `calm`.
-
 ### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
 
 tooling · bug · medium priority · filed 2026-12-26, from #56
@@ -2471,6 +2439,42 @@ The result is a proposal: the units, the order to split them off in, and what st
 the same programs, byte for byte. Not at the same time as #493, which changes `Lower.pst` a lot.
 
 ## Closed
+
+### #493 A panic in one request ends the whole service
+
+language · runtime · design · filed 2026-12-26, from #56 · closed 2026-12-26: done
+
+A panic in a job or worker ends the program (#355, point 11, which left the case of a server to #56). In the trial an index out of bounds in one
+handler ended the service with status 70: the client got no answer, nor would any other request that ran. Whoever finds such
+a request can send it again after each restart.
+
+As threads share nothing, the values of the others can't be half changed. But `defer` and `destroy` don't run on a panic, so files and
+connections of the thread stay open, and a C library may hold a lock.
+
+To decide: whether a program can ask that the owner of a worker gets its panic as a message, and starts a new one; and what happens
+to the heap and the resources of the one that ended. Recommended: leave it as it is for the first service, which starts again in about 16 ms;
+decide before one that strangers can reach; and only where a program asks for it, so that a bug is never hidden by itself.
+
+2026-12-26, the user: it always bothered them that in Pasthon nothing can be done about a panic, while in Java almost nothing can end a running program: everything can be caught, and
+the worst errors can be caught at a high level, to do something about them. So this isn't left as it is; the form is to be decided with the user.
+
+2026-12-26, asked for by the user: a proposal. One routine, `catchPanic(f)`, gives a `Result[T, Panic]`; `defer` and `destroy` run on a panic that is
+caught; one that isn't ends the program as now. 
+
+2026-12-26, the user on the form: it should be a feature of the language, as `try` is, and not a routine. Not `catch`, which sounds as if it belongs with `try`, but
+`unpanic`, `calm` or `pacify`, as calm is the opposite of panic. Claude recommends `calm e`, a `Result[T, Panic]`: without a lambda, so it needs no #513, and a `calm` around what
+changes a variable of the routine is an error.
+
+Decided with the user, 2026-12-26: `calm`, with one `Result[T, E | Panic]` for both kinds of error, and a trial on the branch `calm-trial`: docs/calm.md.
+
+2026-12-26, the trial is done: it works, without cost in speed, and with 20% on the size of a program as large as the compiler that uses it (docs/calm.md). The user decides whether to
+go on. First to solve then: a panic in an `equals` or `hash` that the runtime calls, and a `defer` that changes a variable.
+
+Decided with the user, 2026-12-26: go on; and `defer` and `destroy` run on every panic and on `halt`, with or without `calm`.
+
+2026-12-26, done, and merged with the user's yes: `calm e` (SPEC §9.5), `defer` and `destroy` on every panic and on `halt` (§7.8, §11.1), on Linux and Windows. A program with a
+`calm` or a `destroy` gets some 11 to 13% larger and 0.4% slower. What still ends the program at once: `P0013` to `P0017`, a second panic while the first cleans up, and a panic
+that goes up through C. docs/calm.md has the whole report. For `Curl`, `Net`, `Sqlite`, `LibArchive` and `Gtk` it wasn't tried whether wrong input makes them panic.
 
 ### #517 `OAuth2`: a huge `expires_in` or `interval` from a server is a panic
 
