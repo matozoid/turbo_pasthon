@@ -133,53 +133,6 @@ block. The ways to it:
 Plan: 2 first, to try Qt cheaply; 3 if Qt is to stay. Not urgent: `Gtk` covers native
 desktop programs.
 
-### #57 Investigate: a multiplatform UI, as Kotlin Multiplatform has
-
-language · request · medium priority · reported 2026-12-06
-
-Find out how one Pasthon program could run, with its user interface, on Linux,
-Windows, macOS, Android, iOS and the web, as Kotlin Multiplatform does (shared code,
-with Compose Multiplatform for a shared UI): what it takes, which way fits Pasthon,
-and in what order; then file the pieces as issues.
-
-Kotlin's model, for comparison: common code with `expect` declarations and an `actual`
-for each platform; the UI either shared (Compose, drawn by Skia on every platform) or
-native per platform behind the shared logic. Pasthon's platform units (`X.T.pst`,
-§3.5) are already its `expect`/`actual`.
-
-Questions, with what is known today:
-
-- **Targets first:** the compiler emits Linux x86-64 only (#34). Windows (PE, the
-  Win64 calling convention), macOS (Mach-O, arm64), Android (ELF arm64, a library
-  loaded by an app) and iOS (arm64, no JIT, linked into an app) each need a back end
-  or an object format; the web needs WebAssembly. Which order, and how much of the
-  runtime is per platform?
-- **Calling the platform:** C covers Linux, Windows and much of macOS; Android needs
-  JNI (Java's UI is reached through it), iOS and macOS's UI need the Objective-C
-  runtime (`objc_msgSend`) or Swift, the web needs JavaScript imports. Can each be
-  done as units over C (one unit per library, §10.1), or does the language need
-  more?
-- **Which UI:** (a) native widgets per platform behind one Pasthon API (GTK, Win32 or
-  WinUI, AppKit, UIKit, Android views): looks native, most work, lowest common
-  denominator; (b) one toolkit drawn by Pasthon itself on a GPU or canvas surface
-  (`Sdl3` #54's GPU API, or Skia through a C layer as #55): looks the same
-  everywhere, as Compose and Flutter do, but text input, accessibility and platform
-  conventions are ours to build; (c) a web view everywhere with the UI in HTML; (d)
-  an existing cross-platform toolkit with a C interface (Slint, Qt through #55's
-  layer).
-- **The UI model:** declarative (a function of the state, as Compose, SwiftUI and
-  Flutter) or widgets changed by the program (as `Gtk` today); how it fits Pasthon's
-  values, `ref` records and #32's single `wait` loop, and whether it needs language
-  support (lambdas that capture, #33's reflection for bindings).
-- **Packaging:** an app per platform (APK/AAB, an iOS bundle, a macOS `.app`, an MSI or
-  MSIX, a web bundle), signing, and how `pst build` makes them.
-- **Tools:** the language server and tests across targets; running a program for
-  another platform from Linux (emulators, cross-building).
-
-Outcome: a short write-up in `docs/` choosing a way, with one small example as the
-yardstick (a list with a detail view, text input and a network call, on two platforms
-besides Linux), and the issues it finds.
-
 ### #59 wxWidgets, through a C layer
 
 library · request · low priority · reported 2026-12-06
@@ -199,6 +152,8 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
+
+2026-12-26, from #57: docs/multiplatform-ui.md recommends native widgets by drivers of our own. If the user follows that, this isn't needed any more for the look on Windows and macOS.
 
 ### #89 Reflection, phase 2: what phase 1 showed the language needs
 
@@ -572,6 +527,9 @@ The other direction, Pasthon calling .NET, would be a `lib/` unit on .NET's host
 (`hostfxr`/`nethost`) and methods marked `[UnmanagedCallersOnly]`; compiling Pasthon to
 CIL was set aside as out of proportion. Nothing is waiting for either.
 
+2026-12-26, from #57: Android needs it, as an app there is a `.so` that Java loads. Besides what is listed: thread-local data can't be reached as in a program, the parts must be aligned to 16 KB
+(Google Play, for updates from February 2027), and the exported names are Java's (`Java_...`). SPEC §1 has "Pasthon libraries that C programs call" under *Not a goal*, which has to change first.
+
 ### #200 `linkStatic` on Windows
 
 tooling · request · low priority · reported 2026-12-16, left over from #34
@@ -844,6 +802,8 @@ and not decided. No single points of it are to be asked before that.
 
 2026-12-26, from #56: serving has an issue of its own, #489, to design with this. A service needs the client too, to fetch the keys of a login server.
 
+2026-12-26, from #57: a user interface (#495) wants one request at a time in a job, as is decided here. In a browser that is `fetch`, on macOS and iOS the system's own: the interface should leave room for those.
+
 ### #346 What could still make release builds faster
 
 code generator · request · filed 2026-12-19, from #183
@@ -1098,6 +1058,8 @@ stop, so it waits for two things.
 
 #355 is built with `Sources` in place. Then did's loading is tried with workers, in a copy, and widgetlink's
 loop. If that reads well, `Sources` leaves the public part, with steps for the ports.
+
+2026-12-26, from #57: in the proposed `Views` (#495) the library owns the loop and brings the answers of jobs in as messages, so a window together with something else needs no `wait`.
 
 ### #372 What the AI trial of jobs and workers asks of std and the tools
 
@@ -2392,7 +2354,173 @@ Tried with the archives of Ubuntu 24.04 (SQLite, OpenSSL 3.0.13):
 Asked: the address of a shared library's function in an archive's data, through a relocation for the loader; and for 2 and 3 a program that
 works, or an error of the compiler. A service in one file is easier to deliver, but an image can carry the `.so` files, so this comes last.
 
+### #495 `Views`: one user interface, on the widgets of each platform
+
+library · request · high priority · filed 2026-12-26, from #57
+
+A program can only have a window on Linux: `Gtk` names `libgtk-3.so.0`, and a build for Windows that calls it is `E0993`. docs/multiplatform-ui.md
+recommends a way to one user interface for all platforms: a function gives the screen as a value, a `View`, from the state of the program, and a library
+changes the platform's own widgets to show it. This is its first step, and needs nothing new from the compiler.
+
+Asked for, in `lib/views`:
+
+- The views `Text`, `Button`, `TextField`, `ListView`, `Column` and `Row`, and `run(title, state, view, update, first)`, which owns the loop. What the user does,
+  and the answer of a job, come to `update` as messages. Nothing of a platform shows in it: no handle, no event of a widget, no `Source`.
+- A driver for GTK on `Gtk`, and one for Win32 on `user32.dll` and `comctl32.dll`, as platform files.
+- The program of docs/multiplatform-ui.md §4 as an example, tested on both (Windows with Wine and on CI's Windows machine), and with a list of 10,000 rows, timed.
+
+To design with the user first: how a row keeps its identity when it moves (a key), whether `Column[Message](...)` can do without its type, who wins when the
+state and the user both change a text field, layout (what takes the space that is left), and the focus. On both platforms a screen reader has to find the
+widgets, and an input method and right-to-left text have to work in the text field; that is why this way was chosen, so it is to be tried and not assumed.
+
+Later, each when it is needed: a canvas that takes a list of drawing commands, menus, dialogs, pictures, check boxes and choices.
+
+The way itself (each platform's own widgets, and a screen described from the state) is a proposal of the investigation; the user decides on it first.
+
+### #496 A program with a window on Windows: no console, a manifest, an icon
+
+tooling · request · medium priority · filed 2026-12-26, from #57; needed by `Views`
+
+`Pe` writes each `.exe` as a console program (`SubsystemConsole`), so one that has a window gets a black console window too when it is started from the desktop. The
+image has no resources either: without a manifest Windows gives a program the old look of its widgets and scales its window up blurred on a sharp screen,
+and there is no icon and no version to see in the Explorer.
+
+Asked for: a way for a program to say that it has a window, the subsystem for that, and a `.rsrc` section with the manifest, an icon and the version. How it says
+so is a question of design for the user: directives before `program`, as `linkStatic` is, are the first thought, and macOS, Android and iOS will ask for the same
+facts (name, icon, version) later. Where a panic is written when there is no console is part of it.
+
+### #497 Calling a function that C gives: function pointers in C records
+
+language · request · medium priority · filed 2026-12-26, from #57
+
+A function field of a C record can be set, for C to call, but never read (`E0907`), and C can't give a function in any other way (SPEC §10.3). So what C offers
+as a table of functions is out of reach: JNI, through which a program reaches everything on Android; COM on Windows (WebView2, Direct2D); what `dlsym` finds, which
+plugins (#139) would need. The only way around it is a C library in between.
+
+Asked for: that an `unsafe` routine can call such a function, with the convention of the target, as a routine of an `external` block. It isn't a Pasthon function value,
+which has a block with captures behind it, so either it gets a type of its own, or only the call `deref(table).release(p)` is allowed. A null pointer there has to panic.
+Discuss the form with the user before writing.
+
+### #498 The runtime in Pasthon instead of in instructions
+
+code generator · request · medium priority · filed 2026-12-26, from #57; before any second processor
+
+The runtime (counts, memory, lists, strings, equality, hashes, threads, the leak report) is written in `Emit` as x86-64 instructions: 74 routines in 4,369 lines,
+2,892 of which give an instruction. That is twice `Machine` and `X86` together. arm64 (macOS, phones, Linux) and WebAssembly would each need all of it again, while the
+code of programs already goes through the IR, which knows no processor.
+
+Asked for: the runtime as `unsafe` Pasthon on pointers, which nothing counts, compiled through the IR with the program, and only what is used. It is worth it without a second
+processor too: less code, the checkers of the IR and of the registers on it, and one text for Linux and Windows.
+
+- Routine by routine; those with loops and text first (`rt_real_to_str`, `rt_leak`, `rt_deadlock`, `rt_eq`, `rt_hash`), the hot ones last.
+- Measured each time: `rt_release` is 15% of the compiler's own time (#346). It also keeps the caller's registers, which a Pasthon routine doesn't. A routine that gets slower stays
+  as it is for x86-64, beside one in Pasthon for the other targets.
+- Numbers as text go through C's `snprintf` and `strtod`. In a browser there is no C library, so in the end those are Pasthon as well.
+- The compiler's own code for it may only use what the latest release supports.
+
+### #499 Building for WebAssembly, and `Views` in the browser
+
+compiler · library · request · low priority until the runtime is in Pasthon · filed 2026-12-26, from #57
+
+A program for a browser runs on every device, without a store, a signature or an account, and can be tried on Linux. `--target web` would write a `.wasm`, a small `.js` and an `.html`.
+
+- **The writer:** from the IR to WebAssembly. It has variables of its own, so `Registers` isn't needed; blocks go back into `loop` and `if`, which is possible as the language has
+  no `goto`. A variable whose address is taken goes on a stack in memory. The garbage collector of WebAssembly isn't needed.
+- **C calls** become imports. An `external` block names the module for the target.
+- **std:** the units that docs/platforms.md gives a system without files, processes and sockets, which has no column for a browser yet.
+- **Workers:** each a Web Worker with a copy of the program and memory of its own, whose messages are copied. Waiting in it is by JSPI (Chrome 137, Firefox 153, Safari 27). To be tried
+  first, as it decides whether `Workers` can keep its interface.
+- **`Views`:** a driver that makes HTML elements, so that text, input methods and access are the browser's.
+
+### #500 Building for arm64: Linux first, then macOS
+
+compiler · library · request · low priority until the runtime is in Pasthon · filed 2026-12-26, from #57
+
+arm64 is what macOS, iOS, Android phones and small Linux computers have; macOS 27 is the last to run x86-64 programs fully. #34 left it out as it needs a second code generator.
+
+1. **Linux arm64:** an arm64 `Machine` beside today's, the registers and the C convention (AAPCS64) as tables per target, and `Elf` and `Link` for it. `Compare` in the IR has a condition number of
+   `X86` today, and `CFunction` names x86-64's registers. It needs no new system, and CI can have arm64 Linux.
+2. **macOS:** a `Mach-O` unit beside `Elf` and `Pe`, the simple signature without which arm64 Macs start nothing, Apple's rule for `...` (always on the stack), and std's platform files.
+   Declaring `objc_msgSend` once for each form passes `pst check --target macos`, so AppKit needs nothing new from the language.
+3. **`Views`:** a driver for AppKit.
+
+Architectures in the names of platform files (`X.linux-arm64.pst`) were named in #34, and are only to be added if a unit needs them.
+
+### #501 The compiler panics on a call of a C record's function field
+
+compiler · bug · filed 2026-12-26, from #57
+
+`pst check` accepts it, and `pst build` ends with `panic P0001: index out of bounds at Layout.pst:430:12`:
+
+```pascal
+program Field
+
+uses C
+
+external "libc.so.6"
+    type
+        Table = record
+            compare: function(CInt): CInt
+
+    function abs(n: CInt): CInt
+
+let t := Table(compare: abs)
+_ := t.compare(CInt(-3))
+```
+
+Reading the field, `let f := t.compare`, is `E0907`, so the call has to be too, until such calls are allowed (the issue on function pointers above).
+
 ## Closed
+
+### #57 Investigate: a multiplatform UI, as Kotlin Multiplatform has
+
+language · request · medium priority · closed 2026-12-26: investigated · reported 2026-12-06
+
+Find out how one Pasthon program could run, with its user interface, on Linux,
+Windows, macOS, Android, iOS and the web, as Kotlin Multiplatform does (shared code,
+with Compose Multiplatform for a shared UI): what it takes, which way fits Pasthon,
+and in what order; then file the pieces as issues.
+
+Kotlin's model, for comparison: common code with `expect` declarations and an `actual`
+for each platform; the UI either shared (Compose, drawn by Skia on every platform) or
+native per platform behind the shared logic. Pasthon's platform units (`X.T.pst`,
+§3.5) are already its `expect`/`actual`.
+
+Questions, with what is known today:
+
+- **Targets first:** the compiler emits Linux x86-64 only (#34). Windows (PE, the
+  Win64 calling convention), macOS (Mach-O, arm64), Android (ELF arm64, a library
+  loaded by an app) and iOS (arm64, no JIT, linked into an app) each need a back end
+  or an object format; the web needs WebAssembly. Which order, and how much of the
+  runtime is per platform?
+- **Calling the platform:** C covers Linux, Windows and much of macOS; Android needs
+  JNI (Java's UI is reached through it), iOS and macOS's UI need the Objective-C
+  runtime (`objc_msgSend`) or Swift, the web needs JavaScript imports. Can each be
+  done as units over C (one unit per library, §10.1), or does the language need
+  more?
+- **Which UI:** (a) native widgets per platform behind one Pasthon API (GTK, Win32 or
+  WinUI, AppKit, UIKit, Android views): looks native, most work, lowest common
+  denominator; (b) one toolkit drawn by Pasthon itself on a GPU or canvas surface
+  (`Sdl3` #54's GPU API, or Skia through a C layer as #55): looks the same
+  everywhere, as Compose and Flutter do, but text input, accessibility and platform
+  conventions are ours to build; (c) a web view everywhere with the UI in HTML; (d)
+  an existing cross-platform toolkit with a C interface (Slint, Qt through #55's
+  layer).
+- **The UI model:** declarative (a function of the state, as Compose, SwiftUI and
+  Flutter) or widgets changed by the program (as `Gtk` today); how it fits Pasthon's
+  values, `ref` records and #32's single `wait` loop, and whether it needs language
+  support (lambdas that capture, #33's reflection for bindings).
+- **Packaging:** an app per platform (APK/AAB, an iOS bundle, a macOS `.app`, an MSI or
+  MSIX, a web bundle), signing, and how `pst build` makes them.
+- **Tools:** the language server and tests across targets; running a program for
+  another platform from Linux (emulators, cross-building).
+
+Outcome: a short write-up in `docs/` choosing a way, with one small example as the
+yardstick (a list with a detail view, text input and a network call, on two platforms
+besides Linux), and the issues it finds.
+
+2026-12-26, investigated (an agent): docs/multiplatform-ui.md. It recommends each platform's own widgets behind one library, with the screen described from the state of the program; GTK and
+Win32 first, then the runtime in Pasthon, WebAssembly, arm64 with macOS, Android and iOS. Filed from it: #495 to #501. Android and iOS get theirs when arm64 is there.
 
 ### #56 Investigate: what building enterprise backend software takes
 
