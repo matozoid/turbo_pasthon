@@ -153,7 +153,7 @@ with no C interface, so Pasthon (SPEC §10) needs a C layer under it:
 Plan: 2, if a native look on Windows and macOS is wanted before #57's multiplatform
 work decides how Pasthon draws its UIs. Not urgent: `Gtk` covers Linux desktop programs.
 
-2026-12-26, from #57: docs/multiplatform-ui.md recommends native widgets by drivers of our own. If the user follows that, this isn't needed any more for the look on Windows and macOS.
+2026-12-26, from #57: the user chose widgetlink (docs/multiplatform-ui.md), whose display servers can use each platform's own widgets. So this isn't needed any more for the look on Windows and macOS.
 
 ### #89 Reflection, phase 2: what phase 1 showed the language needs
 
@@ -802,7 +802,7 @@ and not decided. No single points of it are to be asked before that.
 
 2026-12-26, from #56: serving has an issue of its own, #489, to design with this. A service needs the client too, to fetch the keys of a login server.
 
-2026-12-26, from #57: a user interface (#495) wants one request at a time in a job, as is decided here. In a browser that is `fetch`, on macOS and iOS the system's own: the interface should leave room for those.
+2026-12-26, from #57: `Widgetlink` (#495) wants one request at a time in a job, as is decided here. In a browser that is `fetch`, on macOS and iOS the system's own: the interface should leave room for those.
 
 ### #346 What could still make release builds faster
 
@@ -1059,7 +1059,7 @@ stop, so it waits for two things.
 #355 is built with `Sources` in place. Then did's loading is tried with workers, in a copy, and widgetlink's
 loop. If that reads well, `Sources` leaves the public part, with steps for the ports.
 
-2026-12-26, from #57: in the proposed `Views` (#495) the library owns the loop and brings the answers of jobs in as messages, so a window together with something else needs no `wait`.
+2026-12-26, from #57: in `Widgetlink` (#495) the toolkit owns the loop and brings the answers of jobs in as messages, so a window together with something else needs no `wait`.
 
 ### #372 What the AI trial of jobs and workers asks of std and the tools
 
@@ -2354,36 +2354,32 @@ Tried with the archives of Ubuntu 24.04 (SQLite, OpenSSL 3.0.13):
 Asked: the address of a shared library's function in an archive's data, through a relocation for the loader; and for 2 and 3 a program that
 works, or an error of the compiler. A service in one file is easier to deliver, but an image can carry the `.so` files, so this comes last.
 
-### #495 `Views`: one user interface, on the widgets of each platform
+### #495 `Widgetlink`: windows on Linux and Windows, by widgetlink's protocol
 
 library · request · high priority · filed 2026-12-26, from #57
 
-A program can only have a window on Linux: `Gtk` names `libgtk-3.so.0`, and a build for Windows that calls it is `E0993`. docs/multiplatform-ui.md
-recommends a way to one user interface for all platforms: a function gives the screen as a value, a `View`, from the state of the program, and a library
-changes the platform's own widgets to show it. This is its first step, and needs nothing new from the compiler.
+A program can only have a window on Linux: `Gtk` names `libgtk-3.so.0`, and a build for Windows that calls it is `E0993`. The way chosen is widgetlink (`~/dev/widgetlink`,
+docs/multiplatform-ui.md), the user's own project: a program describes its windows in a protocol, and a display server shows them with the widgets of the platform.
 
-Asked for, in `lib/views`:
+Asked for, in this order:
 
-- The views `Text`, `Button`, `TextField`, `ListView`, `Column` and `Row`, and `run(title, state, view, update, first)`, which owns the loop. What the user does,
-  and the answer of a job, come to `update` as messages. Nothing of a platform shows in it: no handle, no event of a widget, no `Source`.
-- A driver for GTK on `Gtk`, and one for Win32 on `user32.dll` and `comctl32.dll`, as platform files.
-- The program of docs/multiplatform-ui.md §4 as an example, tested on both (Windows with Wine and on CI's Windows machine), and with a list of 10,000 rows, timed.
+1. **The protocol**, in widgetlink, designed with the user: text fields, tables with selection, removing and changing widgets, layout in half the height of the font, actions in place of
+   clicks, and which of the user's changes a command has seen (§3 of the report, with the numbers of widgetlink's issues).
+2. **The toolkit**, the unit `Widgetlink`: `run(state, window, update, first)`. A function gives the window from the state; the toolkit compares it with the one before, and sends the
+   commands for what changed. What the user does, and the answer of a job, come to `update` as messages. Nothing of a platform shows in it.
+3. **The display server on GTK**, widgetlink's own in Pasthon, with what the protocol gets.
+4. **A display server for Windows**, on `user32.dll` and `comctl32.dll`.
 
-To design with the user first: how a row keeps its identity when it moves (a key), whether `Column[Message](...)` can do without its type, who wins when the
-state and the user both change a text field, layout (what takes the space that is left), and the focus. On both platforms a screen reader has to find the
-widgets, and an input method and right-to-left text have to work in the text field; that is why this way was chosen, so it is to be tried and not assumed.
+The program of docs/multiplatform-ui.md §4 is the example, tested on both (Windows with Wine and on CI's Windows machine), and timed with a table of 10,000 rows. A screen reader has to find the
+widgets, and an input method and right-to-left text have to work in the text field: that is why the platform's widgets were chosen, so it is to be tried and not assumed.
 
-Later, each when it is needed: a canvas that takes a list of drawing commands, menus, dialogs, pictures, check boxes and choices.
+To design with the user: whether `Button[Message](...)` can do without its type, the focus when a page changes, several windows, and whether a program may hold its display itself (§1).
 
-The way itself (each platform's own widgets, and a screen described from the state) is a proposal of the investigation; the user decides on it first.
-
-2026-12-26, after a look at widgetlink (docs/multiplatform-ui.md §7): what changes on the screen is a list of values, which a driver carries out, so that the display can also be another program. To take over from
-widgetlink's issues as well: lengths in half a line of text and not in pixels, boxes that share the space left and panels at an edge, a button that is activated and not clicked at a place, long lists that ask
-for the rows they show, and an accessible name.
+Decided with the user, 2026-12-26: widgetlink is the way, with its words and not those of another toolkit (the first draft was called `Views`).
 
 ### #496 A program with a window on Windows: no console, a manifest, an icon
 
-tooling · request · medium priority · filed 2026-12-26, from #57; needed by `Views`
+tooling · request · medium priority · filed 2026-12-26, from #57; needed by #495
 
 `Pe` writes each `.exe` as a console program (`SubsystemConsole`), so one that has a window gets a black console window too when it is started from the desktop. The
 image has no resources either: without a manifest Windows gives a program the old look of its widgets and scales its window up blurred on a sharp screen,
@@ -2422,7 +2418,7 @@ processor too: less code, the checkers of the IR and of the registers on it, and
 - Numbers as text go through C's `snprintf` and `strtod`. In a browser there is no C library, so in the end those are Pasthon as well.
 - The compiler's own code for it may only use what the latest release supports.
 
-### #499 Building for WebAssembly, and `Views` in the browser
+### #499 Building for WebAssembly
 
 compiler · library · request · low priority until the runtime is in Pasthon · filed 2026-12-26, from #57
 
@@ -2434,9 +2430,9 @@ A program for a browser runs on every device, without a store, a signature or an
 - **std:** the units that docs/platforms.md gives a system without files, processes and sockets, which has no column for a browser yet.
 - **Workers:** each a Web Worker with a copy of the program and memory of its own, whose messages are copied. Waiting in it is by JSPI (Chrome 137, Firefox 153, Safari 27). To be tried
   first, as it decides whether `Workers` can keep its interface.
-- **`Views`:** a driver that makes HTML elements, so that text, input methods and access are the browser's.
+- **The screen:** the page of #502 as the display.
 
-2026-12-26, after a look at widgetlink (docs/multiplatform-ui.md §7): a page can show a program that runs elsewhere without this (#502), so this is only for programs that run in the page itself. It needn't come before arm64 (#500).
+A page can show a program that runs elsewhere without this (#502), so this is only for programs that run in the page itself. It needn't come before arm64 (#500).
 
 ### #500 Building for arm64: Linux first, then macOS
 
@@ -2448,7 +2444,7 @@ arm64 is what macOS, iOS, Android phones and small Linux computers have; macOS 2
    `X86` today, and `CFunction` names x86-64's registers. It needs no new system, and CI can have arm64 Linux.
 2. **macOS:** a `Mach-O` unit beside `Elf` and `Pe`, the simple signature without which arm64 Macs start nothing, Apple's rule for `...` (always on the stack), and std's platform files.
    Declaring `objc_msgSend` once for each form passes `pst check --target macos`, so AppKit needs nothing new from the language.
-3. **`Views`:** a driver for AppKit.
+3. **The screen:** a display server of widgetlink on AppKit (#495).
 
 Architectures in the names of platform files (`X.linux-arm64.pst`) were named in #34, and are only to be added if a unit needs them.
 
@@ -2476,23 +2472,23 @@ _ := t.compare(CInt(-3))
 
 Reading the field, `let f := t.compare`, is `E0907`, so the call has to be too, until such calls are allowed (the issue on function pointers above).
 
-### #502 `Views`: a display in the browser for a program that runs elsewhere
+### #502 A display server of widgetlink in the browser
 
 library · request · medium priority · filed 2026-12-26, from #57; after #495
 
-The program runs on a server or on the user's own machine, and a page in the browser shows its screen: it gets the changes, makes HTML elements, and sends back what the user does. It needs no new
-target of the compiler, and gives a screen on every device with a browser. It is widgetlink's idea (`~/dev/widgetlink`), with the views of #495.
+The program runs on a server or on the user's own machine, and a page in the browser is its display server: it gets the commands, makes HTML elements, and sends back what the user does. It needs no
+new target of the compiler, and gives a screen on every device with a browser.
 
-Tried (docs/multiplatform-ui.md §7, on the branch `views-trial`): 171 lines of Pasthon and a page of 21 lines showed the program of the report in Firefox, with its state, `view` and `update` unchanged.
+Tried (docs/multiplatform-ui.md §6, on the branch `views-trial`): 171 lines of Pasthon and a page of 21 lines showed the program of the report in Firefox, with JSON in place of widgetlink's protocol.
 
 Asked for, after the design with the user:
 
-- The driver, and the page, which runs nothing that comes from the program.
+- The protocol over WebSocket, as a page can't open a plain TCP connection, and the page, which runs nothing that comes from the program.
 - Who may connect, also on the user's own machine, where any page can send requests to `localhost`.
 - Typing on a slow line: an old answer may not overwrite newer text.
 - More than one user, each with a state of their own, and what happens to it when the connection is lost.
 
-Decided with the user, 2026-12-26: one protocol, widgetlink's, once it has text fields, lists, layout and the removal of widgets; and a browser may be a display of widgetlink.
+Decided with the user, 2026-12-26: one protocol, widgetlink's; and a browser may be a display of widgetlink.
 
 ## Closed
 
@@ -2543,10 +2539,8 @@ Outcome: a short write-up in `docs/` choosing a way, with one small example as t
 yardstick (a list with a detail view, text input and a network call, on two platforms
 besides Linux), and the issues it finds.
 
-2026-12-26, investigated (an agent): docs/multiplatform-ui.md. It recommends each platform's own widgets behind one library, with the screen described from the state of the program; GTK and
-Win32 first, then the rest by the order in its §6. Filed from it: #495 to #501. Android and iOS get theirs when arm64 is there.
-
-2026-12-26, asked by the user: a look at widgetlink too, §7 of the report. Its idea, a display in another program, gives the web without WebAssembly: #502. The order of work changed.
+2026-12-26, investigated (an agent, and a look at widgetlink that the user asked for): docs/multiplatform-ui.md. Decided with the user: widgetlink is the way. Its protocol is completed, and Pasthon gets
+a toolkit for it and display servers. The order of work is in §9. Filed from it: #495 to #502. Android and iOS get theirs when arm64 is there.
 
 ### #56 Investigate: what building enterprise backend software takes
 

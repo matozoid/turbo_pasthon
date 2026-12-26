@@ -14,9 +14,12 @@ widgets and data in a protocol, and a *display server* shows them and sends back
    sends that (§4).
 3. **Display servers**: for GTK (there is a beginning), for Windows, and a page for the browser, then for macOS and phones (§5).
 
-**A display server is also a library.** Then a program can hold its display itself: one executable, which starts as any other and works
-without a connection. The same program can show itself on a display elsewhere. For this the commands are values, and only a connection turns them into bytes.
-Without this, widgetlink would be no answer to #57: a program on a laptop or phone has to work offline.
+**The display server is a program of its own**, as widgetlink means it: part of the system, as a browser is. A program on the same computer reaches it over a local connection, so it works
+without a network too.
+
+**It can become a library as well, when a program needs that**: then the program holds its display itself, in one executable. On a computer that is only easier: nothing to install or start first, and no
+local port to protect. On a phone it is needed for a program that runs there, as the system stops an app that isn't on the screen (m), so a program and its display can't be two apps. It costs little to keep
+possible: commands are values already in widgetlink's Pasthon code, and only the program around `Session.pst` knows of the connection (R). Widgetlink's motivation wants the two apart, so whether and when is for the user to say.
 
 Why this way:
 
@@ -160,13 +163,13 @@ To design with the user: whether `Button[Message](...)` can do without its type;
 
 | Display | How | Size, compared with what exists |
 |---|---|---|
-| GTK | widgetlink's own in Pasthon goes on; its `Session` becomes the library | its 401 lines, a few times |
+| GTK | widgetlink's own in Pasthon goes on | its 401 lines, a few times |
 | Windows | Win32's widgets, by `user32.dll` and `comctl32.dll` | a quarter to a half of `Gtk.pst` (5,355 lines) |
 | Browser | a page that makes HTML elements, over WebSocket, as a page can't open a plain TCP connection (m) | the page small; the server on `Net`, with SHA-1 and Base64 from std (R) |
 | macOS | AppKit, in Pasthon after arm64 (§7) | like that for Windows |
 | Android, iOS | first a display in Kotlin or Swift, for programs that run elsewhere | small, but in a second language |
 
-- A program chooses its display when it starts: its own, or one over a connection.
+- A program is told at its start where its display is: on this computer, or elsewhere.
 - **Who may connect** has to be settled before the browser: any page can send requests to `localhost`.
 - Whether Apple takes a display that shows programs from elsewhere is to be looked up (m).
 - **A program with a window on Windows** gets a black console window too, and widgets with their old look, as `Pe` writes only console programs and no manifest (#496) (M: the first; m: the look).
@@ -222,7 +225,7 @@ iOS needs Xcode 26 and a Mac (R23). Where a program states its name, icon and ve
 | | Step | Useful by itself |
 |---|---|---|
 | 1 | The protocol: §3, designed with the user | yes, for Java too |
-| 2 | The toolkit, and the display on GTK as a library; the yardstick on Linux (#495) | yes: programs with a window |
+| 2 | The toolkit, and the display server on GTK; the yardstick on Linux (#495) | yes: programs with a window |
 | 3 | The display on Windows (#495, #496) | yes: the first way to a window there |
 | 4 | The page in the browser (#502) | yes: a screen on every device with a browser |
 | 5 | Function pointers from C (#497), then the runtime in Pasthon (#498) | yes: COM and plugins; less code |
@@ -238,13 +241,11 @@ rows, and is timed.
 
 "(s)": only a search engine's summary of the page was read. All on 2026-12-26.
 
-R1 blog.jetbrains.com/kotlin/2026/05, Compose 1.11 (s). R2 docwiki.embarcadero.com, `TEdit.ControlType` and "Native Windows Controls", 10.3 (s).
-R3 docs.flutter.dev, "Web accessibility"; the `<input>`: flutter.dev/blog (s). R4 wiki.lazarus.freepascal.org, "Widgetset Roadmap", old (s).
-R5 docs.github.com, "GitHub-hosted runners" (s). R6 developer.apple.com/news/?id=w5ngl9k2 (s). R7 hacks.mozilla.org, February 2026 (s).
-R8 developer.mozilla.org, `Atomics.wait`. R9 caniuse.com/wf-wasm-jspi. R10 developer.android.com/guide/practices/page-sizes.
-R11 wiki.libsdl.org, `SDL_StartTextInput` (s). R12 github.com/AccessKit/accesskit-c (s). R13 docs.slint.dev, "Web platform".
-R14 phoronix.com/news/SDL-3.6-Beta (s); whether it works in a browser wasn't found. R15 developer.apple.com/forums, on guideline 4.2 (s).
-R16 blog.gtk.org, "GTK hackfest, 2026 edition"; 4.18 and Android (s). R17 kotlinlang.org, "Compose desktop accessibility".
-R18 Directive (EU) 2019/882, from law firms (s); it has exceptions, as for very small companies. R19 github.com/slint-ui/slint.
-R20 skia.googlesource.com, `c-api-example/c.md`, branch m75 (s). R21 docs.rs/crate/apple-codesign (s).
-R22 support.google.com/googleplay/android-developer/answer/11926878 (s). R23 developer.apple.com/news/upcoming-requirements (s).
+R1 blog.jetbrains.com/kotlin/2026/05, Compose 1.11 (s). R2 docwiki.embarcadero.com, `TEdit.ControlType` and "Native Windows Controls", 10.3 (s). R3
+docs.flutter.dev, "Web accessibility"; the `<input>`: flutter.dev/blog (s). R4 wiki.lazarus.freepascal.org, "Widgetset Roadmap", old (s). R5
+docs.github.com, "GitHub-hosted runners" (s). R6 developer.apple.com/news/?id=w5ngl9k2 (s). R8 developer.mozilla.org, `Atomics.wait`. R9
+caniuse.com/wf-wasm-jspi. R10 developer.android.com/guide/practices/page-sizes. R13 docs.slint.dev, "Web platform". R15 developer.apple.com/forums, on
+guideline 4.2 (s). R16 blog.gtk.org, "GTK hackfest, 2026 edition"; 4.18 and Android (s). R17 kotlinlang.org, "Compose desktop accessibility". R18
+Directive (EU) 2019/882, from law firms (s); it has exceptions, as for very small companies. R19 github.com/slint-ui/slint. R21
+docs.rs/crate/apple-codesign (s). R22 support.google.com/googleplay/android-developer/answer/11926878 (s). R23
+developer.apple.com/news/upcoming-requirements (s).
