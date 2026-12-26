@@ -8661,14 +8661,19 @@ function fieldAccess(self: ref TC, x: FieldAccess, expected: Type): Type
             return errorT()
     let t := self.dotTarget(x.target, x.separator, x.name)
     let ft := self.field(t, x.name)
-    if ft.isFuncT() and self.isCRecordT(t) and target <> Some(x.name.span) then
-        self.fail(
-            x.name.span,
-            "E0907",
-            "a C record's function field is only set: what C keeps there is no Pasthon function value",
-        )
-        return errorT()
+    if target <> Some(x.name.span) and self.onlySet(t, ft, x.name.span) then return errorT()
     return ft
+
+{ Whether a field of type `ft` of a `t` is a C record's function field, which is only set; E0907 at
+  `at`, where it is read or called. }
+function onlySet(self: TC, t: Type, ft: Type, at: Span): Boolean
+    if not (ft.isFuncT() and self.isCRecordT(t)) then return false
+    self.fail(
+        at,
+        "E0907",
+        "a C record's function field is only set: what C keeps there is no Pasthon function value",
+    )
+    return true
 
 { E0808 if `value`, set to `target`, a C record's field, is a lambda that captures
   variables: C calls it without them. }
@@ -9827,6 +9832,9 @@ function callExpr(self: ref TC, e: Call, expected: Type): Type
                       function value it reads by it, as it releases it after the call. }
                     let ft := self.field(rt, f.name)
                     if self.hidden(beside.value()) then  { E0321 }
+                        _ := self.prepare(e.args)
+                        return errorT()
+                    if self.onlySet(rt, ft, f.name.span) then
                         _ := self.prepare(e.args)
                         return errorT()
                     self.types[callee.exprId()] := ft
