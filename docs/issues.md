@@ -2358,7 +2358,30 @@ The user, 2026-12-27: "it is gone after bootstrap". So it was a checkout with a 
 Proposal: `pst` compares the version of its units with its own when it starts, and says in one line that they differ, with both versions and the directory, and in a checkout that `scripts/bootstrap.sh` solves it. A panic with a place in the compiler tells the user nothing.
 It helps from the release that has it: an older `pst` stays as it is.
 
+### #520 Investigate: check only what an edit touched, for the language server
+
+compiler · investigation · filed 2026-12-27, out of #519; the user asked how other language servers approach this
+
+After #519 an edit still costs one check of the document and all it uses, the standard units too: 0.07 s for a small program, 0.35 s for `Convert.pst` of lindeboom (803 lines), 1.0 to 1.4 s for our `Typecheck.pst` (14,000 lines). What others do:
+gopls and clangd keep what the imported files gave and check only the edited one; rust-analyzer, Roslyn and TypeScript's server also keep results inside a file and compute only what is asked for. `pst test -r` and
+`check -r` already check the units of a run once (`newSession`), so keeping the units that didn't change is the nearest step.
+
+To look at too: checks that a later edit has made useless are still done one by one; completion after a `.` makes one or two checks of its own; and in one session the time of a check of `Lower.pst` grew from 1.6 s to
+2.2 s over ten edits, while the memory stayed at 242 MB.
+
 ## Closed
+
+### #519 The language server checks the whole program again for every request
+
+compiler · bug · high priority · reported 2026-12-27, by the user: "The LSP is pretty slow, about a second per 100 lines in a pst file" · closed 2026-12-27
+
+An editor asks for about ten things after an edit: diagnostics, colours, hints, symbols, quick fixes. `pst lsp` made a check of the whole program for each, and after an edit one for each open document. For lindeboom's `Convert.pst` (803 lines)
+one took 0.35 to 0.5 s, so about 5 s for an edit. The user's own file wasn't measured.
+
+Done: the check of an open document is kept, with the texts, files and directories that it read, and used until one of those differs (`isCurrent` in Lsp.pst). A request on that file takes less than 0.01 s now, but for completion after a `.`,
+which checks a changed text. An edit still takes one check, and only documents that use the edited one are checked again. The old and the new server gave the same answers to 293 mixed messages with edits. Case `lsp.kept`.
+
+Left, in #520.
 
 ### #223 Lists and records as constants of enum fields and directive arguments
 

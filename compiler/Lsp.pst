@@ -3,9 +3,12 @@ unit Lsp
 { The language server (SPEC §15.4): JSON-RPC over standard input and output, LSP 3.17.
   Documents are synchronized whole. After every change, each open document is checked
   with the open documents' texts in place of their files, and its diagnostics pushed.
-  Requests about a position check the document again, and answer from its symbol index. }
+  Requests answer from the symbol index of that check, which is kept until something it read has changed (`isCurrent`). }
 
-uses IO, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, Paths, Files
+uses (
+    IO, Strings, Source, Tokens, Lexer, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck, Fmt, Json, Paths, Files,
+    Time, Clock
+)
 
 const
     { The words of the language that the lexer gives as names (SPEC §2.6), for completion. }
@@ -28,6 +31,19 @@ type
           has no root. The language server does; `pst query` and the MCP tools open the
           files they search themselves. }
         export disk: Boolean
+        { The last check of each open document, by path. }
+        kept: ref KeptChecks
+
+    KeptChecks = record
+        byPath: Map[String, Kept] := [:]
+
+    { A check, and what it was made from. }
+    Kept = record
+        analysis: Analysis
+        { The texts of the open documents that it used, by path. }
+        opened: Map[String, String]
+        { The files that it read, and the directories in which it looked for units. }
+        onDisk: Map[String, Option[FileInfo]]
 
     { A check of one open document, with the decoded texts of the units it loaded. }
     export Analysis = record
@@ -263,7 +279,7 @@ function diagnostic(self: Text, d: Diagnostic): String
 { Checks every open document and pushes its diagnostics. }
 procedure checkAll(self: Server)
     for path, text in self.texts do
-        let checked := typecheck(path, stdDir: self.stdDir, overlay: self.texts)
+        let checked := self.analyze(path).checked
         let t := textOf(text)
         var parts: List[String] := []
         for d in checked.resolved.checker.diagnostics.relaxed() do
@@ -287,6 +303,7 @@ export function newServer(stdDir: Path): Server
         root: "",
         folders: [],
         disk: false,
+        kept: new(KeptChecks()),
     )
 
 { The root of the file at `path` (SPEC §15.4): `--root`, else the deepest workspace
@@ -367,8 +384,51 @@ function fileOf(self: Analysis): String
 
 { ----------------------------------------------------------------------- symbols }
 
+{ A check of `path`: for a document open in an editor the one before, if nothing it read has changed. }
 export function analyze(self: Server, path: String): Analysis
-    return self.analyzeWith(path, texts: self.texts)
+    if not self.disk or not (path in self.texts) then return self.analyzeWith(path, texts: self.texts)
+    if self.kept.byPath.get(path) is Some(k) and k.isCurrent(self.texts) then return k.analysis
+    self.kept.byPath.remove(path)
+    let start := Instant.now()
+    let a := self.analyzeWith(path, texts: self.texts)
+    if self.keptOf(a, start: start) is Some(k) then
+        self.kept.byPath[path] := k
+    return a
+
+{ `a`, a check that began at `start`, with what it read. `None` if it can't be told later whether that has changed: a file
+  that it looked for isn't there, or one was written while it ran. }
+function keptOf(self: Server, a: Analysis, start: Instant): Option[Kept]
+    for d in a.checked.resolved.checker.diagnostics do
+        if d.code in ["E0102", "E0117", "E0820"] then return None
+    var k := Kept(analysis: a, opened: [:], onDisk: [:])
+    let libs := self.stdDir.parent().resolve("lib")
+    for dir in [self.stdDir, libs] do
+        k.onDisk[dir.toString()] := dir.contentsInfo()
+    for u in a.checked.resolved.units do
+        let file := absolutePath(Paths::path(u.path))
+        let name := file.toString()
+        case self.texts.get(name) of
+            Some(text): k.opened[name] := text
+            None: k.onDisk[name] := file.contentsInfo()
+        let dir := file.parent()
+        if not (dir.toString() in k.onDisk) then
+            k.onDisk[dir.toString()] := dir.contentsInfo()
+    for _, info in k.onDisk do
+        if info is Some(i) and i.modified >= start then return None
+    return Some(k)
+
+{ Whether all that the check read is still the same, `texts` being the open documents. }
+function isCurrent(self: Kept, texts: Map[String, String]): Boolean
+    for file, text in self.opened do
+        if texts.get(file) <> Some(text) then return false
+    for file, info in self.onDisk do
+        if Paths::path(file).contentsInfo() <> info then return false
+    return true
+
+{ What the file or directory at `self` is now, also by way of a symbolic link. }
+function contentsInfo(self: Path): Option[FileInfo]
+    if self.realPath() is Ok(real) and real.fileInfo() is Ok(info) then return Some(info)
+    return None
 
 { A check of `path` with `texts` in place of the files. }
 function analyzeWith(self: Server, path: String, texts: Map[String, String]): Analysis
@@ -2139,6 +2199,7 @@ procedure handle(var self: Server, m: JsonValue)
         let path := pathOf(uri)
         self.texts[path] := doc.field("text").string().getOr("")
         self.uris[path] := uri
+        self.kept.byPath := [:]  { a new document can be the unit that a name stands for }
         self.checkAll()
     else if method = "textDocument/didChange" then
         let path := pathOf(uri)
@@ -2149,6 +2210,7 @@ procedure handle(var self: Server, m: JsonValue)
         let path := pathOf(uri)
         self.texts.remove(path)
         self.uris.remove(path)
+        self.kept.byPath := [:]
         notify(
             "textDocument/publishDiagnostics",
             params: "\{\"uri\":{uri.quote()},\"diagnostics\":[]}",
