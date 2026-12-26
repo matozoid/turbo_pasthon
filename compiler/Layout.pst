@@ -165,6 +165,32 @@ type
         export targs: List[Type]
         export sites: Map[Integer, String]
 
+    { One step from a block to a place in it, which is at `at` (`memoryAt`): a field, or the
+      element `index` of a list, which `span` names. From a map of type `map` it is the value
+      of the key `key`, whose entry is `index` once it is found. }
+    export Step = record
+        export at: Integer
+        export index: Integer := -1
+        export span: Span := noSpan()
+        { In C's memory, whose places are inside each other: a field of a record there, or the
+          element `index` of one of its arrays, which has `count` of `size` bytes. }
+        export inside: Boolean := false
+        export count: Integer := 0
+        export size: Integer := 0
+        export map: Type := noneT()
+        export key: Integer := -1
+
+    { A place that is changed: the variable at place `root` in `now`, the value in the box
+      `box`, or what is at the address `raw` (`at`), in C's memory if `c`; and the steps from
+      there. }
+    export Spot = record
+        export root: Integer := -1
+        export box: Integer := -1
+        export raw: Integer := -1
+        export at: Integer := 0
+        export c: Boolean := false
+        export steps: List[Step] := []
+
     { A lambda to compile as a routine at `label`: its function type `ty`, the variables
       it captures, in its block's order, and the generic context it is written in. }
     export Lam = record
@@ -183,6 +209,9 @@ type
         export later: Option[Block] := None
         { For each of `captures` of that, whether its block has the address of the variable, not the value. }
         export inPlace: List[Boolean] := []
+        { For one of `captures` that is a part of a variable or of what is in a box, how to get there from the
+          address in the block. }
+        export spots: Map[Integer, Spot] := [:]
 
     { A routine used as a value of function type `ty`: its label. }
     export Taken = record
@@ -1531,13 +1560,25 @@ export function small(var self: Lay, sym: ref Symbol, node: Routine, most: Integ
         self.weights[sym.id] := InPlaceMax - left
     return self.weights[sym.id] <= most
 
-{ Whether there is a `defer` in the statements `self`, or in the blocks in them. }
-export function putsOff(self: List[Stmt]): Boolean
-    for s in self do
-        if s is Defer(_) then return true
-        for b in s.innerBlocks() do
-            if b.stmts.putsOff() then return true
-    return false
+{ Adds what each `defer` in the statements `ss` puts off, also of those in blocks and expressions in them. }
+export procedure addDeferred(var self: List[Block], ss: List[Stmt])
+    for s in ss do
+        if s is Defer(x) then self.add(Block(span: x.span, stmts: x.body.armStmts()))
+        for b in s.innerBlocks() do self.addDeferred(b.stmts)
+        for e in s.ownExprs() do self.addDeferredIn(e)
+
+export procedure addDeferredIn(var self: List[Block], e: Expr)
+    case e of
+        BlockValue(x): self.addDeferred(x.body.stmts)
+        ForExpr(x): self.addDeferred([x.loop])
+        Lambda(x): self.addDeferredIn(x.body)
+        else: pass
+    for k in e.exprKids() do self.addDeferredIn(k)
+
+function putsOff(self: List[Stmt]): Boolean
+    var bodies: List[Block] := []
+    bodies.addDeferred(self)
+    return bodies.length() > 0
 
 { The blocks in the statement `self`, but for that of a `defer`. }
 export function innerBlocks(self: Stmt): List[Block]

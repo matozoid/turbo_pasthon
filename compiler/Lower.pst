@@ -89,32 +89,6 @@ type
         v: Integer
         flags: Integer
 
-    { One step from a block to a place in it, which is at `at` (`memoryAt`): a field, or the
-      element `index` of a list, which `span` names. From a map of type `map` it is the value
-      of the key `key`, whose entry is `index` once it is found. }
-    Step = record
-        at: Integer
-        index: Integer := -1
-        span: Span := noSpan()
-        { In C's memory, whose places are inside each other: a field of a record there, or the
-          element `index` of one of its arrays, which has `count` of `size` bytes. }
-        inside: Boolean := false
-        count: Integer := 0
-        size: Integer := 0
-        map: Type := noneT()
-        key: Integer := -1
-
-    { A place that is changed: the variable at place `root` in `now`, the value in the box
-      `box`, or what is at the address `raw` (`at`), in C's memory if `c`; and the steps from
-      there. }
-    Spot = record
-        root: Integer := -1
-        box: Integer := -1
-        raw: Integer := -1
-        at: Integer := 0
-        c: Boolean := false
-        steps: List[Step] := []
-
     { A place in the block that has it, as the operands of `Load` and `Store`; with `c`, what is
       there is as C has it. }
     Word = record
@@ -691,6 +665,11 @@ export function loweredLambda(self: ref Lay, lm: Lam): ref Fun
     let w := new(Lowering(l: self, f: f, entryAt: self.at, exit: Exit(result: result), placing: lm.placing))
     if self.usesC(lm.file) then
         self.pinsIn([lm.node.body], var w.toPin)
+    var bodies: List[Block] := []
+    bodies.addDeferredIn(lm.node.body)
+    if lm.later is Some(b) then bodies.addDeferred(b.stmts)
+    for b in bodies do
+        for e in b.bodyExprs() do self.namedIn(e, var w.toPin)
     w.begin(f.block())
     let args := for i, p in lm.node.params.indexed() do w.put(
         Op.Arg,
@@ -725,6 +704,7 @@ export function loweredLambda(self: ref Lay, lm: Lam): ref Fun
 export function loweredBody(self: ref Lay, ss: List[Stmt], name: String, test: Boolean := false): ref Fun
     let f := self.newBody(name, Ty.Nothing)
     let w := new(Lowering(l: self, f: f, entryAt: self.at, exit: Exit(result: voidT(), test: test)))
+    self.deferredIn(ss, var w.toPin)
     w.begin(f.block())
     w.stmts(ss)
     if w.at >= 0 then
@@ -1321,7 +1301,6 @@ procedure block(self: ref Lowering, b: Block)
 
 procedure stmts(self: ref Lowering, ss: List[Stmt])
     let c := ss.length() > 0 and self.l.usesC(self.l.at.file)
-    self.l.deferredIn(ss, var self.toPin)
     for i, s in ss.indexed() do
         if self.at < 0 then return
         if c then
@@ -1924,11 +1903,15 @@ function putOff(self: ref Lowering, b: Block, span: Span): Integer
     f.slots.add(16 + 8 * captures.length())
     let block := f.row(Op.Slot, Ty.Address, n: f.slots.length() - 1)
     var inPlace: List[Boolean] := []
+    var spots: Map[Integer, Spot] := [:]
     for i, sym in captures.indexed() do
         let t := l.subT(l.symType(sym))
         var v := 0
         if self.pinned.get(sym.id) is Some(at) then
             v := Integer(self.now[at])
+        else if self.aliases.get(sym.id) is Some(s) and s.root < 0 and (for p in s.steps do if p.index >= 0 or p.key >= 0 then p) = [] then
+            v := if s.box >= 0 then s.box else s.raw
+            spots[sym.id] := s
         else if sym.id in self.aliases or sym.kind = Kind.VarSym or sym.id in l.env.changedParams then
             self.missing(span, "a 'defer' that uses '{sym.name}', a place that can change,")
         else if self.parts.get(sym.id) is Some(p) then
@@ -1952,6 +1935,7 @@ function putOff(self: ref Lowering, b: Block, span: Span): Integer
         placing: self.placing,
         later: Some(b),
         inPlace: inPlace,
+        spots: spots,
     ))
     let code := f.row(Op.Code, Ty.Address, n: f.text(label))
     _ := self.put(Op.Store, Ty.Nothing, x: block, z: code, n: memoryAt(Memory.Slot, disp: 8))
@@ -1976,6 +1960,13 @@ procedure deferredBody(self: ref Lowering, lm: Lam, b: Block)
             let address := self.put(Op.Load, Ty.Address, x: block, n: n)
             self.pins.add(Pin(ty: t, home: true))
             self.pinned[sym.id] := self.variable(address, Ty.Address, flags: self.pins.length() - 1)
+        else if lm.spots.get(sym.id) is Some(s) then
+            var place := s
+            if s.box >= 0 then
+                place.box := self.put(Op.Load, Ty.Borrowed, x: block, n: n)
+            else
+                place.raw := self.put(Op.Load, Ty.Address, x: block, n: n)
+            self.aliases[sym.id] := place
         else
             self.declare(sym.id, self.put(Op.Load, l.borrowedTy(t), x: block, n: n), l.borrowedTy(t))
     self.block(b)
@@ -1984,15 +1975,18 @@ procedure deferredBody(self: ref Lowering, lm: Lam, b: Block)
 
 { Adds the variables that a `defer` in `ss` uses, or one in the blocks in them. }
 procedure deferredIn(self: Lay, ss: List[Stmt], var ids: Set[Integer])
-    for s in ss do
-        if s is Defer(x) then
-            for e in x.body.asBlock().bodyExprs() do self.namedIn(e, var ids)
-        for b in s.innerBlocks() do self.deferredIn(b.stmts, var ids)
+    var bodies: List[Block] := []
+    bodies.addDeferred(ss)
+    for b in bodies do
+        for e in b.bodyExprs() do self.namedIn(e, var ids)
 
-{ Adds the variables and parameters that `e` names. }
+{ Adds the variables and parameters that `e` names, and those that they are a part of (`is Some(var x)`). }
 procedure namedIn(self: Lay, e: Expr, var ids: Set[Integer])
-    if e is Name(n) and self.refSym(n.span) is Some(sym) and sym.kind in [Kind.VarSym, Kind.ParamSym] then
-        ids.add(sym.id)
+    if e is Name(n) and self.refSym(n.span) is Some(sym) then
+        if sym.kind in [Kind.VarSym, Kind.ParamSym] then
+            ids.add(sym.id)
+        if self.env.inPlace.get(sym.id) is Some(subject) then
+            self.namedIn(subject, var ids)
     if e is Lambda(x) then self.namedIn(x.body, var ids)
     for k in e.exprKids() do self.namedIn(k, var ids)
 
