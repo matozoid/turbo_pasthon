@@ -113,6 +113,9 @@ closed everything once.
   somewhere; on a list as `defer` has, it could run in the wrong order. It costs 11 to 13% in size.
 - **Go on with `calm`** on the branch, with a `defer` that uses the variables themselves and not copies of them.
 - **A feature of the language, as `try` is**, and not a routine of std (Claude's first proposal, `catchPanic(f)`).
+- **At the call, not on a function** (the user asked whether `calm function f()` would be easier). There the function would decide for each caller, also for a test that wants to see the
+  panic, and `calm xs[i]` or a job would need a function of its own. It wouldn't be less work: that is in the cleaning up. For a larger piece of work: `return calm answer(r)` as the
+  only line of a function, with `answer` beside it.
 - **The word is `calm`**, the opposite of a panic (the user's idea). Not `catch`, which sounds as if it belongs with `try` (the user), and which who knows Java would
   write as `try ... catch`. Not `unpanic`, as what was done isn't undone. Who writes `catch` gets an error that names `calm`.
 - **Two kinds stay, with one `Result` for both** (the user asked to bring them together). An `Err` for all would ask a `try` at each `xs[i]`; a `try` that also
