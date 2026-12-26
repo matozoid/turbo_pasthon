@@ -2450,6 +2450,26 @@ let r := run(() => 3 + 4)          { E0300: expected no value (the lambda is a p
 With both there, each lambda without parameters takes the second, in whichever order they are declared, also if a `Result[Integer, String]` is expected. A lambda
 whose body gives a value fits only the first; one that calls a procedure fits only the second (`E0306` with the first alone). 
 
+### #514 Investigate: `Typecheck.pst` and `Lower.pst` in smaller units
+
+compiler · investigation · medium priority · filed 2026-12-26, proposed by Claude, agreed by the user
+
+`compiler/Typecheck.pst` has 13,933 lines and `compiler/Lower.pst` 8,075; together they are 40% of the compiler. The user asked whether agents that each work on one part of the
+code could focus better. A language change goes through most parts of the compiler, so the work stays divided by issue; but smaller units, each with one task, help
+whoever works on it, and make it easier to see what a change can break.
+
+To find out, before anything is moved:
+
+- Which parts can stand on their own. Both files have headed sections, which are a start: in `Typecheck.pst` for example "directives", "resources", "`value()` after a check", "what the
+  variants of a union share", "traits" and "a `ref` that isn't needed"; in `Lower.pst` "conditions", "unions", "text", "calls" and "C's memory".
+- What each of them needs of the others, and what to do where two call each other: the checker of expressions calls itself through almost every form.
+- What has to be exported for it, and whether that stays small. A split that exports most of the state of `TC` or `Lowering` gains little.
+- Which checks between the parts are worth having, as the checker of the IR is between `Lower` and `Machine`.
+- What it does to the time of a build.
+
+The result is a proposal: the units, the order to split them off in, and what stays together. Only routines move; what they do stays the same, so the compiler that is built has to give
+the same programs, byte for byte. Not at the same time as #493, which changes `Lower.pst` a lot.
+
 ## Closed
 
 ### #511 `reversed()`: a loop from the last to the first
