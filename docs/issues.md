@@ -2266,7 +2266,7 @@ Asked for: the list of `completingEntry` for a `textArea`, with the same routine
 `complete:` and `open:`, the selection of a completed part), the list under the area. Or a parameter of `completingEntry`
 that makes it several lines high and wraps. A test as that of `completingEntry`, with a text of more than one line.
 
-Changed 2026-12-27, by the user's rule that a wrapper has what the C library has (docs/spec.md §14.1.1, #524): `Gtk` doesn't get a completing `textArea`. It gets what a program
+Changed 2026-12-27, by the user's rule that a wrapper has what the C library has (docs/spec.md §14.1, #524): `Gtk` doesn't get a completing `textArea`. It gets what a program
 needs to make one, and did makes iD's list in its own code:
 
 - a popover on any widget (`GtkPopover`), which the program opens and closes, and which can leave the focus where it is;
