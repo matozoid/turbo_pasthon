@@ -2272,6 +2272,10 @@ needs to make one, and did makes iD's list in its own code:
 - a popover on any widget (`GtkPopover`), which the program opens and closes, and which can leave the focus where it is;
 - the cursor and the selection of an `entry` and a `textArea`, to read and to set;
 - `entryKeys` and `blockKeys` for a `textArea` too, if they don't work there yet.
+- an event for each change of the text of a `textArea` (`changed` of `GtkTextBuffer`): it gives a `Commit` only when the focus leaves, and a `Key` for Ctrl+Enter;
+- an event for a click in a `textArea`.
+
+The last two are from did, 2026-12-27, which compared iD's `combobox.js` with `Gtk` and says that this is all it needs. did agrees with this and with #524, with a migration note first.
 
 ### #524 The wrappers of C libraries have what the C library has, and no more
 
