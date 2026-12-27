@@ -62,7 +62,8 @@ program RandomPrograms
   for a union in a union, `Ok(Some(b))`, as deep as three, also with a label after them that takes
   the rest, `Ok(b)`. Where they look at a place that can change, some names have `var`, and the
   arm or body changes the variant through them, while the variable of that place doesn't change
-  otherwise (SPEC §7.6). Some arms of `case` expressions and branches of `if` expressions are
+  otherwise (SPEC §7.6). A call gets such a name and an item of the same variable, both with
+  `var`, where the index reads that place. Some arms of `case` expressions and branches of `if` expressions are
   blocks of statements, whose last line gives the value or leaves (SPEC §9.3), and so are the
   bodies of some `for` expressions, or they are a `case`, or an `if` with blocks: their last line
   gives the item, `continue` leaves it out and `break` ends the list (SPEC §9.4). Some lambdas that
@@ -835,11 +836,12 @@ procedure ifBlocks(var self: Maker, depth: Integer, start, ty: String)
 procedure forBlock(var self: Maker, depth: Integer, start, ty: String)
     let item := argsOf(ty)[0]
     let count := self.locals.length()
-    var heads := ""
+    var parts: List[String] := []
     for turn := 0 to self.roll(2) do
         let i := self.newName("i")
-        heads := "{heads}for {i} := {self.roll(5) - 1} to {self.roll(5)} "
+        parts.add("{i} := {self.roll(5) - 1} to {self.roll(5)}")
         self.locals.add(Local(name: i, ty: "Integer", isVar: false))
+    let heads := "for {parts.join(separator: ", ")} "
     inc(var self.inLoop)
     case self.roll(4) of
         0:
@@ -1726,6 +1728,9 @@ procedure statement(var self: Maker, depth: Integer)
     if self.c and self.roll(5) = 0 then
         self.inMemory(depth)
         return
+    if self.nests and self.roll(14) = 0 then
+        self.twoPlaces(depth)
+        return
     if not self.deferred and depth <= BlockMax and self.roll(14) = 0 then
         self.later(depth)
         return
@@ -1783,6 +1788,25 @@ procedure statement(var self: Maker, depth: Integer)
             self.block(depth + 1)
     else if self.inLoop < 2 then
         self.loop(depth, kind)
+
+{ A call that changes two places of one variable: what a `var` label names, and an item of which the
+  index may read that same place (SPEC §6.3). }
+procedure twoPlaces(var self: Maker, depth: Integer)
+    let v := self.newName("v")
+    let b := self.newName("b")
+    let texts := for _ in [1, 2, 3, 4] do self.expr("String", 1)
+    self.line(depth, "var {v} := Held(opt: Some({texts[0]}), xs: [{texts.slice(1).join(separator: ", ")}])")
+    self.line(depth, "if {v}.opt is Some(var {b}) then")
+    for _ in [1, 2, 3].take(1 + self.roll(3)) do
+        let index := self.pick([
+            "{v}.sized() mod 3",
+            "{b}.byteLength() mod 3",
+            "{self.roll(3)}",
+            "if {v}.opt is Some(m) then m.byteLength() mod 3 else 0",
+        ])
+        let item := "var {v}.xs[{index}]"
+        self.line(depth + 1, if self.roll(2) = 0 then "mingled(var {b}, {item})" else "mingled({item}, var {b})")
+    self.line(depth, "h := h + {v}.sized() + {v}.xs.join().byteLength()")
 
 { A `defer`, with what it sees of the variables when it runs. }
 procedure later(var self: Maker, depth: Integer)
@@ -2581,6 +2605,19 @@ const
         procedure changedAll(var x: Duo, n: Integer)
             x.a := x.a + n
             x.xs.add(n)
+
+        type
+            Held = record
+                opt: Option[String]
+                xs: List[String]
+
+        function sized(self: Held): Integer
+            return if self.opt is Some(s) then s.byteLength() + self.xs.length() else 0
+
+        \{ Bounded, as a loop may call it often. }
+        procedure mingled(var x, y: String)
+            x := if x.byteLength() < 40 then "\{x}+\{y}" else y
+            y := "\{y.byteLength()}!"
 
         function changedDuo(var x: Duo, n: Integer, s: String): String
             let old := x.s

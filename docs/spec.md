@@ -4704,8 +4704,7 @@ Calls and loading:
   those need. What they use of other libraries, libc above all, is still loaded at the start. `libm` is added if a part needs
   it. Another library that a part needs has to be one that the program uses.
 - Code that such a part must have run first (`.init`, as in `libcrypto.a`) runs before the program.
-- The errors come when the program is built:
-  - `E0818`: no `external` block of the units in use names the library;
+- `pst check` finds `E0818`: no `external` block of the units in use names the library. The other errors come when the program is built:
   - `E0830`: nothing that the program calls is in it;
   - `E0991`: there is no archive;
   - `E0992`: a part can't be linked, because it has thread-local data or constructors

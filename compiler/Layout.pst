@@ -2288,6 +2288,21 @@ export function countUses(self: Lay, e: Expr, id: Integer): Integer
         n := n + self.countUses(k, id)
     return n
 
+{ The id of the variable that the place `e` is in or is reached from; -1 if it has none. }
+export function rootOf(self: Lay, e: Expr): Integer
+    if e.placeRoot(throughDeref: true) is Name(n) and self.refSym(n.span) is Some(sym) then
+        { The name of a `var` label is in what the label looks at. }
+        if self.env.inPlace.get(sym.id) is Some(subject) then return self.rootOf(subject)
+        return sym.id
+    return -1
+
+{ How often `e` names the variable `root` or a `var` label that is a place in it. }
+function countOf(self: Lay, e: Expr, root: Integer): Integer
+    var n := if e is Name(_) and self.rootOf(e) = root then 1 else 0
+    if e is Lambda(x) then n := self.countOf(x.body, root)
+    for k in e.exprKids() do n := n + self.countOf(k, root)
+    return n
+
 { Whether the routine that `m` calls, if that is known, `keepsApart`. }
 export function staysApart(self: ref Lay, m: Match): Boolean
     if m.sig.kind = "routine" and m.sig.sym is Some(sym) and sym.isRoutineNode() then
@@ -2379,22 +2394,20 @@ function callApart(self: ref Lay, m: Match): Boolean
 export function movable(self: ref Lay, place: Expr, others: List[Expr], types: List[Type], m: Match): Boolean
     if not self.managed(self.typeOfExpr(place)) or self.isCPlace(place) then
         return false
-    var sym: Option[ref Symbol] := None
-    if place.placeRoot(throughDeref: true) is Name(n) then
-        sym := self.refSym(n.span)
-    let target := if sym is Some(v) then v else return false
+    let root := self.rootOf(place)
+    if root < 0 then return false
     let boxes := self.boxesOf(place)
     if boxes.length() > 0 then
         if self.reached(types, boxes) and not self.staysApart(m) then return false
-    let id := target.id
-    if self.countUses(place, id) <> 1 then return false
+    if self.countOf(place, root) <> 1 then return false
     { Another place of the variable may be passed too: `put2(var q.a, var q.b)`. They are
       separate (E0523), so it doesn't see this one empty, as long as it names the
       variable only as its root: an index that reads it (`var q.b[q.a.length()]`, or
-      `var r[q.a.length()]`) could read this place after it was moved out. }
+      `var r[q.a.length()]`) could read this place after it was moved out. A `var` label is
+      a place in that variable, by another name. }
     for o in others do
-        let asRoot := self.countUses(o.placeRoot(throughDeref: true), id)
-        if self.countUses(o, id) > asRoot or self.readsThrough(o, place, inBox: boxes.length() > 0) then
+        let asRoot := self.countOf(o.placeRoot(throughDeref: true), root)
+        if self.countOf(o, root) > asRoot or self.readsThrough(o, place, inBox: boxes.length() > 0) then
             return false
     return true
 
@@ -2426,7 +2439,13 @@ function placePath(self: Lay, e: Expr): List[String]
     var target := r
     var step := ""
     case r of
-        Name(n): return if self.refSym(n.span) is Some(sym) then ["#{sym.id}"] else []
+        Name(n):
+            let sym := if self.refSym(n.span) is Some(found) then found else return []
+            if self.env.inPlace.get(sym.id) is Some(subject) then
+                var inside := self.placePath(subject)
+                inside.add("|")  { as the checker's `placePath` }
+                return inside
+            return ["#{sym.id}"]
         FieldAccess(x):
             target := x.target
             step := x.name.name

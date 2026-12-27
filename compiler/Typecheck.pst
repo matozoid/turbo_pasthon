@@ -4313,6 +4313,40 @@ procedure checkDirectives(self: ref TC, list: List[Directive], target: String)
         for i := 0 to names.length() - 1 do
             if not given[i] and not optional[i] then
                 self.fail(a.span, "E0826", "'{s.name}' needs its argument '{names[i]}'")
+        if linking and target = "unit" and self.home.parsed.file.kind = "program" and a.args.length() = 1 then
+            self.linkNames(a.args[0].value, static: self.c.isSystemDirective(s, name: "linkStatic"))
+
+{ The list `value` of the program's `linkStatic` (if `static`) or `runPath`: E0826 if it isn't written there as
+  strings, and E0818 for a library that no external block of the units in use names for the target. On
+  Windows nothing is linked statically. }
+procedure linkNames(self: ref TC, value: Expr, static: Boolean)
+    let example := if static then "'linkStatic([\"z\"])'" else "'runPath([\"$ORIGIN/lib\"])'"
+    let items := case value.unparen() of
+        ListLit(l): l.items
+        else:
+            if self.types.getOr(value.exprId(), default: noType()).isBuiltin("List") then
+                self.fail(
+                    value.exprSpan(),
+                    "E0826",
+                    "write the {if static then "libraries" else "directories"} as a list of strings: {example}",
+                )
+            return
+    if not static then return
+    var known: Set[String] := []
+    for u in self.home.closure() do
+        for item in u.parsed.file.items do
+            if item is Decl(ExternBlock(b)) then
+                known.add(shortName(b.libraryFor(self.c.target, own: ownTarget(u.path))))
+    for e in items do
+        if e is StringLit(n) then
+            if self.c.target <> "windows" and not (n.value in known) then
+                self.fail(
+                    n.span,
+                    "E0818",
+                    "no unit this program uses declares the library '{n.value}' in an external block",
+                )
+        else if self.fixedValue(e, self.file) then
+            self.fail(e.exprSpan(), "E0826", "write each library as a string: {example}")
 
 { W0804 at each use, outside its own file, of a declaration marked `deprecated`. }
 procedure deprecations(self: Env)

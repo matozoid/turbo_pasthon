@@ -611,42 +611,21 @@ function winLink(self: Em): Built
     return Built(executable: Some(exe), diagnostics: [])
 
 { The libraries the program's `linkStatic` names, each with its archive: library (as its
-  external blocks name it) -> path. E0818 for a name no external block of the units it
-  uses declares, E0830 for one that nothing the program calls is in, E0991 for one
+  external blocks name it) -> path. The checker has seen that it is a list of strings and that each
+  is declared (`linkNames`). E0830 for one that nothing the program calls is in, E0991 for one
   without an archive. }
 function staticLibraries(self: Em): Map[String, Path]
     var out: Map[String, Path] := [:]
     for d in self.l.main.parsed.file.directives do
         if self.env.c.directiveIs(self.l.main.path, d, name: "linkStatic") and d.args.length() = 1 then
-            var names: List[StringLit] := []
-            case d.args[0].value of
-                ListLit(l):
-                    for it in l.items do
-                        if it.itemExpr() is StringLit(sl) then
-                            names.add(sl)
-                        else
-                            self.staticError(
-                                it.itemExpr().exprSpan(),
-                                "write each library as a string: 'linkStatic([\"z\"])'",
-                                code: "E0826",
-                            )
-                else:
-                    self.staticError(
-                        d.args[0].value.exprSpan(),
-                        "write the libraries as a list of strings: 'linkStatic([\"z\"])'",
-                        code: "E0826",
-                    )
-            for n in names do
+            let items := if d.args[0].value is ListLit(l) then l.items else []
+            for it in items do
+                let n := if it.itemExpr() is StringLit(sl) then sl else continue
                 var lib := ""
                 for _, l in self.l.library do
                     if shortName(l) = n.value then
                         lib := l
-                if lib = "" then
-                    self.staticError(
-                        n.span,
-                        "no unit this program uses declares the library '{n.value}' in an external block",
-                    )
-                else if not (lib in self.l.needed) then
+                if not (lib in self.l.needed) then
                     { A test build leaves out the program's own statements, which may be
                       what calls it (#164): there it is only not linked. }
                     if not self.tests then
@@ -667,7 +646,7 @@ function staticLibraries(self: Em): Map[String, Path]
                             )
     return out
 
-procedure staticError(self: Em, span: Span, message: String, code: String := "E0818")
+procedure staticError(self: Em, span: Span, message: String, code: String)
     self.l.diagnostics.add(Diagnostic(
         file: self.l.main.path,
         span: span,
@@ -688,23 +667,9 @@ function runPathOf(self: Em): String
     var dirs: List[String] := []
     for d in self.l.main.parsed.file.directives do
         if self.env.c.directiveIs(self.l.main.path, d, name: "runPath") and d.args.length() = 1 then
-            case d.args[0].value of
-                ListLit(l):
-                    for it in l.items do
-                        if self.fixedText(it.itemExpr(), file: self.l.main.path) is Some(dir) then
-                            dirs.add(dir)
-                        else
-                            self.staticError(
-                                it.itemExpr().exprSpan(),
-                                "write each directory as a string or a constant holding one: 'runPath([\"$ORIGIN/lib\"])'",
-                                code: "E0826",
-                            )
-                else:
-                    self.staticError(
-                        d.args[0].value.exprSpan(),
-                        "write the directories as a list of strings: 'runPath([\"$ORIGIN/lib\"])'",
-                        code: "E0826",
-                    )
+            if d.args[0].value is ListLit(l) then  { of strings: the checker has seen that }
+                for it in l.items do
+                    if self.fixedText(it.itemExpr(), file: self.l.main.path) is Some(dir) then dirs.add(dir)
     return dirs.join(separator: ":")
 
 { A static library that can't be linked: at the program's `linkStatic`. }

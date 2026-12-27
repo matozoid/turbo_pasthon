@@ -2540,7 +2540,9 @@ function staticTarget(var self: Resolver, e: Expr): Option[ref Symbol]
 procedure push(var self: Resolver)
     self.scopes.add([:])
 
-procedure pop(var self: Resolver)
+{ Ends the scope of the names defined since `push`, which was `span`. }
+procedure pop(var self: Resolver, span: Span)
+    for _, sym in self.scopes[self.scopes.length() - 1] do sym.scope := Some(span)
     self.scopes.removeLast()
 
 procedure define(
@@ -2788,7 +2790,7 @@ procedure routine(var self: Resolver, rt: Routine)
         self.expr(e)
     self.push()
     self.stmts(rt.body.stmts)
-    self.pop()
+    self.pop(rt.body.span)
     self.endCtx()
     self.popTypeParams()
 
@@ -2808,7 +2810,7 @@ procedure stmts(var self: Resolver, ss: List[Stmt])
 procedure block(var self: Resolver, b: Block)
     self.push()
     self.stmts(b.stmts)
-    self.pop()
+    self.pop(b.span)
 
 procedure armBody(var self: Resolver, body: ArmBody)
     self.push()
@@ -2817,7 +2819,12 @@ procedure armBody(var self: Resolver, body: ArmBody)
             self.stmts(b.stmts)
         Stmt(s):
             self.stmt(s)
-    self.pop()
+    self.pop(body.bodySpan())
+
+function bodySpan(self: ArmBody): Span
+    return case self of
+        Block(b): b.span
+        Stmt(s): s.stmtSpan()
 
 procedure optExpr(var self: Resolver, e: Option[Expr])
     if e is Some(x) then
@@ -2857,40 +2864,40 @@ procedure stmt(var self: Resolver, s: Stmt)
                 self.push()  { the names a condition's `is` binds, seen in its branch only }
                 self.cond(b.cond)
                 self.block(b.body)
-                self.pop()
+                self.pop(b.body.span)
             if i.elseBody is Some(b) then
                 self.block(b)
         While(w):
             self.push()
             self.cond(w.cond)
             self.block(w.body)
-            self.pop()
+            self.pop(w.body.span)
         Repeat(rp):
             self.push()  { the condition sees the body's variables }
             self.stmts(rp.body.stmts)
             self.expr(rp.cond)
-            self.pop()
+            self.pop(rp.span)
         ForRange(f):
             self.expr(f.start)
             self.expr(f.stop)
             self.push()
             self.define(Kind.LoopVar, f.variable, node: f)
             self.stmts(f.body.stmts)
-            self.pop()
+            self.pop(f.body.span)
         ForIn(f):
             self.expr(f.iterable)
             self.push()
             for v in f.vars do
                 self.define(Kind.LoopVar, v, node: f, unusedFix: Some(v.span))
             self.stmts(f.body.stmts)
-            self.pop()
+            self.pop(f.body.span)
         Case(cs):
             self.expr(cs.subject)
             for arm in cs.arms do
                 self.push()
                 self.labels(arm.labels)
                 self.armBody(arm.body)
-                self.pop()
+                self.pop(arm.body.bodySpan())
         Defer(d):
             self.armBody(d.body)
         Return(rt):
@@ -3038,7 +3045,7 @@ procedure expr(var self: Resolver, e: Expr)
                 self.cond(b.cond)
                 self.expr(b.value)
                 if self.hasCtx then
-                    self.pop()
+                    self.pop(b.value.exprSpan())
             if i.hasElse then
                 self.expr(i.elseValue)
         IsExpr(x):
@@ -3052,13 +3059,13 @@ procedure expr(var self: Resolver, e: Expr)
             self.push()
             self.stmts(x.body.stmts)
             self.expr(x.value)
-            self.pop()
+            self.pop(x.span)
         Lambda(l):
             self.push()
             for prm in l.params do
                 self.define(Kind.ParamSym, prm.name, node: prm)
             self.cond(l.body)
-            self.pop()
+            self.pop(l.body.exprSpan())
         CaseExpr(ce):
             self.expr(ce.subject)
             for arm in ce.arms do
@@ -3067,7 +3074,7 @@ procedure expr(var self: Resolver, e: Expr)
                 self.labels(arm.labels)
                 self.expr(arm.value)
                 if self.hasCtx then
-                    self.pop()
+                    self.pop(arm.value.exprSpan())
         else:
             pass
 

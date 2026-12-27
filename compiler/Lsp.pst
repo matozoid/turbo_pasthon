@@ -1292,21 +1292,20 @@ procedure members(var self: Completions, a: Analysis, path: String, receiver: re
         if sym.takesThis() and not (changes and fixed) then
             self.offer(a, sym: sym, rank: "1", called: true)
 
-{ Names at the position: the locals declared before it in the same routine (or main
-  body), the document's own top-level names, the exports of the units it uses, and
+{ Names at the position, where a word is typed from `start` on: the locals declared before it that are known there, the document's own top-level names, the exports of the units it uses, and
   keywords. }
-procedure names(var self: Completions, a: Analysis, path: String, offset: Integer)
-    let inside := a.enclosingRoutine(path, offset: offset)
+procedure names(var self: Completions, a: Analysis, path: String, t: Text, start: Integer)
+    let inside := a.enclosingRoutine(path, offset: start)
     var locals: List[ref Symbol] := []
     for r in a.checked.resolved.checker.index.refs do
-        if r.isDef and r.file = path and r.targets.length() = 1 and r.targets[0].kind.isLocal() and r.span.end <= offset then
+        if r.isDef and r.file = path and r.targets.length() = 1 and r.targets[0].kind.isLocal() and r.span.end <= start then
             let here := a.enclosingRoutine(path, offset: r.span.start)
             let same := (here is None and inside is None) or (
                 here is Some(_)
                 and inside is Some(_)
                 and here.value().start = inside.value().start
             )
-            if same then
+            if same and r.targets[0].isKnownAt(t, start) then
                 locals.add(r.targets[0])
     var i := locals.length() - 1
     while i >= 0 do
@@ -1334,6 +1333,15 @@ procedure names(var self: Completions, a: Analysis, path: String, offset: Intege
                 detail: "",
                 sortText: "3{word}",
             ))
+
+{ Whether the scope of the local `self` reaches `at` in `t`: `at` is in the block, or on a new line that follows it
+  and isn't less indented, so that what is typed there goes on with the block. }
+function isKnownAt(self: Symbol, t: Text, at: Integer): Boolean
+    let scope := if self.scope is Some(s) then s else return true
+    if at <= scope.end or scope.end <= scope.start then return true
+    for i := scope.end to at - 1 do
+        if t.chars[i] <> ' ' and t.chars[i] <> '\n' then return false
+    return t.span(at, end: at).col >= scope.col
 
 { The labels that fit where a `case` label or the variant after `is` is typed, at
   `start`: the variants or members of the matched type, also of units the document doesn't
@@ -1554,7 +1562,7 @@ export function completionsAt(self: Server, path: String, line, col: Integer): L
     else
         let a := self.analyze(path)
         c.labelNames(a, path: path, t: t, start: start)
-        c.names(a, path: path, offset: offset)
+        c.names(a, path: path, t: t, start: start)
     return c.items
 
 { Whether `self` can be part of a name. }
