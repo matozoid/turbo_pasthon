@@ -2024,13 +2024,6 @@ The rest of that list waits, as decided there, until a program asks for one of t
 `tools/UnicodeTables.pst` reads the files of the Unicode Character Database; each of these needs others of them, and UTS #39
 and UTS #10 have files outside it.
 
-### #480 After the next release: `try` of an `Option` in the tests of std and Json
-
-cleanup · filed 2026-12-25, from #478
-
-v0.21 refuses `try` of an `Option` in a test (`E0508`), and it builds the compiler with the units of std and `lib/json/Json.pst` that that
-uses. So their tests keep `let x := ....value()` until the release after it.
-
 ### #483 After the next release: `W0815` for resource records, and `self: File` in std
 
 compiler · std · cleanup · filed 2026-12-25, from #328
@@ -2250,13 +2243,6 @@ last first, while its variables are still there. Two ways, which add to each oth
 each program that is compiled, that each way out of a block takes off the list what was put on it, as the checker of the IR does for owned values. The second first: it finds faults in
 the compiler too. For `destroy` the trial has such a check: that each owned value is where the table says. It finds the fault that crashed the compiler on `halt`.
 
-### #504 After the next release: the comma in the compiler's own `for` expressions, and `W0825` an error
-
-cleanup · filed 2026-12-26, from #488
-
-v0.21 doesn't read `for p in paths, o in ...`, and it builds the compiler. So `select` in compiler/Link.pst fills its list with a loop and `append` until the release after it. When no program in use has the old form any more,
-`W0825` becomes an error.
-
 ### #505 Investigate: how a modern network stack is designed, with a fresh view
 
 library · design · medium priority · filed 2026-12-26, from the user
@@ -2290,26 +2276,6 @@ Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#
 2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
 user has read it.
 
-### #508 `Deque` and `PriorityQueue`: no division for a place, and no swaps
-
-std · speed · low priority · filed 2026-12-26, from #138
-
-`Deque` finds each place with `mod`, a division, where Java's `ArrayDeque` compares and subtracts. `PriorityQueue` swaps an element at each
-level, where moving the others up and putting it down once is enough. In ns an element, with 1,000 elements unless said:
-
-| | now | changed | Java |
-|---|---|---|---|
-| `Deque`: `popFront` and `pushBack` | 15.2 | 10.4 | 7.5 |
-| `Deque`: a loop over it | 5.7 | 3.9 | 1.2 |
-| `PriorityQueue`: push all, pop all | 176 | 143 | 128 |
-| the same, 1,000,000 | 379 | 311 | 1,008 |
-| the same, records with a `less` of one's own | 221 | 159 | 132 |
-
-It is no more code than now. Patch: `trials/138/138-deque-heap.patch` on the branch `collections-trial`, std only; the tests of both units pass. Best done together with the `Deque` that keeps its
-elements. Low, as only the example Runner has one of the two.
-
-2026-12-26: the `Deque` part is done with #506, in another form than the patch. The `PriorityQueue` part is left.
-
 ### #514 Investigate: `Typecheck.pst` and `Lower.pst` in smaller units
 
 compiler · investigation · medium priority · filed 2026-12-26, proposed by Claude, agreed by the user
@@ -2330,7 +2296,54 @@ To find out, before anything is moved:
 The result is a proposal: the units, the order to split them off in, and what stays together. Only routines move; what they do stays the same, so the compiler that is built has to give
 the same programs, byte for byte. Not at the same time as #493, which changes `Lower.pst` a lot.
 
+### #521 `W0825` an error, once no program in use has the old form
+
+cleanup · filed 2026-12-27, from #504
+
+The parts of a `for` expression have a comma between them since v0.22 (#488); a `for` in its place is `W0825`, with a fix. It becomes an error when no program in use has it. On 2026-12-27 that is one place: `src/util/UtilArray.pst`, line 49,
+in did. The other four (lindeboom, widgetlink, tweedehands-zoeker, deflower) have none.
+
 ## Closed
+
+### #504 After the next release: the comma in the compiler's own `for` expressions, and `W0825` an error
+
+cleanup · filed 2026-12-26, from #488 · closed 2026-12-27
+
+v0.21 doesn't read `for p in paths, o in ...`, and it builds the compiler. So `select` in compiler/Link.pst fills its list with a loop and `append` until the release after it. When no program in use has the old form any more,
+`W0825` becomes an error.
+
+Done 2026-12-27, the first half: `select` in compiler/Link.pst has the comma. A program in use still has the old form, so the second half is #521.
+
+### #480 After the next release: `try` of an `Option` in the tests of std and Json
+
+cleanup · filed 2026-12-25, from #478 · closed 2026-12-27
+
+v0.21 refuses `try` of an `Option` in a test (`E0508`), and it builds the compiler with the units of std and `lib/json/Json.pst` that that
+uses. So their tests keep `let x := ....value()` until the release after it.
+
+Done 2026-12-27, as v0.22 takes `try` of an `Option` in a test: each `let` in a test of std, lib and the examples whose whole value was `....value()`. An `assert` about a part of it keeps `value()`, which reads better there.
+
+### #508 `Deque` and `PriorityQueue`: no division for a place, and no swaps
+
+std · speed · low priority · filed 2026-12-26, from #138 · closed 2026-12-27
+
+`Deque` finds each place with `mod`, a division, where Java's `ArrayDeque` compares and subtracts. `PriorityQueue` swaps an element at each
+level, where moving the others up and putting it down once is enough. In ns an element, with 1,000 elements unless said:
+
+| | now | changed | Java |
+|---|---|---|---|
+| `Deque`: `popFront` and `pushBack` | 15.2 | 10.4 | 7.5 |
+| `Deque`: a loop over it | 5.7 | 3.9 | 1.2 |
+| `PriorityQueue`: push all, pop all | 176 | 143 | 128 |
+| the same, 1,000,000 | 379 | 311 | 1,008 |
+| the same, records with a `less` of one's own | 221 | 159 | 132 |
+
+It is no more code than now. Patch: `trials/138/138-deque-heap.patch` on the branch `collections-trial`, std only; the tests of both units pass. Best done together with the `Deque` that keeps its
+elements. Low, as only the example Runner has one of the two.
+
+2026-12-26: the `Deque` part is done with #506, in another form than the patch. The `PriorityQueue` part is left.
+
+Done 2026-12-27, the `PriorityQueue` part, from the patch: pushing 1,000 integers and taking them out again takes 30% less time. Equal elements come out in the same order as before, compared for 40 mixed runs.
 
 ### #520 Investigate: check only what an edit touched, for the language server
 
