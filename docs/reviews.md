@@ -94,7 +94,7 @@ A check has these lines:
   name those apart, for an issue "After the next release". The programs of others (did, lindeboom, ...). For each finding the report shows the lines as they are and as they would be, checked with `pst check`
   in the scratchpad. The same finding in many places is one, with the number of places and a pattern to find them; if the compiler could name it for sure, that is a proposal for a warning with a fix
 - **When**: after a release, as the compiler's own code can use the newer forms then
-- **Last**: never
+- **Last**: 2026-12-27, 8e9f140b, #533 and #534
 
 ## programs
 

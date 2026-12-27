@@ -177,6 +177,12 @@ type
         deflater: ref Deflater
         closed: Boolean
 
+type
+    { What a step of inflating ends in: go on, more input is needed, the member ended,
+      the data is invalid (the message is the inflater's `failure`), or the output
+      passed the largest size. }
+    Step = (Going, NeedInput, MemberEnd, Failed, TooLarge)
+
 const
     ChunkSize = 65536
     { What back references reach: 32 KiB, and lengths of 3 to 258 bytes. }
@@ -208,15 +214,6 @@ const
     { The bits that index the root tables of literals and lengths, and of distances. }
     LitRoot = 10
     DistRoot = 8
-
-    { What a step of inflating ends in: go on, more input is needed, the member ended,
-      the data is invalid (the message is the inflater's `failure`), or the output
-      passed the largest size. }
-    Going = 0
-    NeedInput = 1
-    MemberEnd = 2
-    Failed = 3
-    TooLarge = 4
 
     { RFC 1951 §3.2.5: the lengths of symbols 257 to 285 and the distances of codes 0 to
       29, each a base and a number of extra bits. }
@@ -531,22 +528,22 @@ procedure startMember(var self: Inflater)
     self.sum := 0
     self.size := 0
 
-function fail(var self: Inflater, message: String): Integer
+function fail(var self: Inflater, message: String): Step
     self.failure := message
-    return Failed
+    return Step.Failed
 
 { Reads the header of a member (RFC 1950 §2.2, RFC 1952 §2.3), which starts at a byte. }
-function readHeader(var self: Inflater): Integer
+function readHeader(var self: Inflater): Step
     let input := self.reader.input
     let p := self.reader.at
     let n := input.length() - p
     if self.member = Format.Detect then
         if n < 2 then
-            return NeedInput
+            return Step.NeedInput
         self.member := if input[p] = $1F and input[p + 1] = $8B then Format.Gzip else Format.Zlib
     if self.member = Format.Zlib then
         if n < 2 then
-            return NeedInput
+            return Step.NeedInput
         let cmf := Integer(input[p])
         let flg := Integer(input[p + 1])
         if (cmf shl 8 or flg) mod 31 <> 0 then
@@ -560,12 +557,12 @@ function readHeader(var self: Inflater): Integer
         self.reader.at := p + 2
         self.sum := 1
         self.mode := Mode.Blocks
-        return Going
+        return Step.Going
     { gzip }
     if (n >= 1 and input[p] <> $1F) or (n >= 2 and input[p + 1] <> $8B) then
         return self.fail("incorrect header check")
     if n < 10 then
-        return NeedInput
+        return Step.NeedInput
     if input[p + 2] <> 8 then
         return self.fail("unknown compression method")
     let flags := Integer(input[p + 3])
@@ -575,20 +572,20 @@ function readHeader(var self: Inflater): Integer
     let end := input.length()
     if (flags and 4) <> 0 then
         if q + 2 > end then
-            return NeedInput
+            return Step.NeedInput
         q := q + 2 + (Integer(input[q]) or Integer(input[q + 1]) shl 8)
         if q > end then
-            return NeedInput
+            return Step.NeedInput
     for flag in [8, 16] do
         if (flags and flag) <> 0 then
             while q < end and input[q] <> 0 do
                 inc(var q)
             if q = end then
-                return NeedInput
+                return Step.NeedInput
             inc(var q)
     if (flags and 2) <> 0 then
         if q + 2 > end then
-            return NeedInput
+            return Step.NeedInput
         let crc := crcOf(Mask32, input, from: p, past: q) xor Mask32
         if (crc and $FFFF) <> (Integer(input[q]) or Integer(input[q + 1]) shl 8) then
             return self.fail("header crc mismatch")
@@ -596,21 +593,21 @@ function readHeader(var self: Inflater): Integer
     self.reader.at := q
     self.sum := Mask32
     self.mode := Mode.Blocks
-    return Going
+    return Step.Going
 
 { Reads the header of a block (RFC 1951 §3.2.3), and for a dynamic one its codes
   (§3.2.7). Nothing is taken from the input unless the whole header is there. }
-function readBlock(var self: Inflater): Integer
+function readBlock(var self: Inflater): Step
     var r := self.reader
     if not r.have(3) then
-        return NeedInput
+        return Step.NeedInput
     let last := r.take(1) = 1
     let kind := r.take(2)
     if kind = 0 then
         r.alignBytes()
         let p := r.at
         if r.input.length() - p < 4 then
-            return NeedInput
+            return Step.NeedInput
         let len := Integer(r.input[p]) or Integer(r.input[p + 1]) shl 8
         let nlen := Integer(r.input[p + 2]) or Integer(r.input[p + 3]) shl 8
         if len <> (nlen xor $FFFF) then
@@ -623,7 +620,7 @@ function readBlock(var self: Inflater): Integer
         self.mode := Mode.Codes
     else if kind = 2 then
         if not r.have(14) then
-            return NeedInput
+            return Step.NeedInput
         let nlit := r.take(5) + 257
         let ndist := r.take(5) + 1
         let ncode := r.take(4) + 4
@@ -632,7 +629,7 @@ function readBlock(var self: Inflater): Integer
         var lengths := [0].repeated(count: 19)
         for k := 0 to ncode - 1 do
             if not r.have(3) then
-                return NeedInput
+                return Step.NeedInput
             lengths[CodeLengthOrder[k]] := r.take(3)
         var table: List[Integer] := []
         if not table.buildTable(lengths, 0, 19, info: CodeLengthInfo, root: 7) then
@@ -642,7 +639,7 @@ function readBlock(var self: Inflater): Integer
         while lengths.length() < total do
             let s := r.symbol(table, root: 7)
             if s = -1 then
-                return NeedInput
+                return Step.NeedInput
             if s = -2 then
                 return self.fail("invalid code lengths set")
             if s < 16 then
@@ -654,16 +651,16 @@ function readBlock(var self: Inflater): Integer
                 if lengths.length() = 0 then
                     return self.fail("invalid bit length times")
                 if not r.have(2) then
-                    return NeedInput
+                    return Step.NeedInput
                 value := lengths[lengths.length() - 1]
                 times := 3 + r.take(2)
             else if s = 17 then
                 if not r.have(3) then
-                    return NeedInput
+                    return Step.NeedInput
                 times := 3 + r.take(3)
             else
                 if not r.have(7) then
-                    return NeedInput
+                    return Step.NeedInput
                 times := 11 + r.take(7)
             if lengths.length() + times > total then
                 return self.fail("invalid bit length times")
@@ -681,10 +678,10 @@ function readBlock(var self: Inflater): Integer
         return self.fail("invalid block type")
     self.last := last
     self.reader := r
-    return Going
+    return Step.Going
 
 { Copies what the input has of a stored block. }
-function copyStored(var self: Inflater, var out: List[Byte]): Integer
+function copyStored(var self: Inflater, var out: List[Byte]): Step
     let input := self.reader.input
     let at := self.reader.at
     let n := min(self.left, input.length() - at)
@@ -693,14 +690,14 @@ function copyStored(var self: Inflater, var out: List[Byte]): Integer
     self.reader.at := at + n
     dec(var self.left, n)
     if self.left > 0 then
-        return NeedInput
+        return Step.NeedInput
     self.mode := Mode.Blocks
-    return Going
+    return Step.Going
 
 { Decodes the symbols of a Huffman coded block into `out` until its end, the end of
   the input, or `out` growing past `stop` bytes. A symbol whose bits aren't all there
   yet is left for the next input. }
-function decodeCodes(var self: Inflater, var out: List[Byte], stop: Integer): Integer
+function decodeCodes(var self: Inflater, var out: List[Byte], stop: Integer): Step
     let input := self.reader.input
     let inEnd := input.length()
     let lit := if self.fixed then FixedLit else self.lit
@@ -709,7 +706,7 @@ function decodeCodes(var self: Inflater, var out: List[Byte], stop: Integer): In
     var at := self.reader.at
     var bits := self.reader.bits
     var count := self.reader.count
-    var status := NeedInput
+    var status := Step.NeedInput
     while out.length() <= stop do
         { 48 bits hold any symbol: a length code and its extra bits, and a distance
           code and its extra bits. }
@@ -733,7 +730,7 @@ function decodeCodes(var self: Inflater, var out: List[Byte], stop: Integer): In
             bits := bits shr n
             dec(var count, n)
             self.mode := Mode.Blocks
-            status := Going
+            status := Step.Going
             break
         if kind = Invalid then
             status := self.fail("invalid literal/length code")
@@ -765,8 +762,8 @@ function decodeCodes(var self: Inflater, var out: List[Byte], stop: Integer): In
         count := rest - dn - dextra
         for k := from to from + len - 1 do
             out.add(out[k])
-    if out.length() > stop and status = NeedInput then
-        status := TooLarge
+    if out.length() > stop and status = Step.NeedInput then
+        status := Step.TooLarge
     self.reader.at := at
     self.reader.bits := bits
     self.reader.count := count
@@ -781,12 +778,12 @@ procedure check(var self: Inflater, out: List[Byte], from, past: Integer)
     inc(var self.size, past - from)
 
 { Reads the trailer of a member (RFC 1950 §2.2, RFC 1952 §2.3) and checks it. }
-function readTrailer(var self: Inflater): Integer
+function readTrailer(var self: Inflater): Step
     let input := self.reader.input
     let p := self.reader.at
     if self.member = Format.Zlib then
         if input.length() - p < 4 then
-            return NeedInput
+            return Step.NeedInput
         var v := 0
         for k := 0 to 3 do
             v := v shl 8 or Integer(input[p + k])
@@ -795,7 +792,7 @@ function readTrailer(var self: Inflater): Integer
         self.reader.at := p + 4
     else if self.member = Format.Gzip then
         if input.length() - p < 8 then
-            return NeedInput
+            return Step.NeedInput
         var crc := 0
         var size := 0
         for k := 3 downto 0 do
@@ -807,13 +804,13 @@ function readTrailer(var self: Inflater): Integer
             return self.fail("incorrect length check")
         self.reader.at := p + 8
     self.mode := Mode.Done
-    return Going
+    return Step.Going
 
 { Inflates what the input has into `out`, up to the end of the member. `from` is where
   the bytes of `out` not in the check yet start. }
-function inflateSome(var self: Inflater, var out: List[Byte], var from: Integer, stop: Integer): Integer
+function inflateSome(var self: Inflater, var out: List[Byte], var from: Integer, stop: Integer): Step
     while true do
-        var status := Going
+        var status := Step.Going
         case self.mode of
             Header:
                 status := self.readHeader()
@@ -828,16 +825,16 @@ function inflateSome(var self: Inflater, var out: List[Byte], var from: Integer,
             Stored:
                 status := self.copyStored(var out)
                 if out.length() > stop then
-                    status := TooLarge
+                    status := Step.TooLarge
             Codes:
                 status := self.decodeCodes(var out, stop)
             Trailer:
                 status := self.readTrailer()
             Done:
-                return MemberEnd
-        if status <> Going then
+                return Step.MemberEnd
+        if status <> Step.Going then
             return status
-    return Going
+    return Step.Going
 
 { A compressor. `level` is 0 (none) to 9 (smallest). }
 export function deflater(
@@ -1466,13 +1463,13 @@ export function update(var self: Inflater, data: List[Byte]): Result[List[Byte],
     let stop := if self.maxSize is Some(most) then kept + most - self.produced else $7FFFFFFFFFFFFFFF
     while true do
         let status := self.inflateSome(var out, from: var from, stop: stop)
-        if status = NeedInput then
+        if status = Step.NeedInput then
             self.reader.giveBack()
             self.check(out, from, past: out.length())
             break
-        if status = Failed then
+        if status = Step.Failed then
             return Err(self.failure)
-        if status = TooLarge then
+        if status = Step.TooLarge then
             self.failure := tooLarge(self.maxSize.value())
             return Err(self.failure)
         { The end of a member: what follows is the next one, or the end. }

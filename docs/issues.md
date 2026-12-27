@@ -2305,7 +2305,38 @@ values and `defer`s now. docs/verification.md says why this rule is the next one
 
 How hard it is isn't known: two loads can reach the same place by different ways, `m["a"]` and `m[k]`, and the checker has to know which can be the same.
 
+### #533 Our own code writes by hand what a feature does better: the first review
+
+compiler, std, lib, tools · review · filed 2026-12-27, from the check `own-features` of docs/reviews.md
+
+The two faults it found are #534. These better forms are done, 2026-12-27: how a step of `Zlib` ends is an enum and no number (as fast as before), `any` in place of a flag and a loop (`Csv`, `Rename`, `Resolve`, `Layout`),
+and `add` in place of a new set each time in `Pst.pst`.
+
+Left, the largest gain first:
+
+- **A text says which kind something is.** `Sig.kind`, `TypeInfo.kind`, `CaseInfo.kind`, `Fixed.kind` and `Lit.kind` in `CheckTypes.pst`, `SourceFile.kind` in `Ast.pst`, `OpStub.kind` in `Layout.pst`, `Parent.kind` in `Resources.pst` and
+  `Fixup.kind` in `X86.pst`: some 160 comparisons with a text. With an enum a typing error doesn't compile, and a `case` has to be complete. One type at a time.
+- **A chain of `if x = A` where `case` fits**: some 30 of four or more, such as `Parser.pst` (the name of a token), `AsmDump.pst`, `Sqlite.pst`, `Xml.pst` and `Mvt.pst`.
+- **`Err(e): return Err(e)` where `try` does it**: some 25 places, nearly all in `Mcp.pst`, `Query.pst` and `Resolve.pst`.
+- **`calm` in `pst lsp` and in the example wiki**: a panic ends these too, but what answers a request changes a `var`, which `calm` refuses (`E0341`). It needs a small design.
+- **`free` on each way out, where one `defer` does**: `IO.readln`, `IO.read`, `Files.read`, `realPath`, `Net.readAll`, `Sources.wait`, `LibArchive.readData`. No leak on a `return` or `try`; a panic that `calm` catches leaks there.
+
+For the user, as they are new or wider warnings:
+
+- A warning with a fix for a `case` that has only `Ok(x): x` and `Err(e): return Err(e)`: write `try`.
+- `W0806` (a loop that only fills a list) says nothing of an `if` inside two loops, nor of a block whose last line is `if c then xs.add(e)`: some 16 places in our own code. The comma form reads well for the first.
+
+Not a fault: `for i := 0 to xs.length() - 1`, some 190 times. `xs.indexed()` reads better, but the reviewer measured it as 2 to 3 times as slow over integers in a release build. That is worth a look by itself.
+
 ## Closed
+
+### #534 A panic in one tool ended `pst mcp`, and tools named a file twice
+
+compiler, tools · bug · filed and closed 2026-12-27, from #533
+
+- `pst mcp` called each tool without `calm`, so that a bug in one ended the server, and the program that used it got no answer any more. Now the answer is the error `a bug in pst: ` with the panic, and the server goes on. No real panic is
+  known. Checked with a compiler that had an index error put into `pst_units`: that call gets the error, and the next `ping` its answer.
+- `ApplyFixes`, `Rename`, `HtmlEntities` and `UnicodeTables` put the name of the file before an error of `open`, which has it already. They, and six places in the compiler, read a file by hand; now by `readText`.
 
 ### #52 `Postgres`: a PostgreSQL client, on libpq
 
