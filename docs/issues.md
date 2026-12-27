@@ -2251,6 +2251,20 @@ compiler · request · waits for the user's decision · filed 2026-12-27, from #
 Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`NeedlessRefs`, `Resources`, `Exposure`) and step 2 (`CheckTypes`), and then to look whether it helped before step 3, which cuts the circle of
 types and expressions in two.
 
+### #523 Gtk: `completingEntry`'s list for a `textArea`
+
+lib · request · high priority · filed 2026-12-27, from did (its #122)
+
+iD's changeset editor hangs its combobox on the comment's `textarea` (changeset_editor.js: `uiCombobox(context, 'comment')`
+on `.form-field-comment textarea`): the user's recent changeset comments are offered as one types, filtered and completed
+inline as in any other combobox. did ports combobox.js on `completingEntry` (`setSuggestions`, the `Highlight`, `Commit`,
+`Click` and `Cancel` events), but the comment is a `textArea` (several lines, wrapped), and there is nothing like it for one:
+did offers the comments in a popover button under the field for now.
+
+Asked for: the list of `completingEntry` for a `textArea`, with the same routines and events (`setSuggestions` with
+`complete:` and `open:`, the selection of a completed part), the list under the area. Or a parameter of `completingEntry`
+that makes it several lines high and wraps. A test as that of `completingEntry`, with a text of more than one line.
+
 ## Closed
 
 ### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
