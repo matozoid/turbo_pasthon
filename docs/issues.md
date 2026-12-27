@@ -241,6 +241,8 @@ For each: how a plugin is found and loaded, what API the editor offers it (a tra
 plugin implements, events it subscribes to), how versions of that API are kept apart,
 what a plugin may touch, and whether it can be reloaded without restarting the editor.
 
+**Decided by the user, 2026-12-27:** what loads code into a running program is built once, for plugins and for the REPL (#526).
+
 ### #140 `Ini`: reading and writing INI files
 
 library · request · low priority · reported 2026-12-14, from the user
@@ -2285,13 +2287,6 @@ Doubtful, to look at one by one:
 
 `Curl`, `Icu`, `Pcre2`, `Sqlite`, `LibArchive`, `Gexiv2`, `GeoClue`, `Glib` with `GObject` and `Gio`, `Gdk`, `GdkPixbuf`, `Rsvg` and `Collation` follow the rule.
 
-### #525 `LibSecret`: `lookup` gives `None` when the keyring fails
-
-lib · bug · filed 2026-12-27, from the scan for #524
-
-`lookup(schema, key, value)` gives an `Option[String]`. When libsecret fails, as with a locked keyring or without a service, it frees the error and gives `None`, as if there is no such secret. `store` and `clear` give an `Err`.
-It should be a `Result[Option[String], String]`. That breaks its callers, so it needs a migration note.
-
 ### #526 A REPL: an interactive shell to try out Pasthon
 
 tooling · request · filed 2026-12-27, asked by the user
@@ -2316,6 +2311,8 @@ How it could work:
 
 Claude's advice: begin with 1, as it needs nothing new from the compiler, and do only the new line where that can be seen to be enough: a line without `var`, files or input in what stands before it is the common case when trying
 out syntax. To decide first: whether doing earlier lines again is acceptable.
+
+**Decided by the user, 2026-12-27:** way 2, each line runs once, and it is built together with plugins (#139), which need the loading of code too.
 
 To be used by people, so it is tried by people: the user first. Line editing with history isn't in std; `Prompts` has the parts for a line of text.
 
@@ -2366,6 +2363,15 @@ always (421 of 474), so new programs follow the guide; most others are older or 
 **Open:** a maker for JSON objects, `self` in the older programs, and the trial with an AI that doesn't know the new routines (rule 4 of docs/language-changes.md).
 
 ## Closed
+
+### #525 `LibSecret`: `lookup` gives `None` when the keyring fails
+
+lib · bug · filed 2026-12-27, from the scan for #524 · closed 2026-12-27
+
+`lookup(schema, key, value)` gives an `Option[String]`. When libsecret fails, as with a locked keyring or without a service, it frees the error and gives `None`, as if there is no such secret. `store` and `clear` give an `Err`.
+It should be a `Result[Option[String], String]`. That breaks its callers, so it needs a migration note.
+
+**Done**, with the user's yes. The test in the unit asks it with and without a keyring. docs/renames-v0.23.md has the note.
 
 ### #521 `W0825` an error, once no program in use has the old form
 

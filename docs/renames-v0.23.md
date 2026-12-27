@@ -42,6 +42,8 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
 
 ## The libraries
 
+- **`LibSecret.lookup` gives an error when the keyring fails** (#525), as when it stays locked: a `Result[Option[String], String]` in place of an `Option[String]`, which gave `None`. `Ok(None)`
+  is that there is no such secret. `lookup(...).getOr(None)` does what it did; better is to show the error.
 - **`linkStatic` works for `sqlite3`, `crypto` and `ssl`** (#494). A program that left one of them out can put it in. A library that needs a name which
   the program's libraries don't have is `E0992` when it is built; before, the executable didn't start.
 
