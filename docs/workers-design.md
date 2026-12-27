@@ -139,10 +139,15 @@ is there. Nobody lets go of it. Those with a function count as having a `ref`, a
 **Can it hang?** There is no lock around the building, but a state per constant, so a constant may use another, and
 may be built by threads that need others. What can't work is one that waits for a thread which needs that same
 constant. `E0312` finds that when the program is compiled if the constant names itself, not when it does so
-through routines. Then it is a panic, `P0015`, with the name of the constant, and never a silent hang: before a thread
+through routines. In one thread that runs out of stack (`P0013`). Through other threads it is a panic, `P0015`, with the name of the
+constant, and never a silent hang: before a thread
 sleeps, for a constant or for the end of a thread (`joinThread`), the runtime follows who waits for whom (`rt_waits`),
 under the lock, and panics if that comes back to the thread itself. Both orders are found, and circles through more
 constants and threads. It only panics for a real circle: a thread that just takes long is waited for.
+
+**A panic while it is made**, caught by `calm`, sets the shared word back to 0 and wakes those that wait, so that the next one makes it
+again. For that the word after it links the constants that a thread is making, the last one first in the thread's word `making`, and
+`rt_calm` takes off those that came after it began (#539).
 
 For the waits of `Workers` (step 8) this has to be joined with "every thread sleeps": a thread that sleeps for a
 constant counts as asleep, and `awaited()` while a constant is built waits for any thread of its group, not for one.

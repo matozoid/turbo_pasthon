@@ -1759,6 +1759,8 @@ procedure rtCalm(self: Em)
     a.push(Rax)
     a.loadWord(Rax, name: "caller")
     a.push(Rax)
+    a.loadWord(Rax, name: "making")
+    a.push(Rax)
     a.storeWord("calm", src: Rbp)
     if self.l.faults then
         a.loadGlobal(Rax, name: "faultTurn")
@@ -1772,7 +1774,22 @@ procedure rtCalm(self: Em)
     a.label("rt_calm.back")
     a.leaData(Rax, label: self.l.literal(""))
     a.label("rt_calm.out")
-    a.lea(Rsp, Rbp, disp: -56)
+    a.lea(Rsp, Rbp, disp: -64)
+    a.pop(Rbx)
+    if self.l.threads then
+        { The constants whose making the panic ended: another use makes them again. }
+        let undo := a.newLabel("ca")
+        let none := a.newLabel("ca")
+        a.mov(R12, Rax)
+        a.label(undo)
+        a.loadWord(Rdi, name: "making")
+        a.cmp(Rdi, Rbx)
+        a.jcc("e", label: none)
+        a.xor32(Rsi, Rsi)
+        self.callRuntime("rt_const_end")
+        a.jmp(undo)
+        a.label(none)
+        a.mov(Rax, R12)
     a.pop(Rcx)
     a.storeWord("caller", src: Rcx)
     a.pop(Rcx)
@@ -5128,7 +5145,8 @@ procedure sayMore(self: Em)
 
 { rax := 1 if the constant with the shared word at rdi, whose name is at rsi, is there for all
   threads, or 0 if this one has to build it and then call `rt_const_end`. Waits while another
-  builds it. The word is 0, then the thread that builds it, then 1.
+  builds it. The word is 0, then the thread that builds it, then 1. The one after it is the constant that this
+  thread was making already, whose own making needs this one; the word `making` has the last.
   Panics (P0015) if that one waits for this one. Each constant has a word of its own, so that a
   thread which builds one can wait for another that needs a different one. }
 procedure rtConstBegin(self: Em)
@@ -5174,6 +5192,9 @@ procedure rtConstBegin(self: Em)
     a.jmp(done)
     a.label(build)
     a.store(Rbx, disp: 0, src: R12)
+    a.loadWord(Rcx, name: "making")
+    a.store(Rbx, disp: 8, src: Rcx)
+    a.storeWord("making", src: Rbx)
     a.label(again)  { its value uses itself: that runs out of stack, as in any program }
     self.unlock()
     a.xor32(Rax, Rax)
@@ -5181,14 +5202,18 @@ procedure rtConstBegin(self: Em)
     a.popAll(saved)
     a.ret()
 
-{ The constant with the shared word at rdi is there now. }
+{ The constant with the shared word at rdi is there now, if rsi is 1; if it is 0, a panic ended its making. }
 procedure rtConstEnd(self: Em)
     let a := self.a
     a.globalTable("built", 6)
+    a.load(Rcx, Rdi, disp: 8)
+    a.storeWord("making", src: Rcx)
     a.push(Rdi)
+    a.push(Rsi)
     self.lock()
+    a.pop(Rsi)
     a.pop(Rdi)
-    a.storeImm(Rdi, disp: 0, value: 1)
+    a.store(Rdi, disp: 0, src: Rsi)
     a.leaGlobal(Rdi, name: "built/0")
     self.threadCall("pthread_cond_broadcast", "WakeAllConditionVariable")
     self.unlock()

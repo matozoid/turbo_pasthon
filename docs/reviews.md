@@ -44,7 +44,7 @@ A check has these lines:
 - **Read**: `docs/spec.md`, `compiler/`
 - **Not**: three or four sections in one review, as the SPEC is long; the report says which, and the next review takes others
 - **When**: before a release
-- **Last**: never
+- **Last**: 2026-12-27, d0eee766, #538 and #539: §5.1, §5.2, §6.1 to §6.3, §6.5, §7.8, §9.2, §9.5, §11.1, §12
 
 ## messages
 

@@ -2595,7 +2595,7 @@ When the value is made:
 - A literal, a name and arithmetic on those are known when the program is compiled. Anything
   else (a call, a list, map or record, text with placeholders) is made when the constant is
   first used, and kept. So a table costs its construction once, however many routines use it,
-  and a function in the value runs at most once.
+  and a function in the value runs at most once. If a panic ends it, and `calm` catches that, the next use makes it again.
 - With several threads (§11.2), the first one that uses a constant makes it, for all of them;
   another that needs it meanwhile waits. If making it waits for a thread that needs that same
   constant, the program panics (`P0015`). A constant that holds a `ref` or a function is
@@ -4559,7 +4559,7 @@ case calm handle(request) of
 | `e` | `calm e` |
 |---|---|
 | gives a `T` | a `Result[T, Panic]` |
-| gives a `Result[T, E]` | a `Result[T, E \| Panic]`; a `Result[T, E]` if `E` has `Panic` already |
+| gives a `Result[T, E]` | a `Result[T, E \| Panic]`: the variants of `E`, and `Panic`; a `Result[T, E]` if `E` has `Panic` already |
 | a procedure | a `Result[Done, Panic]` |
 | a procedure that can fail with an `E` | a `Result[Done, E \| Panic]` |
 
@@ -4572,7 +4572,10 @@ second line for where std was called if it is in std. `"{p}"` is the text that t
 - `calm` binds as `try` does: `calm f(x).g()` is about all of it, and `calm a + b` is `(calm a) + b`. An `if` or `case` after it is in parentheses.
 - `try calm f()` gives a panic of `f` to the caller as an error.
 - `e` can't change a variable of the routine that `calm` is in (`E0341`), which a panic would leave half changed. What is behind
-  a `ref` can be changed, and then stays as it was when the panic came.
+  a `ref` can be changed, and then stays as it was when the panic came. A place given as `var` to a routine that takes a function
+  too is the exception: the routine changes a copy (§6.3), which a panic leaves out.
+- In a routine of a resource record, `e` can't use `self` if that isn't a `ref` (`E1103`): take `self: ref T`, or put the field
+  that `e` needs in a `let` first.
 - No `try` in `e` (`E0507`): do it before.
 - As the value is a `Result`, it can't be ignored (`E0502`).
 
@@ -5239,7 +5242,9 @@ panic P0005: value on None
 - A `requires` or `assert` quotes the condition that failed, and an `assert` its message and, in
   a debug build, the two values that it compared (§7.10).
 - On a panic and on `halt` the deferred statements that wait (§7.8) run, and what the routines own is let go of, with
-  the destroy hooks for it (§11.1): the last first, as if each routine returned. A panic writes its text before that.
+  the destroy hooks for it (§11.1), from the innermost routine out. In one routine all deferred statements run first,
+  the last first, and then the hooks. (On a `return` each block has its deferred statements and then its hooks.) A
+  panic writes its text before that.
 - That is for the thread that panics or calls `halt`. The other threads end where they are, and nothing of theirs runs.
 - Nothing runs after `P0013`, `P0014`, `P0016` and `P0017`: there is no stack left, or the memory can't be trusted.
 - A panic in a deferred statement or destroy hook that runs because of a panic or `halt` writes its text too. The deferred

@@ -5745,7 +5745,8 @@ function built(self: ref Lowering, sym: ref Symbol, file: String, t: Type, make:
     if self.at >= 0 then
         let shared := l.sharedConst(t)
         let all := f.row(Op.Global, Ty.Address, n: f.text("const/{sym.id}"))
-        let state := f.row(Op.Global, Ty.Address, n: f.text("const?/{sym.id}"))
+        l.a.globalTable("const?/{sym.id}", 2)
+        let state := f.row(Op.Global, Ty.Address, n: f.text("const?/{sym.id}/0"))
         let there := self.join()
         if shared then
             let first := self.join()
@@ -5759,7 +5760,7 @@ function built(self: ref Lowering, sym: ref Symbol, file: String, t: Type, make:
             if self.at >= 0 then
                 v := self.frozen_(v, t)
                 _ := self.put(Op.Store, Ty.Nothing, x: all, z: v, n: n)
-                _ := self.callRuntime("rt_const_end", [state], Ty.Nothing)
+                _ := self.callRuntime("rt_const_end", [state, f.constant(1)], Ty.Nothing)
                 self.jump(there)
             self.land(there)
             v := self.put(Op.Load, l.ownedTy(t), x: all, n: n)
@@ -8177,7 +8178,7 @@ function stepped(self: ref Lowering, c: Call, m: Match, name: String): Integer
     var s := self.spotOf(target)
     let w := if s.isVariable() then Word(block: 0, at: 0) else self.reach(var s)
     let before := if s.isVariable() then Integer(self.now[s.root]) else self.loadAt(w, t)
-    let v := self.exact(if name = "inc" then Op.Add else Op.Sub, before, by, t, c.span)
+    var v := self.exact(if name = "inc" then Op.Add else Op.Sub, before, by, t, c.span)
     if t = charT() then
         self.scalar(v, c.span)
     else if l.strict and not t.isInt() and l.env.ordinalRange(t) is Some(r) then
@@ -8187,12 +8188,31 @@ function stepped(self: ref Lowering, c: Call, m: Match, name: String): Integer
             "'{name}' past the ends of {t.show()}",
             c.span,
         )
+    else if not t.isInt() and l.env.ordinalRange(t) is Some(r) then v := self.roundTo(v, r.hi + 1, by, name)
     if s.isVariable() then
         self.now[s.root] := Int32(v)
     else
         self.storeAt(w, v)
     self.release(count)
     return v
+
+{ `v`, which `name` made of one of the `count` members of an enum with the step `by`: past an end it goes on at the
+  other one, as release builds do for a number (SPEC §15.2). }
+function roundTo(self: ref Lowering, v, count, by: Integer, name: String): Integer
+    let f := self.f
+    var other := 0
+    if f.isConst(by) and f.n[by] >= 0 and f.n[by] <= count then
+        other := self.arith(Op.Add, v, f.constant(if name = "inc" then -count else count))
+    else
+        let rest := self.put(Op.Mod, Ty.Int, x: v, y: f.constant(count), n: 1)
+        other := self.put(
+            Op.Select,
+            Ty.Int,
+            x: self.compared(IfLess, rest, f.constant(0)),
+            y: self.arith(Op.Add, rest, f.constant(count)),
+            z: rest,
+        )
+    return self.put(Op.Select, Ty.Int, x: self.compared(IfBelowEqual, v, f.constant(count - 1)), y: v, z: other)
 
 { Panics unless the code point `v` is a Unicode scalar value. }
 procedure scalar(self: ref Lowering, v: Integer, span: Span)

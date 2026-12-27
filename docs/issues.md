@@ -2370,7 +2370,30 @@ One thing with two forms:
 I advise against `removeAt` for `xs.remove(i)` of a list: `xs.remove(0)` can surprise beside `remove(x)` of a set, but some 68 calls would change for it. Taste: `stopping` of `Workers`, `finished` of `Prompts`, `ended` of `Zlib`, `expanded` of
 `Gtk` and `colorEnabled` of `Terminal` are questions without `is`.
 
+### #538 What the compiler does otherwise than the SPEC says: the first review
+
+compiler, docs · review · filed 2026-12-27, from the check `spec` of docs/reviews.md
+
+Read: §5.1, §5.2, §6.1 to §6.3, §6.5, §7.8, §9.2, §9.5, §11.1 and §12, with some 165 programs. The five faults of the compiler are #539, repaired but for one, which is below. Five sentences of the SPEC are corrected or added. Left:
+
+- **For the user: "only the last parameters can have defaults" (§6.2) isn't checked.** `procedure q(a: Integer := 3, b: Integer)` compiles, and `q(b: 2)` works. As arguments can have names, I advise to drop the sentence and not to forbid it.
+- **A constant that needs itself through a routine** runs out of stack, `P0013` without its name. `E0312` finds only one that names itself. A state "being made" could give its name, at the cost of a word and a check at the first use.
+- **An outer `defer` runs before an inner destroy hook** when a panic or `halt` ends a routine, and after it on `return`. The SPEC says so now. The other order would need a place in the table for each block.
+- Doubtful: §7.1 doesn't say that in `ar[i] := bump(var i)` the right side is first. And a destroy hook that guards itself with `calm` still ends the program if it runs because of a panic, which follows from §9.5 but can surprise.
+
 ## Closed
+
+### #539 Four faults of the compiler where the SPEC is right
+
+compiler · bug · high priority · filed and closed 2026-12-27, from #538
+
+Each is in the case `build.spec-corners`. v0.23 has them all.
+
+- **`r[1]` on a `ref List` or `ref Map` compiled, and read the wrong memory**: another number, or a crash. `r[0] := 5` ended the compiler with a panic. A `ref` isn't looked through by an index (§4.9), so it is `E0311` now, with `deref(r)[1]` as its fix.
+- **A constant whose making panicked under `calm` stayed locked for all other threads**, which then ended with `P0015`. `rt_calm` now takes back what was being made since it began.
+- **`inc` past the end of an enum in a release build gave a value that is no member**, and its text was read from other memory. It goes on at the other end now, as §15.2 says. Debug builds panic, as before.
+- **`gen[String](var s)` was refused**: "expected String, found String". Written type arguments go with a `var` parameter now.
+- `calm self.risky()` in a routine of a resource record gave a message about a lambda that isn't there. It is about `calm` now.
 
 ### #536 Input from outside that ended or filled a program: the first review
 
