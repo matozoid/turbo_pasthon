@@ -2241,8 +2241,9 @@ user has read it.
 
 cleanup · filed 2026-12-27, from #504
 
-The parts of a `for` expression have a comma between them since v0.22 (#488); a `for` in its place is `W0825`, with a fix. It becomes an error when no program in use has it. On 2026-12-27 that is one place: `src/util/UtilArray.pst`, line 49,
-in did. The other four (lindeboom, widgetlink, tweedehands-zoeker, deflower) have none.
+The parts of a `for` expression have a comma between them since v0.22 (#488); a `for` in its place is `W0825`, with a fix. It becomes an error when no program in use has it. The last one was
+in did, which wrote the comma on 2026-12-27 (its bd4f661), so did, lindeboom, widgetlink and deflower have none by `pst check`. tweedehands-zoeker is still on an older
+release and doesn't check with this compiler; a search of its source finds none on one line.
 
 ### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
 
