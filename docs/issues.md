@@ -2319,7 +2319,8 @@ Left, the largest gain first:
 - **A chain of `if x = A` where `case` fits**: some 30 of four or more, such as `Parser.pst` (the name of a token), `AsmDump.pst`, `Sqlite.pst`, `Xml.pst` and `Mvt.pst`.
 - **`Err(e): return Err(e)` where `try` does it**: some 25 places, nearly all in `Mcp.pst`, `Query.pst` and `Resolve.pst`.
 - **`calm` in `pst lsp` and in the example wiki**: a panic ends these too, but what answers a request changes a `var`, which `calm` refuses (`E0341`). It needs a small design.
-- **`free` on each way out, where one `defer` does**: `IO.readln`, `IO.read`, `Files.read`, `realPath`, `Net.readAll`, `Sources.wait`, `LibArchive.readData`. No leak on a `return` or `try`; a panic that `calm` catches leaks there.
+- **`free` on each way out, where one `defer` does**: `IO.readln`, `IO.read`, `Files.read`, `realPath`, `Net.readAll`, `Sources.wait`, `LibArchive.readData`. Only shorter, no fault: in `IO`, `Files` and `Net`,
+  read again on 2026-12-27, nothing panics between the `malloc` and the `free`.
 
 For the user, as they are new or wider warnings:
 
