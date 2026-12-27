@@ -510,9 +510,9 @@ export function read(
     self: ref Connection,
     var into: List[Byte],
     max: Integer,
-    timeout: Integer,
+    timeout: Option[Integer],
 ): Result[Integer, String]
-    return self.receiveInto(var into, max: max, limit: deadline(Some(timeout)))
+    return self.receiveInto(var into, max: max, limit: deadline(timeout))
 
 unsafe function receiveInto(
     self: ref Connection,
@@ -535,7 +535,7 @@ unsafe function receiveInto(
 
 { `read` as text: invalid UTF-8 becomes U+FFFD, and so does a character that the
   bytes cut in two, so text with characters beyond ASCII is best read whole (`readAll`). }
-export unsafe function readText(
+export unsafe function readPiece(
     self: ref Connection,
     max: Integer := DefaultMax,
     timeout: Option[Integer] := None,
@@ -625,8 +625,8 @@ export procedure write(self: ref Connection, data: List[Byte]): Err[String]
     try self.sendBytes(data, limit: -1)
 
 { Sends all of `data` over `self`, within `timeout` milliseconds. }
-export procedure write(self: ref Connection, data: List[Byte], timeout: Integer): Err[String]
-    try self.sendBytes(data, limit: deadline(Some(timeout)))
+export procedure write(self: ref Connection, data: List[Byte], timeout: Option[Integer]): Err[String]
+    try self.sendBytes(data, limit: deadline(timeout))
 
 unsafe procedure sendBytes(self: ref Connection, data: List[Byte], limit: Integer): Err[String]
     let buf := bufferOf(data)
@@ -835,19 +835,19 @@ test "TCP over loopback"
     let s := try l.accept(timeout: Some(2000))
     assert s.peer().value() = c.local().value()
     assert c.write("hello") = Ok(Done)
-    assert s.readText(timeout: Some(2000)).value() = "hello"
+    assert s.readPiece(timeout: Some(2000)).value() = "hello"
     var piece: List[Byte] := [7, 7, 7, 7]
-    assert s.read(var piece, max: 10, timeout: 0) = Err(TimedOut)
+    assert s.read(var piece, max: 10, timeout: Some(0)) = Err(TimedOut)
     assert s.write([1, 2, 255]) = Ok(Done)
-    assert c.read(var piece, max: 2, timeout: 2000) = Ok(2) and piece = [1, 2]
+    assert c.read(var piece, max: 2, timeout: Some(2000)) = Ok(2) and piece = [1, 2]
     assert c.read(var piece, max: 10) = Ok(1) and piece = [255]
-    assert s.write([4, 5], timeout: 2000) = Ok(Done)
-    assert c.read(var piece, max: 10, timeout: 2000) = Ok(2) and piece = [4, 5]
+    assert s.write([4, 5], timeout: Some(2000)) = Ok(Done)
+    assert c.read(var piece, max: 10, timeout: Some(2000)) = Ok(2) and piece = [4, 5]
     assert c.write("one ") is Ok(_) and c.write("two") is Ok(_)
     assert c.closeWrite() is Ok(_)
     assert s.readAll(timeout: Some(2000)).value() = "one two"
     assert s.close() is Ok(_)
-    assert c.read(var piece, max: 10, timeout: 2000) = Ok(0) and piece = []
+    assert c.read(var piece, max: 10, timeout: Some(2000)) = Ok(0) and piece = []
     assert s.close() = Err(Closed)
     assert s.fd() = -1 and c.fd() >= 0 and l.fd() >= 0
 
@@ -856,7 +856,7 @@ test "connecting by name, and refused"
     let c := try connect("127.0.0.1", l.localPort(), timeout: Some(2000))
     let s := try l.accept(timeout: Some(2000))
     assert s.write("hi") is Ok(_)
-    assert c.readText(timeout: Some(2000)).value() = "hi"
+    assert c.readPiece(timeout: Some(2000)).value() = "hi"
     let free := l.localPort()
     assert l.close() is Ok(_)
     assert connect(localhost(), free, timeout: Some(2000)) is Err(_)
@@ -867,7 +867,7 @@ test "listening on every interface"
     let s := try l.accept(timeout: Some(2000))
     assert s.peer().value().address = localhost()
     assert c.write("x") is Ok(_)
-    assert s.readText(timeout: Some(2000)).value() = "x"
+    assert s.readPiece(timeout: Some(2000)).value() = "x"
 
 test "TCP over IPv6 loopback, where there is one"
     let six := try Address.parse("::1")
@@ -876,7 +876,7 @@ test "TCP over IPv6 loopback, where there is one"
         let s := try l.accept(timeout: Some(2000))
         assert s.peer().value().address.toString() = "::1"
         assert c.write("six") is Ok(_)
-        assert s.readText(timeout: Some(2000)).value() = "six"
+        assert s.readPiece(timeout: Some(2000)).value() = "six"
 
 test "UDP over loopback"
     let a := try openUdp(localhost())
@@ -950,14 +950,14 @@ test "using closed sockets"
     assert c.fd() = -1
     var piece: List[Byte] := []
     assert c.read(var piece, max: 1) = Err(Closed)
-    assert c.readText() = Err(Closed)
+    assert c.readPiece() = Err(Closed)
     assert c.readAll() = Err(Closed)
     assert c.write("x") = Err(Closed)
     assert c.write([1]) = Err(Closed)
     assert c.closeWrite() = Err(Closed)
     assert c.local() is Err(_) and c.peer() is Err(_)
     { The other end reads the end of the connection. }
-    assert s.read(var piece, max: 1, timeout: 2000) = Ok(0)
+    assert s.read(var piece, max: 1, timeout: Some(2000)) = Ok(0)
     assert s.readAll(timeout: Some(2000)).value() = ""
     assert l.close() is Ok(_)
     assert l.close() = Err(Closed)
@@ -978,8 +978,8 @@ test "timeouts"
     let c := try connect(localhost(), l.localPort(), timeout: Some(2000))
     let s := try l.accept(timeout: Some(0))
     var piece: List[Byte] := []
-    assert c.read(var piece, max: 10, timeout: 50) = Err(TimedOut)
-    assert c.readText(timeout: Some(0)) = Err(TimedOut)
+    assert c.read(var piece, max: 10, timeout: Some(50)) = Err(TimedOut)
+    assert c.readPiece(timeout: Some(0)) = Err(TimedOut)
     assert s.write("partial") is Ok(_)
     { Data came, but the connection didn't end in time. }
     assert c.readAll(timeout: Some(100)) = Err(TimedOut)

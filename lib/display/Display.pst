@@ -388,14 +388,13 @@ export function formatRate(self: Real): String
         return "? B/s"
     return "{round(self).formatBytes()}/s"
 
-{ A time in seconds as `m:ss`, or `h:mm:ss` from an hour on; `-:--` for an unknown one
-  (negative). }
-export function formatDuration(self: Integer): String
-    if self < 0 then
-        return UnknownTime
-    let h := self div 3600
-    let m := (self div 60) mod 60
-    let s := self mod 60
+{ A time as `m:ss`, or `h:mm:ss` from an hour on, without the part of a second. }
+export function formatDuration(self: Duration): String
+    requires not self.isNegative()
+    let seconds := self.toSeconds()
+    let h := seconds div 3600
+    let m := (seconds div 60) mod 60
+    let s := seconds mod 60
     if h > 0 then
         return "{h}:{m:02}:{s:02}"
     return "{m}:{s:02}"
@@ -431,15 +430,15 @@ function rateOf(self: Task, now: Integer): Real
     let smoothed := self.smoothed * decay(since)
     return smoothed / (1.0 - decay(age)) * 1000.0
 
-{ The seconds left of `self` at its rate at `now`; -1 when unknown. }
-function secondsLeft(self: Task, now: Integer): Integer
-    let total := if self.total is Some(v) then v else return -1
+{ The time left of `self` at its rate at `now`, in whole seconds; `None` when unknown. }
+function timeLeft(self: Task, now: Integer): Option[Duration]
+    let total := try self.total
     if self.done >= total then
-        return 0
+        return Some(ofSeconds(0))
     let rate := self.rateOf(now: now)
     if rate <= 0.0 then
-        return -1
-    return ceil(Real(total - self.done) / rate)
+        return None
+    return Some(ofSeconds(ceil(Real(total - self.done) / rate)))
 
 { ---------------------------------------------------------------------- bar lines }
 
@@ -513,7 +512,7 @@ function barLines(
         descWidth := max(descWidth, t.description.displayWidth())
         let c := t.countOf()
         let r := t.rateText(now: now)
-        let e := t.secondsLeft(now: now).formatDuration()
+        let e := if t.timeLeft(now: now) is Some(left) then left.formatDuration() else UnknownTime
         countWidth := max(countWidth, c.displayWidth())
         rateWidth := max(rateWidth, r.displayWidth())
         etaWidth := max(etaWidth, e.displayWidth())
@@ -909,21 +908,20 @@ test "bytes in decimal units"
     assert formatRate(-1.0) = "? B/s"
 
 test "times as m:ss and h:mm:ss"
-    assert formatDuration(0) = "0:00"
-    assert formatDuration(83) = "1:23"
-    assert (3600 + 2 * 60 + 3).formatDuration() = "1:02:03"
-    assert formatDuration(-1) = "-:--"
+    assert ofSeconds(0).formatDuration() = "0:00"
+    assert ofSeconds(83).formatDuration() = "1:23"
+    assert ofSeconds(3600 + 2 * 60 + 3).formatDuration() = "1:02:03"
 
 test "the rate and the time left"
     var t := task(done: 0, total: Some(10_000_000))
     assert t.rateOf(now: 0) < 0.0
-    assert t.secondsLeft(now: 0) = -1
+    assert t.timeLeft(now: 0) is None
     { a steady 1 MB a second, in steps of 100 ms }
     for i := 1 to 50 do
         t.done := t.done + 100_000
         t.sample(now: i * 100)
     assert abs(t.rateOf(now: 5000) - 1_000_000.0) < 1.0
-    assert t.secondsLeft(now: 5000) = 5
+    assert t.timeLeft(now: 5000) = Some(ofSeconds(5))
     { the same in uneven steps gives about the same rate }
     var u := task(done: 0, total: Some(10_000_000))
     for i := 1 to 10 do
@@ -937,9 +935,9 @@ test "the rate and the time left"
     t.sample(now: 5100)
     assert t.rateOf(now: 5100) < 1_500_000.0
     t.done := t.total.value()
-    assert t.secondsLeft(now: 5100) = 0
+    assert t.timeLeft(now: 5100) = Some(ofSeconds(0))
     var unknown := task(done: 5, total: None)
-    assert unknown.secondsLeft(now: 100) = -1
+    assert unknown.timeLeft(now: 100) is None
 
 test "a bar at given states"
     assert task(done: 0, total: Some(100)).bar(width: 10, now: 0, color: false) = "──────────"
