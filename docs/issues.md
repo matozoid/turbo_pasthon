@@ -2268,7 +2268,37 @@ The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it 
 The container also lets did make the placeholder, with an event for the focus that comes and goes. Taking these out breaks did, so the parts come first, and the old routines go when did has
 moved, with a migration note.
 
-To do besides: look through the rest of `Gtk` and the other wrappers (`Curl`, `Icu`, `LibXml2`, `Gumbo`, `Md4c`, `LibArchive`, `Cairo`, `Sqlite`, `Pcre2`, `Geos`, `Gexiv2`, `GeoClue`, `LibSecret`) for the same.
+**Scanned 2026-12-27**, at the user's request, by an agent that read all wrappers in lib/. What breaks the rule besides the three above; only did uses these, and nothing
+is decided:
+
+| Routine | What the C library doesn't have | Uses in did | Proposed |
+|---|---|---|---|
+| `toPango` of `Gumbo` and `Md4c` | HTML and Markdown as Pango markup, with our choice of tags, sizes and bullets (#172, #136) | 8 | one library of its own for both |
+| `filterColors` and `blur` of `Cairo` | CSS's filters, computed for each pixel in Pasthon | 6 | to did, or a library for pictures; first the `Pixels` of a `Surface`, which cairo gives |
+| `textAlongPath`, `drawHaloText` of `Cairo` | the text path of SVG (#121), and text with a fixed outline | 3 | to did, which can make both now |
+| `setMaxLength` for a `textArea` | cutting the text after each change (#170); GTK has it for an entry only | 1 | to did, with the `Change` and `selection` of #523 |
+| `Row`, `Badge` of `listBox`, and `badgeLabel` | one fixed design of a row | 9 | a `listBox` that takes any widget as a row; the design to did |
+| `rowPointer` of `Gtk` | pointer events with the row of a column (#134) | 0 | out |
+| `parseWkt`, `toWkt` of `Geos` | a reader and writer of WKT of our own, where GEOS has both; the reader drops other geometries without a word | 2 | a `Geometry` that GEOS reads and writes, for `union`, `difference` and `area` too |
+| `union`, `difference`, `area` of `Geos` | nothing, but each first repairs what it gets (`GEOSMakeValid`), which GEOS keeps apart | 1 | `makeValid` of its own, in the same change |
+
+Doubtful, to look at one by one:
+
+- `Gtk`: `setTint` and `setBackground` (each one CSS rule of ours; GTK's part is a style for a widget), `windowKeys` (silent while a text has the focus), the fixed looks of `textArea`,
+  `scrollEvents` (two things in one), `askText` (a dialog of our own, no uses), the answers that `confirm`, `ask` and `askText` give off screen, and the `simulate...` routines, which could be a unit `GtkTest`; did
+  presses its own buttons with `simulateClick`, so it needs a `click` then.
+- `Cairo`: `overlaySurface` (one operator of the many that cairo has). `SvgPath` is no part of cairo, and stands in its directory.
+- `LibXml2`: `findAll` and `findFirst`, after Beautiful Soup, work on an `Element` of `Xml` and fit there.
+- `Md4c`: `decodeEntity` and `toPlainText` are exported without uses.
+
+`Curl`, `Icu`, `Pcre2`, `Sqlite`, `LibArchive`, `Gexiv2`, `GeoClue`, `Glib` with `GObject` and `Gio`, `Gdk`, `GdkPixbuf`, `Rsvg` and `Collation` follow the rule.
+
+### #525 `LibSecret`: `lookup` gives `None` when the keyring fails
+
+lib · bug · filed 2026-12-27, from the scan for #524
+
+`lookup(schema, key, value)` gives an `Option[String]`. When libsecret fails, as with a locked keyring or without a service, it frees the error and gives `None`, as if there is no such secret. `store` and `clear` give an `Err`.
+It should be a `Result[Option[String], String]`. That breaks its callers, so it needs a migration note.
 
 ## Closed
 
