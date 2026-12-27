@@ -33,5 +33,7 @@ rm -rf "$out/units" "$out/lib" "$out/compiler"
 cp -RL build/units "$out/units"
 cp -RL lib "$out/lib"
 cp -R compiler "$out/compiler"
+mkdir -p "$out/std"
+cp std/version "$out/std/"  # the compiler embeds it (#518)
 cp "$cases/Hello.pst" "$out/"
 cp "$here/run.sh" "$here/expected.out" "$out/"
