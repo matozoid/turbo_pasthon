@@ -1111,6 +1111,17 @@ export function kindOf(self: ref Env, t: Type): String
         else:
             return ""
 
+{ What a variant label that names `sym` stands for, as `head` gives it of a type: a declared type or one of the language; "" if
+  it is no type. }
+export function labelHead(self: ref Env, sym: ref Symbol): String
+    if sym.kind = Kind.TypeSym then
+        let d := self.decl(sym)
+        if d.kind = "alias" and d.params.length() = 0 then return d.alias.head()
+        if d.sameAs is Some(t) then return t.head()
+        return "#{sym.id}"
+    if sym.kind = Kind.BuiltinType then return sym.name
+    return ""
+
 export function bounds(self: ref Env, tp: ref Symbol): List[Type]
     if not (tp.id in self.boundCache) then
         self.boundCache[tp.id] := []
@@ -2187,44 +2198,15 @@ export procedure placesRead(self: ref TC, e: Expr, var out: List[Expr])
     for k in e.exprKids() do
         self.placesRead(k, var out)
 
-{ A place as a path from where it is stored, or none if unknown: `p.a[i]` is
-  [#p, .a, []]. The index is left out, since `xs[i]` and `xs[j]` may be the same
-  element. A place reached through a ref starts at the pointee's type, since any two
-  refs to a `T` may point to the same one. }
+{ The place `e`, as `placeSteps` gives it; none if it is no place. }
 export function placePath(self: TC, e: Expr): Option[List[String]]
-    case e of
-        Paren(p):
-            return self.placePath(p.inner)
-        Name(n):
-            let r := self.refAt(n.span)
-            if r is Some(found) and found.targets.length() = 1 then
-                let sym := found.targets[0]
-                if self.env.inPlace.get(sym.id) is Some(subject) then
-                    if self.placePath(subject) is Some(p) then
-                        var path := p
-                        path.add("|")
-                        return Some(path)
-                return Some(["#{sym.id}"])
-            return None
-        Deref(d):
-            return self.pointee(d.target)
-        FieldAccess(f):
-            if self.staticOwner(f.target) is Some(_) then return None
-            return self.extend(f.target, ".{f.name.name}")
-        Index(ix):
-            return self.extend(ix.target, "[]")
-        else:
-            return None
+    let steps := self.env.placeSteps(
+        e,
+        named: span => if self.refAt(span) is Some(r) and r.targets.length() = 1 then Some(r.targets[0]) else None,
+        typed: x => self.types.getOr(x.exprId(), default: noType()),
+    )
+    return if steps.length() > 0 then Some(steps) else None
 
-function extend(self: TC, target: Expr, step: String): Option[List[String]]
-    var b := self.pointee(target)
-    if b is None then
-        b := self.placePath(target)
-    var path := if b is Some(v) then v else return None
-    path.add(step)
-    return Some(path)
-
-{ "" if `e` is a place that may be changed; otherwise what it is. }
 { Notes a change of the place `e`: when it changes a value parameter, records it in
   `changedParams`. }
 export procedure paramChange(self: TC, e: Expr)
@@ -2349,6 +2331,7 @@ export procedure keptInPlace(self: TC, known: List[Ident], exprs: List[Expr], st
                     "'{self.text(w.exprSpan())}' can't change in {where} where 'var {name.name}' is known: '{name.name}' is the variant in '{s}', which a change of '{self.text(w.exprSpan())}' could take away; change what is in it through '{name.name}', or change '{self.text(w.exprSpan())}' after {where}",
                 )
 
+{ "" if `e` is a place that may be changed; otherwise what it is. }
 export function immutable(self: ref TC, e: Expr): String
     case e of
         Paren(p):

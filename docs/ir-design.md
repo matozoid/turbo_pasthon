@@ -5,16 +5,16 @@ IR: simple instructions whose values have no place yet. In a release build, pass
 each value gets a register. This says what it is and why it is like that. How fast it is, and how to find a fault,
 is in [compiler-notes.md](compiler-notes.md); what could still be done is in #346.
 
-| unit | does | lines |
-|---|---|---|
-| `Layout` | what `Lower` and `Emit` both ask: types in an instance, the routine that a call reaches, the layout of a record | 2,200 |
-| `Lower` | the tree to the IR | 5,800 |
-| `Ir` | the IR, its checker, and how it is printed | 900 |
-| `Passes` | the passes | 500 |
-| `Registers` | the place of each value, with a checker | 600 |
-| `Machine` | machine code | 1,100 |
-| `Backend` | the order of these, and the switches of `PST_IR` | 100 |
-| `Emit` | the runtime, thunks for C, data and linking | 3,800 |
+| unit | does |
+|---|---|
+| `Layout` | what `Lower` and `Emit` both ask: types in an instance, the routine that a call reaches, the layout of a record |
+| `Lower` | the tree to the IR |
+| `Ir` | the IR, its checker, and how it is printed |
+| `Passes` | the passes |
+| `Registers` | the place of each value, with a checker |
+| `Machine` | machine code |
+| `Backend` | the order of these, and the switches of `PST_IR` |
+| `Emit` | the runtime, thunks for C, data and linking |
 
 ## What the design rests on
 

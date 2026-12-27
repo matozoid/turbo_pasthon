@@ -1,79 +1,51 @@
-# `Typecheck.pst` and `Lower.pst` in smaller units: a proposal
+# How the checker is divided
 
-For #514, measured on 2026-12-27. Nothing has been moved. The user decides whether, and how far.
+The type checker was one file of 14,148 lines. Since 2026-12-27 it is eight units (#522, from the proposal for #514). This says which part does what, why the lines run where they do, and what
+stayed as it was.
 
-## In short
-
-- `Typecheck.pst` (14,148 lines) can become five units, of which the largest keeps about 8,000 lines. `Lower.pst` (8,305 lines) can become two, with
-  about 4,300 lines in the largest.
-- What limits it: units can't use each other in a circle (`E0107`), and the heart of each file is one circle of routines that call each other.
-- The price: a unit sees only the exported fields of another. The two records that hold all state, `Env` and `TC`, have 98 fields, of
-  which 13 are exported now. Most of the others would have to be.
-- Advice: do step 1 and 2, then look whether it helped. They take out about 3,500 lines, and need no change of design. Step 3 is the one with the largest gain, and
-  the only one with a risk. Leave `Lower.pst` as it is until then.
-
-## How it was measured
-
-`pst index compiler -r` gives each call with the routine that it goes to. From that: which routines call each other in a circle, directly or
-through others; which are used by the circle but don't use it ("below"); which use it but aren't used by it ("above"); and the rest ("aside").
-The lines are those of the routines, without the comments between them. Calls of operators aren't in it.
-
-| | in the circle | below | above | aside |
-|---|---|---|---|---|
-| `Typecheck.pst`, 767 routines | 299, 6,818 lines | 282, 2,398 lines | 104, 2,228 lines | 82, 860 lines |
-| `Lower.pst`, 433 routines | 124, 3,725 lines | 292, 3,171 lines | 6, 248 lines | 11, 131 lines |
-
-The headed sections of the files are no units as they stand: nearly each has some routines in the circle. An expression can hold a `case`, a `case`
-has patterns, a pattern asks for a type, and a type can ask for the value of a constant, which is an expression.
-
-## `Typecheck.pst`: three steps
-
-**1. What stands above: units that nothing in the checker calls.** Each gets the environment and gives diagnostics.
-
-| Unit | Takes | Lines |
+| Unit | Does | Uses |
 |---|---|---|
-| `NeedlessRefs` | "a `ref` that isn't needed": all of it, called only from "entry" | 633 |
-| `Resources` | "resources": called from 2 places | 413 |
-| `Exposure` | "exposure": what an exported routine shows of a private type | 93 |
+| `CheckTypes` | what the checker knows: `Env`, shared by all units, and `TC`, the check of one unit; and the questions that can be answered from that alone | |
+| `TypeRules` | what types are: type expressions, declarations, signatures, enum fields, traits, the routines that the language calls by itself, and what can be changed in place | `CheckTypes` |
+| `Typecheck` | what the source does: statements, expressions, calls | both |
+| `Advice` | warnings that a block or routine could be written shorter, with their fixes | `Typecheck` |
+| `Resources` | where a resource record may be | `TypeRules` |
+| `Exposure` | what an exported declaration shows of a private type | `CheckTypes` |
+| `NeedlessRefs` | `W0815`, over the whole program | `Typecheck` |
+| `Check` | the entry: `typecheck`, `checkAgain` for an editor, and a `Session` for several files. It has each of the above do its part | all |
 
-They read the state and hardly change it, so they need few fields. They are also what one can work on without knowing the rest.
-`case` is a candidate that looks better than it is: the check that a `case` is complete stands apart (258 lines), but its other half is in the circle.
+## Where a new routine goes
 
-**2. What stands below: `CheckTypes`.** The records (`Env`, `TC`, `Sig`, `Match`, ..., 687 lines), "helpers", and of the other sections the routines that
-don't use the circle: about 2,400 lines. This is the step that needs the exports.
+- It looks at what was checked and nothing in the checker asks for it: above, as `Resources` is. This is the first choice, as such a unit can be read by itself.
+- It says something of types that would be true without any statement: `TypeRules`.
+- It only reads `Env` or `TC`, and more than one section wants it: `CheckTypes`. A helper that one section uses stays beside its use.
+- The rest: `Typecheck`.
 
-**3. The circle in two: `TypeRules` and `Typecheck`.** On the one side what types are: "type expressions", "declarations", "signatures", "enum fields", "traits" and "the
-routines that the language calls by itself". On the other what the source does: statements, expressions, calls. Only 16 calls go from the first to the second:
+The code generator asks `CheckTypes` and `TypeRules`. `Lower` needs nothing of `Typecheck`; `Layout` and `Emit` still use a few of its routines.
 
-| Called from the types' side | By | What to do |
-|---|---|---|
-| `value`, `check` | `constType`, `enumFields` | a constant without a type has that of its value, so its expression is checked. A real need: a function in `Env` that the upper unit sets |
-| `ownFunctions` | `constType`, `memberValue` | the same function can do it, or it is asked after the types are known |
-| `iteratorItem`, `fromBounds`, `sharedProvider`, `lacksRoutine`, `findField`, `boundCandidates`, `typeRoutines`, `typeUnits` | `satisfies`, `provider`, `boundsHold`, `structural`, `canIterate`, `boundOps`, `opRoutines` | they ask about types, not about source: they look as if they belong on the types' side. To be tried, one by one, as each brings what it calls |
+## Two places where the lower part needs the upper one
 
-If the last row works out, one function in a record holds the two halves together. If it doesn't, stop after step 2.
+Units can't use each other in a circle (`E0107`). `Env` holds three functions, which `Check` sets:
 
-What is left in `Typecheck.pst` then: statements, expressions, calls, the union's variants and `value()` after a check, about 8,000 lines. Those belong together: `matchWith`,
-`call`, `finish` and `expr` are the longest routines and all in the circle.
+- **`typed`**: a constant without a type has that of its value, and an enum's field can have an expression. So `constType` and `enumFields` in `TypeRules` need an expression checked. Nothing else there does: the other calls
+  that went this way asked about types, and moved.
+- **`afterBlock` and `afterRoutine`**: `Advice` looks at a block when it was just checked, as it tries how an expression would be typed there, with what the routine holds at that point. Running it after the whole file would mean making that
+  state again.
 
-## `Lower.pst`: one step, later
+## Rules with one home
 
-What is below its circle is much (3,171 lines), but spread over all sections: 1,052 of it in "statements" and 516 in "calls", where it stands next to
-the routine that uses it. Taken out as a whole it would be a unit without a subject. "arithmetic" (175 lines), "unions" (121) and the lower
-halves of "C's memory" and "C's functions" (about 330) are units one could name, but together less than a tenth of the file. The files of the compiler that were split off before, `Layout`
-and `Machine`, took the clear parts already.
+Two rules were written once for the checker and once for the code generator, and #528 and #345 came from a difference between two such copies. Each is one routine now:
 
-## What it does to a build
+- **Which place an expression names**, and so whether two can overlap: `placeSteps` and `overlap` in `CheckTypes`. Each side gives it its own way to find a name and a type.
+- **What the label of a `case` names**: `labelHead` in `TypeRules`.
 
-Nothing to notice. A check of the compiler takes 1.9 s and a release build 3.4 s, and all units are read for both. The language server gains: an edit is checked in the file that is
-edited only (#520), which takes 0.5 s for `Typecheck.pst`, and less for each part of it.
+## What stayed
 
-## Checks between the parts
+- **`Typecheck` has some 6,200 lines.** Statements, expressions and calls are one circle of routines that call each other: an expression can hold a `case`, a `case` has patterns, a pattern asks for a type. There is no line to cut along.
+- **`Lower.pst` is one file.** What stands below its circle is much, but spread over all sections, next to the routine that uses it. Taken out it would be a unit without a subject.
+- **There is no check between the parts**, as the IR has one between `Lower` and `Machine`: they share one environment.
 
-`Lower` and `Machine` have the checker of the IR between them. Here no such check is proposed: the parts share one environment, and what would be checked is that it is filled in the right
-order, which `warmUnions` and the caches do already.
+## How it was done
 
-## How to be sure that nothing changes
-
-Only routines move, so the compiler that is built must give the same: for each step, `build/pst` before and after give the same bytes for all programs in `examples` and
-`tests/cases`, the same diagnostics, and the bootstrap from the last release passes. A step is one commit.
+`pst index compiler -r` gives each call with the routine that it goes to. From that comes which routines call each other in a circle, and which stand above or below it. Only routines moved. After each step the compiler gave the
+same bytes and the same messages as before for each of the 1,644 files in `examples`, `tests`, `lib` and `std`. That is the test for a next one too.

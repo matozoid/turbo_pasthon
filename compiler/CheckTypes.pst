@@ -2791,18 +2791,53 @@ export function tryIn(self: Expr): Option[Span]
         if found is Some(_) then return found
     return None
 
+{ The place `e` as the steps from where it is stored: `p.a[i]` is [#p, a, []]; empty if it is no place, or not known. An index
+  is left out, since `xs[i]` and `xs[j]` may be the same item. A place behind a `ref` or `Ptr` starts at the type of what that
+  refers to, since any two of them may refer to the same. The name of a `var` label is a place in what the label looks at.
+
+  `named` gives what the name at a place in the source stands for, and `typed` the type of an expression: the checker and the
+  code generator each have their own. Whether two places can overlap is decided on these steps alone (`overlap`). }
+export function placeSteps(
+    self: Env,
+    e: Expr,
+    named: function(Span): Option[ref Symbol],
+    typed: function(Expr): Type,
+): List[String]
+    var target := e
+    var step := ""
+    case e of
+        Paren(p): return self.placeSteps(p.inner, named, typed)
+        Name(n):
+            let sym := if named(n.span) is Some(found) then found else return []
+            if sym.kind = Kind.TypeSym or sym.kind = Kind.UnitSym then return []
+            if self.inPlace.get(sym.id) is Some(subject) then
+                var inside := self.placeSteps(subject, named, typed)
+                if inside.length() > 0 then inside.add("|")
+                return inside
+            return ["#{sym.id}"]
+        FieldAccess(f):
+            target := f.target
+            step := f.name.name
+        Index(x):
+            target := x.target
+            step := "[]"
+        Deref(d): target := d.target
+        else: return []
+    let t := typed(target)
+    var path := (
+        if t is RefT(r) then ["ref {r.key()}"]
+        else if t.isBuiltin("Ptr") then ["ref {t.argsOf()[0].key()}"]
+        else if e is Deref(_) then []
+        else self.placeSteps(target, named, typed)
+    )
+    if step <> "" and path.length() > 0 then path.add(step)
+    return path
+
 { Whether one of the place paths `a` and `b` is the start of the other. }
 export function overlap(a, b: List[String]): Boolean
     for k := 0 to minInt(a.length(), b.length()) - 1 do
         if a[k] <> b[k] then return false
     return true
-
-{ The start of a path through `e` if it is a ref or pointer, else none. }
-export function pointee(self: TC, e: Expr): Option[List[String]]
-    let t := self.types.getOr(e.exprId(), default: noType())
-    if t is RefT(r) then return Some(["ref {r.key()}"])
-    if t.isBuiltin("Ptr") then return Some(["ref {t.argsOf()[0].key()}"])
-    return None
 
 export function throughRef(self: TC, e: Expr): Boolean
     return self.types.getOr(e.exprId(), default: noType()).isRefT()

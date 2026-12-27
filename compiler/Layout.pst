@@ -5,7 +5,8 @@ unit Layout
   (SPEC §11, §15.2 step 4).
 
   `Lower`, which makes the IR of the routines, and `Emit`, which writes the runtime and the
-  thunks, both ask here, so that they agree. Nothing here writes code.
+  thunks, both ask here, so that they agree. The code of routines is written by `Machine`; here is only the call that a leak report
+  tells the line of (`callFrom`), as both use it.
 
   A label for something that isn't compiled yet, such as an instance (`labelOf`), notes it
   in the lists of `Lay`, from which `Emit` compiles it later. }
@@ -1642,18 +1643,7 @@ function labelHeadOf(var self: Lay, lb: Label): String
                 span := fa.name.span
         RangeLabel(r):
             span := r.low.exprSpan()
-    var h := ""
-    if self.refSym(span) is Some(sym) then
-        let sy := sym
-        if sy.kind = Kind.TypeSym and self.env.decl(sy).kind = "alias" then
-            h := self.env.decl(sy).alias.head()
-        else if sy.kind = Kind.TypeSym and self.env.decl(sy).sameAs is Some(t) then
-            h := t.head()
-        else if sy.kind = Kind.BuiltinType then
-            h := sy.name
-        else
-            h := "#{sy.id}"
-    return h
+    return if self.refSym(span) is Some(sym) then self.env.labelHead(sym) else ""
 
 { ------------------------------------------------------------------- C memory }
 
@@ -2410,7 +2400,7 @@ export function movable(self: ref Lay, place: Expr, others: List[Expr], types: L
 { Whether reaching the place `e` may read the separate `place`: a `ref` that it goes through is
   in there (`f(var b.node, var b.node.n)`), or, if `place` is in a box, an index may read that. }
 function readsThrough(self: Lay, e, place: Expr, inBox: Boolean): Boolean
-    let path := self.placePath(place)
+    let path := self.stepsTo(place)
     var r := e.unparen()
     while true do
         case r of
@@ -2425,36 +2415,12 @@ function readsThrough(self: Lay, e, place: Expr, inBox: Boolean): Boolean
                 r := x.target.unparen()
             else:
                 return false
-        if self.typeOfExpr(r) is RefT(_) and self.placePath(r).startsWith(start: path) then return true
+        if self.typeOfExpr(r) is RefT(_) and self.stepsTo(r).startsWith(start: path) then return true
     return false
 
-{ The place `e` as the steps from its variable, or from the type of the last box on the way,
-  as any two `ref`s may refer to the same one; an index is any. }
-function placePath(self: Lay, e: Expr): List[String]
-    let r := e.unparen()
-    var target := r
-    var step := ""
-    case r of
-        Name(n):
-            let sym := if self.refSym(n.span) is Some(found) then found else return []
-            if self.env.inPlace.get(sym.id) is Some(subject) then
-                var inside := self.placePath(subject)
-                inside.add("|")  { as the checker's `placePath` }
-                return inside
-            return ["#{sym.id}"]
-        FieldAccess(x):
-            target := x.target
-            step := x.name.name
-        Index(x):
-            target := x.target
-            step := "[]"
-        Deref(x):
-            target := x.target
-        else: return []
-    var path := if self.typeOfExpr(target) is RefT(b) then ["ref {b.key()}"] else self.placePath(target)
-    if step <> "" then
-        path.add(step)
-    return path
+{ The place `e`, as `placeSteps` gives it, with the types of this instance. }
+function stepsTo(self: Lay, e: Expr): List[String]
+    return self.env.placeSteps(e, named: span => self.refSym(span), typed: x => self.typeOfExpr(x))
 
 function startsWith(self: List[String], start: List[String]): Boolean
     if self.length() < start.length() then return false

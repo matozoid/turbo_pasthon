@@ -2241,15 +2241,6 @@ user has read it.
 
 **Decided by the user, 2026-12-27:** the design follows the advice in all ten open choices of the report, and says at each what the other way would be. So #309 and #489 can be designed; nothing is built before the user has read the design.
 
-### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
-
-compiler · request · filed 2026-12-27, from #514
-
-**Decided by the user, 2026-12-27: all three steps**, after the crash of #528 is repaired. Step 1 with the fourth unit that the review proposes (#531).
-
-Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`NeedlessRefs`, `Resources`, `Exposure`) and step 2 (`CheckTypes`), and then to look whether it helped before step 3, which cuts the circle of
-types and expressions in two. The review of the architecture, which the user wanted first, is done: the cuts are right, with two additions (#531).
-
 ### #526 A REPL: an interactive shell to try out Pasthon
 
 tooling · request · filed 2026-12-27, asked by the user
@@ -2331,17 +2322,29 @@ compiler · cleanup · filed 2026-12-27, from the review `architecture` (docs/re
 
 The design is sound: the steps go one way, and the tools share one front end. The three bugs, #528, #529 and #530, are repaired. The rest:
 
-- **Which place an expression names, and what overlaps it**, is worked out in the checker and again in `Layout.pst`. #528 and #345 both come from the two that differ. Proposed: one home for these rules.
-- **What a `case` label names** is worked out in `labelHead` (`Typecheck.pst`) and `labelHeadOf` (`Layout.pst`). No program is known where they differ. Proposed: share it.
+- **Which place an expression names, and what overlaps it**, is worked out in the checker and again in `Layout.pst`. #528 and #345 both come from the two that differ. **Done 2026-12-27:** `placeSteps` and `overlap` in `CheckTypes.pst`.
+- **What a `case` label names** is worked out in `labelHead` (`Typecheck.pst`) and `labelHeadOf` (`Layout.pst`). **Done 2026-12-27:** `labelHead` in `TypeRules.pst`.
 - **Names of std in the compiler**: `Deques`, `PriorityQueues` and `SortedMaps` for the report of leaks and `Sender` of `Workers` in `Layout.pst`, and in `Emit.pst` the routines that mean that a program has threads. A new
   one is missed without a word. A directive of `System` could say it, which is a question of language design. The user wants to see a design first (2026-12-27): build nothing before that.
-- **Documents**: the numbers of lines in docs/ir-design.md are old, docs/spec.md §15.2 names only the ELF file as output, and the comment of `Layout.pst` says that nothing there writes code, but `callFrom` does.
+- **Documents**: the numbers of lines in docs/ir-design.md are old, docs/spec.md §15.2 names only the ELF file as output, and the comment of `Layout.pst` says that nothing there writes code, but `callFrom` does. **Done 2026-12-27**; the numbers of lines are out.
 - Doubtful: `pst check --target windows` says nothing of a call that has no library on Windows, as the spec says; and `Machine.pst` skips each routine whose name starts with `Worker` for the switch `PST_CALM=faults`.
 
 **On #522**: the cuts of docs/compiler-units.md are right. Two additions: step 1 can take a fourth unit with the advice on forms and needless copies, some 940 lines by a rough count, which would run after a routine is
 checked; and step 3 is worth the most, as the types' side is nearly all that the backend and the tools ask of the checker.
 
 ## Closed
+
+### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
+
+compiler · request · filed 2026-12-27, from #514
+
+**Decided by the user, 2026-12-27: all three steps**, after the crash of #528 is repaired. Step 1 with the fourth unit that the review proposes (#531).
+
+Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`NeedlessRefs`, `Resources`, `Exposure`) and step 2 (`CheckTypes`), and then to look whether it helped before step 3, which cuts the circle of
+types and expressions in two. The review of the architecture, which the user wanted first, is done: the cuts are right, with two additions (#531).
+
+**Done 2026-12-27**, all three steps. `Typecheck.pst` went from 14,148 lines to 6,171; what it was is in eight units, and docs/compiler-units.md says what goes where. After each step the compiler gave the same bytes and
+the same messages for all 1,644 files in `examples`, `tests`, `lib` and `std`. The rules for places and for `case` labels, which the checker and the code generator each had, are one now (#531).
 
 ### #524 The wrappers of C libraries have what the C library has, and no more
 
