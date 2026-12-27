@@ -9,7 +9,7 @@ The checks stand in `docs/reviews.md`. Read it first: it also has what every age
 
 ## What was asked
 
-- **Nothing, or `list`**: show a table with each check, when it last ran, and how many files under its `Read` changed since (`git diff --name-only COMMIT -- PATHS | wc -l`). Name what is due. Start nothing.
+- **Nothing, or `list`**: show a table with each check, when it last ran, and how many files under its `Read` changed since (`git diff --name-only COMMIT -- PATHS | wc -l`). Name what is due. For `programs`, whose files are in other repositories, `Last` has the commit of each program: compare with that there, and call one without git due. Start nothing.
 - **One or more names**: run those.
 - **`due`**: run each check with changes since `Last`, and each that never ran. If that is more than three, say which and how many first, and ask: each costs about 200,000 tokens.
 - **A new check, or a change of one**: write the block in the form of the others, save it, and show what it says, so that the user can correct it.

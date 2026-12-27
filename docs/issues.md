@@ -2245,6 +2245,9 @@ The parts of a `for` expression have a comma between them since v0.22 (#488); a 
 in did, which wrote the comma on 2026-12-27 (its bd4f661), so did, lindeboom, widgetlink and deflower have none by `pst check`. tweedehands-zoeker is still on an older
 release and doesn't check with this compiler; a search of its source finds none on one line.
 
+Corrected 2026-12-27: three programs weren't looked at before. batchpad has the old form in 10 places, so this waits for it. telegram_downloader and
+dungeonvillage show none, but have other errors with this compiler, so that isn't sure.
+
 ### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
 
 compiler · request · waits for the user's decision · filed 2026-12-27, from #514
@@ -2268,14 +2271,14 @@ The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it 
 The container also lets did make the placeholder, with an event for the focus that comes and goes. Taking these out breaks did, so the parts come first, and the old routines go when did has
 moved, with a migration note.
 
-**Scanned 2026-12-27**, at the user's request, by an agent that read all wrappers in lib/. What breaks the rule besides the three above; only did uses these, and nothing
-is decided:
+**Scanned 2026-12-27**, at the user's request, by an agent that read all wrappers in lib/. What breaks the rule besides the three above; nothing
+is decided. The uses are those in did; of the other programs only dungeonvillage has any, `drawHaloText` in 12 places and `windowKeys` in one:
 
 | Routine | What the C library doesn't have | Uses in did | Proposed |
 |---|---|---|---|
 | `toPango` of `Gumbo` and `Md4c` | HTML and Markdown as Pango markup, with our choice of tags, sizes and bullets (#172, #136) | 8 | one library of its own for both |
 | `filterColors` and `blur` of `Cairo` | CSS's filters, computed for each pixel in Pasthon | 6 | to did, or a library for pictures; first the `Pixels` of a `Surface`, which cairo gives |
-| `textAlongPath`, `drawHaloText` of `Cairo` | the text path of SVG (#121), and text with a fixed outline | 3 | to did, which can make both now |
+| `textAlongPath`, `drawHaloText` of `Cairo` | the text path of SVG (#121), and text with a fixed outline | 3 | to the programs, which can make both now; two of them use `drawHaloText`, so perhaps a library of its own |
 | `setMaxLength` for a `textArea` | cutting the text after each change (#170); GTK has it for an entry only | 1 | to did, with the `Change` and `selection` of #523 |
 | `Row`, `Badge` of `listBox`, and `badgeLabel` | one fixed design of a row | 9 | a `listBox` that takes any widget as a row; the design to did |
 | `rowPointer` of `Gtk` | pointer events with the row of a column (#134) | 0 | out |

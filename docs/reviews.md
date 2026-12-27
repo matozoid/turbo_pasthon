@@ -6,7 +6,7 @@ added, changed or taken out here, by hand or by asking for it.
 A check has these lines:
 
 - **Question**: what the agent answers. One question for each check.
-- **Read**: where to look. The paths count for "due": a check is due when a file there changed after `Last`.
+- **Read**: where to look. The paths count for "due": a check is due when a file there changed after `Last`. For `programs` below, those are the programs.
 - **Not**: what isn't a fault, or is known. Each review adds to it what the user decided, so that it isn't found again.
 - **When**: when it is worth doing.
 - **Last**: the day, the commit that was looked at, and the issue with the results; or "never".
@@ -94,6 +94,24 @@ A check has these lines:
   name those apart, for an issue "After the next release". The programs of others (did, lindeboom, ...). For each finding the report shows the lines as they are and as they would be, checked with `pst check`
   in the scratchpad. The same finding in many places is one, with the number of places and a pattern to find them; if the compiler could name it for sure, that is a proposal for a warning with a fix
 - **When**: after a release, as the compiler's own code can use the newer forms then
+- **Last**: never
+
+## programs
+
+- **Question**: how do the programs written in Pasthon use it, and what does that say about Pasthon?
+  - Workarounds: code that goes around something that is missing, wrong or awkward. A comment often says so ("workaround", "can't", "until", an issue number of Pasthon), but not always.
+  - Helpers: small routines, types or units that a program made for itself and that aren't about its own subject. The same one in two or more programs is the strongest sign that std or a library lacks it, or that nobody finds
+    what is there.
+  - Features that are used rarely or not at all, for the language and for std: is there no need, does the guide not say when, is the older form easier, or did the program begin before it was there?
+  - What is used often and takes many words each time.
+  - Forms that are used otherwise than they are meant.
+- **Read**: each directory beside this repository that has `.pst` files of its own. Find them anew each time (`find ~/dev -name '*.pst'`), as a fixed list misses new ones; leave out copies of Pasthon (`pst-*`,
+  `turbo_pasthon-*`), `build/` and `.claude/`. On 2026-12-27: did, lindeboom, batchpad, deflower, dungeonvillage, telegram_downloader, widgetlink and tweedehands-zoeker
+- **Not**: faults of the programs themselves, and what a program has to do to upgrade: they are never changed by us. What an open issue asks already; name the issue. did is much larger than the others together, so count in how many programs
+  something is, and not only how often. A program on an older release can't use what is newer: say which release it is on
+- **Report**: a table for each of the first three, with the number of programs and places, and what to do: a routine in std or a library, a change of the language, a line in the guide, or nothing. This repository is public: name the program and
+  describe the pattern, but copy no code and no data from the programs
+- **When**: before planning a release, and after a program has moved to a new one
 - **Last**: never
 
 ## architecture
