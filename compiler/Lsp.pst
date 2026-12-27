@@ -13,6 +13,8 @@ uses (
 const
     { The words of the language that the lexer gives as names (SPEC §2.6), for completion. }
     ContextWords = ["distinct", "resource", "program", "unit", "test", "directive"]
+    { How many edits of a document are checked without its units, before all of it is checked again. }
+    MostTimes = 50
 
 type
     export Server = record
@@ -44,6 +46,8 @@ type
         opened: Map[String, String]
         { The files that it read, and the directories in which it looked for units. }
         onDisk: Map[String, Option[FileInfo]]
+        { How often only the document was checked again since all of it was (`checkAgain`). }
+        times: Integer := 0
 
     { A check of one open document, with the decoded texts of the units it loaded. }
     export Analysis = record
@@ -386,20 +390,44 @@ function fileOf(self: Analysis): String
 
 { A check of `path`: for a document open in an editor the one before, if nothing it read has changed. }
 export function analyze(self: Server, path: String): Analysis
-    if not self.disk or not (path in self.texts) then return self.analyzeWith(path, texts: self.texts)
-    if self.kept.byPath.get(path) is Some(k) and k.isCurrent(self.texts) then return k.analysis
+    return self.analyzeWith(path, texts: self.texts)
+
+{ A check of `path` with `texts` in place of the files. If only the text of `path` itself changed since the check that is
+  kept, the units it uses aren't checked again. }
+function analyzeWith(self: Server, path: String, texts: Map[String, String]): Analysis
+    if not self.disk or not (path in texts) then return typecheck(path, stdDir: self.stdDir, overlay: texts).analysis()
+    if self.kept.byPath.get(path) is Some(k) and k.isCurrent(texts, but: path) then
+        if k.opened.get(path) = texts.get(path) then return k.analysis
+        self.kept.byPath.remove(path)
+        { What a check leaves behind of the texts before is dropped now and then. }
+        if k.times < MostTimes and k.analysis.checked.checkAgain(texts) is Some(c) then
+            let a := c.analysis()
+            var opened := k.opened
+            opened[path] := texts[path]
+            if not a.missesFile() then
+                self.kept.byPath[path] := Kept(analysis: a, opened: opened, onDisk: k.onDisk, times: k.times + 1)
+            return a
     self.kept.byPath.remove(path)
     let start := Instant.now()
-    let a := self.analyzeWith(path, texts: self.texts)
-    if self.keptOf(a, start: start) is Some(k) then
+    let a := typecheck(path, stdDir: self.stdDir, overlay: texts, again: true).analysis()
+    if self.keptOf(a, texts: texts, start: start) is Some(k) then
         self.kept.byPath[path] := k
     return a
 
+function analysis(self: Checked): Analysis
+    var texts: Map[String, Text] := [:]
+    for u in self.resolved.units do
+        texts[u.path] := u.src
+    return Analysis(checked: self, texts: texts)
+
+{ Whether a file that the check looked for isn't there, or can't be read. }
+function missesFile(self: Analysis): Boolean
+    return self.checked.resolved.checker.diagnostics.any(d => d.code in ["E0102", "E0117", "E0820"])
+
 { `a`, a check that began at `start`, with what it read. `None` if it can't be told later whether that has changed: a file
   that it looked for isn't there, or one was written while it ran. }
-function keptOf(self: Server, a: Analysis, start: Instant): Option[Kept]
-    for d in a.checked.resolved.checker.diagnostics do
-        if d.code in ["E0102", "E0117", "E0820"] then return None
+function keptOf(self: Server, a: Analysis, texts: Map[String, String], start: Instant): Option[Kept]
+    if a.missesFile() then return None
     var k := Kept(analysis: a, opened: [:], onDisk: [:])
     let libs := self.stdDir.parent().resolve("lib")
     for dir in [self.stdDir, libs] do
@@ -407,7 +435,7 @@ function keptOf(self: Server, a: Analysis, start: Instant): Option[Kept]
     for u in a.checked.resolved.units do
         let file := absolutePath(Paths::path(u.path))
         let name := file.toString()
-        case self.texts.get(name) of
+        case texts.get(name) of
             Some(text): k.opened[name] := text
             None: k.onDisk[name] := file.contentsInfo()
         let dir := file.parent()
@@ -417,10 +445,10 @@ function keptOf(self: Server, a: Analysis, start: Instant): Option[Kept]
         if info is Some(i) and i.modified >= start then return None
     return Some(k)
 
-{ Whether all that the check read is still the same, `texts` being the open documents. }
-function isCurrent(self: Kept, texts: Map[String, String]): Boolean
+{ Whether all that the check read, apart from the document `but`, is still the same, `texts` being the open documents. }
+function isCurrent(self: Kept, texts: Map[String, String], but: String): Boolean
     for file, text in self.opened do
-        if texts.get(file) <> Some(text) then return false
+        if file <> but and texts.get(file) <> Some(text) then return false
     for file, info in self.onDisk do
         if Paths::path(file).contentsInfo() <> info then return false
     return true
@@ -429,14 +457,6 @@ function isCurrent(self: Kept, texts: Map[String, String]): Boolean
 function contentsInfo(self: Path): Option[FileInfo]
     if self.realPath() is Ok(real) and real.fileInfo() is Ok(info) then return Some(info)
     return None
-
-{ A check of `path` with `texts` in place of the files. }
-function analyzeWith(self: Server, path: String, texts: Map[String, String]): Analysis
-    let checked := typecheck(path, stdDir: self.stdDir, overlay: texts)
-    var srcs: Map[String, Text] := [:]
-    for u in checked.resolved.units do
-        srcs[u.path] := u.src
-    return Analysis(checked: checked, texts: srcs)
 
 { The reference at the request's position: on the name, or just after it. }
 function refAt(self: Analysis, path: String, params: JsonValue): Option[Ref]

@@ -2330,9 +2330,11 @@ To find out, before anything is moved:
 The result is a proposal: the units, the order to split them off in, and what stays together. Only routines move; what they do stays the same, so the compiler that is built has to give
 the same programs, byte for byte. Not at the same time as #493, which changes `Lower.pst` a lot.
 
+## Closed
+
 ### #520 Investigate: check only what an edit touched, for the language server
 
-compiler · investigation · filed 2026-12-27, out of #519; the user asked how other language servers approach this
+compiler · investigation · filed 2026-12-27, out of #519; the user asked how other language servers approach this · closed 2026-12-27: done
 
 After #519 an edit still costs one check of the document and all it uses, the standard units too: 0.07 s for a small program, 0.35 s for `Convert.pst` of lindeboom (803 lines), 1.0 to 1.4 s for our `Typecheck.pst` (14,000 lines). What others do:
 gopls and clangd keep what the imported files gave and check only the edited one; rust-analyzer, Roslyn and TypeScript's server also keep results inside a file and compute only what is asked for. `pst test -r` and
@@ -2341,7 +2343,20 @@ gopls and clangd keep what the imported files gave and check only the edited one
 To look at too: checks that a later edit has made useless are still done one by one; completion after a `.` makes one or two checks of its own; and in one session the time of a check of `Lower.pst` grew from 1.6 s to
 2.2 s over ten edits, while the memory stayed at 242 MB.
 
-## Closed
+Done 2026-12-27, as gopls does it: after an edit of a document that is all that changed, only that file is loaded, resolved and checked again, with the units it uses as they were (`checkAgain` in Typecheck.pst). All of it is checked
+as before if `uses` changes, a unit it uses has an error, a union is one of two units at once (its name depends on the order), or after 50 such edits, as each leaves a little behind. Completion after a `.` gains by it too.
+
+| An edit of | before | now |
+|---|---|---|
+| lindeboom's `Convert.pst` (803 lines) | 0.40 s | 0.04 s |
+| `examples/ledger/Ledger.pst` (23 lines, with many units) | 0.79 s | 0.04 s |
+| `examples/lumen/Geometry.pst` (227 lines) | 0.08 s | 0.01 s |
+| our `Typecheck.pst` (14,100 lines) | 1.0 to 1.4 s | 0.5 s |
+
+Compared with the server before it: 1,215 random edits (words changed, lines moved or taken out, `uses` added, types and routines added) in the examples, lib and the test cases, with 4,860 answers. None differed, but for the order of
+18 lists of references.
+
+Not done: edits that a later one has made useless are still checked one by one, which matters little at this speed; and an edit of a unit still means a whole check of the open documents that use it. The growth from 1.6 to 2.2 s wasn't looked into.
 
 ### #518 A compiler with the units of another version panics, and doesn't say what is wrong
 

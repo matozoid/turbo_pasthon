@@ -13903,19 +13903,21 @@ procedure refsInArm(self: TC, f: ref RefFacts, body: ArmBody)
   `keep` keeps the checkers of the units, for the backend.
   `overlay` holds texts by absolute path, read instead of the files.
   `target` is the target OS whose platform files are used; by default that of the
-  platform file at `path`, else the host's. }
+  platform file at `path`, else the host's.
+  With `again`, `checkAgain` can follow. }
 export function typecheck(
     path: String,
     stdDir: Path,
     keep: Boolean := false,
     overlay: Map[String, String] := [:],
     target: String := "",
+    again: Boolean := false,
 ): Checked
     let r := resolveUnits(path, stdDir: stdDir, overlay: overlay, target: target)
     var env: Option[ref Env] := None
     if r.main is Some(_) then
         let e := r.checker.newEnv()
-        e.checkUnits(r.units, lints: not keep)
+        e.checkUnits(r.units, lints: not keep, shared: again)
         if not keep then
             e.forget()
         env := Some(e)
@@ -13925,7 +13927,7 @@ export function typecheck(
     return Checked(resolved: r, env: env)
 
 { Type-checks `units`, just resolved; with W0815 if `lints`, which a build doesn't show. }
-procedure checkUnits(self: ref Env, units: List[ref Unit], lints: Boolean)
+procedure checkUnits(self: ref Env, units: List[ref Unit], lints: Boolean, shared: Boolean)
     self.addUnits(units)
     self.warmUnions()
     for u in units do
@@ -13935,7 +13937,82 @@ procedure checkUnits(self: ref Env, units: List[ref Unit], lints: Boolean)
     self.declaredTwice()
     self.deprecations()
     if lints then
-        self.needlessRefs(units, shared: self.c.isShared())
+        self.needlessRefs(units, shared: shared)
+
+{ `self`, a check made with `again`, after an edit of its main file: that is checked anew, with the texts of `overlay`, and the
+  units it uses are taken as they were, so nothing else may have changed. `self` can't be used any more. `None` if the edit can
+  change more than the main file, or what the units report could have to do with it: then `typecheck` it. }
+export function checkAgain(self: Checked, overlay: Map[String, String]): Option[Checked]
+    let r := self.resolved
+    let env := if self.env is Some(e) then e else return None
+    let m := if r.main is Some(u) then u else return None
+    let path := m.path
+    let others := for u in r.units do if u <> m then u
+    if m.std or r.units.length() = 0 or others.any(u => u.usedUnits().containsUnit(m)) then return None
+    if r.checker.diagnostics.any(d => d.file <> path and d.severity = Severity.Error) then return None
+    if env.namesWithOthers(m) then return None
+    let before := for d in r.checker.diagnostics do if d.file <> path then d
+    env.guest := Some(m)
+    env.leave()
+    env.dropFile(path)
+    let next := r.checker.replaceMain(m, overlay: overlay)
+    let n := if next.main is Some(u) then u else return None
+    if n.name <> m.name or n.parsed.file.kind <> m.parsed.file.kind or n.usesText() <> m.usesText() then return None
+    if n.parsed.calms <> m.parsed.calms or next.units.length() <> 1 then return None
+    env.checkUnits([n], lints: true, shared: true)
+    env.forget()
+    r.checker.index.freshFirst()
+    let found := r.checker.diagnostics
+    if env.namesWithOthers(n) or found.any(d => d.file <> path and d.severity = Severity.Error) then return None
+    r.checker.diagnostics := concat(
+        r.checker.ownWarnings(found.syntaxFirst(units: [n])).sortedDiagnostics(mainFile: path),
+        before,
+    )
+    return Some(Checked(
+        resolved: Resolved(main: Some(n), units: concat([n], others), checker: r.checker),
+        env: Some(env),
+    ))
+
+{ What `uses` says in `self`, with the sources. }
+function usesText(self: Unit): String
+    let f := self.parsed.file
+    var out := ""
+    for i := 0 to f.units.length() - 1 do
+        let source := if f.sources[i] is Some(s) then self.src.sub(s.span.start, end: s.span.end) else ""
+        out := "{out}{f.units[i].name} {source}\n"
+    return out
+
+{ Whether a union of `m` is one of another unit too (SPEC §4.7): which of them is the other's name depends on the order in
+  which they are read. }
+function namesWithOthers(self: Env, m: ref Unit): Boolean
+    for id, names in self.unionNames do
+        if names.length() = 0 then continue
+        let home := (
+            for _, t in self.unionsByKey
+            do if t.namedSym() is Some(s)
+            and s.id = id then s.unitName
+        ).first().getOr("")
+        if home = "" or home = m.name or names.any(s => s.unitName = m.name) then return true
+    return false
+
+{ Takes what was found in the file at `path` out of `self`, before it is checked again. }
+procedure dropFile(self: ref Env, path: String)
+    self.traitRoutines := [:]
+    self.clashes := []
+    self.calls := for c in self.calls do if c.file <> path then c
+    for key, w in self.written do
+        if w.file = path then self.written.remove(key)
+    self.refs.writers := [:]
+    self.refs.asked := [:]
+    self.refs.callbacks := false
+    for _, u in self.byFile do
+        if u.path = path or u.std then continue
+        for item in u.parsed.file.items do
+            if item is Decl(ExternBlock(b)) then
+                for x in b.decls do
+                    if x is ExternDecl(xd) and self.defSym(u.path, xd.sig.name.span) is Some(s) then
+                        if self.sig(s).params.any(p => p.ty.isFuncT()) then
+                            self.refs.callbacks := true
 
 { A run that checks `files` one after the other with `checkNext`. With `keep`, each
   result is complete, as `typecheck(..., keep: true)` gives it, for the backend; without
@@ -13972,7 +14049,7 @@ export function checkNext(var self: Session, path: String, target: String := "")
         if env.unionNames.length() > 0 then  { what they have may be another unit's now }
             env.satCache := [:]
             env.satWhy := [:]
-        env.checkUnits(r.units, lints: not self.keep)
+        env.checkUnits(r.units, lints: not self.keep, shared: env.c.isShared())
         if m.parsed.file.kind = "program" then
             env.guest := Some(m)
     var ds := env.c.ownWarnings(env.c.diagnostics.syntaxFirst(units: r.units))
