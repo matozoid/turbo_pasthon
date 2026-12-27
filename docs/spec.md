@@ -3227,6 +3227,19 @@ If more than one fits, the first of these goes before the others:
 3. one for which a number in the source gets another type than `Integer` or `Real` (§4.1);
 4. one for which a whole number in the source is a real.
 
+A lambda says by its body which routine is meant: one that gives a value isn't for a routine that asks for a procedure, and
+one that gives none isn't for one that asks for a function, if another routine fits.
+
+```pascal
+function timed[T](f: function(): T): T
+    return f()
+procedure timed(f: procedure())
+    f()
+
+let n := timed(() => 3 + 4)           { the function }
+timed(() => writeln(n))               { the procedure }
+```
+
 Within each of them, the least general one goes first:
 
 | | Example, for a `Stack[Integer]` |

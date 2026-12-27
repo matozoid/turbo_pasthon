@@ -2310,20 +2310,6 @@ elements. Low, as only the example Runner has one of the two.
 
 2026-12-26: the `Deque` part is done with #506, in another form than the patch. The `PriorityQueue` part is left.
 
-### #513 A lambda that gives a value takes the overload for a procedure
-
-compiler · bug · medium priority · filed 2026-12-26, from #493
-
-```pascal
-function run[T](f: function(): T): Result[T, String]
-procedure run(f: procedure()): Err[String]
-
-let r := run(() => 3 + 4)          { E0300: expected no value (the lambda is a procedure), found Integer }
-```
-
-With both there, each lambda without parameters takes the second, in whichever order they are declared, also if a `Result[Integer, String]` is expected. A lambda
-whose body gives a value fits only the first; one that calls a procedure fits only the second (`E0306` with the first alone). 
-
 ### #514 Investigate: `Typecheck.pst` and `Lower.pst` in smaller units
 
 compiler · investigation · medium priority · filed 2026-12-26, proposed by Claude, agreed by the user
@@ -2376,6 +2362,23 @@ To look at too: checks that a later edit has made useless are still done one by 
 2.2 s over ten edits, while the memory stayed at 242 MB.
 
 ## Closed
+
+### #513 A lambda that gives a value takes the overload for a procedure
+
+compiler · bug · medium priority · filed 2026-12-26, from #493 · closed 2026-12-27
+
+```pascal
+function run[T](f: function(): T): Result[T, String]
+procedure run(f: procedure()): Err[String]
+
+let r := run(() => 3 + 4)          { E0300: expected no value (the lambda is a procedure), found Integer }
+```
+
+With both there, each lambda without parameters takes the second, in whichever order they are declared, also if a `Result[Integer, String]` is expected. A lambda
+whose body gives a value fits only the first; one that calls a procedure fits only the second (`E0306` with the first alone). 
+
+Done 2026-12-27: of the routines that fit a call, those for which a lambda gives a value where a procedure is asked, or none where a value is, fall away if another is left (`byLambdas`, SPEC §6.7). A body with an
+error counts as one that gives a value, so that only its own error is reported. Case `build.overload-lambda`.
 
 ### #519 The language server checks the whole program again for every request
 

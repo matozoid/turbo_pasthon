@@ -10627,6 +10627,49 @@ function rankPart(self: Match, step: Integer): Integer
     if step = 1 then return self.rank() - self.general()
     return if step = 2 then self.climb else self.general()
 
+{ `matches` without those that would be an error as a lambda among the arguments gives a value where a procedure is asked, or
+  gives none where a value is (SPEC §6.7), if any other is left. }
+function byLambdas(self: ref TC, matches: List[Match]): List[Match]
+    if matches.length() < 2 then return matches
+    var fitting: List[Match] := []
+    for m in matches do
+        var fits := true
+        for i, slot in m.slots.indexed() do
+            if fits and slot is Some(a) and a.expr.unparen() is Lambda(l) and m.params[i].ty.subst(m.s) is FuncT(f) then
+                fits := self.givesAsAsked(l, f)
+        if fits then
+            fitting.add(m)
+    return if fitting.length() > 0 then fitting else matches
+
+{ Whether the body of lambda `l` gives a value if `f` asks for one, and none if it doesn't. A body with an error counts as one
+  that gives a value, which says no more than the error; that is reported once the call is chosen. }
+function givesAsAsked(self: ref TC, l: Lambda, f: FuncT): Boolean
+    if l.params.length() <> f.params.length() or f.result.hasError() then return true
+    let fails := f.result.failure() is Some(_)
+    if l.drops then return f.result = voidT() or fails
+    let n := self.c.diagnostics.length()
+    for i := 0 to l.params.length() - 1 do
+        self.setType(self.symAt(l.params[i].name.span), f.params[i])
+        if f.isVar[i] and not l.params[i].isVar and self.symAt(l.params[i].name.span) is Some(sym) then
+            self.meantVar.add(sym.id)
+    let outer := self.succeeding
+    self.succeeding := l.mayOnlyDo(f.result)
+    self.open.add(l)
+    let t := self.lambdaGives(l)
+    self.open.removeLast()
+    self.succeeding := outer
+    for p in l.params do
+        if self.symAt(p.name.span) is Some(sym) then
+            self.meantVar.remove(sym.id)
+    let wrong := t.hasError() or self.c.diagnostics.length() > n
+    while self.c.diagnostics.length() > n do
+        self.c.diagnostics.removeLast()
+    if not t.known() then return true
+    if f.result = voidT() then return t = voidT()
+    if wrong then return true
+    if fails then return t = voidT() or t = self.env.done() or self.canFail(t)
+    return not (t = voidT()) and (f.result.isParam() or self.canFail(f.result) or not self.canFail(t))
+
 { Of `top`, which fit a call equally well, the one whose calls all the others would take too
   (SPEC §6.7), or all of them if there is none. }
 function special(self: ref TC, top: List[Match]): List[Match]
@@ -10740,7 +10783,7 @@ function call(self: ref TC, req: CallReq): Type
                 fixes: iterating,
             )
         return errorT()
-    var top := matches.leastRank()
+    var top := self.byLambdas(matches).leastRank()
     if top.length() > 1 and unsure then return errorT()
     { A routine with an error in its types, which has been reported, fits too much. }
     if top.length() > 1 then
