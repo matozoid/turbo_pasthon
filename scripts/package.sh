@@ -11,7 +11,7 @@ rm -rf build/package build/pst-linux-x86_64.tar.gz build/pst-windows-x86_64.zip
 mkdir -p build/package/units build/package/docs
 cp build/pst build/package/pst
 cp build/version build/package/version
-cp std/*.pst build/package/units/
+cp std/*.pst std/version build/package/units/
 cp -R lib build/package/lib
 cp docs/writing-pasthon.md build/package/docs/
 tar -czf build/pst-linux-x86_64.tar.gz -C build/package pst version units lib docs

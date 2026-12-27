@@ -28,7 +28,8 @@ stage() {
     ln -s ../../lib "build/$1/lib"
 }
 
-# The seed runs from build/seed, with this checkout's standard units, not its own.
+# The seed runs from build/seed, with this checkout's standard units, not its own, which
+# a compiler refuses without PST_UNITS=any.
 stage seed
 if [ -n "${PST_SEED:-}" ]; then
     cp "$PST_SEED" build/seed/pst
@@ -39,7 +40,7 @@ else
 fi
 
 stage stage1
-build/seed/pst build compiler/Pst.pst -o build/stage1/pst
+PST_UNITS=any build/seed/pst build compiler/Pst.pst -o build/stage1/pst
 stage stage2
 build/stage1/pst release compiler/Pst.pst -o build/stage2/pst
 stage stage3

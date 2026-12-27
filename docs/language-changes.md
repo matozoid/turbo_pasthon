@@ -52,3 +52,11 @@ meant to replace a way of writing. The change isn't done before all six are.
    This goes for every change, also one that is no language change: a renamed routine of std,
    another message, a new command. What had to change gets a case; if nothing had to, the
    issue says that it was checked.
+
+## When the compiler and std change together
+
+`std/version` says which compiler the standard units are for, and is built into `pst`, which refuses units with another
+text (#518). Raise it (`v0.23-1`, `v0.23-2`, ...) in the commit after which a `pst` built before it can't use std any more:
+the compiler looks up something in std that is new, or no longer looks up what went away. Then `build/pst` has to be built again,
+by `scripts/bootstrap.sh`, or with `PST_UNITS=any` once. For a release it is the tag itself, `v0.23`, which the release
+workflow checks; the first such commit after it makes it `v0.24-1`.

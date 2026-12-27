@@ -6964,6 +6964,9 @@ Files and directories:
 - Without `-o` the executable has the name of the file, `Main`, or `Main.exe` for Windows.
 - `pst` finds the standard units in `units` next to its executable, and stops with a message
   if they aren't there.
+- It also stops if those units are for another version of `pst`: their file `version` has to say what this `pst` was
+  built with. The message gives both, and how to repair it. The environment variable `PST_UNITS=any` allows it, for
+  building a new `pst` with an older one. `pst fmt`, `tokens` and `ast` don't use the units.
 
 What it prints and gives:
 

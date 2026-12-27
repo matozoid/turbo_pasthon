@@ -10,6 +10,8 @@ uses (
 )
 
 const
+    { What the standard units have to say in their file `version` for this compiler. }
+    embed("../std/version") UnitsVersion: String
     Usage = "usage: pst check PATH [-r] [--target T] [--json]\n       pst build FILE [-o OUT] [--target T] [--json]\n       pst release FILE [-o OUT] [--target T] [--profile] [--json]\n       pst run FILE [-- ARGS]\n       pst test PATH [-r] [--filter TEXT] [--timeout SECONDS] [--release] [--json]\n       pst fmt PATH [-r] [--check]\n       pst lsp [--root DIR]\n       pst mcp [--root DIR]\n       pst query def|refs|type|hover|impls|callers|callees|accepts|instances FILE:LINE:COL|NAME [-r]\n       pst query complete FILE:LINE:COL\n       pst query explain CODE\n       pst query units\n       pst query find WORD...\n       pst query symbols [PATH|UNIT] [-r]\n       pst query directive NAME [PATH] [-r]\n       pst index [PATH] [-r]\n       pst tokens FILE\n       pst ast FILE\n       pst --help\n       pst --version"
 
 type
@@ -53,6 +55,23 @@ procedure printVersion()
         writeln("pst, version unknown: no '{file}', which scripts/bootstrap.sh writes")
     else
         writeln("pst {text}")
+
+{ Ends the program if the standard units in `stdDir` are for another compiler (#518): what it looks up in them can be missing.
+  `scripts/bootstrap.sh` uses its seed so on purpose, with PST_UNITS=any. }
+procedure checkUnitsVersion(stdDir: Path)
+    if env("PST_UNITS") = Some("any") then return
+    var theirs := "older than v0.23"
+    if open(stdDir.resolve("version")) is Ok(f) then
+        theirs := f.readAll().getOr("").trim()
+        _ := f.close()
+    let own := UnitsVersion.trim()
+    if theirs = own then return
+    let script := stdDir.realPath().getOr(stdDir).parent().resolve("scripts").resolve("bootstrap.sh")
+    let how := (
+        if script.isFile() then "build 'pst' again with '{script}'"
+        else "take 'pst' and 'units' from the same release"
+    )
+    fatal("this compiler and the standard units in '{stdDir}' are of different versions: it needs {own}, and they are {theirs}; {how}")
 
 { The command line, or exits with status 2 after a usage message. }
 function parseArgs(a: List[String]): Options
@@ -534,6 +553,7 @@ if not stdDir.resolve("System.pst").isFile() and o.command <> "fmt" and o.comman
     fatal(
         "the standard units aren't next to this compiler: no '{stdDir.resolve("System.pst")}'; keep 'pst' beside its 'units' directory, or link one there",
     )
+if o.command <> "fmt" and o.command <> "tokens" and o.command <> "ast" then checkUnitsVersion(stdDir)
 if o.target <> "" and o.file.isForeign(target: o.target) then
     fatal("'{o.file}' is a platform file for {platformOf(o.file)}, not for {o.target}")
 if o.command = "check" then

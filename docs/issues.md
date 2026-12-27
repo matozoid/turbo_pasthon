@@ -2330,9 +2330,22 @@ To find out, before anything is moved:
 The result is a proposal: the units, the order to split them off in, and what stays together. Only routines move; what they do stays the same, so the compiler that is built has to give
 the same programs, byte for byte. Not at the same time as #493, which changes `Lower.pst` a lot.
 
+### #520 Investigate: check only what an edit touched, for the language server
+
+compiler · investigation · filed 2026-12-27, out of #519; the user asked how other language servers approach this
+
+After #519 an edit still costs one check of the document and all it uses, the standard units too: 0.07 s for a small program, 0.35 s for `Convert.pst` of lindeboom (803 lines), 1.0 to 1.4 s for our `Typecheck.pst` (14,000 lines). What others do:
+gopls and clangd keep what the imported files gave and check only the edited one; rust-analyzer, Roslyn and TypeScript's server also keep results inside a file and compute only what is asked for. `pst test -r` and
+`check -r` already check the units of a run once (`newSession`), so keeping the units that didn't change is the nearest step.
+
+To look at too: checks that a later edit has made useless are still done one by one; completion after a `.` makes one or two checks of its own; and in one session the time of a check of `Lower.pst` grew from 1.6 s to
+2.2 s over ten edits, while the memory stayed at 242 MB.
+
+## Closed
+
 ### #518 A compiler with the units of another version panics, and doesn't say what is wrong
 
-compiler · bug · reported 2026-12-27, by the user, with seven times this output:
+compiler · bug · reported 2026-12-27, by the user, with seven times this output · closed 2026-12-27:
 
 ```
 panic P0005: value on None
@@ -2350,18 +2363,8 @@ It helps from the release that has it: an older `pst` stays as it is.
 
 Decided by the user, 2026-12-27, from options that Claude gave: `pst` stops with one error, with both versions and the directory, and in a checkout names `scripts/bootstrap.sh`.
 
-### #520 Investigate: check only what an edit touched, for the language server
-
-compiler · investigation · filed 2026-12-27, out of #519; the user asked how other language servers approach this
-
-After #519 an edit still costs one check of the document and all it uses, the standard units too: 0.07 s for a small program, 0.35 s for `Convert.pst` of lindeboom (803 lines), 1.0 to 1.4 s for our `Typecheck.pst` (14,000 lines). What others do:
-gopls and clangd keep what the imported files gave and check only the edited one; rust-analyzer, Roslyn and TypeScript's server also keep results inside a file and compute only what is asked for. `pst test -r` and
-`check -r` already check the units of a run once (`newSession`), so keeping the units that didn't change is the nearest step.
-
-To look at too: checks that a later edit has made useless are still done one by one; completion after a `.` makes one or two checks of its own; and in one session the time of a check of `Lower.pst` grew from 1.6 s to
-2.2 s over ten edits, while the memory stayed at 242 MB.
-
-## Closed
+Done 2026-12-27: `std/version` says which compiler the units are for, and is built into `pst`, which compares them when it starts. It isn't what `git describe` says, as a compiler and the units it is used with here are seldom
+of the same commit: it is raised only when the two no longer fit (docs/language-changes.md). `PST_UNITS=any` allows another version, for a seed. Case `cli.units-version`.
 
 ### #513 A lambda that gives a value takes the overload for a procedure
 
