@@ -6671,8 +6671,8 @@ while running do
 | show | `label`, `markupLabel`, `image`, `animation`, `spinner`, `separator`, `canvas` |
 | let the user choose | `button`, `iconButton`, `imageButton`, `toggle`, `iconToggle`, `checkBox`, `radios`, `choice`, `combo`, `listBox`, `slider`, `calendar`, `colorButton`, `linkButton`, `iconLink`, `imageLink` |
 | let the user type | `entry`, `searchEntry`, `textArea` |
-| ask | `message`, `confirm`, `ask`, `askText`, `openDialog`, `saveDialog`, `dialogWindow`, `menu`, `popoverButton` |
-| change a widget | `setText`, `setMarkup`, `setActive` (`isActive`), `setSpinning`, `setVisible`, `setEnabled`, `setTooltip`, `setSize`, `setBackground`, `setTint`, `setOpacity`, `setMixed`, `setCursor`, ... |
+| ask | `message`, `confirm`, `ask`, `openDialog`, `saveDialog`, `dialogWindow`, `menu`, `popoverButton` |
+| change a widget | `setText`, `setMarkup`, `setActive` (`isActive`), `setSpinning`, `setVisible`, `setEnabled`, `setTooltip`, `setSize`, `setStyle`, `setOpacity`, `setMixed`, `setCursor`, ... |
 | use icons of your own | `addIconPath(directory)`: each file in it by its name, `x-symbolic.svg` in the colour of the text |
 
 All are called on the `ref Ui`. The fine points:
@@ -6717,8 +6717,7 @@ All are called on the `ref Ui`. The fine points:
   suggestions is made of an `entry`, a `popover` and a `listBox`, with `entryKeys` and `blockKeys` for the arrow keys. `hasSelectedText(window)` is whether the focus has a selection.
   `selection` and `setSelection` read and set the cursor and what is selected, in characters.
 - *Keys.* `entryKeys` gives the keys typed in an entry or a `textArea`, `blockKeys(widget, keys)` keeps keys
-  from it (`AllKeys` for all). `windowKeys(window)` gives those that the focus leaves alone,
-  though none while a text has the focus, and `dropFocus(window)` takes the focus away. A
+  from it (`AllKeys` for all). `windowKeys(window)` gives those that the focus leaves alone, and `dropFocus(window)` takes the focus away. A
   canvas with the focus gives `Key` and `KeyUp`. An event has `keycode`, `baseKey` (the key on
   the first layout), `meta` and `super`.
 - *Pointer and touch.* An event has a `pointerType` (`Mouse`, `Touch` or `Pen`) and a
@@ -6730,16 +6729,16 @@ All are called on the `ref Ui`. The fine points:
 - *Markup.* `markupLabel(markup, openLinks)` shows Pango markup, and what GTK can't read as
   plain text. With `openLinks` false a link gives a `Link` event, with its address in `text`.
   `s.markupEscape()` makes plain text safe for it.
-- *Colours* are `$RRGGBB`; `setBackground` and `setTint` take an `Option`, and that of
-  `setTint` is `$RRGGBBAA`, laid over the colours of the theme.
+- *Colours* are `$RRGGBB`. `setStyle(widget, css)` gives a widget a style in GTK's CSS, over that of the theme, and an `Err` for what GTK can't read; `""` takes it away.
 - *Dialogs* for files take `FileFilter`s and give an `Option[Path]`, `None` if the user
   cancels. A `dialogWindow` keeps the user from the window behind it, and Escape gives its
   `Quit`.
 - *The rest:* `setTitle`, `focus`, `hasFocus`, `copyText`, `themeIcon(name)`,
   `setRightToLeft(on)`, `setHovered`, `scrollIntoView`, `beep`.
 - *Tests.* `ui(offscreen: true)` makes windows that aren't shown. `ui.snapshot(window, path)`
-  writes a picture of one, and `simulateClick`, `simulateKey`, `simulateTyping`,
-  `simulateTouch` and others do what a user does.
+  writes a picture of one. The unit `GtkTest` does what a user does: `simulateClick`, `simulateKey`, `simulateTyping`,
+  `simulateTouch` and others. `ui.click(widget)` of `Gtk` presses a button or chooses an item of a menu.
+- *GTK itself.* `ui.gtkWidget(widget)` is GTK's pointer to a widget, for a function of GTK that `Gtk` doesn't have.
 - `GdkPixbuf` and `Gdk` have the other libraries of GTK, raw. The unit keeps no memory of C:
   callbacks find their data through `handle` of `C`.
 
@@ -6782,7 +6781,7 @@ try s.writePng(path("dot.png"))
 - `setFont`, `textWidth`, `fontExtents` (`ascent`, `descent`, `height`) and `drawText`
   are for text. `textPath` adds its outlines to the path, for text with an outline or along a line.
 - `drawImage`, `drawImagePart` and `drawSurface` draw another picture. `s.pixel(x, y: y)` reads
-  a colour back, and `s.pixels()` all of them, as the `Pixels` that `image` takes: for a filter that cairo doesn't have.
+  a colour back, `setOperator` sets how what is drawn goes together with what is there (`Operator.Multiply`, `Overlay` and cairo's others), and `s.pixels()` gives all of them, as the `Pixels` that `image` takes: for a filter that cairo doesn't have.
 - `s.inFill(x, y: y)` and `s.inStroke(x, y: y)` ask whether a point is in the current path, the
   first by the fill rule, its edge included, the second by the width, caps, joins and dashes of
   the line. `fillExtents` and `strokeExtents` give its `Extents`.

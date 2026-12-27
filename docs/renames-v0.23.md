@@ -53,12 +53,19 @@ what the libraries offer, in their folder `donated/`: did and dungeonvillage. Wh
 | `Gtk`: the `placeholder` of a `textArea`, also with `setPlaceholder` | an `overlay` with a label over the text, and `trackFocus` |
 | `Gtk`: `setMaxLength` of a `textArea` | cut the text at its `Change`, with `selection` and `setSelection` |
 | `Gtk`: `rowPointer` | no program used it |
+| `Gtk`: `setTint`, `setBackground` | `setStyle(widget, css)` takes any CSS that GTK can read: `ui.setStyle(save, "* \{ background-color: #cc3333; background-image: none; }")` |
+| `Gtk`: `askText` | no program used it; a `dialogWindow` with an `entry` |
+| `Gtk`: `simulateClick`, `simulateKey` and the other `simulate...` | the same names in the unit `GtkTest`: add it to `uses`. To press a button from the program itself there is `click(widget)` in `Gtk` |
+| `Cairo`: `overlaySurface` | `setOperator(Operator.Overlay)`, `drawSurface`, `setOperator(Operator.Over)` |
 | `Cairo`: `filterColors`, `blur` | compute with `s.pixels()`, and draw `image(pixels)` |
 | `Cairo`: `textAlongPath`, `drawHaloText` | `textPath`, `textWidth`, `strokePreserve`, `translate` and `rotate` |
 | `Gumbo` and `Md4c`: `toPango` | the tree that `parse` gives, written by the program |
 | `Geos`: `parseWkt`, `toWkt(polygons)`, and `union`, `difference` and `area` of texts | a `Geometry`: `multiPolygon(polygons)`, `readWkt`, `g.polygons()`, `g.union()`, ... `makeValid` is a call of its own now |
 
 - **Three of these still compile, and panic when they run**: `setPlaceholder` and `setMaxLength` of a `textArea`, and `overlay` of a window.
+- **`windowKeys` gives keys also while a text has the focus**: those that the text leaves alone, such as Escape or Ctrl+S, and the `KeyUp` of what is typed. The compiler says nothing of it. A program with
+  an `entry`, a `combo` or a `textArea` in such a window asks `hasFocus` of them first.
+- `ui.gtkWidget(widget)` gives GTK's own pointer, for a function of GTK that `Gtk` doesn't have.
 - An `entry` gives a `Click` now, as a `textArea` does: a program that takes each `Click` as one of a button has to look at `widget`.
 
 - **`LibSecret.lookup` gives an error when the keyring fails** (#525), as when it stays locked: a `Result[Option[String], String]` in place of an `Option[String]`, which gave `None`. `Ok(None)`

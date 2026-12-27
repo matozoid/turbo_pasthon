@@ -336,7 +336,7 @@ external "libgtk-3.so.0"
         provider: Pointer,
         data: CString,
         length: CLong,
-        error: CLong,
+        error: Ptr[Pointer],
     ): CInt
     symbol("gtk_style_context_add_provider") procedure gtkStyleContextAddProvider(
         context: Pointer,
@@ -700,10 +700,8 @@ type
         drawHooks: Map[Integer, ref Hook]
         { The options of each `choice`, by widget, as last given to GTK. }
         options: Map[Integer, List[String]]
-        { The style providers of the widgets given a `setBackground` or a `setTint`, with a
-          reference each, by widget. }
+        { The style providers of the widgets given a `setStyle`, with a reference each. }
         providers: Map[Integer, Pointer] := [:]
-        tints: Map[Integer, Pointer] := [:]
 
     { The connection to the display. Copies of it are the same connection. }
     export Ui = record
@@ -1126,22 +1124,6 @@ unsafe procedure pushKey(self: ref Hook, event: Pointer)
         keycode: Integer(keycode),
         baseKey: if base = 0 then 0 else keyOf(Integer(base)),
     )
-
-{ A key the window's focus widget left alone (`windowKeys`): a Key or KeyUp event of the
-  window, unless a text field has the focus, which keeps all keys. }
-unsafe function onWindowKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
-    if typingIn(widget) then
-        return 0
-    return onKey(widget, event, hook)
-
-{ Whether the focus of `window` is a text field: an entry (a `GtkEditable`, also a combo
-  box's or a spin button's) or a text area (a `GtkTextView`). }
-unsafe function typingIn(window: Pointer): Boolean
-    let focus := gtkWindowGetFocus(window)
-    if isNull(focus) then
-        return false
-    let editable := gTypeCheckInstanceIsA(focus, gtkEditableGetType()) <> 0
-    return editable or gTypeCheckInstanceIsA(focus, gtkTextViewGetType()) <> 0
 
 { A text area's Ctrl+Enter (or Super+Enter): a Key event of Return, instead of a new
   line; other keys type as usual. }
@@ -1577,9 +1559,6 @@ procedure forget(self: Ui, gone: Set[Integer])
         if id in w.providers then
             gObjectUnref(w.providers[id])
             w.providers.remove(id)
-        if id in w.tints then
-            gObjectUnref(w.tints[id])
-            w.tints.remove(id)
         if id in q.radios then
             { the hidden button of the group, which isn't in the widget }
             let none := q.radios[id][0]
@@ -2117,43 +2096,27 @@ export procedure setSelected(self: Ui, widget: Integer, index: Integer)
         gtkComboBoxSetActive(self.widgets.inner[widget], CInt(index))
     self.mute(false)
 
-{ Paints the background of `widget` in `color` (0xRRGGBB), or as its theme has it again
-  for `None`. }
-export unsafe procedure setBackground(self: Ui, widget: Integer, color: Option[Integer])
-    var css: Option[String] := None
-    if color is Some(c) then
-        css := Some("* \{ background-color: {cssColor(c)}; background-image: none; }")
-    self.restyle(widget, css: css, tint: false)
+{ Gives `widget` the style that `css` says, in GTK's CSS, over that of the theme, in place of what an earlier `setStyle`
+  gave it; `""` takes it away. `*` is the widget itself, and `*:hover` the widget with the pointer over it:
 
-{ Lays `color` (0xRRGGBBAA, its last byte the opacity) over the background of `widget` as
-  its theme has it, as a tint; `None` takes the tint away. }
-export unsafe procedure setTint(self: Ui, widget: Integer, color: Option[Integer])
-    var css: Option[String] := None
-    if color is Some(c) then
-        let rgba := "rgba({c div $1000000 mod 256}, {c div $10000 mod 256}, {c div $100 mod 256}, {Real(c mod 256) / 255.0})"
-        css := Some("* \{ background-image: linear-gradient({rgba}, {rgba}); }")
-    self.restyle(widget, css: css, tint: true)
+      try ui.setStyle(save, "* \{ background-image: none; background-color: #cc3333; }")
 
-{ Gives `widget` the style `css` (none: takes it away) in place of the one it had from
-  `setTint` (`tint`) or `setBackground`. }
-unsafe procedure restyle(self: Ui, widget: Integer, css: Option[String], tint: Boolean)
-    let w := self.widgets
-    let context := gtkWidgetGetStyleContext(w.outer[widget])
-    var providers := if tint then w.tints else w.providers
-    if widget in providers then
-        gtkStyleContextRemoveProvider(context, providers[widget])
-        gObjectUnref(providers[widget])
-        providers.remove(widget)
-    if css is Some(text) then
-        let provider := gtkCssProviderNew()
-        _ := gtkCssProviderLoadFromData(provider, text.toCString(), length: -1, error: 0)
-        { GTK_STYLE_PROVIDER_PRIORITY_APPLICATION, and a tint over a background }
-        gtkStyleContextAddProvider(context, provider: provider, priority: if tint then 601 else 600)
-        providers[widget] := provider
-    if tint then
-        w.tints := providers
-    else
-        w.providers := providers
+  `Err` says what GTK can't read in it, and the widget is then as its theme has it. }
+export unsafe procedure setStyle(self: Ui, widget: Integer, css: String): Err[String]
+    let providers := self.widgets.providers
+    let context := gtkWidgetGetStyleContext(self.widgets.outer[widget])
+    if providers.get(widget) is Some(old) then
+        gtkStyleContextRemoveProvider(context, old)
+        gObjectUnref(old)
+        self.widgets.providers.remove(widget)
+    if css = "" then return
+    let provider := gtkCssProviderNew()
+    var error := NullPointer
+    if gtkCssProviderLoadFromData(provider, css.toCString(), length: -1, error: addr(var error)) = 0 then
+        gObjectUnref(provider)
+        return Err(errorMessage(error, otherwise: "GTK can't read the style"))
+    gtkStyleContextAddProvider(context, provider: provider, priority: 600)  { GTK_STYLE_PROVIDER_PRIORITY_APPLICATION }
+    self.widgets.providers[widget] := provider
 
 { A month's calendar to choose a day in, with `date` chosen. Clicking a day (or Space on
   one) gives a `Change`, and a double click on one a `Commit`; `calendarDate` says which
@@ -2529,13 +2492,14 @@ export unsafe function hasFocus(self: Ui, widget: Integer): Boolean
   the keys its focus widget leaves alone, as a web page's shortcuts work wherever the
   focus is: Escape or Ctrl+Z after a click on a button or a list. A widget that uses a key
   keeps it (a button its Space, a list its arrows, Tab moves the focus), and a canvas
-  with the focus gives its own events. While a text field (an entry or a text area) has
-  the focus, the window gives none, so typing stays typing. }
+  with the focus gives its own events. A text with the focus keeps what it types, but not that the key goes up (`KeyUp`), nor
+  a key it has no use for, such as Escape or Ctrl+S: a program that doesn't want those while the user types asks
+  `hasFocus` of its texts. }
 export unsafe procedure windowKeys(self: Ui, window: Integer)
     let w := self.widgets.inner[window]
     gtkWidgetAddEvents(w, $C00)  { key press and release }
-    _ := self.onEvent(w, "key-press-event", onWindowKey, window, after: true)
-    _ := self.onEvent(w, "key-release-event", onWindowKey, window, after: true)
+    _ := self.onEvent(w, "key-press-event", onKey, window, after: true)
+    _ := self.onEvent(w, "key-release-event", onKey, window, after: true)
 
 { Gives the keys typed in an entry (or a `combo`'s) or a `textArea` as `Key` and
   `KeyUp` events of it, before it types them; they still type, unless
@@ -3298,44 +3262,6 @@ export function ask(self: Ui, window: Integer, question: String, answers: List[S
     gtkWidgetDestroy(d)
     return if answer >= 1 and answer <= answers.length() then answer - 1 else -1
 
-{ Asks `question` in a dialog with an entry holding `text` (or `placeholder` while it is
-  empty), and Cancel and OK (`cancel`, `ok`); Enter is OK. The result is what the entry
-  holds when OK is pressed, or None. Offscreen, `text`. }
-export function askText(
-    self: Ui,
-    window: Integer,
-    question,
-    text: String,
-    placeholder: String := "",
-    cancel: String := "Cancel",
-    ok: String := "OK",
-): Option[String]
-    if self.offscreen then
-        return Some(text)
-    { GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE }
-    let d := gtkMessageDialogNew(
-        self.widgets.outer[window],
-        3,
-        2,
-        0,
-        "%s".toCString(),
-        question.toCString(),
-    )
-    _ := gtkDialogAddButton(d, cancel.toCString(), CInt(2))
-    _ := gtkDialogAddButton(d, ok.toCString(), CInt(1))
-    gtkDialogSetDefaultResponse(d, CInt(1))
-    let entry := gtkEntryNew()
-    gtkEntrySetText(entry, text.toCString())
-    gtkEntrySetPlaceholderText(entry, placeholder.toCString())
-    gtkEntrySetWidthChars(entry, CInt(60))
-    gtkEntrySetActivatesDefault(entry, 1)
-    gtkContainerAdd(gtkDialogGetContentArea(d), asChild(entry))
-    gtkWidgetShowAll(d)
-    let answer := Integer(gtkDialogRun(d))
-    let result := ofCString(gtkEntryGetText(entry))
-    gtkWidgetDestroy(d)
-    return if answer = 1 then Some(result) else None
-
 { Shows a message in a dialog. }
 export procedure message(self: Ui, window: Integer, text: String)
     if self.offscreen then
@@ -3496,6 +3422,19 @@ export function loadImage(path: Path): Result[ref Image, String]
     gObjectUnref(pixbuf)
     return Ok(image)
 
+{ Presses a button, a check box or a toggle, or chooses an item of a menu, as if the user did it: it gives its
+  `Click`. }
+export procedure click(self: Ui, widget: Integer)
+    if self.widgets.kinds[widget] = WidgetKind.MenuItem then
+        gtkMenuItemActivate(self.widgets.inner[widget])
+    else
+        gtkButtonClicked(self.widgets.inner[widget])
+
+{ GTK's own `GtkWidget` of `widget`, for a function of GTK that this unit doesn't have: declare it in an `external` block of
+  yours. Of a `combo` it is the entry in it, and of a `textArea` the `GtkTextView`. It is there until the widget goes. }
+export function gtkWidget(self: Ui, widget: Integer): Pointer
+    return self.widgets.inner[widget]
+
 { Saves a picture of an offscreen window as a PNG file. }
 export procedure snapshot(self: Ui, window: Integer, path: Path): Err[String]
     if not self.offscreen then
@@ -3507,241 +3446,6 @@ export procedure snapshot(self: Ui, window: Integer, path: Path): Err[String]
     gObjectUnref(pixbuf)
     if ok = 0 then
         return Err("can't write the picture to {path}")
-
-{ For tests: what the user would do }
-
-{ Presses a button, chooses an item of a menu, or clicks in an `entry` or a `textArea`, which gets the
-  focus and loses its selection. }
-export procedure simulateClick(self: Ui, widget: Integer)
-    if self.widgets.kinds[widget] = WidgetKind.MenuItem then
-        gtkMenuItemActivate(self.widgets.inner[widget])
-    else if self.widgets.kinds[widget] in [WidgetKind.Entry, WidgetKind.TextArea] then
-        let e := self.widgets.inner[widget]
-        gtkWidgetGrabFocus(e)
-        let cursor := self.selection(widget).cursor
-        self.setSelection(widget, TextSelection(anchor: cursor, cursor: cursor))
-        e.releaseButton()
-    else
-        gtkButtonClicked(self.widgets.inner[widget])
-
-{ Lets the left button of the mouse go over widget `self`, at its top left corner. }
-unsafe procedure releaseButton(self: Pointer)
-    let event := gdkEventNew(7)  { GDK_BUTTON_RELEASE }
-    deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(gtkWidgetGetWindow(self))  { the event's window }
-    deref(cast[Ptr[CUInt]](event) + 13) := 1  { its button, at byte 52 }
-    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
-    _ := gtkWidgetEvent(self, event)
-    gdkEventFree(event)
-
-{ Clicks a button with the mouse at (`x`, `y`) from its top left corner. The button must
-  be shown. }
-export unsafe procedure simulateClick(self: Ui, widget: Integer, x, y: Real)
-    let window := gtkButtonGetEventWindow(self.widgets.inner[widget])
-    { GDK_ENTER_NOTIFY, GDK_BUTTON_PRESS, GDK_BUTTON_RELEASE, GDK_LEAVE_NOTIFY }
-    for kind in [10, 4, 7, 11] do
-        let event := gdkEventNew(CInt(kind))
-        deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(window)  { the window, which gdk_event_free lets go }
-        if kind = 4 or kind = 7 then
-            deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventButton's x at byte 24, y at 32 }
-            deref(cast[Ptr[Real]](event) + 4) := y
-            deref(cast[Ptr[CUInt]](event) + 13) := 1  { its button, at byte 52 }
-        gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
-        gtkMainDoEvent(event)
-        gdkEventFree(event)
-
-{ A click on the link to `uri` of a `markupLabel`, as if the user did it: the label's
-  "activate-link" signal. }
-export unsafe procedure simulateLink(self: Ui, widget: Integer, uri: String)
-    var handled: CInt := 0
-    gSignalEmitByName(
-        self.widgets.inner[widget],
-        "activate-link".toCString(),
-        uri.toCString(),
-        addr(var handled),
-    )
-
-{ A double click on the handle of a `split`, as if the user did it. }
-export unsafe procedure simulateHandleDoubleClick(self: Ui, widget: Integer)
-    let paned := self.widgets.inner[widget]
-    let handle := gtkPanedGetHandleWindow(paned)
-    if isNull(handle) then
-        return
-    let event := gdkEventNew(5)  { GDK_2BUTTON_PRESS }
-    deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(handle)  { the event's window }
-    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
-    _ := gtkWidgetEvent(paned, event)
-    gdkEventFree(event)
-
-{ Text typed into an entry or a text area, as if the user did it: it then holds `text`, with
-  the cursor at its end, and gives a `Change`. }
-export unsafe procedure simulateTyping(self: Ui, widget: Integer, text: String)
-    let w := self.widgets.inner[widget]
-    if self.widgets.kinds[widget] = WidgetKind.TextArea then
-        gtkTextBufferSetText(gtkTextViewGetBuffer(w), text.toCString(), -1)
-        return
-    gtkEntrySetText(w, text.toCString())
-    gtkEditableSetPosition(w, -1)
-
-{ Types `text` into an entry, combo box or text area and finishes the field. }
-export unsafe procedure simulateText(self: Ui, widget: Integer, text: String)
-    let w := self.widgets.inner[widget]
-    if self.widgets.kinds[widget] = WidgetKind.TextArea then
-        gtkTextBufferSetText(gtkTextViewGetBuffer(w), text.toCString(), -1)
-        self.looseHook(widget).pushUnmuted(EventKind.Commit, -1)
-    else
-        gtkEntrySetText(w, text.toCString())
-        gSignalEmitByName(w, "activate".toCString())
-
-{ Chooses row `index` of a list. }
-export procedure simulateRow(self: Ui, widget: Integer, index: Integer)
-    let box := self.widgets.inner[widget]
-    let r := gtkListBoxGetRowAtIndex(box, CInt(index))
-    if not isNull(r) then
-        gSignalEmitByName(box, "row-activated".toCString(), r)
-
-{ Presses and releases key `keyval` (a GDK key value: `$FF1B` Escape, `Integer('z')`),
-  with the modifiers in `state` (GDK's: 1 Shift, 4 Ctrl, 8 Alt, `$4000000` Super)
-  in `window`, as if typed there: it goes to the focus widget first, as a real key does. }
-export unsafe procedure simulateKey(self: Ui, window: Integer, keyval: Integer, state: Integer := 0)
-    keyIn(self.widgets.inner[window], keyval: keyval, state: state)
-
-{ A key pressed and released in GTK window `w` (see `simulateKey`). }
-unsafe procedure keyIn(w: Pointer, keyval: Integer, state: Integer)
-    { the hardware key that gives `keyval`, as a keyboard sends it }
-    let keymap := gdkKeymapGetForDisplay(gdkDisplayGetDefault())
-    var keys := NullPointer
-    var count: CInt := 0
-    var keycode := 0
-    var group := 0
-    if gdkKeymapGetEntriesForKeyval(
-        keymap,
-        keyval: CUInt(keyval),
-        keys: addr(var keys),
-        count: addr(var count),
-    ) <> 0 then
-        let first := cast[Ptr[CInt]](keys)  { GdkKeymapKey: keycode, group, level }
-        keycode := Integer(deref(first))
-        group := Integer(deref(first + 1))
-        gFree(cast[CString](keys))
-    for kind in [8, 9] do  { GDK_KEY_PRESS, GDK_KEY_RELEASE }
-        let event := gdkEventNew(CInt(kind))
-        let fields := cast[Ptr[CUInt]](event)
-        deref(fields + 6) := CUInt(state)  { GdkEventKey's state, at byte 24 }
-        deref(fields + 7) := CUInt(keyval)  { its keyval, at byte 28 }
-        let bytes := cast[Ptr[Byte]](event)
-        deref(bytes + 48) := Byte(keycode and $FF)  { hardware_keycode, at byte 48 }
-        deref(bytes + 49) := Byte(keycode shr 8)
-        deref(bytes + 50) := Byte(group)  { group, at byte 50 }
-        let gdkWindow := gtkWidgetGetWindow(w)
-        if not isNull(gdkWindow) then  { the event's window, which gdk_event_free lets go }
-            deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(gdkWindow)
-        gdkEventSetDevice(event, device: gdkSeatGetKeyboard(
-            gdkDisplayGetDefaultSeat(gdkDisplayGetDefault()),
-        ))
-        { through GTK's main handler, as a real key goes: the window's focus widget gets
-          it, and it is GTK's current event meanwhile }
-        if isNull(gdkWindow) then
-            _ := gtkWidgetEvent(w, event)
-        else
-            gtkMainDoEvent(event)
-        gdkEventFree(event)
-
-{ A touch on `widget`, a canvas, as if a finger did it: `phase` 0 puts finger `finger`
-  down at (`x`, `y`), 1 moves it there, 2 lifts it, 3 cancels it. Fingers are told
-  apart by `finger` (1 and up). }
-export unsafe procedure simulateTouch(
-    self: Ui,
-    widget: Integer,
-    finger: Integer,
-    phase: Integer,
-    x,
-    y: Real,
-)
-    requires finger >= 1 and phase >= 0 and phase <= 3
-    let w := self.widgets.inner[widget]
-    let event := gdkEventNew(CInt(37 + phase))
-    let words := cast[Ptr[Pointer]](event)
-    let gdkWindow := gtkWidgetGetWindow(w)
-    if not isNull(gdkWindow) then
-        deref(words + 1) := gObjectRef(gdkWindow)  { the window, which gdk_event_free lets go }
-    deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventTouch's x at byte 24, y at 32 }
-    deref(cast[Ptr[Real]](event) + 4) := y
-    deref(words + 7) := cast[Pointer](finger)  { its sequence, at byte 56: any pointer that isn't null }
-    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
-    _ := gtkWidgetEvent(w, event)
-    deref(words + 7) := NullPointer
-    gdkEventFree(event)
-
-{ For tests: a mouse event of `kind` (`MouseDown`, `MouseMove` or `MouseUp`, with the
-  first button) at (`x`, `y`) in `widget`, a canvas or a `rowPointer` column, as GDK
-  would give it. The widget must be shown. }
-export unsafe procedure simulatePointer(self: Ui, widget: Integer, kind: EventKind, x, y: Real)
-    requires kind = EventKind.MouseDown or kind = EventKind.MouseMove or kind = EventKind.MouseUp
-    let w := self.widgets.outer[widget]
-    { GDK_BUTTON_PRESS 4, GDK_MOTION_NOTIFY 3, GDK_BUTTON_RELEASE 7 }
-    let event := gdkEventNew(CInt(
-        if kind = EventKind.MouseDown then 4 else if kind = EventKind.MouseMove then 3 else 7,
-    ))
-    let words := cast[Ptr[Pointer]](event)
-    let gdkWindow := gtkWidgetGetWindow(w)
-    if not isNull(gdkWindow) then
-        deref(words + 1) := gObjectRef(gdkWindow)  { the window, which gdk_event_free lets go }
-    deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventButton's and GdkEventMotion's x at byte 24, y at 32 }
-    deref(cast[Ptr[Real]](event) + 4) := y
-    if kind <> EventKind.MouseMove then
-        deref(cast[Ptr[CUInt]](event) + 13) := 1  { GdkEventButton's button, at byte 52 }
-    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
-    _ := gtkWidgetEvent(w, event)
-    gdkEventFree(event)
-
-{ For tests: a step of the mouse wheel down at (`x`, `y`) in `widget`, as GDK would give it. }
-export unsafe procedure simulateWheel(self: Ui, widget: Integer, x, y: Real)
-    let w := self.widgets.outer[widget]
-    let event := gdkEventNew(CInt(31))  { GDK_SCROLL }
-    let words := cast[Ptr[Pointer]](event)
-    let gdkWindow := gtkWidgetGetWindow(w)
-    if not isNull(gdkWindow) then
-        deref(words + 1) := gObjectRef(gdkWindow)
-    deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventScroll's x at byte 24, y at 32 }
-    deref(cast[Ptr[Real]](event) + 4) := y
-    deref(cast[Ptr[CInt]](event) + 11) := 1  { its direction, at byte 44: GDK_SCROLL_DOWN }
-    gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
-    _ := gtkWidgetEvent(w, event)
-    gdkEventFree(event)
-
-{ A click in a `calendar`, as GTK gets it from the display: on its first arrow, or else
-  on the first day of its grid. }
-unsafe procedure clickCalendar(self: Ui, widget: Integer, arrow: Boolean)
-    let c := self.widgets.inner[widget]
-    let list := gdkWindowGetChildrenWithUserData(gtkWidgetGetWindow(c), data: c)
-    var target := NullPointer
-    var node := list
-    while not isNull(node) do
-        let w := deref(cast[Ptr[Pointer]](node))
-        if isNull(target) or (gdkWindowGetWidth(w) < gdkWindowGetWidth(target)) = arrow then
-            target := w
-        node := deref(cast[Ptr[Pointer]](node) + 1)
-    gListFree(list)
-    let x := Real(gdkWindowGetWidth(target)) / (if arrow then 2.0 else 14.0)
-    for kind in [4, 7] do  { GDK_BUTTON_PRESS, GDK_BUTTON_RELEASE }
-        let event := gdkEventNew(CInt(kind))
-        deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(target)
-        deref(cast[Ptr[Real]](event) + 3) := x  { GdkEventButton's x at byte 24, y at 32 }
-        deref(cast[Ptr[Real]](event) + 4) := 8.0
-        deref(cast[Ptr[CUInt]](event) + 13) := 1  { its button, at byte 52 }
-        gdkEventSetDevice(event, device: gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
-        gtkMainDoEvent(event)
-        gdkEventFree(event)
-
-{ The keyboard focus coming to `widget` or leaving it, as GTK tells a widget. }
-unsafe procedure focusChange(widget: Pointer, focusIn: Boolean)
-    let event := gdkEventNew(12)  { GDK_FOCUS_CHANGE }
-    let window := gtkWidgetGetWindow(widget)
-    if not isNull(window) then
-        deref(cast[Ptr[Pointer]](event) + 1) := gObjectRef(window)
-    deref(cast[Ptr[Int16]](event) + 9) := if focusIn then 1 else 0  { its `in`, at byte 18 }
-    _ := gtkWidgetSendFocusChange(widget, event)
-    gdkEventFree(event)
 
 { The events that are waiting, after letting the windows do their work a few times. }
 function settle(self: Ui): List[Event]
@@ -3761,108 +3465,6 @@ test "links are read as spans to check a label's markup"
         "<a href=\"x>y\" title='q'>k</a> <abbr>z</abbr> <a>w</a>",
     ) = "<span>k</span> <abbr>z</abbr> <span>w</span>"
 
-test "a markup label shows its markup, and its links can come as events"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 200, height: 100)
-        let box := ui.column()
-        ui.put(win, child: box)
-        let help := ui.markupLabel(
-            "See <b>the</b> <a href=\"https://example.org/?a=1&amp;b=2\">wiki</a>",
-            openLinks: false,
-        )
-        let bad := ui.markupLabel("a <b>bold</i> claim")
-        ui.put(box, child: help)
-        ui.put(box, child: bad)
-        ui.show(win)
-        _ := ui.settle()
-        assert ofCString(gtkLabelGetText(ui.widgets.inner[help])) = "See the wiki"
-        assert ofCString(gtkLabelGetText(ui.widgets.inner[bad])) = "a <b>bold</i> claim"
-        ui.simulateLink(help, "https://example.org/?a=1&b=2")
-        var links: List[String] := []
-        for e in ui.settle() do
-            if e.kind = EventKind.Link and e.widget = help then
-                links.add(e.text)
-        assert links = ["https://example.org/?a=1&b=2"]
-        ui.setMarkup(help, "<i>{"1 < 2 & \"3\"".markupEscape()}</i>")
-        assert ofCString(gtkLabelGetText(ui.widgets.inner[help])) = "1 < 2 & \"3\""
-        ui.setText(help, "<b>plain</b>")
-        assert ofCString(gtkLabelGetText(ui.widgets.inner[help])) = "<b>plain</b>"
-
-test "a click in an entry, and the focus that comes and goes"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 300, height: 200)
-        let field := ui.entry("asphalt")
-        ui.put(win, child: field)
-        ui.show(win)
-        ui.trackFocus(field)
-        _ := ui.settle()
-        ui.simulateClick(field)
-        assert ui.settle().has(EventKind.Click, widget: field)
-        { the end of selecting text is no click }
-        gtkEditableSelectRegion(ui.widgets.inner[field], 0, stop: -1)
-        ui.widgets.inner[field].releaseButton()
-        assert not ui.settle().has(EventKind.Click, widget: field)
-        { an offscreen window never has the focus: GTK's focus events, as an active one
-          gives them }
-        focusChange(ui.widgets.inner[field], focusIn: true)
-        assert ui.settle().has(EventKind.FocusIn, widget: field)
-        focusChange(ui.widgets.inner[field], focusIn: false)
-        assert ui.settle().has(EventKind.FocusOut, widget: field)
-
-test "a list of suggestions under a text area, made of a popover and a list"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 300, height: 200)
-        let box := ui.column()
-        ui.put(win, child: box)
-        let area := ui.textArea("one\ntwo")
-        ui.put(box, child: area)
-        let list := ui.listBox()
-        for name in ["Add houses", "Add héros\nand more"] do ui.put(list, child: ui.label(name))
-        ui.setFocusable(list, on: false)
-        let under := ui.popover(area, content: list, takesFocus: false)
-        ui.show(win)
-        gtkWidgetGrabFocus(ui.widgets.inner[area])
-        _ := ui.settle()
-        { typing gives a Change, setting the text doesn't }
-        ui.setText(area, "Add")
-        assert not ui.settle().has(EventKind.Change, widget: area)
-        ui.simulateTyping(area, "Add\nhé")
-        assert ui.settle().has(EventKind.Change, widget: area)
-        assert ui.selection(area) = TextSelection(anchor: 6, cursor: 6), "in characters, not bytes"
-        ui.open(under)
-        assert ui.isOpen(under) and gtkWidgetIsFocus(ui.widgets.inner[area]) <> 0
-        { completed in line, with what was added selected }
-        ui.setText(area, "Add\nhéros")
-        ui.setSelection(area, TextSelection(anchor: 9, cursor: 6))
-        assert ui.selection(area) = TextSelection(anchor: 9, cursor: 6) and ui.hasSelectedText(win)
-        ui.setSelection(area, TextSelection(anchor: 99, cursor: 99))
-        assert ui.selection(area) = TextSelection(anchor: 9, cursor: 9)
-        { the keys of the list stay out of the text }
-        ui.entryKeys(area)
-        ui.blockKeys(area, [KeyDown, KeyEnter])
-        ui.simulateKey(win, keyval: $FF0D)
-        let keys := for e in ui.settle() do if e.kind = EventKind.Key and e.widget = area then e.key
-        assert keys = [KeyEnter] and ui.text(area) = "Add\nhéros"
-        ui.blockKeys(area, [])
-        ui.simulateKey(win, keyval: $FF0D)
-        assert ui.text(area) = "Add\nhéros\n"
-        _ := ui.settle()
-        ui.simulateClick(area)
-        assert ui.settle().has(EventKind.Click, widget: area)
-        ui.setSelection(area, TextSelection(anchor: 0, cursor: 3))
-        ui.widgets.inner[area].releaseButton()
-        assert not ui.settle().has(EventKind.Click, widget: area), "the end of selecting text is no click"
-        ui.close(under)
-        ui.close(under)
-        let closed := for e in ui.settle() do if e.kind = EventKind.Closed then e.widget
-        assert closed = [under] and not ui.isOpen(under)
-        ui.open(under)
-        ui.remove(area)  { and what hangs from it }
-        assert ui.widgets.outer.pointers[under] = NullPointer and ui.widgets.outer.pointers[list] = NullPointer
-
 test "the selection of an entry"
     if ui(offscreen: true) is Ok(u) then
         let ui := u
@@ -3874,92 +3476,6 @@ test "the selection of an entry"
         ui.setSelection(field, TextSelection(anchor: 3, cursor: 3))
         assert ui.selection(field) = TextSelection(anchor: 3, cursor: 3)
 
-test "a canvas over the window's content, a widget's bounds, scrolling into view, a dialog window"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 300, height: 200)
-        let box := ui.column(margin: 10)
-        let layers := ui.overlay(box)
-        ui.put(win, child: layers)
-        let ok := ui.button("OK")
-        ui.put(box, child: ok)
-        let list := ui.column()
-        var far := 0
-        for i := 1 to 40 do
-            let line := ui.label("line {i}")
-            ui.put(list, child: line)
-            if i = 38 then
-                far := line
-        let pane := ui.scroller(width: 200, height: Some(80))
-        ui.put(pane, child: list)
-        ui.put(box, child: pane, expand: true)
-        ui.show(win)
-        let curtain := ui.canvas()
-        ui.putOver(layers, child: curtain, passThrough: true)
-        _ := ui.settle()
-        assert gtkWidgetGetVisible(ui.widgets.inner[curtain]) = 0
-        ui.setVisible(curtain, on: true)
-        _ := ui.settle()
-        for _ in [1, 2, 3, 4, 5] do
-            _ := wait([ui.source(), after(20)])
-            _ := ui.settle()
-        let b := try ui.bounds(ok, window: win)
-        assert b.x = 10 and b.y = 10 and b.width > 0 and b.height > 0
-        let size := try ui.bounds(curtain, window: win)
-        assert size.width = 300 and size.height = 200, "as big as the content"
-        ui.setInputShape(curtain, parts: Some([b, Bounds(x: 0, y: 100, width: 300, height: 100)]))
-        ui.setInputShape(curtain, parts: None)
-        let s := ui.widgets.outer[pane]
-        assert gtkAdjustmentGetValue(gtkScrolledWindowGetVadjustment(s)) = 0.0
-        ui.scrollIntoView(far)
-        assert gtkAdjustmentGetValue(gtkScrolledWindowGetVadjustment(s)) > 0.0
-        let ask := ui.dialogWindow(win, title: "Sure?", width: 200, height: 100)
-        ui.put(ask, child: ui.label("Sure?"))
-        ui.show(ask)
-        _ := ui.settle()
-        ui.simulateKey(ask, keyval: $FF1B)
-        assert ui.settle().has(EventKind.Quit, widget: ask)
-
-test "an entry's keys come as events, and blocked ones don't type"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 300, height: 100)
-        let box := ui.column()
-        ui.put(win, child: box)
-        let key := ui.entry("")
-        ui.put(box, child: key)
-        ui.show(win)
-        ui.entryKeys(key)
-        ui.blockKeys(key, keys: [Integer('=')])
-        gtkWidgetGrabFocus(ui.widgets.inner[key])
-        _ := ui.settle()
-        ui.simulateKey(win, keyval: Integer('a'))
-        ui.simulateKey(win, keyval: Integer('='))
-        let typed := for e in ui.settle() do if e.kind = EventKind.Key and e.widget = key then e.key
-        assert typed = [Integer('a'), Integer('=')] and ui.text(key) = "a"
-        ui.blockKeys(key, keys: [AllKeys])
-        ui.simulateKey(win, keyval: Integer('b'))
-        assert ui.text(key) = "a"
-        ui.blockKeys(key, keys: [])
-        ui.simulateKey(win, keyval: Integer('b'))
-        assert ui.text(key) = "ab"
-
-test "a key event has its hardware key, the first layout's key, and Super and Meta"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 200, height: 100)
-        ui.windowKeys(win)
-        ui.show(win)
-        _ := ui.settle()
-        ui.simulateKey(win, keyval: Integer('z'), state: $4000004)  { Super+Ctrl+Z }
-        var found := false
-        for e in ui.settle() do
-            if e.kind = EventKind.Key and e.widget = win then
-                assert e.key = Integer('z') and e.ctrl and e.super and not e.meta and not e.shift
-                assert e.keycode > 0 and e.baseKey <> 0
-                found := true
-        assert found
-
 test "menus and drop-downs say when they close"
     if ui(offscreen: true) is Ok(u) then
         let ui := u
@@ -3968,44 +3484,6 @@ test "menus and drop-downs say when they close"
         assert ui.settle().has(EventKind.Closed, widget: m)
         let kinds := ui.choice(["a", "b"], selected: 0)
         assert not ui.isOpen(kinds)
-
-test "Escape in a combo, or in its open list, gives a Cancel"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 300, height: 200)
-        let box := ui.column()
-        ui.put(win, child: box)
-        let role := ui.combo(["inner", "outer"], text: "outer")
-        ui.put(box, child: role)
-        ui.show(win)
-        gtkWidgetGrabFocus(ui.widgets.inner[role])
-        _ := ui.settle()
-        ui.simulateTyping(role, "inn")
-        ui.simulateKey(win, keyval: $FF1B)
-        var kinds := for e in ui.settle() do if e.widget = role then e.kind
-        assert kinds = [EventKind.Change, EventKind.Cancel]
-        ui.simulateKey(win, keyval: Integer('x'))
-        assert not ui.settle().has(EventKind.Cancel, widget: role)
-        let c := ui.widgets.outer[role]
-        let list := gtkWidgetGetToplevel(gtkAccessibleGetWidget(gtkComboBoxGetPopupAccessible(c)))
-        ui.simulateKey(win, keyval: $FF54, state: 8)  { Alt+Down opens the list }
-        assert ui.isOpen(role)
-        _ := ui.settle()
-        keyIn(list, keyval: $FF1B, state: 0)
-        kinds := []
-        for e in ui.settle() do
-            if e.widget = role then
-                kinds.add(e.kind)
-        assert kinds = [EventKind.Closed, EventKind.Cancel] and not ui.isOpen(role)
-        { closed otherwise, it gives none }
-        ui.simulateKey(win, keyval: $FF54, state: 8)
-        assert ui.isOpen(role)
-        gtkComboBoxPopdown(c)
-        kinds := []
-        for e in ui.settle() do
-            if e.widget = role then
-                kinds.add(e.kind)
-        assert kinds = [EventKind.Opened, EventKind.Closed]
 
 test "selected text in the focus widget"
     if ui(offscreen: true) is Ok(u) then
@@ -4034,72 +3512,6 @@ test "selected text in the focus widget"
         assert not ui.hasSelectedText(win)
         ui.dropFocus(win)
         assert not ui.hasSelectedText(win)
-
-test "a split reports its handle being moved and double-clicked"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 400, height: 200)
-        let side := ui.column()
-        let main := ui.column()
-        let both := ui.split(side, main, position: 120)
-        ui.put(win, child: both)
-        ui.show(win)
-        _ := ui.settle()
-        assert ui.position(both) = 120
-        ui.setPosition(both, position: 80)
-        assert ui.position(both) = 80 and not ui.settle().has(EventKind.Change, widget: both)
-        gtkPanedSetPosition(ui.widgets.inner[both], 150)  { as a drag does }
-        var moves: List[Integer] := []
-        for e in ui.settle() do
-            if e.kind = EventKind.Change and e.widget = both then
-                moves.add(e.index)
-        assert moves = [150]
-        ui.simulateHandleDoubleClick(both)
-        assert ui.settle().has(EventKind.DoubleClick, widget: both)
-
-test "a button's click and an entry's text come as events"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 200, height: 100)
-        let box := ui.column()
-        ui.put(win, child: box)
-        let ok := ui.button("OK")
-        let name := ui.entry("old")
-        ui.put(box, child: ok)
-        ui.put(box, child: name)
-        ui.show(win)
-        _ := ui.settle()
-        ui.simulateClick(ok)
-        assert ui.settle().has(EventKind.Click, widget: ok)
-        assert ui.text(name) = "old"
-        ui.simulateText(name, "new")
-        assert ui.settle().has(EventKind.Commit, widget: name)
-        assert ui.text(name) = "new"
-        ui.setText(name, "set")
-        assert ui.text(name) = "set"
-
-test "a click says where in the button it was"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 300, height: 200)
-        let b := ui.board()
-        ui.put(win, child: b)
-        let ok := ui.button("OK")
-        let tick := ui.checkBox("Tick")
-        ui.place(b, child: ok, bounds: Bounds(x: 10, y: 20, width: 100, height: 40))
-        ui.place(b, child: tick, bounds: Bounds(x: 10, y: 100, width: 100, height: 30))
-        ui.show(win)
-        _ := ui.settle()
-        for widget in [ok, tick] do
-            ui.simulateClick(widget, x: 33.0, y: 12.0)
-            var places: List[String] := []
-            for e in ui.settle() do
-                if e.kind = EventKind.Click and e.widget = widget then
-                    places.add("{e.x} {e.y}")
-            assert places = ["33.0 12.0"]
-        ui.simulateClick(ok)
-        for e in ui.settle() do
-            assert e.x = 0.0 and e.y = 0.0
 
 test "text reads what setText sets"
     if ui(offscreen: true) is Ok(u) then
@@ -4134,59 +3546,6 @@ test "a label's alignment, and a beep"
         ui.setAlignment(name, Align.Start)
         assert Real(gtkLabelGetXalign(l)) = 0.0
         ui.beep()
-
-test "a window's keys skip text fields, and setHovered shows the pointer's state"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 200, height: 100)
-        let box := ui.column()
-        ui.put(win, child: box)
-        let ok := ui.button("OK")
-        let name := ui.entry("")
-        let notes := ui.textArea("")
-        ui.put(box, child: ok)
-        ui.put(box, child: name)
-        ui.put(box, child: notes)
-        ui.windowKeys(win)
-        ui.show(win)
-        _ := ui.settle()
-        gtkWidgetGrabFocus(ui.widgets.inner[ok])
-        ui.simulateKey(win, keyval: Integer('z'))
-        let keys := ui.settle()
-        assert keys.has(EventKind.Key, widget: win) and keys.has(EventKind.KeyUp, widget: win)
-        for field in [name, notes] do
-            gtkWidgetGrabFocus(ui.widgets.inner[field])
-            ui.simulateKey(win, keyval: $FF1B)
-            assert not ui.settle().has(EventKind.Key, widget: win)
-        ui.dropFocus(win)
-        assert not ui.hasFocus(notes)
-        ui.simulateKey(win, keyval: $FF1B)
-        assert ui.settle().has(EventKind.Key, widget: win)
-        ui.setHovered(ok, on: true)
-        assert (Integer(gtkWidgetGetStateFlags(ui.widgets.inner[ok])) and 2) <> 0
-        ui.setHovered(ok, on: false)
-        assert (Integer(gtkWidgetGetStateFlags(ui.widgets.inner[ok])) and 2) = 0
-
-test "a dialog window gives its keys after windowKeys, and Escape stays its Quit"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 200, height: 100)
-        let dialog := ui.dialogWindow(win, title: "dialog", width: 100, height: 50)
-        let ok := ui.button("OK")
-        ui.put(dialog, child: ok)
-        ui.windowKeys(dialog)
-        ui.show(win)
-        ui.show(dialog)
-        _ := ui.settle()
-        gtkWidgetGrabFocus(ui.widgets.inner[ok])
-        ui.simulateKey(dialog, keyval: $FF08)
-        let keys := ui.settle()
-        assert keys.any(e => e.kind = EventKind.Key and e.widget = dialog and e.key = KeyBackspace)
-        assert keys.has(EventKind.KeyUp, widget: dialog)
-        ui.simulateKey(dialog, keyval: $FF1B)
-        let escape := ui.settle()
-        assert escape.has(EventKind.Quit, widget: dialog)
-        assert not escape.has(EventKind.Key, widget: dialog)
 
 test "a spinner turns when asked, and an icon link leads where it is set to"
     if ui(offscreen: true) is Ok(u) then
@@ -4291,36 +3650,6 @@ test "a window's title can change"
         ui.setTitle(win, title: "second")
         assert ofCString(gtkWindowGetTitle(ui.widgets.inner[win])) = "second"
 
-test "each touch on a canvas has its own pointerId, from down to up or cancel"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 200, height: 100)
-        let area := ui.canvas()
-        ui.put(win, child: area)
-        ui.show(win)
-        _ := ui.settle()
-        ui.simulateTouch(area, finger: 1, phase: 0, x: 10.0, y: 20.0)
-        ui.simulateTouch(area, finger: 2, phase: 0, x: 50.0, y: 20.0)
-        ui.simulateTouch(area, finger: 1, phase: 1, x: 12.0, y: 21.0)
-        ui.simulateTouch(area, finger: 2, phase: 1, x: 52.0, y: 21.0)
-        ui.simulateTouch(area, finger: 2, phase: 3, x: 52.0, y: 21.0)
-        ui.simulateTouch(area, finger: 1, phase: 2, x: 12.0, y: 21.0)
-        ui.simulateTouch(area, finger: 3, phase: 0, x: 5.0, y: 5.0)
-        let es := ui.settle()
-        var seen: List[String] := []
-        for e in es do
-            if e.pointerType = PointerType.Touch then
-                seen.add("{e.kind} {e.pointerId} {e.x}")
-        assert seen = [
-            "MouseDown 3 10.0",
-            "MouseDown 4 50.0",
-            "MouseMove 3 12.0",
-            "MouseMove 4 52.0",
-            "MouseCancel 4 52.0",
-            "MouseUp 3 12.0",
-            "MouseDown 5 5.0",
-        ], "{seen}"
-
 test "choosing a menu item comes as a click"
     if ui(offscreen: true) is Ok(u) then
         let ui := u
@@ -4337,7 +3666,7 @@ test "choosing a menu item comes as a click"
         ui.setVisible(first, false)
         ui.popup(m, at: area, x: 10.0, y: 10.0)
         _ := ui.settle()
-        ui.simulateClick(second)
+        ui.click(second)
         let events := ui.settle()
         assert events.has(EventKind.Click, widget: second)
         assert not events.has(EventKind.Click, widget: first)
@@ -4356,7 +3685,7 @@ test "an item of a menu can have an icon or a picture"
         ui.put(m, child: picture)
         ui.popup(m, at: area, x: 10.0, y: 10.0)
         _ := ui.settle()
-        ui.simulateClick(icon)
+        ui.click(icon)
         assert ui.settle().has(EventKind.Click, widget: icon)
 
 test "a button gets another icon or picture"
@@ -4453,49 +3782,6 @@ test "an entry can look wrong, and no longer"
         ui.setError(e, false)
         assert gtkStyleContextHasClass(context, "error".toCString()) = 0
 
-test "rows of a list: chosen, selected, not to be chosen, hidden and taken away"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 300, height: 200)
-        let list := ui.listBox(selection: true)
-        ui.put(win, child: ui.frame(list, title: "Numbers"))
-        let rows := for name in ["one", "two", "three"] do ui.label(name)
-        for r in rows do ui.put(list, child: r)
-        ui.show(win)
-        _ := ui.settle()
-        let box := ui.widgets.inner[list]
-        ui.selectRow(list, index: 0)
-        assert ui.selectedRow(list) = 0 and (gtkWidgetGetStateFlags(gtkListBoxGetRowAtIndex(box, 0)) and 4) = 4
-        assert ui.settle() = [], "`selectRow` gives no event"
-        ui.setActivatable(list, index: 1, on: false)
-        let off := gtkListBoxGetRowAtIndex(box, 1)
-        assert gtkWidgetIsSensitive(off) <> 0, "it keeps its tooltip"
-        ui.simulateRow(list, index: 1)
-        gtkWidgetGrabFocus(off)
-        ui.simulateKey(win, keyval: $FF0D)
-        assert not ui.settle().has(EventKind.Row, widget: list), "neither by mouse nor keys"
-        ui.simulateKey(win, keyval: $FF54)  { Down, from the row that has the focus }
-        ui.simulateKey(win, keyval: $FF0D)
-        ui.simulateRow(list, index: 0)
-        let chosen := for e in ui.settle() do if e.kind = EventKind.Row then e.index
-        assert chosen = [2, 0]
-        gtkListBoxSelectRow(box, row: gtkListBoxGetRowAtIndex(box, 1))  { as a click does }
-        let selected := for e in ui.settle() do if e.kind = EventKind.Change then e.index
-        assert selected = [1] and ui.selectedRow(list) = 1
-        ui.setVisible(rows[0], on: false)
-        assert gtkWidgetGetVisible(gtkListBoxGetRowAtIndex(box, 0)) = 0
-        ui.remove(rows[0])
-        assert isNull(gtkListBoxGetRowAtIndex(box, 2)) and ui.selectedRow(list) = 0
-        ui.selectRow(list, index: -1)
-        assert ui.selectedRow(list) = -1
-        ui.setFocusable(list, on: false)
-        let last := ui.label("four")
-        ui.put(list, child: last)
-        gtkWidgetGrabFocus(ui.shell(last))
-        assert gtkWidgetIsFocus(ui.shell(last)) = 0
-        ui.clear(list)
-        assert isNull(gtkListBoxGetRowAtIndex(box, 0)) and ui.widgets.outer.pointers[last] = NullPointer
-
 test "a presented surface is kept, and a decoded picture has its size"
     if ui(offscreen: true) is Ok(u) then
         let ui := u
@@ -4525,7 +3811,7 @@ test "poll never waits, and source is ready at once while events wait"
         _ := ui.settle()
         let soon := after(1000)
         assert ui.poll() = [] and ui.poll() = []
-        ui.simulateClick(ok)
+        ui.click(ok)
         assert wait([ui.source(), after(5000)]) = Ok([0])
         let events := ui.poll()
         assert events.length() = 1 and events.has(EventKind.Click, widget: ok)
@@ -4636,22 +3922,6 @@ test "mouse moves and resizes of a widget are merged, and a muted queue takes no
         let held := for e in ui.poll() do e.key
         assert held = [KeyShift, KeyControl]
 
-test "a text area's text, and its commit"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 200, height: 100)
-        let area := ui.textArea("two\nlines")
-        ui.put(win, child: area)
-        ui.show(win)
-        _ := ui.settle()
-        assert ui.text(area) = "two\nlines"
-        ui.simulateText(area, "één ✓")
-        assert ui.settle().has(EventKind.Commit, widget: area)
-        assert ui.text(area) = "één ✓"
-        ui.setText(area, "")
-        assert ui.text(area) = "" and ui.settle() = []
-        assert ui.widgets.hooks.length() = 4, "the focus-out, key, click and change hooks, kept once each"
-
 test "clear drops the hooks of the widgets it takes away, and a canvas there"
     if ui(offscreen: true) is Ok(u) then
         let ui := u
@@ -4753,7 +4023,7 @@ test "remove takes a widget, a container with what is in it, and a window"
         ui.put(box, child: inner)
         for w in [field, area, pick, typed] do
             ui.put(inner, child: w)
-        ui.setBackground(field, Some($FF0000))
+        assert ui.setStyle(field, "* \{ background-color: red; }") is Ok(_)
         ui.show(win)
         ui.present(area, surface(10, 10, scale: 1))
         _ := ui.settle()
@@ -4789,8 +4059,8 @@ test "a destroyed widget's events are dropped, and its number is gone after clea
         ui.put(inner, child: deeper)
         ui.show(win)
         _ := ui.settle()
-        ui.simulateClick(keep)
-        ui.simulateClick(drop)
+        ui.click(keep)
+        ui.click(drop)
         ui.remove(drop)
         let events := ui.settle()
         assert events.has(EventKind.Click, widget: keep) and not events.has(EventKind.Click, widget: drop)
@@ -4848,81 +4118,6 @@ test "a colour button keeps its colour"
         ui.setButtonColor(b, color: $FFAA00)
         assert ui.chosenColor(b) = $FFAA00
 
-test "check boxes in between, icon toggles, radio buttons, backgrounds and calendars"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 300, height: 400)
-        let box := ui.column()
-        ui.put(win, child: box)
-        let check := ui.checkBox("Buildings")
-        let locate := ui.iconToggle("find-location-symbolic", tooltip: "Follow me")
-        let kind := ui.radios(["yes", "no", "maybe"], selected: -1)
-        let save := ui.button("Save")
-        let day := ui.calendar(localDate(2026, month: 12, day: 15))
-        for w in [check, locate, kind, save, day] do
-            ui.put(box, child: w)
-        ui.show(win)
-        _ := ui.settle()
-        ui.setMixed(check, on: true)
-        assert gtkToggleButtonGetInconsistent(ui.widgets.inner[check]) <> 0
-        ui.setMixed(check, on: false)
-        assert gtkToggleButtonGetInconsistent(ui.widgets.inner[check]) = 0
-        ui.simulateClick(locate)
-        assert ui.settle().has(EventKind.Click, widget: locate) and ui.isActive(locate)
-        assert ui.selected(kind) = -1
-        gtkButtonClicked(ui.queue.radios[kind][2])
-        var chosen: List[Integer] := []
-        for e in ui.settle() do
-            if e.kind = EventKind.Commit and e.widget = kind then
-                chosen.add(e.index)
-        assert chosen = [1] and ui.selected(kind) = 1
-        ui.setSelected(kind, index: 2)
-        assert ui.selected(kind) = 2 and not ui.settle().has(EventKind.Commit, widget: kind)
-        ui.setSelected(kind, index: -1)
-        assert ui.selected(kind) = -1
-        ui.setBackground(save, color: Some($CC3333))
-        assert save in ui.widgets.providers
-        ui.setBackground(save, color: None)
-        assert not (save in ui.widgets.providers)
-        ui.setTint(save, color: Some($FFFF0088))
-        assert save in ui.widgets.tints and not (save in ui.widgets.providers)
-        ui.setTint(save, color: None)
-        assert not (save in ui.widgets.tints)
-        assert ui.calendarDate(day) = localDate(2026, month: 12, day: 15)
-        ui.setCalendarDate(day, date: localDate(2024, month: 2, day: 29))
-        assert ui.calendarDate(day) = localDate(2024, month: 2, day: 29)
-        assert not ui.settle().has(EventKind.Change, widget: day)
-        gtkCalendarSelectDay(ui.widgets.inner[day], CUInt(3))
-        assert ui.settle().has(EventKind.Change, widget: day)
-        assert ui.calendarDate(day) = localDate(2024, month: 2, day: 3)
-        { moving to another month or year selects a day there, but picks none }
-        gtkWidgetGrabFocus(ui.widgets.inner[day])
-        ui.simulateKey(win, keyval: $FF53, state: 4)  { Ctrl+Right: the next month }
-        var seen := ui.settle()
-        assert seen.has(EventKind.Browse, widget: day) and not seen.has(EventKind.Change, widget: day)
-        assert ui.calendarDate(day) = localDate(2024, month: 3, day: 3)
-        ui.simulateKey(win, keyval: $FF52, state: 4)  { Ctrl+Up: the year before }
-        seen := ui.settle()
-        assert seen.has(EventKind.Browse, widget: day) and not seen.has(EventKind.Change, widget: day)
-        assert ui.calendarDate(day) = localDate(2023, month: 3, day: 3)
-        ui.clickCalendar(day, arrow: true)
-        seen := ui.settle()
-        assert seen.has(EventKind.Browse, widget: day) and not seen.has(EventKind.Change, widget: day)
-        assert ui.calendarDate(day) <> localDate(2023, month: 3, day: 3)
-        ui.setCalendarDate(day, date: localDate(2023, month: 3, day: 3))
-        { a click on a day of the month before picks it, as Space does }
-        ui.clickCalendar(day, arrow: false)
-        seen := ui.settle()
-        assert seen.has(EventKind.Change, widget: day) and not seen.has(EventKind.Browse, widget: day)
-        let picked := ui.calendarDate(day)
-        assert picked.year() = 2023 and picked.month() = Month.February and picked.dayOfMonth() > 20
-        ui.simulateKey(win, keyval: $FF54)  { Down: the keyboard's focus to the first row }
-        ui.simulateKey(win, keyval: $20)  { Space picks its day, of January }
-        seen := ui.settle()
-        assert seen.has(EventKind.Change, widget: day) and not seen.has(EventKind.Browse, widget: day)
-        assert ui.calendarDate(day).month() = Month.January
-        assert anyCase("*.gpx") = "*.[gG][pP][xX]"
-
 test "a drop-down's highlighted option"
     if ui(offscreen: true) is Ok(u) then
         let ui := u
@@ -4944,35 +4139,6 @@ test "a drop-down's highlighted option"
         let empty := ui.animation(path("/nonexistent.gif"))
         assert ui.widgets.kinds[empty] = WidgetKind.Plain
 
-test "a scroller's scroll events, kept from scrolling it"
-    if ui(offscreen: true) is Ok(u) then
-        let ui := u
-        let win := ui.window("test", width: 200, height: 200)
-        let s := ui.scroller(200, height: Some(100))
-        let box := ui.column()
-        for i := 1 to 30 do
-            ui.put(box, child: ui.label("line {i}"))
-        ui.put(s, child: box)
-        ui.put(win, child: s)
-        ui.show(win)
-        _ := ui.settle()
-        ui.scrollEvents(s, block: true)
-        ui.simulateWheel(s, x: 50.0, y: 50.0)
-        var deltas: List[Real] := []
-        for e in ui.settle() do
-            if e.kind = EventKind.Scroll and e.widget = s then
-                deltas.add(e.delta)
-        assert deltas = [1.0] and ui.scrolledTo(s) = 0.0
-        ui.scrollEvents(s, block: false)
-        ui.simulateWheel(s, x: 50.0, y: 50.0)
-        for step := 1 to 20 do
-            _ := ui.settle()
-        assert ui.scrolledTo(s) > 0.0
-
-{ For tests: how far down a scroller is scrolled. }
-unsafe function scrolledTo(self: Ui, scroller: Integer): Real
-    return Real(gtkAdjustmentGetValue(gtkScrolledWindowGetVadjustment(self.widgets.outer[scroller])))
-
 test "an entry takes at most so many characters"
     if ui(offscreen: true) is Ok(u) then
         let ui := u
@@ -4986,3 +4152,38 @@ test "an entry takes at most so many characters"
         ui.setMaxLength(name, count: 3)
         ui.setText(name, "12345")
         assert ui.text(name) = "123"
+
+test "a style of CSS, and a mistake in it"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := ui.window("test", width: 200, height: 100)
+        let save := ui.button("Save")
+        ui.put(win, child: save)
+        assert ui.setStyle(save, "* \{ background-image: none; background-color: #cc3333; }") is Ok(_)
+        assert save in ui.widgets.providers
+        let wrong := ui.setStyle(save, "* \{ background-color: }")
+        assert wrong is Err(_) and not (save in ui.widgets.providers)
+        assert ui.setStyle(save, "") is Ok(_)
+
+test "what hangs from a widget goes with it, and the rows of a list that is cleared"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := ui.window("test", width: 200, height: 100)
+        let box := ui.column()
+        ui.put(win, child: box)
+        let area := ui.textArea("one")
+        ui.put(box, child: area)
+        let list := ui.listBox()
+        let under := ui.popover(area, content: list, takesFocus: false)
+        ui.show(win)
+        ui.remove(area)
+        assert ui.isGone(under) and ui.isGone(list)
+        let rows := ui.listBox()
+        ui.put(box, child: rows)
+        let row := ui.label("row")
+        ui.put(rows, child: row)
+        ui.clear(rows)
+        assert ui.isGone(row) and not ui.isGone(rows)
+
+test "a file filter takes capitals too"
+    assert anyCase("*.gpx") = "*.[gG][pP][xX]"

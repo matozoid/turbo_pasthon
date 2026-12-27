@@ -2239,6 +2239,8 @@ Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#
 2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
 user has read it.
 
+**Decided by the user, 2026-12-27:** the design follows the advice in all ten open choices of the report, and says at each what the other way would be. So #309 and #489 can be designed; nothing is built before the user has read the design.
+
 ### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
 
 compiler · request · filed 2026-12-27, from #514
@@ -2247,43 +2249,6 @@ compiler · request · filed 2026-12-27, from #514
 
 Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`NeedlessRefs`, `Resources`, `Exposure`) and step 2 (`CheckTypes`), and then to look whether it helped before step 3, which cuts the circle of
 types and expressions in two. The review of the architecture, which the user wanted first, is done: the cuts are right, with two additions (#531).
-
-### #524 The wrappers of C libraries have what the C library has, and no more
-
-lib · cleanup · filed 2026-12-27, from #523
-
-The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it is in docs/spec.md §14.1. An agent read all wrappers in lib/ for what breaks it.
-
-**Done 2026-12-27.** The user decided: "proactively donate code to the projects depending on the code we will cut, then cut it. They will figure it out."
-
-- Out of `Gtk`: `completingEntry` (#127, #187, #467), the fixed rows and badges of `listBox`, `overlay(window)` with `setHole` (#130), the placeholder (#186) and the length limit (#170) of a `textArea`, and `rowPointer` (#134). In: a `listBox`
-  that takes any widget as a row, `overlay(content)` with `putOver`, `setInputShape`, `trackFocus`, `frame`, `maxHeight` of a `scroller`, and a `Click` of an `entry`.
-- Out of `Cairo`: `filterColors`, `blur`, `textAlongPath` (#121) and `drawHaloText`. In: `s.pixels()`.
-- Out of `Gumbo` and `Md4c`: `toPango` (#172, #136).
-- `Geos` has a `Geometry` of GEOS itself, made of coordinates or read from WKT, in place of a reader and writer of our own; `makeValid` is a call of its own.
-- The old code, made of what the libraries offer, is in `donated/` of did (nine units) and dungeonvillage (one), each with a README. It isn't committed there. In a scratch copy of did with all of it put in, its unit tests of the changed
-  files pass and its edit script gives what is expected. Real clicks weren't tried: the hole of the curtain, and a click in the list of a combobox.
-- docs/renames-v0.23.md says what goes and what there is in its place.
-
-**Decided by the user, 2026-12-27**, of the doubtful ones below. Programs that lose something get the old code, as before:
-
-- `setTint` and `setBackground`: a routine that gives a widget any CSS style in their place.
-- `windowKeys` gives all keys, also while a text has the focus. `askText` goes.
-- The `simulate...` routines move to a unit `GtkTest`, and `Gtk` gets a `click`.
-- `overlaySurface`: a routine that sets any of cairo's operators in its place.
-
-The others in the list stay as they are.
-
-Doubtful, as they were found:
-
-- `Gtk`: `setTint` and `setBackground` (each one CSS rule of ours; GTK's part is a style for a widget), `windowKeys` (silent while a text has the focus), the fixed looks of `textArea`,
-  `scrollEvents` (two things in one), `askText` (a dialog of our own, no uses), the answers that `confirm`, `ask` and `askText` give off screen, and the `simulate...` routines, which could be a unit `GtkTest`; did
-  presses its own buttons with `simulateClick`, so it needs a `click` then.
-- `Cairo`: `overlaySurface` (one operator of the many that cairo has). `SvgPath` is no part of cairo, and stands in its directory.
-- `LibXml2`: `findAll` and `findFirst`, after Beautiful Soup, work on an `Element` of `Xml` and fit there.
-- `Md4c`: `decodeEntity` and `toPlainText` are exported without uses.
-
-`Curl`, `Icu`, `Pcre2`, `Sqlite`, `LibArchive`, `Gexiv2`, `GeoClue`, `Glib` with `GObject` and `Gio`, `Gdk`, `GdkPixbuf`, `Rsvg` and `Collation` follow the rule.
 
 ### #526 A REPL: an interactive shell to try out Pasthon
 
@@ -2377,6 +2342,47 @@ The design is sound: the steps go one way, and the tools share one front end. Th
 checked; and step 3 is worth the most, as the types' side is nearly all that the backend and the tools ask of the checker.
 
 ## Closed
+
+### #524 The wrappers of C libraries have what the C library has, and no more
+
+lib · cleanup · filed 2026-12-27, from #523
+
+The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it is in docs/spec.md §14.1. An agent read all wrappers in lib/ for what breaks it.
+
+**Done 2026-12-27.** The user decided: "proactively donate code to the projects depending on the code we will cut, then cut it. They will figure it out."
+
+- Out of `Gtk`: `completingEntry` (#127, #187, #467), the fixed rows and badges of `listBox`, `overlay(window)` with `setHole` (#130), the placeholder (#186) and the length limit (#170) of a `textArea`, and `rowPointer` (#134). In: a `listBox`
+  that takes any widget as a row, `overlay(content)` with `putOver`, `setInputShape`, `trackFocus`, `frame`, `maxHeight` of a `scroller`, and a `Click` of an `entry`.
+- Out of `Cairo`: `filterColors`, `blur`, `textAlongPath` (#121) and `drawHaloText`. In: `s.pixels()`.
+- Out of `Gumbo` and `Md4c`: `toPango` (#172, #136).
+- `Geos` has a `Geometry` of GEOS itself, made of coordinates or read from WKT, in place of a reader and writer of our own; `makeValid` is a call of its own.
+- The old code, made of what the libraries offer, is in `donated/` of did (nine units) and dungeonvillage (one), each with a README. It isn't committed there. In a scratch copy of did with all of it put in, its unit tests of the changed
+  files pass and its edit script gives what is expected. Real clicks weren't tried: the hole of the curtain, and a click in the list of a combobox.
+- docs/renames-v0.23.md says what goes and what there is in its place.
+
+**Decided by the user, 2026-12-27**, of the doubtful ones below. Programs that lose something get the old code, as before:
+
+- `setTint` and `setBackground`: a routine that gives a widget any CSS style in their place.
+- `windowKeys` gives all keys, also while a text has the focus. `askText` goes.
+- The `simulate...` routines move to a unit `GtkTest`, and `Gtk` gets a `click`.
+- `overlaySurface`: a routine that sets any of cairo's operators in its place.
+
+The others in the list stay as they are.
+
+**Done 2026-12-27**, all four: `setStyle`, `windowKeys`, `GtkTest` with `click` in `Gtk`, and `setOperator`. `Gtk` also got `gtkWidget(widget)`, GTK's own pointer to a widget: `GtkTest` is built on it, and a program can call what `Gtk`
+doesn't have. did got `WidgetColors`, `SurfaceOverlay` and `TextFocus` in `donated/`; in a scratch copy with all of it put in, its edit script gives what is expected. dungeonvillage uses `windowKeys` too, but has no text to type
+in, so nothing changes for it. widgetlink has one test with `simulateClick`.
+
+Doubtful, as they were found:
+
+- `Gtk`: `setTint` and `setBackground` (each one CSS rule of ours; GTK's part is a style for a widget), `windowKeys` (silent while a text has the focus), the fixed looks of `textArea`,
+  `scrollEvents` (two things in one), `askText` (a dialog of our own, no uses), the answers that `confirm`, `ask` and `askText` give off screen, and the `simulate...` routines, which could be a unit `GtkTest`; did
+  presses its own buttons with `simulateClick`, so it needs a `click` then.
+- `Cairo`: `overlaySurface` (one operator of the many that cairo has). `SvgPath` is no part of cairo, and stands in its directory.
+- `LibXml2`: `findAll` and `findFirst`, after Beautiful Soup, work on an `Element` of `Xml` and fit there.
+- `Md4c`: `decodeEntity` and `toPlainText` are exported without uses.
+
+`Curl`, `Icu`, `Pcre2`, `Sqlite`, `LibArchive`, `Gexiv2`, `GeoClue`, `Glib` with `GObject` and `Gio`, `Gdk`, `GdkPixbuf`, `Rsvg` and `Collation` follow the rule.
 
 ### #528 A crash: a `var` label and an index that reads the same subject, both passed with `var`
 
