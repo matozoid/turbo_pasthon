@@ -648,6 +648,10 @@ export function show(self: Fun): String
 
 { ------------------------------------------------------------------- checking }
 
+const
+    { The word of each thread that has the last `defer` that waits. }
+    export Deferred = "deferred"
+
 type
     { What `check` knows while it goes through a routine. }
     Checking = record
@@ -659,10 +663,16 @@ type
         faults: List[String]
         { The owned values that are there, in the place that has been reached. }
         owned: Set[Integer]
+        { The `defer`s that are waiting there, the last one last, each as the number of its block in the frame. }
+        waiting: List[Integer] := []
+        { What the list `deferred` is according to a value that was read from it, and according to the first word of a block. }
+        lists: Map[Integer, List[Integer]] := [:]
+        below: Map[Integer, List[Integer]] := [:]
 
 { What is wrong with the routine, after `stage`: uses that no definition comes before on
   every path, operands of another type, edges that don't give their block what it takes, and
-  owned values that aren't consumed exactly once on each path. Empty if nothing is. }
+  owned values that aren't consumed exactly once on each path, and a `defer` that isn't taken off its list
+  exactly once on each path, the last one first. Empty if nothing is. }
 export function check(self: ref Fun, stage: String): List[String]
     let n := self.op.length()
     var home := [-1].repeated(count: n)
@@ -687,12 +697,22 @@ export function check(self: ref Fun, stage: String): List[String]
     let c := new(Checking(f: self, home: home, at: at, tree: self.dominators(), faults: [], owned: []))
     { The owned values at the start of each block, from the first edge into it. }
     var starts: Map[Integer, Set[Integer]] := [:]
+    var waits: Map[Integer, List[Integer]] := [:]
     for b in self.order do
         c.owned := starts.getOr(Integer(b), [])
+        c.waiting := waits.getOr(Integer(b), [])
         for i := Integer(self.first[Integer(b)]) to Integer(self.last[Integer(b)]) - 1 do
             c.checkLine(Integer(self.code[i]), i)
         for e in self.edgesOf(Integer(b)) do
             c.checkEdge(e, var starts)
+            let goal := Integer(self.goal[e])
+            if waits.get(goal) is None then
+                waits[goal] := c.waiting
+            else if waits[goal] <> c.waiting then
+                c.fault(
+                    Integer(self.code[Integer(self.last[Integer(b)]) - 1]),
+                    "b{goal} is reached with other 'defer's waiting",
+                )
     c.checkOutside()
     return for t in c.faults do "{stage}: {t}"
 
@@ -761,6 +781,40 @@ procedure checkUse(var self: Checking, u, i, v: Integer)
         if not f.isBorrowing(w) then return
         w := f.xOf(w)
 
+{ Follows the list of `defer`s that wait (`Lower::putOff`) through `v`, a load or a store. One is put on it by storing the
+  address of its block, whose first word is the list before, and taken off by storing that word again. }
+procedure checkWaiting(var self: Checking, v: Integer)
+    let f := self.f
+    let x := f.xOf(v)
+    let ofList := f.op[x] = Op.ThreadWord and f.texts[f.n[x]] = Deferred
+    let ofBlock := f.op[x] = Op.Slot and f.yOf(v) < 0 and dispOf(f.n[v]) = 0
+    if f.op[v] = Op.Load then
+        if ofList then
+            self.lists[v] := self.waiting
+        else if ofBlock and self.below.get(f.n[x]) is Some(l) then
+            self.lists[v] := l
+        return
+    let z := f.zOf(v)
+    if ofBlock then
+        if self.lists.get(z) is Some(l) then
+            self.below[f.n[x]] := l
+        else
+            self.below.remove(f.n[x])
+    else if ofList then
+        if f.op[z] = Op.Slot then
+            let block := f.n[z]
+            if block in self.waiting then
+                self.fault(v, "the 'defer' of frame block {block} waits already")
+            else if self.below.get(block) <> Some(self.waiting) then
+                self.fault(v, "the 'defer' of frame block {block} doesn't have those before it")
+            self.waiting.add(block)
+        else
+            var rest := self.waiting
+            if rest.length() > 0 then rest.removeLast()
+            if self.waiting.length() = 0 or self.lists.get(z) <> Some(rest) then
+                self.fault(v, "this doesn't take the last 'defer' off the list")
+            self.waiting := rest
+
 procedure consume(var self: Checking, u: Integer)
     self.owned.remove(u)
 
@@ -785,6 +839,7 @@ procedure checkLine(var self: Checking, v, i: Integer)
     for u in vs do
         self.checkUse(u, i, v)
     if self.faults.length() > before then return
+    if op = Op.Load or op = Op.Store then self.checkWaiting(v)
     case op of
         And, Or, Xor, Shl, Shr, Sar, Rotate, MulHigh, Div, Mod, Not, PopCount, Narrow, AddExact, SubExact, MulExact, DivExact:
             for u in vs do
@@ -877,6 +932,8 @@ procedure checkLine(var self: Checking, v, i: Integer)
                 self.consume(vs[0])
             for u in self.owned do
                 self.fault(v, "v{u} is still owned")
+            for block in self.waiting do
+                self.fault(v, "the 'defer' of frame block {block} still waits")
         else: pass
     if op <> Op.Return and f.consumed(v) >= 0 then
         self.consume(f.consumed(v))
@@ -940,6 +997,32 @@ test "an owned value is consumed once"
     assert dropping(1).check("a") = []
     assert dropping(0).check("a")[0].startsWith("a: v2 is still owned")
     assert dropping(2).check("a")[0].startsWith("a: v2 is gone, which v2 needs")
+
+{ A routine that puts two `defer`s on the list, and takes them off in the order `off`: 1 is the last one. }
+function deferring(off: List[Integer]): ref Fun
+    let f := newFun("f", Ty.Nothing)
+    let b := f.block()
+    f.open(b, 0)
+    let word := f.row(Op.ThreadWord, Ty.Address, n: f.text(Deferred))
+    let slots := for i := 0 to 1 do f.row(Op.Slot, Ty.Address, n: i)
+    for s in slots do
+        let before := f.row(Op.Load, Ty.Address, x: word, n: memoryAt(Memory.Global))
+        f.put(before)
+        f.put(f.row(Op.Store, Ty.Nothing, x: s, z: before, n: memoryAt(Memory.Slot)))
+        f.put(f.row(Op.Store, Ty.Nothing, x: word, z: s, n: memoryAt(Memory.Global)))
+    for i in off do
+        let before := f.row(Op.Load, Ty.Address, x: slots[i], n: memoryAt(Memory.Slot))
+        f.put(before)
+        f.put(f.row(Op.Store, Ty.Nothing, x: word, z: before, n: memoryAt(Memory.Global)))
+    f.put(f.row(Op.Return, Ty.Nothing))
+    f.close(b)
+    return f
+
+test "a 'defer' is taken off its list once, the last one first"
+    assert deferring([1, 0]).check("a") = []
+    assert deferring([1]).check("a")[0].startsWith("a: the 'defer' of frame block 0 still waits")
+    assert deferring([0]).check("a")[0].startsWith("a: this doesn't take the last 'defer' off")
+    assert deferring([1, 0, 0]).check("a")[0].startsWith("a: this doesn't take the last 'defer' off")
 
 test "what is borrowed from a value isn't used after it"
     let f := dropping(1)

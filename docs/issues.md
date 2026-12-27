@@ -2179,33 +2179,6 @@ arm64 is what macOS, iOS, Android phones and small Linux computers have; macOS 2
 
 Architectures in the names of platform files (`X.linux-arm64.pst`) were named in #34, and are only to be added if a unit needs them.
 
-### #503 Investigate: formal verification of Pasthon
-
-language · compiler · design · low priority · filed 2026-12-26, from the user
-
-To consider: where a proof could take the place of a test, and what it would cost. "Verification of Pasthon" can mean four things, which don't need each other:
-
-1. **Programs.** The compiler proves that a `requires` or an `assert` always holds, or that an index is in bounds, as SPARK does for Ada and Dafny for its own language. Pasthon has `requires` (SPEC §6.5), but
-   nothing that says what a routine gives back (`ensures`) or what stays true in a loop. To find out: how much can be proved without new words in the language; whether an SMT solver such as Z3 is needed; and
-   what a proof gives beside safety, as a release build could leave out the bounds checks that were proved.
-2. **The compiler.** That the executable does what the source says. CompCert proved a C compiler, which is a very large work. The smaller way is to check each result: the IR has a checker of its rules
-   (docs/ir-design.md), and one that compares the code before and after a pass would go further (translation validation).
-3. **The language.** Its rules on paper: that a program without `unsafe` can't read freed memory, that counts come out right, and that values sent to another thread are never shared. SPEC says so in words. A small
-   model of the core would show whether the rules have a hole.
-4. **The runtime's threads.** Channels, jobs, stopping and the deadlock report are small and hard to test. A model of them in a tool such as TLA+ can go through every order of events.
-
-What is there now: `requires` and `assert`, checked while running; the checkers of the IR and of the registers; `tests/RandomPrograms.pst`; and the test cases.
-
-As outcome: which of the four is worth doing, judged by bugs that were really made here (the closed issues show which kind each was, and which of the four would have found it), a small trial of the best one, and
-issues for what follows. No prover or model checker is installed on this machine: ask before one is.
-
-The user, 2026-12-26: all four interest them, so the investigation looks at each.
-
-2026-12-26, the user asks whether `defer` can be verified. Yes, and it is a good first case, now that it is a list (#493, docs/calm.md): each `defer` that is reached is done exactly once, the
-last first, while its variables are still there. Two ways, which add to each other: a small model of the list with blocks, `return`, panics and `halt`, proven for every program; and a check of
-each program that is compiled, that each way out of a block takes off the list what was put on it, as the checker of the IR does for owned values. The second first: it finds faults in
-the compiler too. For `destroy` the trial has such a check: that each owned value is where the table says. It finds the fault that crashed the compiler on `halt`.
-
 ### #505 Investigate: how a modern network stack is designed, with a fresh view
 
 library · design · medium priority · filed 2026-12-26, from the user
@@ -2332,7 +2305,48 @@ The design is sound: the steps go one way, and the tools share one front end. Th
 **On #522**: the cuts of docs/compiler-units.md are right. Two additions: step 1 can take a fourth unit with the advice on forms and needless copies, some 940 lines by a rough count, which would run after a routine is
 checked; and step 3 is worth the most, as the types' side is nearly all that the backend and the tools ask of the checker.
 
+### #532 The checker of the IR sees a read of a place that was moved out
+
+compiler · request · filed 2026-12-27, from #503
+
+For a call with a `var` argument the compiler moves a value out of its place, and puts it back after (docs/spec.md §6.3). Nothing may read the place between the two. #340, #345 and #528 broke that rule: a crash in a correct
+program, each time because `movable` in `Layout.pst` missed a way to reach the place. The checker of the IR (`PST_IR=check`) could follow which places are empty, and refuse a load from one, as it follows owned
+values and `defer`s now. docs/verification.md says why this rule is the next one.
+
+How hard it is isn't known: two loads can reach the same place by different ways, `m["a"]` and `m[k]`, and the checker has to know which can be the same.
+
 ## Closed
+
+### #503 Investigate: formal verification of Pasthon
+
+language · compiler · design · low priority · filed 2026-12-26, from the user
+
+To consider: where a proof could take the place of a test, and what it would cost. "Verification of Pasthon" can mean four things, which don't need each other:
+
+1. **Programs.** The compiler proves that a `requires` or an `assert` always holds, or that an index is in bounds, as SPARK does for Ada and Dafny for its own language. Pasthon has `requires` (SPEC §6.5), but
+   nothing that says what a routine gives back (`ensures`) or what stays true in a loop. To find out: how much can be proved without new words in the language; whether an SMT solver such as Z3 is needed; and
+   what a proof gives beside safety, as a release build could leave out the bounds checks that were proved.
+2. **The compiler.** That the executable does what the source says. CompCert proved a C compiler, which is a very large work. The smaller way is to check each result: the IR has a checker of its rules
+   (docs/ir-design.md), and one that compares the code before and after a pass would go further (translation validation).
+3. **The language.** Its rules on paper: that a program without `unsafe` can't read freed memory, that counts come out right, and that values sent to another thread are never shared. SPEC says so in words. A small
+   model of the core would show whether the rules have a hole.
+4. **The runtime's threads.** Channels, jobs, stopping and the deadlock report are small and hard to test. A model of them in a tool such as TLA+ can go through every order of events.
+
+What is there now: `requires` and `assert`, checked while running; the checkers of the IR and of the registers; `tests/RandomPrograms.pst`; and the test cases.
+
+As outcome: which of the four is worth doing, judged by bugs that were really made here (the closed issues show which kind each was, and which of the four would have found it), a small trial of the best one, and
+issues for what follows. No prover or model checker is installed on this machine: ask before one is.
+
+The user, 2026-12-26: all four interest them, so the investigation looks at each.
+
+2026-12-26, the user asks whether `defer` can be verified. Yes, and it is a good first case, now that it is a list (#493, docs/calm.md): each `defer` that is reached is done exactly once, the
+last first, while its variables are still there. Two ways, which add to each other: a small model of the list with blocks, `return`, panics and `halt`, proven for every program; and a check of
+each program that is compiled, that each way out of a block takes off the list what was put on it, as the checker of the IR does for owned values. The second first: it finds faults in
+the compiler too. For `destroy` the trial has such a check: that each owned value is where the table says. It finds the fault that crashed the compiler on `halt`.
+
+**Done 2026-12-27**, in docs/verification.md, with a trial. Of the 77 closed bugs, 19 were wrong code for a correct program, 3 a hole in a rule, 2 a panic of std on wrong input, and none was about the order of
+threads. So the best place for a proof is the compiler's own check of each program. The trial is one: the checker of the IR proves that each `defer` is taken off its list once on each path, the last one first. The next rule
+is #532. Proving programs, the language on paper and a model of the threads: not now, with the reasons there.
 
 ### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
 
