@@ -6666,7 +6666,7 @@ while running do
 
 | To | There are |
 |---|---|
-| put widgets together | `column`, `row`, `scroller`, `split`, `expander`, `board`, `overlay`, `put`, `clear`, `remove` |
+| put widgets together | `column`, `row`, `scroller`, `split`, `expander`, `board`, `overlay`, `popover`, `put`, `clear`, `remove` |
 | show | `label`, `markupLabel`, `badgeLabel`, `image`, `animation`, `spinner`, `separator`, `canvas` |
 | let the user choose | `button`, `iconButton`, `imageButton`, `toggle`, `iconToggle`, `checkBox`, `radios`, `choice`, `combo`, `listBox`, `slider`, `calendar`, `colorButton`, `linkButton`, `iconLink`, `imageLink` |
 | let the user type | `entry`, `searchEntry`, `completingEntry`, `textArea` |
@@ -6687,6 +6687,9 @@ All are called on the `ref Ui`. The fine points:
   `DoubleClick`; `position` and `setPosition` read and set it. `scroller` takes a `height` that
   can be `None`, `fixedWidth`, and `wholeHeight` for one that is as high as what is in it and doesn't scroll down. An `overlay` is a canvas over the whole window that takes
   all input but in its hole (`setHole`).
+- *A popover.* `ui.popover(at, content, takesFocus)` makes a small window that hangs under a widget, for `open` and `close`
+  (`isOpen`). It gives `Closed`. With `takesFocus` false the focus stays where it is, as for suggestions under a text that is
+  being typed; `setFocusable(list, false)` keeps a click in it from taking the focus too.
 - *Sizes.* `width` and `height` are what a widget has, `naturalWidth` what it needs to show all, and `minimumWidth` the least it can
   have. A window doesn't get narrower than what is in it. For a bar that leaves out its labels where they don't fit, put
   it in a `scroller(1, fixedWidth: true, wholeHeight: true)`, and compare the `naturalWidth` of the bar with the `width` of the scroller.
@@ -6708,7 +6711,9 @@ All are called on the `ref Ui`. The fine points:
   `Highlight`, and Enter, Tab or a click a `Commit` with its `index` (`highlighted`,
   `suggestionsOpen`). A `placeholder` is shown while a text is empty (`setPlaceholder`), and
   `setMaxLength` limits it. `hasSelectedText(window)` is whether the focus has a selection.
-- *Keys.* `entryKeys` gives the keys typed in an entry, `blockKeys(widget, keys)` keeps keys
+  `selection` and `setSelection` read and set the cursor and what is selected, in characters. A `textArea` gives a `Change` as an entry
+  does, and a `Click`.
+- *Keys.* `entryKeys` gives the keys typed in an entry or a `textArea`, `blockKeys(widget, keys)` keeps keys
   from it (`AllKeys` for all). `windowKeys(window)` gives those that the focus leaves alone,
   though none while a text has the focus, and `dropFocus(window)` takes the focus away. A
   canvas with the focus gives `Key` and `KeyUp`. An event has `keycode`, `baseKey` (the key on

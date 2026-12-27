@@ -2252,9 +2252,29 @@ compiler · request · waits for the user's decision · filed 2026-12-27, from #
 Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`NeedlessRefs`, `Resources`, `Exposure`) and step 2 (`CheckTypes`), and then to look whether it helped before step 3, which cuts the circle of
 types and expressions in two.
 
+### #524 The wrappers of C libraries have what the C library has, and no more
+
+lib · cleanup · filed 2026-12-27, from #523
+
+The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it is in docs/spec.md §14.1. Proposed by Claude from it, not decided yet:
+
+- **`completingEntry` of `Gtk`** (#127, #187, #467) is a widget of our own, after iD's `combobox.js`. GTK's own is `GtkEntryCompletion`. With #523 did can have
+  it in its own code: it makes one in one place only, `src/ui/UiCombobox.pst`.
+- **The placeholder of a `textArea`** (#186): GTK 3 has none, so `Gtk` lays a label over the text and shows and hides it. That of an `entry` is GTK's and stays.
+- **`overlay` and `setHole`** (#130) are made of what GTK has (`GtkOverlay`, a canvas, an input shape), but tied into one thing for iD's walkthrough: always over the whole window, hidden at
+  first, with one hole. In place of them: `GtkOverlay` as a container for any widget, and the input shape of a widget. The modal window and `bounds`, of the same issue, are
+  GTK's and stay.
+
+The container also lets did make the placeholder, with an event for the focus that comes and goes. Taking these out breaks did, so the parts come first, and the old routines go when did has
+moved, with a migration note.
+
+To do besides: look through the rest of `Gtk` and the other wrappers (`Curl`, `Icu`, `LibXml2`, `Gumbo`, `Md4c`, `LibArchive`, `Cairo`, `Sqlite`, `Pcre2`, `Geos`, `Gexiv2`, `GeoClue`, `LibSecret`) for the same.
+
+## Closed
+
 ### #523 Gtk: a pop-up under any widget, and the cursor and selection of a text field (for a list of suggestions in did)
 
-lib · request · high priority · filed 2026-12-27, from did (its #122)
+lib · request · high priority · filed 2026-12-27, from did (its #122) · closed 2026-12-27
 
 iD's changeset editor hangs its combobox on the comment's `textarea` (changeset_editor.js: `uiCombobox(context, 'comment')`
 on `.form-field-comment textarea`): the user's recent changeset comments are offered as one types, filtered and completed
@@ -2277,25 +2297,9 @@ needs to make one, and did makes iD's list in its own code:
 
 The last two are from did, 2026-12-27, which compared iD's `combobox.js` with `Gtk` and says that this is all it needs. did agrees with this and with #524, with a migration note first.
 
-### #524 The wrappers of C libraries have what the C library has, and no more
-
-lib · cleanup · filed 2026-12-27, from #523
-
-The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it is in docs/spec.md §14.1. Proposed by Claude from it, not decided yet:
-
-- **`completingEntry` of `Gtk`** (#127, #187, #467) is a widget of our own, after iD's `combobox.js`. GTK's own is `GtkEntryCompletion`. With #523 did can have
-  it in its own code: it makes one in one place only, `src/ui/UiCombobox.pst`.
-- **The placeholder of a `textArea`** (#186): GTK 3 has none, so `Gtk` lays a label over the text and shows and hides it. That of an `entry` is GTK's and stays.
-- **`overlay` and `setHole`** (#130) are made of what GTK has (`GtkOverlay`, a canvas, an input shape), but tied into one thing for iD's walkthrough: always over the whole window, hidden at
-  first, with one hole. In place of them: `GtkOverlay` as a container for any widget, and the input shape of a widget. The modal window and `bounds`, of the same issue, are
-  GTK's and stay.
-
-The container also lets did make the placeholder, with an event for the focus that comes and goes. Taking these out breaks did, so the parts come first, and the old routines go when did has
-moved, with a migration note.
-
-To do besides: look through the rest of `Gtk` and the other wrappers (`Curl`, `Icu`, `LibXml2`, `Gumbo`, `Md4c`, `LibArchive`, `Cairo`, `Sqlite`, `Pcre2`, `Geos`, `Gexiv2`, `GeoClue`, `LibSecret`) for the same.
-
-## Closed
+Done 2026-12-27: `popover` (`open`, `close`, `isOpen`, `Closed`), `selection` and `setSelection` with a `TextSelection`, `entryKeys` and `blockKeys` for a `textArea`, and its `Change` and
+`Click`. One part more than asked: `setFocusable`, GTK's `can_focus`. Tried with real clicks and keys on a shown window: without it a click on a row takes the focus from the text, which then
+gives its `Commit`.
 
 ### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
 

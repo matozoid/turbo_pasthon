@@ -417,6 +417,13 @@ external "libgtk-3.so.0"
         iter: Ptr[TextIter],
         offset: CInt,
     )
+    symbol("gtk_text_buffer_get_selection_bound") function gtkTextBufferGetSelectionBound(buffer: Pointer): Pointer
+    symbol("gtk_text_buffer_select_range") procedure gtkTextBufferSelectRange(
+        buffer: Pointer,
+        cursor,
+        anchor: Ptr[TextIter],
+    )
+    symbol("gtk_text_view_scroll_mark_onscreen") procedure gtkTextViewScrollMarkOnscreen(w: Pointer, mark: Pointer)
     symbol("gtk_text_iter_get_offset") function gtkTextIterGetOffset(iter: Ptr[TextIter]): CInt
     symbol("gtk_text_buffer_delete") procedure gtkTextBufferDelete(
         buffer: Pointer,
@@ -536,8 +543,8 @@ type
     { What happened:
       `Click`: a button was pressed, at (`x`, `y`) from the button's top left corner; both
       are 0 when no pointer pressed it but a key or `simulateClick`. Also a click in the
-      text of a `completingEntry`, with the left button and without selecting any of it.
-      `Change`: the text of an entry changed while typing.
+      text of a `completingEntry` or a `textArea`, with the left button and without selecting any of it.
+      `Change`: the text of an entry or a text area changed while typing.
       `Commit`: the user finished a field: Enter, leaving it, or picking an option.
       `Row`: row `index` of a list was chosen.
       `MouseDown`, `MouseUp`, `MouseMove`, `DoubleClick`, `Scroll`, `Key`: on a canvas,
@@ -582,7 +589,7 @@ type
         { A drop-down (`combo`, `choice`) showed its list. }
         Opened,
         { A drop-down hid its list, or a menu went away, whether an item was chosen or
-          not. }
+          not. Also a `popover` that went away, by `close` or by the user. }
         Closed,
         { A touch ended without being lifted, as the system took it (a gesture of its
           own, the window going): its `pointerId` gives no `MouseUp`. }
@@ -644,6 +651,12 @@ type
         export width: Integer
         export height: Integer
 
+    { What is selected in a text field, in characters from its start (`selection`): from `anchor` to `cursor`, where
+      typing goes in. They are the same when nothing is selected, and `cursor` is the lower one when the user selected backwards. }
+    export TextSelection = record
+        export anchor: Integer
+        export cursor: Integer
+
     { A row of a list: a title and, if not "", a smaller line under it, and if given, a
       picture file (PNG, SVG…) before them, 20 pixels high. }
     export Row = record
@@ -682,6 +695,8 @@ type
         keyRules: Map[Integer, KeyRule] := [:]
         { the suggestions of each `completingEntry`, by its widget }
         completions: Map[Integer, Completion] := [:]
+        { whether each `popover` is open, by widget }
+        popovers: Map[Integer, Boolean] := [:]
         { the buttons of each `radios`, by its widget: first a hidden one, on when none of
           the others is }
         radios: Map[Integer, List[Pointer]] := [:]
@@ -1642,6 +1657,7 @@ procedure forget(self: Ui, gone: Set[Integer])
         q.holes.remove(id)
         q.keyRules.remove(id)
         q.completions.remove(id)
+        q.popovers.remove(id)
         q.maxLengths.remove(id)
         q.scrollBlocks.remove(id)
         q.calendarMonths.remove(id)
@@ -2379,6 +2395,44 @@ export function popoverButton(self: Ui, text: String, content: Integer): Integer
         gtkMenuButtonSetPopover(b, popover)
     return self.plain(b, WidgetKind.Button)
 
+{ A small window that hangs under widget `at` and holds `content`, a widget that isn't in another one yet. `open` shows it,
+  and `close` takes it away, which gives a `Closed`. With `takesFocus` it gets the keyboard focus, and Escape or a click beside it
+  closes it. Without, the focus stays where it is, as for suggestions under a text that is being typed, and only the
+  program closes it. A click on a button or a row in it still takes the focus, unless `setFocusable` says otherwise.
+  It goes with `at` (`remove`). }
+export function popover(self: Ui, at: Integer, content: Integer, takesFocus: Boolean := true): Integer
+    let p := gtkPopoverNew(self.widgets.outer[at])
+    gtkPopoverSetModal(p, if takesFocus then 1 else 0)
+    gtkPopoverSetPosition(p, 3)  { GTK_POS_BOTTOM }
+    gtkContainerAdd(p, asChild(self.widgets.outer[content]))
+    gtkWidgetShowAll(self.widgets.outer[content])
+    let id := self.plain(p, WidgetKind.Plain)
+    self.queue.popovers[id] := false
+    self.on2(p, "closed", onPopoverClosed, id)
+    return id
+
+{ Shows a `popover`. Off screen nothing is shown, but `isOpen` and the events are as on a screen. }
+export procedure open(self: Ui, popover: Integer)
+    requires popover in self.queue.popovers
+    if self.queue.popovers[popover] then return
+    self.queue.popovers[popover] := true
+    if not self.offscreen then gtkPopoverPopup(self.widgets.outer[popover])
+
+{ Takes a `popover` away, if it is open. }
+export procedure close(self: Ui, popover: Integer)
+    requires popover in self.queue.popovers
+    if not self.queue.popovers[popover] then return
+    if self.offscreen then self.looseHook(popover).popoverClosed()
+    else gtkPopoverPopdown(self.widgets.outer[popover])
+
+unsafe procedure onPopoverClosed(popover: Pointer, hook: Pointer)
+    hookOf(hook).popoverClosed()
+
+procedure popoverClosed(self: ref Hook)
+    if not self.queue.popovers[self.widget] then return
+    self.queue.popovers[self.widget] := false
+    self.push(EventKind.Closed, 0, 0, 0.0, 0.0, 0.0)
+
 { A section that opens and closes under its title: `content` shows while it is
   expanded. The user opening or closing it gives a `Click`; `expanded` tells which it is
   then. }
@@ -2633,8 +2687,8 @@ export unsafe procedure windowKeys(self: Ui, window: Integer)
     _ := self.onEvent(w, "key-press-event", onWindowKey, window, after: true)
     _ := self.onEvent(w, "key-release-event", onWindowKey, window, after: true)
 
-{ Gives the keys typed in an entry (or a `combo`'s or `completingEntry`'s) as `Key` and
-  `KeyUp` events of the entry, before it types them; they still type, unless
+{ Gives the keys typed in an entry (or a `combo`'s or `completingEntry`'s) or a `textArea` as `Key` and
+  `KeyUp` events of it, before it types them; they still type, unless
   `blockKeys` keeps them out. }
 export unsafe procedure entryKeys(self: Ui, widget: Integer)
     var rule := self.keyRuleOf(widget)
@@ -2642,7 +2696,7 @@ export unsafe procedure entryKeys(self: Ui, widget: Integer)
     self.queue.keyRules[widget] := rule
 
 { Keeps `keys` (as `Event.key` gives them: `'='`, `KeyTab`, or `AllKeys` for every key)
-  out of an entry: they neither type in it nor reach the window, until `blockKeys` is
+  out of an entry or a `textArea`: they neither type in it nor reach the window, until `blockKeys` is
   given others (`[]` for none). With `entryKeys` they still come as events. }
 export unsafe procedure blockKeys(self: Ui, widget: Integer, keys: List[Integer])
     var rule := self.keyRuleOf(widget)
@@ -2669,8 +2723,9 @@ unsafe function onEntryKey(widget: Pointer, event: Pointer, hook: Pointer): CInt
     let key := keyOf(Integer(keyval))
     return if AllKeys in rule.blocked or (key <> 0 and key in rule.blocked) then 1 else 0
 
-{ Whether the list of a drop-down (`combo`, `choice`) shows. }
+{ Whether the list of a drop-down (`combo`, `choice`) or a `popover` shows. }
 export unsafe function isOpen(self: Ui, widget: Integer): Boolean
+    if self.queue.popovers.get(widget) is Some(on) then return on
     var shown: CInt := 0
     gObjectGet(
         self.widgets.outer[widget],
@@ -2718,6 +2773,60 @@ export unsafe function hasSelectedText(self: Ui, window: Integer): Boolean
     if gTypeCheckInstanceIsA(focus, gtkLabelGetType()) <> 0 then
         return gtkLabelGetSelectionBounds(focus, addr(var start), stop: addr(var stop)) <> 0
     return false
+
+{ What is selected in an `entry`, `searchEntry`, `combo` or `textArea`, and where its cursor is. }
+export unsafe function selection(self: Ui, widget: Integer): TextSelection
+    let w := self.widgets.inner[widget]
+    if self.widgets.kinds[widget] = WidgetKind.TextArea then
+        let buffer := gtkTextViewGetBuffer(w)
+        return TextSelection(
+            anchor: buffer.offsetOf(gtkTextBufferGetSelectionBound(buffer)),
+            cursor: buffer.offsetOf(gtkTextBufferGetInsert(buffer)),
+        )
+    let cursor := Integer(gtkEditableGetPosition(w))
+    var start: CInt := 0
+    var stop: CInt := 0
+    if gtkEditableGetSelectionBounds(w, addr(var start), stop: addr(var stop)) = 0 then
+        return TextSelection(anchor: cursor, cursor: cursor)
+    return TextSelection(anchor: Integer(if Integer(start) = cursor then stop else start), cursor: cursor)
+
+{ Selects the text of an `entry`, `searchEntry`, `combo` or `textArea` from `anchor` to `cursor`, or only puts the cursor there when they are
+  the same. A place past the end is the end. }
+export unsafe procedure setSelection(self: Ui, widget: Integer, selection: TextSelection)
+    requires selection.anchor >= 0 and selection.cursor >= 0
+    let w := self.widgets.inner[widget]
+    if self.widgets.kinds[widget] <> WidgetKind.TextArea then
+        let length := orEmpty(gtkEntryGetText(w)).charCount()
+        gtkEditableSelectRegion(w, CInt(min(selection.anchor, length)), stop: CInt(min(selection.cursor, length)))
+        return
+    let buffer := gtkTextViewGetBuffer(w)
+    let length := Integer(gtkTextBufferGetCharCount(buffer))
+    var cursor := emptyIter()
+    var anchor := emptyIter()
+    gtkTextBufferGetIterAtOffset(buffer, addr(var cursor), offset: CInt(min(selection.cursor, length)))
+    gtkTextBufferGetIterAtOffset(buffer, addr(var anchor), offset: CInt(min(selection.anchor, length)))
+    gtkTextBufferSelectRange(buffer, addr(var cursor), addr(var anchor))
+    gtkTextViewScrollMarkOnscreen(w, mark: gtkTextBufferGetInsert(buffer))
+
+{ How many characters `mark` is from the start of the buffer `self`. }
+unsafe function offsetOf(self: Pointer, mark: Pointer): Integer
+    var at := emptyIter()
+    gtkTextBufferGetIterAtMark(self, addr(var at), mark: mark)
+    return Integer(gtkTextIterGetOffset(addr(var at)))
+
+{ Whether `widget` can get the keyboard focus, by the Tab key or a click; for a `listBox` its rows as well. One that can't still
+  gives its events: a list of suggestions, say, on which a click leaves the focus in the text. }
+export procedure setFocusable(self: Ui, widget: Integer, on: Boolean)
+    let v: CInt := if on then 1 else 0
+    let w := self.widgets.inner[widget]
+    gtkWidgetSetCanFocus(w, v)
+    if self.widgets.kinds[widget] <> WidgetKind.ListBox then return
+    var i := 0
+    while true do
+        let row := gtkListBoxGetRowAtIndex(w, CInt(i))
+        if isNull(row) then break
+        gtkWidgetSetCanFocus(row, v)
+        i := i + 1
 
 { Takes the keyboard focus from whatever widget in `window` has it, so that no widget
   has it: a text field stops taking keys, and `windowKeys` gets them all. }
@@ -2845,8 +2954,8 @@ export unsafe procedure trackHover(self: Ui, widget: Integer)
 function cast0(): CString
     return NullPointer
 
-{ Several lines of text to edit, in a fixed-width font; Ctrl+Enter in it gives a Key
-  event of Return. `placeholder` shows, dim, while it is empty and doesn't have the
+{ Several lines of text to edit, in a fixed-width font. Typing in it gives `Change` events, leaving it a `Commit`, a click in it
+  a `Click`, and Ctrl+Enter a Key event of Return. `placeholder` shows, dim, while it is empty and doesn't have the
   focus. }
 export function textArea(self: Ui, text: String, placeholder: String := ""): Integer
     let view := gtkTextViewNew()
@@ -2881,6 +2990,8 @@ export function textArea(self: Ui, text: String, placeholder: String := ""): Int
     let id := self.register(frame, inner: view, kind: WidgetKind.TextArea, style: LabelStyle.Normal)
     _ := self.onEvent(view, "focus-out-event", onFocusOut, id)
     _ := self.onEvent(view, "key-press-event", onTextAreaKey, id)
+    _ := self.onEvent(view, "button-release-event", onTextRelease, id)
+    self.on2(gtkTextViewGetBuffer(view), "changed", onChanged, id)
     self.queue.placeholders[id] := Placeholder(label: hint, view: view, watched: false)
     if placeholder <> "" then
         self.watchPlaceholder(id)
@@ -3083,7 +3194,7 @@ export function completingEntry(self: Ui, text: String, placeholder: String := "
     self.on2(e, "changed", onCompletionChanged, id)
     _ := self.onEvent(e, "key-press-event", onCompletionKey, id)
     _ := self.onEvent(e, "focus-out-event", onCompletionFocusOut, id)
-    _ := self.onEvent(e, "button-release-event", onCompletionRelease, id)
+    _ := self.onEvent(e, "button-release-event", onTextRelease, id)
     _ := self.onEvent(list, "motion-notify-event", onCompletionMotion, id)
     self.on3(list, "row-activated", onCompletionRow, id)
     return id
@@ -3129,8 +3240,10 @@ unsafe procedure fillCompletion(self: Ui, widget: Integer, items: List[String], 
     else if open and gtkWidgetIsFocus(c.entry) <> 0 then
         self.queue.completions[widget].openList()
 
-{ Whether some of the text of `entry` is selected. }
+{ Whether some of the text of `entry`, or of a text area's view, is selected. }
 unsafe function hasSelection(entry: Pointer): Boolean
+    if gTypeCheckInstanceIsA(entry, gtkTextViewGetType()) <> 0 then
+        return gtkTextBufferGetHasSelection(gtkTextViewGetBuffer(entry)) <> 0
     var start: CInt := 0
     var stop: CInt := 0
     return gtkEditableGetSelectionBounds(entry, addr(var start), stop: addr(var stop)) <> 0
@@ -3254,8 +3367,8 @@ unsafe function onCompletionFocusOut(widget: Pointer, event: Pointer, hook: Poin
     h.queue.completions[h.widget].closeList()
     return 0
 
-{ The left button let go in the entry: a `Click`, but not at the end of selecting text. }
-unsafe function onCompletionRelease(widget: Pointer, event: Pointer, hook: Pointer): CInt
+{ The left button let go in an entry or a text area: a `Click`, but not at the end of selecting text. }
+unsafe function onTextRelease(widget: Pointer, event: Pointer, hook: Pointer): CInt
     var button: CUInt := 0
     _ := gdkEventGetButton(event, addr(var button))
     if button = 1 and gtkWidgetIsFocus(widget) <> 0 and not hasSelection(widget) then
@@ -3876,15 +3989,16 @@ export procedure snapshot(self: Ui, window: Integer, path: Path): Err[String]
 
 { For tests: what the user would do }
 
-{ Presses a button, chooses an item of a menu, or clicks in a `completingEntry`, which gets the
+{ Presses a button, chooses an item of a menu, or clicks in a `completingEntry` or a `textArea`, which gets the
   focus and loses its selection. }
 export procedure simulateClick(self: Ui, widget: Integer)
     if self.widgets.kinds[widget] = WidgetKind.MenuItem then
         gtkMenuItemActivate(self.widgets.inner[widget])
-    else if widget in self.queue.completions then
+    else if widget in self.queue.completions or self.widgets.kinds[widget] = WidgetKind.TextArea then
         let e := self.widgets.inner[widget]
         gtkWidgetGrabFocus(e)
-        gtkEditableSetPosition(e, -1)
+        let cursor := self.selection(widget).cursor
+        self.setSelection(widget, TextSelection(anchor: cursor, cursor: cursor))
         e.releaseButton()
     else
         gtkButtonClicked(self.widgets.inner[widget])
@@ -3937,10 +4051,13 @@ export unsafe procedure simulateHandleDoubleClick(self: Ui, widget: Integer)
     _ := gtkWidgetEvent(paned, event)
     gdkEventFree(event)
 
-{ Text typed into an entry, as if the user did it: the entry then holds `text`, with
+{ Text typed into an entry or a text area, as if the user did it: it then holds `text`, with
   the cursor at its end, and gives a `Change`. }
 export unsafe procedure simulateTyping(self: Ui, widget: Integer, text: String)
     let w := self.widgets.inner[widget]
+    if self.widgets.kinds[widget] = WidgetKind.TextArea then
+        gtkTextBufferSetText(gtkTextViewGetBuffer(w), text.toCString(), -1)
+        return
     gtkEntrySetText(w, text.toCString())
     gtkEditableSetPosition(w, -1)
 
@@ -4216,6 +4333,68 @@ test "a click in a completing entry is an event, and its list can be filled whil
         gtkEditableSelectRegion(ui.widgets.inner[field], 0, stop: -1)
         ui.widgets.inner[field].releaseButton()
         assert not ui.settle().has(EventKind.Click, widget: field)
+
+test "a list of suggestions under a text area, made of a popover and a list"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let win := ui.window("test", width: 300, height: 200)
+        let box := ui.column()
+        ui.put(win, child: box)
+        let area := ui.textArea("one\ntwo")
+        ui.put(box, child: area)
+        let list := ui.listBox([Row(title: "Add houses", subtitle: ""), Row(title: "Add héros\nand more", subtitle: "")])
+        ui.setFocusable(list, on: false)
+        let under := ui.popover(area, content: list, takesFocus: false)
+        ui.show(win)
+        gtkWidgetGrabFocus(ui.widgets.inner[area])
+        _ := ui.settle()
+        { typing gives a Change, setting the text doesn't }
+        ui.setText(area, "Add")
+        assert not ui.settle().has(EventKind.Change, widget: area)
+        ui.simulateTyping(area, "Add\nhé")
+        assert ui.settle().has(EventKind.Change, widget: area)
+        assert ui.selection(area) = TextSelection(anchor: 6, cursor: 6), "in characters, not bytes"
+        ui.open(under)
+        assert ui.isOpen(under) and gtkWidgetIsFocus(ui.widgets.inner[area]) <> 0
+        { completed in line, with what was added selected }
+        ui.setText(area, "Add\nhéros")
+        ui.setSelection(area, TextSelection(anchor: 9, cursor: 6))
+        assert ui.selection(area) = TextSelection(anchor: 9, cursor: 6) and ui.hasSelectedText(win)
+        ui.setSelection(area, TextSelection(anchor: 99, cursor: 99))
+        assert ui.selection(area) = TextSelection(anchor: 9, cursor: 9)
+        { the keys of the list stay out of the text }
+        ui.entryKeys(area)
+        ui.blockKeys(area, [KeyDown, KeyEnter])
+        ui.simulateKey(win, keyval: $FF0D)
+        let keys := for e in ui.settle() do if e.kind = EventKind.Key and e.widget = area then e.key
+        assert keys = [KeyEnter] and ui.text(area) = "Add\nhéros"
+        ui.blockKeys(area, [])
+        ui.simulateKey(win, keyval: $FF0D)
+        assert ui.text(area) = "Add\nhéros\n"
+        _ := ui.settle()
+        ui.simulateClick(area)
+        assert ui.settle().has(EventKind.Click, widget: area)
+        ui.setSelection(area, TextSelection(anchor: 0, cursor: 3))
+        ui.widgets.inner[area].releaseButton()
+        assert not ui.settle().has(EventKind.Click, widget: area), "the end of selecting text is no click"
+        ui.close(under)
+        ui.close(under)
+        let closed := for e in ui.settle() do if e.kind = EventKind.Closed then e.widget
+        assert closed = [under] and not ui.isOpen(under)
+        ui.open(under)
+        ui.remove(area)  { and what hangs from it }
+        assert ui.widgets.outer.pointers[under] = NullPointer and ui.widgets.outer.pointers[list] = NullPointer
+
+test "the selection of an entry"
+    if ui(offscreen: true) is Ok(u) then
+        let ui := u
+        let field := ui.entry("héros")
+        ui.setSelection(field, TextSelection(anchor: 5, cursor: 2))
+        assert ui.selection(field) = TextSelection(anchor: 5, cursor: 2)
+        ui.setSelection(field, TextSelection(anchor: 1, cursor: 99))
+        assert ui.selection(field) = TextSelection(anchor: 1, cursor: 5)
+        ui.setSelection(field, TextSelection(anchor: 3, cursor: 3))
+        assert ui.selection(field) = TextSelection(anchor: 3, cursor: 3)
 
 test "an overlay over the window, a widget's bounds, scrolling into view, a dialog window"
     if ui(offscreen: true) is Ok(u) then
@@ -5007,7 +5186,7 @@ test "a text area's text, and its commit"
         assert ui.text(area) = "één ✓"
         ui.setText(area, "")
         assert ui.text(area) = "" and ui.settle() = []
-        assert ui.widgets.hooks.length() = 2, "the focus-out and key hooks, kept once each"
+        assert ui.widgets.hooks.length() = 4, "the focus-out, key, click and change hooks, kept once each"
 
 test "clear drops the hooks of the widgets it takes away, and a canvas there"
     if ui(offscreen: true) is Ok(u) then

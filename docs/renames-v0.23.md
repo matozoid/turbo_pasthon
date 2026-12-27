@@ -43,3 +43,6 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
   that is the text. A program that worked around it with `skipUnknown` or by reading the text only can use that.
 - An element that is read as a text and has an attribute is now an error that names both. Before, the attribute was taken for a field of the record
   around it. With `skipUnknown` it is passed over.
+- **`Gtk` has the parts for a list of suggestions under any text** (#523): `popover` with `open` and `close`, `selection` and `setSelection`, `setFocusable`,
+  and `entryKeys` and `blockKeys` for a `textArea`. A `textArea` now gives a `Change` for each change by the user and a `Click`, besides its `Commit`: a
+  program that takes every `Change` or `Click` as one of another widget has to look at `widget`.
