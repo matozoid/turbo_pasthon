@@ -2381,7 +2381,35 @@ Read: §5.1, §5.2, §6.1 to §6.3, §6.5, §7.8, §9.2, §9.5, §11.1 and §12,
 - **An outer `defer` runs before an inner destroy hook** when a panic or `halt` ends a routine, and after it on `return`. The SPEC says so now. The other order would need a place in the table for each block.
 - Doubtful: §7.1 doesn't say that in `ar[i] := bump(var i)` the right side is first. And a destroy hook that guards itself with `calm` still ends the program if it runs because of a panic, which follows from §9.5 but can surprise.
 
+### #540 Messages: what the first review left
+
+compiler · review · filed 2026-12-27, from the check `messages` of docs/reviews.md
+
+The fixes that made a wrong program are #541. Left, by value:
+
+- `s += "b"` and `xs += [3]` are told to write `s := s + ...`, which doesn't exist for texts and lists. The lexer, which says it, knows no types: the message could name `add` and `"{s}b"` beside it.
+- `xs.append(3)` gives "expected List[Integer]" without a word on `add`. `push`, `map`, `filter` and `size` of a list have no hint.
+- `E0020` gives no fix now if the new name is in the file already, also where that is another scope.
+- Doubtful: a fix beside an error of the lexer on the same line. #541 was one; the operators are read as what is meant now, so no other is known.
+- Not looked at: the fixes for units and `uses` (`E0110`, `E0127`), directives, `external`, resource records and `calm`.
+
 ## Closed
+
+### #541 Fixes that gave a wrong program without an error
+
+compiler · bug · high priority · filed and closed 2026-12-27, from #540
+
+An AI takes a fix as it is, so each of these is worse than no fix. All are in the case `check.fix-traps`.
+
+- **`x != None` became `x is None`**, its opposite: the lexer dropped the `!`, and the rest was read as `=`. `!=` is read as `<>` now, and `==` as `=`, each with its fix.
+- **`7 // 2` became `7 { 2 }`**, so 7 and not 3. Behind a value and before what can be a number or name the message names `div` too, and gives no fix.
+- **`W0824` wrote a `var` that has changed for a later `o.value()`.** No fix there.
+- **`W0821` missed that `self.size()` reads the field** that is changed in place. No warning there.
+- **`W0803` missed a `defer` before the copy**, which reads the parameter when the routine ends. No warning there.
+- **`W0802` threw comments away.** No warning where there is one, as with `W0801`.
+
+Fixes that gave a new error: a variable that only gets values (`E0206` says so now), a list where a map is wanted (`[:]`), a rename to a name that is taken, and `'it''s'`, which becomes `"it's"`. New hints for what other languages write:
+`elif`, `def`, `func`, `class`, `import`, `raise`, `switch`, `print`, `len`, `str`, `null`, `True`, `int`, `#`, `n++`, `not in`, the `length` of a text, and `return n` where a `Result` is wanted.
 
 ### #539 Four faults of the compiler where the SPEC is right
 

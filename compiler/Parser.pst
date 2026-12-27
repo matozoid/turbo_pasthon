@@ -440,6 +440,8 @@ procedure skipOver(var self: State, k: TokenKind)
 
 function expect(var self: State, k: TokenKind, what: String): Parsed[Token]
     if self.at(k) then return Ok(self.advance())
+    if self.at(TokenKind.KwNot) and self.peek(1).kind = TokenKind.KwIn then
+        return self.fail("E0040", self.peek().span, message: "there is no 'not in': write 'not (x in xs)'")
     return self.fail("E0040", self.peek().span, message: "expected {what}, found {self.peek().describe()}")
 
 { The span from `start` to the end of the last consumed token. }
@@ -2283,6 +2285,10 @@ function stmt(self: ref State): Parsed[Stmt]
                 message: "there is no '{tok.text}': a routine is left with 'return', and the program with 'halt(0)'",
             )
 
+    if k = TokenKind.Ident and self.peek(1).kind in [TokenKind.Ident, TokenKind.StringLit, TokenKind.IntLit] then
+        let said := tok.text.otherLanguage()
+        if said <> "" then return self.fail("E0047", start, message: "there is no '{tok.text}': {said}")
+
     let e := try self.expr()
     if self.at(TokenKind.Assign) then
         if not e.isAssignable() then
@@ -2310,6 +2316,18 @@ function stmt(self: ref State): Parsed[Stmt]
             )
     _ := try self.endLine()
     return Ok(ExprStmt(span: self.finish(start), expr: e))
+
+{ How Pasthon writes what the word `self` begins in Python, Java, C or Go; "" for another word. }
+function otherLanguage(self: String): String
+    return case self of
+        "elif", "elsif", "elseif": "write 'else if'"
+        "def", "func", "fn", "fun", "void": "a routine is 'function f(x: Integer): Integer', or 'procedure p()' without a result"
+        "class", "struct": "a type goes in a 'type' section, 'Name = record' with its fields under it, and its routines take 'self'"
+        "import", "from", "include", "using": "units are used with 'uses Name' under the first line of the file"
+        "raise", "throw": "an error is given to the caller with 'return Err(...)', of a 'Result'"
+        "switch", "match": "write 'case x of', with a line 'value: ...' for each"
+        "print": "write 'writeln(...)', of unit IO"
+        else: ""
 
 function isAssignable(self: Expr): Boolean
     case self of

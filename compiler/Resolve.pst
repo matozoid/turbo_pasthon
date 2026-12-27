@@ -2131,6 +2131,15 @@ function pascalWord(name: String): Option[Pair[String, String]]
         )
         "sizeof": Pair(first: "the size of a type in memory is 'sizeOf[T]()', of unit C", second: "")
         "inttostr": Pair(first: "the text of a number is \"\{n}\"", second: "")
+        "print", "println": Pair(first: "a line of text is written with 'writeln(\"...\")', of unit IO", second: "")
+        "len": Pair(first: "the number of items is 'xs.length()', of characters 's.charCount()'", second: "")
+        "str": Pair(first: "the text of a value is \"\{x}\"", second: "")
+        "null", "none": Pair(first: "what may be missing is an 'Option', and then 'None'", second: "")
+        "true": Pair(first: "it is written 'true'", second: "true")
+        "false": Pair(first: "it is written 'false'", second: "false")
+        "int": Pair(first: "the type is called 'Integer'", second: "Integer")
+        "float": Pair(first: "the type is called 'Real'", second: "Real")
+        "bool": Pair(first: "the type is called 'Boolean'", second: "Boolean")
         "strtoint": Pair(first: "a text is read with 'Integer.parse(s)', of unit Strings", second: "")
         else: Pair(first: "", second: "")
     return if word.first <> "" then Some(word) else None
@@ -2592,6 +2601,15 @@ procedure finishCtx(self: Resolver)
         if sym.reads > 0 then continue
         case sym.unusedFix of
             Some(fix):
+                if self.c.index.references(sym).any(r => not r.isDef) then
+                    self.fail(
+                        "E0206",
+                        sym.span.value(),
+                        message: "{sym.kind.name()} '{sym.name}' gets a value, but is never read",
+                    )
+                    continue
+                { `_ := []` doesn't say of what the list is. }
+                let typed := if sym.node is VarDecl(v) and v.value is ListLit(l) then l.items.length() = 0 else false
                 let f := Fix(
                     description: "discard: replace with '_'",
                     edits: [Edit(span: fix, text: "_")],
@@ -2600,7 +2618,7 @@ procedure finishCtx(self: Resolver)
                     "E0206",
                     sym.span.value(),
                     message: "{sym.kind.name()} '{sym.name}' is never used",
-                    fixes: [f],
+                    fixes: if typed then [] else [f],
                 )
             None:
                 continue
@@ -3147,6 +3165,10 @@ function onlyTested(self: Label, name: String): String
 
 { ----------------------------------------------------------------------- naming }
 
+{ Whether something in `file` has the name `name` already. }
+function isNamedIn(self: Checker, file: String, name: String): Boolean
+    return self.index.refs.any(r => r.file = file and r.targets.any(t => t.name = name))
+
 { E0020 (SPEC §2.5) for the names defined in the units just resolved, with a fix that renames
   the definition and its uses in that file: after the type checker, which finds the uses that
   are `case` labels. }
@@ -3179,5 +3201,8 @@ export procedure checkCasing(self: ref Checker)
             "E0020",
             d.span,
             message: "{sym.kind.name()} names are {style}: '{want}', not '{sym.name}'",
-            fixes: [Fix(description: "rename to '{want}'", edits: edits)],
+            fixes: for w in [want] do if not self.isNamedIn(d.file, name: w) then Fix(
+                description: "rename to '{w}'",
+                edits: edits,
+            ),
         )

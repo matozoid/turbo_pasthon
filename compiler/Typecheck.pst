@@ -182,6 +182,13 @@ function repair(self: TC, e: Expr, have, want: Type, flex: Type): Pair[String, L
             first: "; a routine with several of its name is called in a lambda: '{lambda}'",
             second: [Fix(description: "write '{lambda}'", edits: [Edit(span: span, text: lambda)])],
         )
+    if e.unparen() is ListLit(l) and l.items.length() = 0 and self.env.isMap(want) then
+        return Pair(
+            first: "; an empty map is '[:]'",
+            second: [Fix(description: "write '[:]'", edits: [Edit(span: span, text: "[:]")])],
+        )
+    if self.env.isSysType(want, "Result") and not self.env.isSysType(have, "Done") and self.assignable(have, want.argsOf()[0]) then
+        return Pair(first: "; what went well is given as 'Ok(...)'", second: [])
     return self.declaredAs(e, want)
 
 { The repair where `e`, or an item of it as a list literal, is a variable declared without a
@@ -2614,6 +2621,14 @@ function listLit(self: ref TC, x: ListLit, expected: Type): Type
             self.bareMember(item, elem)
             _ := self.check(item, elem)
         return expected
+    if x.items.length() = 0 and self.env.isMap(expected) then
+        self.fail(
+            x.span,
+            "E0301",
+            "an empty map is '[:]'",
+            fixes: [Fix(description: "write '[:]'", edits: [Edit(span: x.span, text: "[:]")])],
+        )
+        return expected
     if x.items.length() = 0 then
         self.fail(
             x.span,
@@ -3104,7 +3119,9 @@ function field(self: ref TC, t: Type, ident: Ident): Type
         )
         return errorT()
     var msg := "{t.show()} has no field '{ident.name}'"
-    if self.visibleRoutines(ident.name).length() > 0 then
+    if t.unref() = stringT() and ident.name in ["length", "size", "count"] then
+        msg := "{msg}; 'charCount()' gives the characters, and 'byteLength()' the bytes, as positions count"
+    else if self.visibleRoutines(ident.name).length() > 0 then
         msg := "{msg}; to call function '{ident.name}', add parentheses: '.{ident.name}()'"
     var fixes: List[Fix] := []
     if self.holdsValue(t.unref()) and not self.takenBy(ident.name, t) and not self.takenBy(ident.name, t.unref()) then

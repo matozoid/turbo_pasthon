@@ -154,6 +154,11 @@ procedure emit(var self: State, kind: TokenKind, start: Integer, end: Integer, v
 procedure emitPlain(var self: State, kind: TokenKind, start: Integer, end: Integer)
     self.emit(kind, start, end: end, value: NoValue)
 
+{ The operator `word`, for what stands from `start` to here and was written otherwise: the parser goes by its text. }
+procedure emitAs(var self: State, kind: TokenKind, word: String, start: Integer)
+    self.emitPlain(kind, start, end: self.pos)
+    self.tokens[self.tokens.length() - 1].text := word
+
 procedure errorWith(
     var self: State,
     code: String,
@@ -787,8 +792,15 @@ procedure charLiteral(var self: State)
     let start := self.pos
     self.pos := self.pos + 1
     var chars: List[String] := []
-    while self.pos < self.n and self.at(self.pos) <> '\'' and self.at(self.pos) <> '\n' do
-        if self.at(self.pos) = '\\' then
+    { `'it''s'`: Pascal doubles the apostrophe. `''` alone is an empty one. }
+    var doubled := false
+    while self.pos < self.n and self.at(self.pos) <> '\n' do
+        if self.at(self.pos) = '\'' then
+            if chars.length() = 0 or self.charAt(self.pos + 1) <> '\'' then break
+            doubled := true
+            chars.add("'")
+            self.pos := self.pos + 2
+        else if self.at(self.pos) = '\\' then
             chars.add(self.escape())
         else
             chars.add(self.at(self.pos).toString())
@@ -798,7 +810,8 @@ procedure charLiteral(var self: State)
     else
         self.error("E0008", start, end: self.pos, message: "unterminated char literal")
     if chars.length() <> 1 then
-        let inside := self.text(start + 1, end: max(self.pos - 1, start + 1))
+        var inside := self.text(start + 1, end: max(self.pos - 1, start + 1))
+        if doubled then inside := inside.replace("''", replacement: "'")
         let closed := self.pos > start + 1 and self.at(self.pos - 1) = '\''
         let sure := closed and not inside.contains("\"") and not inside.contains("\{")
         self.errorWith(
@@ -973,11 +986,33 @@ function pascalForm(var self: State): Boolean
             close := if stop < self.n then 2 else 0
         let inside := self.text(start + 2, end: stop).trim()
         self.pos := stop + close
+        { `7 // 2` can be a division as Python writes it: what is right then only the programmer knows. }
+        let divides := c = '/' and self.afterValue(start) and inside.isOperand()
         self.pascalError(
             start,
-            "a comment stands in braces: '\{ ... }'",
-            (if inside.contains("\{") or inside.contains("}") or c = '(' and close = 0 then "" else "\{ {inside} }"),
+            "a comment stands in braces: '\{ ... }'{if divides then ", and a whole division is 'div'" else ""}",
+            (
+                if divides or inside.contains("\{") or inside.contains("}") or c = '(' and close = 0 then ""
+                else "\{ {inside} }"
+            ),
         )
+        if divides then
+            self.pos := start + 2
+            self.emitAs(TokenKind.KwDiv, "div", start)
+        return true
+    if (c = '!' or c = '=') and next = '=' then
+        self.pos := start + 2
+        let kind := if c = '!' then TokenKind.Ne else TokenKind.Eq
+        let word := if c = '!' then "<>" else "="
+        self.pascalError(start, "{if c = '!' then "not equal" else "equal"} is written '{word}'", word)
+        self.emitAs(kind, word, start)
+        return true
+    if (c = '+' or c = '-') and next = c and self.endsLine(start + 2) then
+        self.pos := start + 2
+        let from := self.nameBefore(start)
+        let target := self.text(from, end: start).trim()
+        let word := if c = '+' then "inc" else "dec"
+        self.pascalError(start, "there is no '{c}{c}': write '{word}(var {if target = "" then "x" else target})'", "")
         return true
     if (c = '+' or c = '-' or c = '*' or c = '/') and next = '=' then
         self.pos := start + 2
@@ -1010,6 +1045,36 @@ function pascalForm(var self: State): Boolean
         self.pascalError(start, "that character is written {written}", written)
         return true
     return false
+
+{ Whether only spaces, or a comment, stand from `i` to the end of the line. }
+function endsLine(self: State, i: Integer): Boolean
+    while i < self.n and self.at(i) = ' ' do inc(var i)
+    return i >= self.n or self.at(i) = '\n' or self.at(i) = '\{'
+
+{ Where the name that ends before `i` begins, with the names before its dots; `i` if there is none. }
+function nameBefore(self: State, i: Integer): Integer
+    while i > 0 and self.at(i - 1) = ' ' do dec(var i)
+    while i > 0 and (self.at(i - 1).isNamePart() or self.at(i - 1) = '.') do dec(var i)
+    return i
+
+{ Whether what stands before `i` on its line can be the end of a value: a name, a number or a bracket. }
+function afterValue(self: State, i: Integer): Boolean
+    while i > 0 and self.at(i - 1) = ' ' do dec(var i)
+    if i = 0 then return false
+    let c := self.at(i - 1)
+    return c.isNamePart() or c = ')' or c = ']'
+
+{ Whether `self`, what stands behind a `//`, can be what is divided by: a name or number, alone or before an operator, a bracket
+  or a word such as `then`. The words of a comment have another word there. }
+function isOperand(self: String): Boolean
+    var stop := 0
+    for c in self do
+        if c.isNamePart() or c = '.' or stop = 0 and (c = '(' or c = '-') then stop := stop + c.toString().byteLength()
+        else break
+    let rest := self.slice(stop).trim()
+    if stop = 0 or rest = "" then return stop > 0
+    if rest.split(" ")[0] in ["and", "or", "div", "mod", "then", "do", "to", "downto", "of", "else"] then return true
+    return ["+", "-", "*", "/", ")", "]", "(", "[", ",", "<", ">", "="].any(o => rest.startsWith(o))
 
 { E0006 for the text from `start` to here, whose fix writes `meant`, if that isn't "". }
 procedure pascalError(var self: State, start: Integer, message, meant: String)
@@ -1048,6 +1113,8 @@ procedure operatorOrError(var self: State)
         hint := "; use 'and'"
     else if c = '!' then
         hint := "; use 'not'"
+    else if c = '#' then
+        hint := "; a comment stands in braces: '\{ ... }'"
     else if c = '%' then
         hint := "; use 'mod'"
     else if c = ';' then

@@ -464,11 +464,15 @@ procedure paramCopy(self: TC, r: Routine, v: VarDecl)
     let byValue := if x.node is Param(p) then not p.isVar else false
     if not byValue then return
     var later: List[Span] := []
+    { A `defer` before the copy reads it when the routine ends. }
+    let waiting := for st in r.body.stmts do if st is Defer(_) and st.stmtSpan().start < v.span.start then st.stmtSpan()
     for i := self.c.index.fresh to self.c.index.refs.length() - 1 do
         let rf := self.c.index.refs[i]
-        if rf.file <> self.file or rf.span.start < v.span.end or rf.span.start > r.span.end then
+        if rf.file <> self.file or rf.span.start > r.span.end or rf.targets.length() <> 1 then continue
+        if rf.span.start < v.span.end then
+            if rf.targets[0].id = x.id and waiting.any(w => rf.span.start >= w.start and rf.span.start < w.end) then
+                return
             continue
-        if rf.targets.length() <> 1 then continue
         if rf.targets[0].id = x.id then
             return  { read after the copy: the copy keeps the value passed }
         if rf.targets[0].id = y.id and not rf.isDef then
@@ -546,6 +550,12 @@ procedure fieldCopy(self: TC, r: Routine, i: Integer)
         fixes: [Fix(description: "change '{place}' instead of '{y.name}'", edits: edits)],
     )
 
+{ Whether the name at `i` has a `(` after it: a routine, which can read all of what is before its dot. }
+function callsAt(self: TC, i: Integer): Boolean
+    let chars := self.src.chars
+    while i < chars.length() and (chars[i].isLetterOrDigit() or chars[i] = '_') do inc(var i)
+    return i < chars.length() and chars[i] = '('
+
 { Where `y`, a copy of `p.field` or of what that holds, is used from `from` to `upTo`, or None if that can't be
   changed in its place: `y` is read after it is put back, one of `held` is used from `from` on, or
   `p` is used between otherwise than through another field. With `field` "" the place is `p`. }
@@ -577,7 +587,7 @@ function readsBetween(
                 rf.span.end + field.charCount() + 2,
                 b: self.src.chars.length(),
             ))
-            if field = "" or not after.startsWith(".") then return None
+            if field = "" or not after.startsWith(".") or self.callsAt(rf.span.end + 1) then return None
             if after.startsWith(".{field}") and not after.endsWithNameChar() then return None
     return Some(reads)
 
@@ -935,6 +945,8 @@ function askedFix(self: TC, a: ref Asked, named: String, r: Routine): Option[Fix
         return Some(Fix(description: "write '{named}'", edits: for u in a.uses do Edit(span: u, text: named)))
     let v := (if a.next is Some(VarDecl(d)) and d.declType is None then d else return None)
     if v.value.exprSpan() <> a.uses[0] or self.src.sub(v.span.end, end: v.span.end + 1) <> "\n" then return None
+    { A `var` that changes is no longer what the place holds. }
+    if v.mutable and a.uses.length() > 1 then return None
     var edits := for u in a.uses.skip(1) do Edit(span: u, text: v.name.name)
     edits.add(self.lineOf(v.span))
     if a.how = AskedHow.Branch then
