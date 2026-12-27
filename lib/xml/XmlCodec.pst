@@ -4,7 +4,9 @@ unit XmlCodec
   reader. A record is an element named after its type (or after its field, inside
   another); its fields are child elements, or attributes when `xmlAttribute(field)` says
   so in `reflection()`; a list field is its element repeated, and an `Option` field may
-  be missing; `xmlName(field, name)` gives a field another name. A map is an element
+  be missing; `xmlName(field, name)` gives a field another name. A field with
+  `xmlText(field)` is the text of the record's element: `<price currency="EUR">2.50</price>`
+  is a record with an attribute and a text. A map is an element
   whose children are its entries, named by their keys.
 
       try XmlCodec::decode[Purchase](text)
@@ -16,16 +18,36 @@ unit XmlCodec
 
 uses Strings, Xml, Reflect
 
+const
+    { The key of the field that is the text of its element: no name in XML has a `#`. }
+    TextKey = "#text"
+
 type
     export Decoder = record
         r: Reader
         { the attributes of the element last started, not read yet }
         attributes: List[Attribute]
+        { the name of that element }
+        element: String := ""
+        { the records being read, innermost last }
+        levels: List[Level] := []
+        { whether a field of the record that is about to be read is the text of its element }
+        hasText: Boolean := false
         { the value here if it is an attribute's }
         attributeValue: Option[String]
         { whether the root element is still to come }
         atRoot: Boolean
         skipUnknown: Boolean
+
+    { A record being read. }
+    Level = record
+        { whether a field is the text of its element, and whether that is read }
+        hasText: Boolean
+        isTextRead: Boolean := false
+        { whether an element was read in it }
+        hasElements: Boolean := false
+        { whether its end is read already }
+        isEnded: Boolean := false
 
     { An element being written. }
     Building = record
@@ -36,6 +58,8 @@ type
         { the field being written, and whether it is an attribute }
         key: String
         isAttribute: Boolean
+        { whether that field is the text of this element }
+        isText: Boolean := false
 
     export Encoder = record
         frames: List[Building]
@@ -49,6 +73,11 @@ export procedure xmlAttribute[R, F](field: function(R): F)
 { Gives field `field` the element or attribute name `name`, in `reflection()`. Does
   nothing when called. }
 export procedure xmlName[R, F](field: function(R): F, name: String)
+    pass
+
+{ Makes field `field`, a text, a number or a Boolean, the text of the element that the record is, in `reflection()`. The
+  other fields are attributes then. Does nothing when called. }
+export procedure xmlText[R, F](field: function(R): F)
     pass
 
 { Reads a `T` from the XML `text`: `decode[Purchase](text)`. }
@@ -72,6 +101,11 @@ export function encode[T: Encodable](x: T): String
 export function failure(self: ref Decoder, message: String): String
     return message
 
+{ Notes that `t` was just read. }
+procedure started(var self: Decoder, t: StartTag)
+    self.element := t.name.local
+    self.attributes := t.attributes.plain()
+
 { The next event that matters: text that is only spaces, comments, instructions and
   the doctype are passed over. }
 function event(var self: Decoder): Result[Event, String]
@@ -94,7 +128,7 @@ procedure root(var self: Decoder): Err[String]
     self.atRoot := false
     case try self.event() of
         StartTag(t):
-            self.attributes := t.attributes.plain()
+            self.started(t)
             return
         else:
             return Err("expected an element")
@@ -104,12 +138,18 @@ function plain(self: List[Attribute]): List[Attribute]
     let out := for a in self do if a.name.local <> "xmlns" and a.name.prefix <> "xmlns" then a
     return out
 
-{ The text here: an attribute's value, or an element's text up to its end. }
+{ The text here: an attribute's value, the text of a record's element, or an element's text up to its end. That element may have
+  no attributes, which nobody would read, unless unknown fields are skipped. }
 export function readString(self: ref Decoder): Result[String, String]
     try self.root()
     if self.attributeValue is Some(v) then
         self.attributeValue := None
         return Ok(v)
+    if self.attributes.length() > 0 and not self.skipUnknown then
+        return Err(
+            "the element '{self.element}' is read as a text, but has the attribute '{self.attributes[0].name.local}'",
+        )
+    self.attributes := []
     var parts: List[String] := []
     while true do
         let e := try self.r.nextEvent()
@@ -162,6 +202,32 @@ export procedure beginRecord(self: ref Decoder, name: String): Err[String]
     try self.root()
     if self.attributeValue is Some(_) then
         return Err("expected an element, found an attribute")
+    self.levels.add(Level(hasText: self.hasText))
+    self.hasText := false
+
+{ The next field of a record whose element has text as a field, once its attributes are read. }
+function nextWithText(var self: Decoder): Result[Option[String], String]
+    let n := self.levels.length() - 1
+    var before := ""
+    while not self.levels[n].isEnded do
+        case try self.r.nextEvent() of
+            StartTag(t):
+                if before.trim() <> "" then
+                    return Err("text '{before.trim()}' before the element '{t.name.local}', among the fields")
+                self.levels[n].hasElements := true
+                self.started(t)
+                return Ok(Some(t.name.local))
+            Text(t): before := "{before}{t.value}"
+            EndTag(_): self.levels[n].isEnded := true
+            EndOfDocument: return Err("the document ends in an element")
+            else: pass
+    if self.levels[n].isTextRead then
+        self.levels.removeLast()
+        return Ok(None)
+    self.levels[n].isTextRead := true
+    { The space around elements is no text. }
+    self.attributeValue := Some(if self.levels[n].hasElements and before.trim() = "" then "" else before)
+    return Ok(Some(TextKey))
 
 export function nextField(self: ref Decoder): Result[Option[String], String]
     if self.attributes.length() > 0 then
@@ -169,11 +235,14 @@ export function nextField(self: ref Decoder): Result[Option[String], String]
         self.attributes.remove(0)
         self.attributeValue := Some(a.value)
         return Ok(Some(a.name.local))
+    let n := self.levels.length() - 1
+    if n >= 0 and self.levels[n].hasText then return self.nextWithText()
     case try self.event() of
         StartTag(t):
-            self.attributes := t.attributes.plain()
+            self.started(t)
             return Ok(Some(t.name.local))
         EndTag(_):
+            if n >= 0 then self.levels.removeLast()
             return Ok(None)
         Text(t):
             return Err("text '{t.value.trim()}' among the fields")
@@ -212,6 +281,9 @@ export procedure unknownField(self: ref Decoder, key: String): Err[String]
         return Err("no field '{key}' in this record")
 
 export function fieldKey(self: ref Decoder, name: String, tags: List[Tag]): String
+    if tags.hasTag(format: "xml", kind: "text") then
+        self.hasText := true
+        return TextKey
     return keyFor("xml", name: name, tags: tags)
 
 export function repeatsLists(self: ref Decoder): Boolean
@@ -238,6 +310,9 @@ procedure leaf(var self: Encoder, text: String)
     let n := self.frames.length() - 1
     if n >= 0 and self.frames[n].isAttribute then
         self.frames[n].attributes.add(" {self.frames[n].key}=\"{text.escapeAttribute()}\"")
+        return
+    if n >= 0 and self.frames[n].isText then
+        self.frames[n].body.add(text.escapeText())
         return
     let name := self.elementName(otherwise: "value")
     self.emit("<{name}>{text.escapeText()}</{name}>")
@@ -275,6 +350,7 @@ export procedure beginField(self: ref Encoder, name: String, tags: List[Tag])
     let n := self.frames.length() - 1
     self.frames[n].key := keyFor("xml", name: name, tags: tags)
     self.frames[n].isAttribute := tags.hasTag(format: "xml", kind: "attribute")
+    self.frames[n].isText := tags.hasTag(format: "xml", kind: "text")
 
 export procedure endRecord(self: ref Encoder)
     let b := self.frames[self.frames.length() - 1]
@@ -346,3 +422,70 @@ test "a record in XML"
     assert decode[Point]("<Point x=\"1\"><y>2</y></Point>") = Err("no field 'y' in this record")
     let lenient := decode[Point]("<Point x=\"1\"><y><z/>2</y></Point>", skipUnknown: true)
     assert lenient = Ok(Point(x: 1, tags: []))
+
+{ An amount with its currency as an attribute, by hand as `tools/Reflect` would write it. }
+type
+    Price = record
+        currency: Option[String]
+        note: String
+        amount: Real
+
+function decode[D: Reflect::Decoder](from: D): Result[Price, String]
+    let keys := [
+        from.fieldKey("currency", [Tag(format: "xml", kind: "attribute")]),
+        from.fieldKey("note", []),
+        from.fieldKey("amount", [Tag(format: "xml", kind: "text")]),
+    ]
+    var currency: Option[String] := None
+    var note := ""
+    var amount: Option[Real] := None
+    try from.beginRecord("Price")
+    while true do
+        case try from.nextField() of
+            Some(k):
+                if k = keys[0] then
+                    currency := Some(try from.readString())
+                else if k = keys[1] then
+                    note := try from.readString()
+                else if k = keys[2] then
+                    amount := Some(try from.readReal())
+                else
+                    try from.unknownField(k)
+            None:
+                break
+    return Ok(Price(currency: currency, note: note, amount: try from.required(x: amount, name: "amount")))
+
+procedure encode[E: Reflect::Encoder](self: Price, into: E)
+    into.beginRecord("Price")
+    if self.currency is Some(c) then
+        into.beginField("currency", [Tag(format: "xml", kind: "attribute")])
+        into.writeString(c)
+    into.beginField("amount", [Tag(format: "xml", kind: "text")])
+    into.writeReal(self.amount)
+    into.endRecord()
+
+test "a record with a text"
+    let p := Price(currency: Some("EUR"), note: "", amount: 2.5)
+    assert encode(p) = "<Price currency=\"EUR\">2.5</Price>"
+    assert decode[Price](encode(p)) = Ok(p)
+    assert decode[Price]("<Price>\n 2<!-- c --><![CDATA[.5]]>\n</Price>") = Ok(Price(currency: None, note: "", amount: 2.5))
+    assert decode[Price]("<Price><note>n</note> 7 </Price>") = Ok(Price(currency: None, note: "n", amount: 7.0))
+    assert decode[Price]("<Price> 7 <note>n</note></Price>") = Err("text '7' before the element 'note', among the fields")
+    assert decode[Price]("<Price/>") = Err("expected a number, found ''")
+    assert decode[Price]("<Price currency=\"EUR\" per=\"kg\">1</Price>") = Err("no field 'per' in this record")
+    assert decode[Price](
+        "<Price per=\"kg\"><x>5</x>1</Price>",
+        skipUnknown: true,
+    ) = Ok(Price(currency: None, note: "", amount: 1.0))
+    { In another record, before a sibling. }
+    let shop := decode[Map[String, Price]]("<shop><a currency=\"USD\">1</a> <b>2</b></shop>")
+    assert shop.value()["a"].currency = Some("USD") and shop.value()["b"].amount = 2.0
+
+test "an attribute of an element that is read as a text"
+    assert decode[Point]("<Point x=\"1\"><tags lang=\"en\">a</tags></Point>") = Err("the element 'tags' is read as a text, but has the attribute 'lang'")
+    { It isn't taken for a field of the record around it. }
+    assert decode[Point](
+        "<Point x=\"1\"><tags x=\"2\">a</tags></Point>",
+        skipUnknown: true,
+    ) = Ok(Point(x: 1, tags: ["a"]))
+    assert decode[Point]("<Point x=\"1\">text</Point>") = Err("text 'text' among the fields")

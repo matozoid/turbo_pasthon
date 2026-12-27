@@ -33,3 +33,10 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
 - A unit of the program's own called `Lists`, `Maps`, `Sets`, `Options` or `Iterators` is `E0114`: it needs another name, and so does its file.
 - The panic of a routine of std names the new file, `Options.pst:40:15` in place of `System.pst:896:15`. A test that compares such a text has to be
   recorded again.
+
+## The libraries
+
+- **`XmlCodec` reads an element with attributes and text** (#390): `<price currency="EUR">2.50</price>` is a record in which `xmlText` marks the field
+  that is the text. A program that worked around it with `skipUnknown` or by reading the text only can use that.
+- An element that is read as a text and has an attribute is now an error that names both. Before, the attribute was taken for a field of the record
+  around it. With `skipUnknown` it is passed over.

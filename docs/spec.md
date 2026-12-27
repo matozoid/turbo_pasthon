@@ -6403,7 +6403,9 @@ for b in doc.root.children("b") do
 - `XmlCodec::decode[T](text)` and `XmlCodec::encode(x)` are as those of `JsonCodec`. A record is an element
   with the name of its type or field, and its fields are elements in it, or attributes by
   `xmlAttribute[R, F](field)`. A list is its element repeated, and `None` a field that is
-  missing. `xmlName[R, F](field, name)` gives another name.
+  missing. `xmlName[R, F](field, name)` gives another name. `xmlText[R, F](field)` is for an element with attributes and
+  text, `<price currency="EUR">2.50</price>`: that field is the text, and the others are attributes. An element that is read
+  as a text by itself may have no attributes, unless `skipUnknown`.
 
 **`toml`**: `Toml` has TOML 1.0. `TomlValue.parse(s)` gives the tree, a `TomlString`,
 `TomlInteger`, `TomlFloat`, `TomlBoolean`, `TomlDateTime`, `TomlLocalDateTime`,

@@ -74,15 +74,8 @@ pst run ../../tools/Reflect.pst -- Camt.pst
 | `Icu`: dates as a language writes them | `Reports.pst` (`dateText`) |
 | `Toml`, `Pcre2` with a `BitSet` of flags, a `ref Regex` in a record | `Rules.pst` |
 | `Csv`, a failing iterator in `try for` | `Statements.pst` (`parseCsvStatement`) |
-| `XmlCodec` with `Reflect`: records for a document, `xmlName`, an own `decode` and `encode` | `Camt.pst`, read in `Statements.pst` (`parseCamtStatement`) |
+| `XmlCodec` with `Reflect`: records for a document, `xmlName`, `xmlAttribute` and `xmlText`, an own `decode` and `encode` | `Camt.pst`, read in `Statements.pst` (`parseCamtStatement`) |
 | a function as a parameter, with a default | `Import.pst` (`Asker`, `importLines`) |
 | `Args` with subcommands, `embed`, `Prompts`, `Terminal` | `Commands.pst` |
 | `Snippets` for golden files | `Commands.pst` (`golden`), `golden/` |
 | `linkStatic`, `halt` | `Ledger.pst` |
-
-## What it had to work around
-
-Each is a comment where it happens, with the number of its entry in `docs/issues.md`:
-
-- `XmlCodec` can't read an element with an attribute and text, the `<Amt Ccy="EUR">` of CAMT (#390):
-  the currency is that of the account, in `Statements.pst`.

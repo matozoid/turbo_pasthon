@@ -135,23 +135,20 @@ function remittance(self: BookedEntry): String
             if t.remittance is Some(r) then texts.append(r.unstructured)
     return if texts.length() > 0 then texts.join(separator: " ") else self.information.getOr("")
 
-{ The lines of a CAMT.053 statement. Its amounts are in the currency of the account, or
+{ The lines of a CAMT.053 statement. An amount without a currency is in that of the account, or
   in `commodity` if the statement doesn't say. }
 export function parseCamtStatement(text: String, commodity: Commodity): Result[List[StatementLine], String]
     let document := try XmlCodec::decode[Document](text, skipUnknown: true)
     var lines: List[StatementLine] := []
     for statement in document.message.statements do
-        { `XmlCodec` can't read the `Ccy` attribute of `Amt` beside its text (#390), so the
-          currency is that of the account }
-        let currency := case statement.account.currency of
-            Some(code): try Commodity.parse(code)
-            None: commodity
+        let usual := if statement.account.currency is Some(code) then try Commodity.parse(code) else commodity
         for entry in statement.entries do
             let incoming := case entry.direction of
                 "CRDT": true
                 "DBIT": false
                 else: return Err("statement {statement.id}: '{entry.direction}' is neither CRDT nor DBIT")
-            let amount := Money(amount: entry.amount.value, commodity: currency)
+            let currency := if entry.amount.currency is Some(code) then try Commodity.parse(code) else usual
+            let amount := Money(amount: entry.amount.quantity.value, commodity: currency)
             lines.add(StatementLine(
                 date: entry.booked.date.value,
                 amount: if incoming then amount else -amount,
@@ -228,7 +225,7 @@ test "a CAMT.053 statement"
                 </TxDtls></NtryDtls>
               </Ntry>
               <Ntry>
-                <Amt Ccy="USD">2400</Amt>
+                <Amt Ccy="GBP">2400</Amt>
                 <CdtDbtInd>CRDT</CdtDbtInd>
                 <BookgDt><Dt>2026-02-25</Dt></BookgDt>
                 <AddtlNtryInf>Salary &amp; bonus</AddtlNtryInf>
@@ -239,7 +236,7 @@ test "a CAMT.053 statement"
         """
     assert parseStatement(text, format: StatementFormat.CamtXml, rules: sampleRules()).show() = """
         2026-02-03 | -61.15 USD | Harbour Market | Card payment 0042;
-        2026-02-25 | 2400 USD |  | Salary & bonus;
+        2026-02-25 | 2400 GBP |  | Salary & bonus;
 
         """
 

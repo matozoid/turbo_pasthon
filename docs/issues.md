@@ -1074,27 +1074,6 @@ Left: a routine for each type (#346), and the order. A dead block's children are
 when it is freed itself; Nim frees a child at once, while it is still in the cache. That needs a way back to the parent
 without the stack, such as the slot that was just emptied.
 
-### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
-
-library · shortcoming · filed 2026-12-20, from the sample Ledger (#388)
-
-A record is an element whose fields are attributes or child elements, and a text is an element without attributes. An
-element with both, which XML formats have for a number with its unit (CAMT.053's `Amt` with `Ccy`, the `<price
-currency="EUR">` of many others), fits neither:
-
-- as a record with `xmlAttribute` for `Ccy`, `nextField` meets the text: `text '61.15' among the fields`;
-- as a `String` or a type with an own `decode` that calls `readString`, the text is read and the attribute stays behind in
-  the decoder. The next `nextField` of the record around it gives `Ccy` as a field of that record: `no field 'Ccy' in this
-  record`, which blames the wrong element, or with `skipUnknown` it is passed over without a word.
-
-Ledger reads the amount as text with `skipUnknown`, and takes the currency from the account of the statement
-(`parseCamtStatement` in examples/ledger/Statements.pst), which is wrong for a statement with entries in another currency.
-Asked: a mark for the field that is the text of its element, beside `xmlAttribute` and `xmlName`, such as
-`xmlText[Amount, Decimal]((a) => a.value)`; the name is the user's to choose. And `readString` on an element with
-attributes that nobody read should say so, naming the element, unless `skipUnknown`.
-
-Decided by the user, 2026-12-27, from options that Claude gave: the mark is `xmlText`; and an element read as text whose attribute nobody read is an error that names the element and the attribute, unless `skipUnknown`.
-
 ### #394 Messages that don't name the repair, met while writing Ledger
 
 diagnostics · filed 2026-12-20, from the sample Ledger (#388); after #387
@@ -2291,6 +2270,29 @@ Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`Ne
 types and expressions in two.
 
 ## Closed
+
+### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
+
+library · shortcoming · filed 2026-12-20, from the sample Ledger (#388) · closed 2026-12-27
+
+A record is an element whose fields are attributes or child elements, and a text is an element without attributes. An
+element with both, which XML formats have for a number with its unit (CAMT.053's `Amt` with `Ccy`, the `<price
+currency="EUR">` of many others), fits neither:
+
+- as a record with `xmlAttribute` for `Ccy`, `nextField` meets the text: `text '61.15' among the fields`;
+- as a `String` or a type with an own `decode` that calls `readString`, the text is read and the attribute stays behind in
+  the decoder. The next `nextField` of the record around it gives `Ccy` as a field of that record: `no field 'Ccy' in this
+  record`, which blames the wrong element, or with `skipUnknown` it is passed over without a word.
+
+Ledger reads the amount as text with `skipUnknown`, and takes the currency from the account of the statement
+(`parseCamtStatement` in examples/ledger/Statements.pst), which is wrong for a statement with entries in another currency.
+Asked: a mark for the field that is the text of its element, beside `xmlAttribute` and `xmlName`, such as
+`xmlText[Amount, Decimal]((a) => a.value)`; the name is the user's to choose. And `readString` on an element with
+attributes that nobody read should say so, naming the element, unless `skipUnknown`.
+
+Decided by the user, 2026-12-27, from options that Claude gave: the mark is `xmlText`; and an element read as text whose attribute nobody read is an error that names the element and the attribute, unless `skipUnknown`.
+
+Done 2026-12-27, as decided. Text before a child element of such a record is an error; space there isn't. Ledger reads the currency of each amount now.
 
 ### #514 Investigate: `Typecheck.pst` and `Lower.pst` in smaller units
 
