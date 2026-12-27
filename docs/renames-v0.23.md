@@ -1,7 +1,6 @@
 # From v0.22 to v0.23
 
-What a program has to change to go from release v0.22 to v0.23, and how. It grows with each change
-until the release.
+What a program has to change to go from release v0.22 to v0.23, and how.
 
 `NEW` is the `pst` of v0.23, with its `units/` and `lib/` beside it, as an absolute path. All commands run in the program's own
 directory. A program on an older release first goes to v0.22 (docs/renames-v0.22.md).
@@ -33,9 +32,11 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
   most programs change nothing.
 - A name that is written after `System::` and is in another of the six now gets that unit: `System::None` is `Options::None`. `NEW check`
   gives `E0100` with the right unit, and a fix for it.
+- **`xs.reversed()`** (#511) goes from the last item to the first, for a `List`, an `Array` and a `Deque`: `for x in xs.reversed() do`, in place of a counting `downto`.
 - **New** (#527), for which many programs have a routine of their own: `s.contains(part)`, `s.slice(start)` and `xs.slice(start)` up to the end,
   `x.clamp(low, high: h)`, `join` of a list of `Char`s, and `findProgram(name)` of `Processes`. A routine of the program's own with the same name goes on
   working. `[].join()`, of a list without items or a type, needs a type now.
+- `pst` refuses standard units of another version (#518), and says which it needs. So put the new `pst` in place together with its `units/` and `lib/`.
 - A unit of the program's own called `Lists`, `Maps`, `Sets`, `Options` or `Iterators` is `E0114`: it needs another name, and so does its file.
 - The panic of a routine of std names the new file, `Options.pst:40:15` in place of `System.pst:896:15`. A test that compares such a text has to be
   recorded again.
