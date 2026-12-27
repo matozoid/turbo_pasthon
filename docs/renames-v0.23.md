@@ -22,6 +22,9 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
   were a panic at the first use, or in a release build a number that was cut off. For a hash that has to wrap, compute with `Bits32` or `Bits64`.
 - **A field of an enum holds what a constant can** (#223, SPEC §4.3): also a list, a record, a function, and what a call gives. Nothing has to
   change. `E0824` is gone, and `E0817` is for directives only.
+- **A second `for` in a `for` expression is an error** (#521, SPEC §9.4), `E0056`; it was warning `W0825`. `for x in xs for y in ys do e` becomes
+  `for x in xs, y in ys do e`. The error has a fix.
+- `if not (k in m) then m[k] := []` gets warning `W0826`: `m.putIfAbsent(k, [])` does it.
 - A stack that is full (`P0013`) and memory that can't be trusted (`P0014`, `P0016`, `P0017`) still end the program at once.
 
 ## The standard units
@@ -30,6 +33,9 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
   most programs change nothing.
 - A name that is written after `System::` and is in another of the six now gets that unit: `System::None` is `Options::None`. `NEW check`
   gives `E0100` with the right unit, and a fix for it.
+- **New** (#527), for which many programs have a routine of their own: `s.contains(part)`, `s.slice(start)` and `xs.slice(start)` up to the end,
+  `x.clamp(low, high: h)`, `join` of a list of `Char`s, and `findProgram(name)` of `Processes`. A routine of the program's own with the same name goes on
+  working. `[].join()`, of a list without items or a type, needs a type now.
 - A unit of the program's own called `Lists`, `Maps`, `Sets`, `Options` or `Iterators` is `E0114`: it needs another name, and so does its file.
 - The panic of a routine of std names the new file, `Options.pst:40:15` in place of `System.pst:896:15`. A test that compares such a text has to be
   recorded again.

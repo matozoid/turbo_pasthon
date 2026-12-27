@@ -12,9 +12,9 @@ reference; `pst query explain CODE` explains an error code.
 - `writeln`, `write` and `readln` come from `IO`: write `uses IO`. `readln()` gives a
   `Result[Option[String], String]`: `Ok(None)` at the end of the input, `Err` when it can't
   be read (`let line := try readln()`). All of the input at once is `try stdin().readAll()`, from
-  `Files`. Text helpers (`split`, `toLines`, `join`, `trim`, `find`,
-  `Integer.parse(text)`) come from `Strings`; `sqrt` from `Math` (`abs`, `min` and `max` are in
-  `System`); files and directories from `Files`, `args()` and `env` from `Env`, running
+  `Files`; bytes go in and out with `stdin().readAllBytes()` and `stdout().writeBytes(bytes)`, not through C or `/dev/stdin`. Text helpers (`split`, `toLines`, `join`, `trim`, `find`,
+  `Integer.parse(text)`) come from `Strings`; `sqrt` from `Math` (`abs`, `min`, `max` and
+  `clamp` are in `System`: `x.clamp(0, high: 9)` keeps `x` between two bounds, of which the first may not be more); files and directories from `Files`, `args()` and `env` from `Env`, running
   programs from `Processes`. Only `System`, `Lists`, `Maps`, `Sets`, `Options` and `Iterators` are
   there without `uses`. All units go in one `uses`, with
   commas: `uses Files, IO, Paths` (`E0044`). What a unit offers, of std, lib
@@ -43,6 +43,8 @@ reference; `pst query explain CODE` explains an error code.
   `let r := try runForOutput(path("git"), ["status"])`, with `r.status`, `r.output` and `r.errors`,
   not a file to read back. A parameter or variable named `path` hides
   the function `path`: name it otherwise, or write `Paths::path(...)`.
+- Whole numbers of 16, 32 or 64 bits in those bytes, in either order: `data.byteReader()` of `Binary` reads them (`try r.readUInt16Le()`),
+  and its writer makes them. No shifting of your own.
 - Is what the program draws to be printed or sent, as a report, a label or a chart? Then it draws with
   `Cairo` on `createPdf(file, 595.28, 841.89)`, sizes in points, with `showPage()` between pages and
   `try pdf.finish()` at the end: the text stays text, and lines are sharp. Is it to be shown in a window, or are
@@ -480,7 +482,8 @@ Not a `let` for each step only to make lines short.
 
 - Strings don't join with `+`. Use interpolation: `"{name}: {count}"` (write `\{` for a
   literal brace). `length` doesn't take a String: use `charCount` (characters) or
-  `byteLength`. To search, use `s.find("x")` from `Strings`, not `in`. Blanks at one end only, as
+  `byteLength`. Is a text in it? `s.contains("x")`, not `in`. Where is it? `s.find("x")` from `Strings`, an
+  `Option`. The rest from an offset is `s.slice(at)`, the first three characters `s.take(3).collect().join()`. Blanks at one end only, as
   the line end of what a program wrote or the spaces after a row? `s.trimEnd()` or `s.trimStart()`,
   not a loop that cuts a character at a time; `s.trim()` for both. Pad with zeros
   as `{cents:02}`, with spaces before as `{count:8}` and after as `{name:-8}`. `{price:0:2}` always
@@ -765,7 +768,7 @@ Not a `let` for each step only to make lines short.
   `xs.indexOf(x)`:
   `if names.indexOf("fig") is Some(i) then`; `m.keys()`, `m.values()`
   (of a `Map`) and `s.toList()` a `List`.
-- A part of a list is `xs.slice(start, stop: end)`, as of a `String`: not `xs.skip(start).take(n).collect()`,
+- A part of a list is `xs.slice(start, stop: end)`, and `xs.slice(start)` to the end, as of a `String`: not `xs.skip(start).take(n).collect()`,
   nor a loop that copies item by item. A list of `n` times the same item is `[Black].repeated(count: n)`,
   not `for i := 1 to n do Black` with a counter that nothing reads.
 - `any`, `all`, `find`, `count`, `sum`, `collect`, `take`, `skip`, `indexed` and `zip` take
@@ -812,8 +815,16 @@ Not a `let` for each step only to make lines short.
   `OrdersReflect.pst` beside it; run it again after a change of the types. The program has
   `uses JsonCodec, Orders, OrdersReflect`, and then `try decode[List[Purchase]](text)` and
   `encode(purchase)`. A field that may be missing is an `Option`. Each record in it needs its own `reflect[T]()` too.
-- Is the form not known, or are only the keys of interest? Then `uses Json`: `try JsonValue.parse(text)`
-  gives a `JsonValue`, taken apart with `case`: `JsonObject(members):` (each has a `key` and a
+- Is the form not known, or are only some keys of interest? Then `uses Json`: `try JsonValue.parse(text)`
+  gives a `JsonValue`. To take values out, write no helpers of your own; what isn't there gives `None` or nothing:
+
+  ```pascal
+  let name := j.field("name").string().getOr("")
+  let count := j.field("stock").field("count").integer().getOr(0)     { also real(), boolean() }
+  for tag in j.field("tags").items() do ...
+  ```
+
+  Does each kind of value need something else, as when writing it out? Then `case`: `JsonObject(members):` (each has a `key` and a
   `value`), `JsonArray(items):`, `JsonString(s):`, `JsonNumber(digits):` (as written:
   `Real.parse(digits)`), `JsonBoolean(b):` and `JsonNull:`.
 

@@ -679,7 +679,7 @@ function braceDoc(c: String): String
         var s := l.trimEnd()
         var k := 0
         while k < drop and s.startsWith(" ") do
-            s := s.slice(1, s.byteLength())
+            s := s.slice(1)
             k := k + 1
         lines.add(s)
     while lines.length() > 1 and lines[lines.length() - 1] = "" do
@@ -1889,8 +1889,8 @@ function typedThis(self: State, name: Ident, params: List[Param]): Option[Pair[S
     if params[1].declType is None or params[1].isVarargs then return None
     let span := params[1].declType.value().typeSpan()
     let ty := self.src.sub(span.start, end: span.end)
-    if ty.find("Self") is Some(_) then return None
-    let rest := for p in params.slice(1, stop: params.length()) do self.src.sub(p.span.start, end: p.span.end)
+    if ty.contains("Self") then return None
+    let rest := for p in params.slice(1) do self.src.sub(p.span.start, end: p.span.end)
     return Some(Pair(first: "{name.name}(self: {ty}, {rest.join(separator: ", ")})", second: ty))
 
 { What is wrong with `self`, the `i`th parameter of a routine, "" if nothing: in a trait it
@@ -2752,17 +2752,29 @@ function withBody(head: Stmt, body: Block, span: Span, tries: Option[Span] := No
             return head
 
 { `for` and its parts, with a comma between them, then `do` and the body: the loops that build the
-  list (`ForExpr`). A `for` in place of the comma is the old form (W0825). }
+  list (`ForExpr`). A `for` in place of the comma, the form until v0.21, is `E0056`. }
 function forExpr(self: ref State): Parsed[ForExpr]
     let start := self.peek().span
     var heads := [try self.forClause()]
-    var joins: List[Span] := []
+    var edits: List[Edit] := []
+    var second: Option[Span] := None
     while self.at(TokenKind.Comma) or self.at(TokenKind.KwFor) do
         let before := self.last.span.point(atEnd: true)
         let old := self.at(TokenKind.KwFor)
         let word := self.advance().span
-        if old then joins.add(join(before, b: word))
+        if old then
+            if second is None then
+                second := Some(word)
+            edits.add(Edit(span: before, text: ","))
+            edits.add(Edit(span: join(word, b: self.peek().span.point()), text: ""))
         heads.add(try self.forPart(if old then word else self.peek().span))
+    if second is Some(word) then
+        self.reportWith(
+            "E0056",
+            word,
+            message: "the parts of a 'for' expression have a comma between them: 'for x in xs, y in ys do e'; a second 'for' is for a list in the list, after 'do'",
+            fixes: [Fix(description: "write commas", edits: edits)],
+        )
     _ := try self.expect(TokenKind.KwDo, what: "'do'")
     let before := self.forBlocks.length()
     let body := try self.forBody()
@@ -2772,9 +2784,9 @@ function forExpr(self: ref State): Parsed[ForExpr]
     for head in heads.reversed() do
         loop := withBody(head, inner, span: join(head.stmtSpan(), b: span))
         inner := Block(span: loop.stmtSpan(), stmts: [loop])
-    let blocks := self.forBlocks.slice(before, stop: self.forBlocks.length())
+    let blocks := self.forBlocks.slice(before)
     self.forBlocks := self.forBlocks.slice(0, stop: before)
-    let x := ForExpr(span: span, id: self.newId(), loop: loop, blocks: blocks, joins: joins)
+    let x := ForExpr(span: span, id: self.newId(), loop: loop, blocks: blocks)
     if blocks.length() > 0 or loop.returnsIn() then
         let at := if blocks.length() > 0 then blocks[0] else span
         self.fors.add(PlacedFor(id: x.id, span: at, block: blocks.length() > 0))
@@ -2973,7 +2985,7 @@ function withoutElse(self: State, from: Integer, at: Span): List[Fix]
 function turnedRound(self: State, cond: Expr, at: Span, rest: Integer): List[Fix]
     let between := self.src.sub(at.end, end: rest)
     let word := between.trim()
-    if not word.startsWith("else") or word.find("\{") is Some(_) then
+    if not word.startsWith("else") or word.contains("\{") then
         return []
     if self.src.sub(cond.exprSpan().end, end: at.start).trim() <> "then" then
         return []

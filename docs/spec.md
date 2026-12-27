@@ -1370,7 +1370,7 @@ What does the same has the same name on each of them, and on those of `Deques`,
 | `xs.sort(key: p => p.name)` | sorts by what the function gives for each element |
 | `xs.sort(less: (a, b) => a.size > b.size)` | sorts by a function that says whether `a` goes before `b` |
 | `concat(xs, ys)` | gives a new list with the elements of both |
-| `xs.slice(start, stop: end)` | gives a new list of the elements from `start` up to `end`, as `slice` of a `String` |
+| `xs.slice(start, stop: end)` | gives a new list of the elements from `start` up to `end`, as `slice` of a `String`; without `stop` up to the last |
 | `xs.repeated(count: n)` | gives a new list of the elements `n` times over: `[0].repeated(count: 8)` is eight zeros |
 
 **Maps.** `m[k]` is the value of a key that is there, `m[k] := v` adds or replaces one. To
@@ -1480,21 +1480,22 @@ for c in "héllo" do                          { c is a Char }
     writeln(c)
 let s := "name=value"
 if s.find("=") is Some(at) then
-    writeln("{s.slice(0, at)} is {s.slice(at + 1, s.byteLength())}")
+    writeln("{s.slice(0, at)} is {s.slice(at + 1)}")
 ```
 
 | Call | Gives |
 |---|---|
 | `s.charCount()` | how many `Char`s there are |
 | `s.byteLength()` | how many bytes there are |
-| `s.slice(start, stop)` | the text from one byte offset up to, not including, another |
+| `s.slice(start, stop)` | the text from one byte offset up to, not including, another; without `stop` the rest of the text |
+| `s.contains(part)` | whether `part` is somewhere in the text |
 | `s.find("=")` | the byte offset where `part` starts, as an `Option[Integer]` |
 | `s.iter()` | the `Char`s, as an iterator (§4.14); `for c in s` needs no `iter` |
 | `s.toBytes()` | a copy of the bytes, a `List[Byte]`, which a parser can index |
 
 **Details**
 
-- `s[i]` is `E0310`, with a fix.
+- `s[i]` is `E0310`, with a fix. `part in s` isn't there: `in` asks for one item, and `s.contains(part)` for a text.
 - Positions in a text are byte offsets everywhere. One that isn't at the start of a `Char`
   panics (`P0006`).
 - There is no `s.length()`: `length` counts the elements of a collection, and a string has two
@@ -4480,8 +4481,7 @@ The loops:
   before the `in` stands between the variables of one part, and one after it starts the next:
   `for k, v in m, x in v do`. Only the expression takes more than one part; in a statement that is
   `E0040`, as `break` would have two meanings there.
-- Until v0.21 each part had a `for` of its own, `for a in xs for b in ys do e`. That still works, with
-  warning `W0825` and a fix, and will be an error.
+- Until v0.21 each part had a `for` of its own, `for a in xs for b in ys do e`. That is `E0056`, with a fix.
 - The value is a new `List[T]`, `T` being the type of the expression after `do`, in the order
   of the loops. It is what these statements build, so the loop variables are new `let`
   bindings and the loop goes over a snapshot of its source (§4.14):
@@ -5384,12 +5384,13 @@ can declare what the compiler itself implements (`external "pst"`, §3.6).
 | types | those of chapter 4, `Option`, `Result`, the traits (§4.10) |
 | collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `toSet`, `concat(xs, ys)`, `slice`, `repeated`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
 | iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `reversed`, `zip`, `collect`, `count`, `sum`, `any`, `all`, `find` |
-| numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `popCount` |
+| numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `clamp`, `popCount` |
 | references (§4.9) | `new`, `weak` |
-| text | `toString`, and `justify`, which pads to a width (§2.8) |
+| text | `toString`, `contains`, and `justify`, which pads to a width (§2.8) |
 | the program | `halt`, which ends it |
 
-- `min(a, b)` and `max(a, b)` take any `Ordered` type.
+- `min(a, b)` and `max(a, b)` take any `Ordered` type, and so does `x.clamp(low, high: h)`: `x`, or the bound that
+  it is beyond. It panics (`P0020`) if `low` is more than `high`.
 - `abs(x)` is of an `Integer` or a `Real`; `abs(-0.0)` is `0.0`, as in IEEE 754.
 - `popCount(x)` counts the 1 bits of an integer of any type. The other operations on bits are
   operators (§9.1).
@@ -5638,7 +5639,8 @@ let status := try run(path("sort"), ["-u"], input: Some(words), output: Some(sor
   one ended it, or 127 if it couldn't be started.
 - A `path` with a separator is that file: `path("./tool")` in the current directory. A name
   without one, `path("sort")`, is looked for in the directories of `PATH`, as a shell does,
-  and one that isn't there is an `Err`.
+  and one that isn't there is an `Err`. `findProgram("sort")` gives that file as an `Option[Path]`,
+  without running it.
 - With `output`, `errors` and `input` its standard output, error and input are files. Standard
   error goes with `output` if `errors` isn't given.
 - `runForOutput(path, args)` takes what `run` takes but `output` and `errors`, and gives a
@@ -5726,7 +5728,7 @@ writeln([name, "{count}"].join(separator: ": "))
 | `s.charCount()`, `s.byteLength()`, `s.slice(start, stop)` | see §4.5.1 |
 | `s.find(p, start := 0)` | where `p` starts, an `Option[Integer]` |
 | `s.startsWith(p)`, `s.endsWith(p)` | whether it does |
-| `s.split(p)`, `parts.join(separator: p)` | the parts as a list, and one text from a list |
+| `s.split(p)`, `parts.join(separator: p)` | the parts as a list, and one text from a list of texts or of `Char`s |
 | `s.toLines()` | the lines, split at `\n` or `\r\n`; a line end at the very end starts no line |
 | `s.trim()`, `s.trimStart()`, `s.trimEnd()` | the text without white space around it, before it or after it |
 | `s.first()`, `s.last()` | the first or last `Char`, an `Option` |
@@ -7871,6 +7873,7 @@ CODE` gives the same line.
 | `E0053` | `try` before an `if` or `case` statement, which has no value (§9.2) |
 | `E0054` | `export` before a `type` or `const` section instead of on its declarations, or on a member of a trait, which is exported with the trait (§3.5) |
 | `E0055` | the first parameter of a routine called `this`, as `self` was up to v0.20, and `Self` was `This` (§6.6), once for a file; fix: the new words in the whole file |
+| `E0056` | a `for` in place of the comma between the parts of a `for` expression, the form until v0.21 (§9.4): `for x in xs, y in ys do e`; fix: the comma |
 
 **Details**
 
@@ -8106,7 +8109,7 @@ run` or `pst test`.
 | `W0821` | a `var` that only copies a field, or what an `Option` or another variant holds, is changed and is put back into it (§6.2); fix: change the field itself, `var self.buffer`, or name its place, `o is Some(var l)` |
 | `W0822` | a routine that calls itself on every way through it, so that it never ends (§6.7), often as its name hides one of a unit in `uses` that was meant: another name for it, or the unit before the call |
 | `W0824` | `value()` of an `Option` or `Result` after a check that has asked whether it holds a value (§9.3): the check can give the value, `let x := if o is Some(v) then v else return 0`; fix where a name for it is there already |
-| `W0825` | a `for` in place of the comma between the parts of a `for` expression, the form of v0.21 and before (§9.4); fix: the comma |
+| `W0826` | `if not (k in m) then m[k] := v` of a `Map`, with a `v` that is there already or is a literal (§4.5): `putIfAbsent` does it; fix: `m.putIfAbsent(k, v)` |
 
 ---
 

@@ -145,15 +145,25 @@ export function runForOutput(
   file of that name in the directories of `PATH` that may be run, made absolute. }
 unsafe function programFor(self: Path): Result[String, String]
     let name := self.toString()
-    if name.find("/") is Some(_) then return Ok(name)
+    if name.contains("/") then return Ok(name)
     let p := getenv("PATH".toCString())
     let directories := if isNull(p) then "/bin:/usr/bin" else ofCString(p)
     for directory in directories.split(":") do
         let candidate := if directory = "" then name else "{directory}/{name}"
-        let file := candidate.toCString()
-        if access(file, mode: CInt(XOk)) = 0 and Paths::path(candidate).isFile() then
+        if Paths::path(candidate).mayRun() then
             return Ok(if candidate.startsWith("/") then candidate else "{currentDirectory()}/{candidate}")
     return Err("{name}: no such program in PATH")
+
+{ The file that `run` starts for `name`, or None if there is none: to ask whether a program is
+  there, before a test or a feature that needs it. Does the program run it anyway? Then `run` alone
+  is enough, whose `Err` says that it isn't there. }
+export function findProgram(name: String): Option[Path]
+    let file := if Paths::path(name).programFor() is Ok(f) then Paths::path(f) else return None
+    return if file.mayRun() then Some(file) else None
+
+{ Whether `self` is a file that this program may run. }
+unsafe function mayRun(self: Path): Boolean
+    return access(self.toString().toCString(), mode: CInt(XOk)) = 0 and self.isFile()
 
 { What is wrong with `environment` as environment variables, if anything: a name is not
   empty and holds no `=`, and neither a name nor a value holds a NUL character. }
@@ -497,6 +507,12 @@ test "a program's environment"
     assert run(sh, [], environment: ["a=b": "x"]) is Err(_)
     assert run(sh, [], environment: ["a": "x\u{0}"]) is Err(_)
 
+test "findProgram gives the file that run starts"
+    let shell := findProgram("sh").value()
+    assert shell.isAbsolute() and shell.name() = "sh"
+    assert findProgram("no-such-program-here") is None and findProgram("/etc/passwd") is None and findProgram("/") is None
+    assert findProgram("/bin/sh") = Some(path("/bin/sh"))
+
 test "a name without a / is looked for in PATH"
     assert run(path("sh"), ["-c", "exit 5"]) = Ok(5)
     assert run(path("no-such-program-here"), []) = Err("no-such-program-here: no such program in PATH")
@@ -535,7 +551,7 @@ test "a timeout ends what the program started too"
   started and should have ended. }
 unsafe function leftOver(marker: String): List[String]
     let listed := runForOutput(path("ps"), ["-eo", "pid=,args="]).value()
-    let found := for line in listed.output.split("\n") do if line.find(marker) is Some(_) then line.trim()
+    let found := for line in listed.output.split("\n") do if line.contains(marker) then line.trim()
     for line in found do
         _ := kill(CInt(Integer.parse(line.split(" ")[0]).value()), signal: CInt(9))
     return found

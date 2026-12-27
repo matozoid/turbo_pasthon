@@ -2237,17 +2237,6 @@ Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#
 2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
 user has read it.
 
-### #521 `W0825` an error, once no program in use has the old form
-
-cleanup · filed 2026-12-27, from #504
-
-The parts of a `for` expression have a comma between them since v0.22 (#488); a `for` in its place is `W0825`, with a fix. It becomes an error when no program in use has it. The last one was
-in did, which wrote the comma on 2026-12-27 (its bd4f661), so did, lindeboom, widgetlink and deflower have none by `pst check`. tweedehands-zoeker is still on an older
-release and doesn't check with this compiler; a search of its source finds none on one line.
-
-Corrected 2026-12-27: three programs weren't looked at before. batchpad had the old form in 10 places. It is on v0.22 since the same day (its c20426b)
-and has none now. telegram_downloader and dungeonvillage are on older releases; a search of their source finds none.
-
 ### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
 
 compiler · request · waits for the user's decision · filed 2026-12-27, from #514
@@ -2334,7 +2323,7 @@ To be used by people, so it is tried by people: the user first. Line editing wit
 
 language · library · docs · filed 2026-12-27, from the review `programs` (docs/reviews.md), done by an agent; the main counts were done again
 
-Some 185,000 lines in did, lindeboom, batchpad, deflower, dungeonvillage, telegram_downloader, widgetlink and tweedehands-zoeker. "Programs" says in how many of them. Nothing is decided.
+Some 185,000 lines in did, lindeboom, batchpad, deflower, dungeonvillage, telegram_downloader, widgetlink and tweedehands-zoeker. "Programs" says in how many of them. The user said yes to the guide, the five routines and the warnings on 2026-12-27; what is done stands at the end.
 
 **It is there, and nobody finds it.** The guide doesn't name it:
 
@@ -2356,7 +2345,7 @@ Some 185,000 lines in did, lindeboom, batchpad, deflower, dungeonvillage, telegr
 
 **The compiler could say it**, with a warning and a fix:
 
-- `for i := 0 to xs.length() - 1` where `i` only stands in `xs[i]`: 97 places in 5 programs. Not where the loop changes `xs`.
+- `for i := 0 to xs.length() - 1` where `i` only stands in `xs[i]`. **Wrong count**: not 97 places but 6. The script missed an `i` inside a text (`"{if i < n ...}"`) and items passed with `var`.
 - `if not (k in m) then m[k] := []`: 32 places or more in 4 programs, and `putIfAbsent`, which the guide names, isn't used at all.
 
 **To decide by the user:** a routine that takes a type of the program first is mostly written without `self`, so it is called as `f(x)`: some 4,900 against 490. The guide asks for `self` and the dot. dungeonvillage, the newest, does it nearly
@@ -2365,7 +2354,27 @@ always (421 of 474), so new programs follow the guide; most others are older or 
 **Not used by any program**, without a sign that something is wrong: `JsonCodec` with `Reflect` (four programs use `Json`; perhaps as it needs a tool of the checkout, to ask them), `resource record`, `Weak`, `lend`, `frozen let`,
 `SortedMaps`, `Deques`, `PriorityQueues`, `Numbers`, `Csv`, `XmlCodec`, `LibArchive`. `calm` isn't in a release yet.
 
+**Done 2026-12-27:**
+
+- The guide names the routines of `Json` with an example, `stdin()` and `stdout()` for bytes, and `Binary`.
+- `s.contains(part)` and `x.clamp(low, high: h)` in `System`, `slice(start)` of a `String` and a `List`, `join` of a `List[Char]`, `findProgram(name)` in `Processes`. `contains` stands in `System` as the language
+  asks it there of every type; `part in s` still isn't there, and its message names `contains`. Our own code uses them, in some 230 places.
+- Warning `W0826` with a fix for `putIfAbsent`: did has 14 places, deflower 10, widgetlink 1. Not where making the value costs something, as `putIfAbsent` always makes it. Case `check.put-if-absent`.
+- No warning for the counting loop: it was written and tried, and named 1 place in did, for some 140 lines in the type checker. In the other loops an item is changed or passed with `var`, which needs the index.
+- Completion, `pst query` and the fixes know the new things without a change.
+
+**Open:** a maker for JSON objects, `self` in the older programs, and the trial with an AI that doesn't know the new routines (rule 4 of docs/language-changes.md).
+
 ## Closed
+
+### #521 `W0825` an error, once no program in use has the old form
+
+cleanup · filed 2026-12-27, from #504 · closed 2026-12-27
+
+The parts of a `for` expression have a comma between them since v0.22 (#488); a `for` in its place was `W0825`. No program has it any more: did and batchpad wrote the
+comma on 2026-12-27, and a search of the source of those on older releases finds none.
+
+**Done**, with the user's yes: it is `E0056`, from the parser, with the same fix. docs/renames-v0.23.md tells it. Case `check.for-parts`.
 
 ### #523 Gtk: a pop-up under any widget, and the cursor and selection of a text field (for a list of suggestions in did)
 
