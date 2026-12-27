@@ -8,7 +8,7 @@ the project named, **[memory]** was not looked up.
 
 ## The conclusion
 
-**Not yet, and one thing stops it: there is no `Postgres`.** The rest of a small service can be written today. To find out, one was
+**Nearly.** `Postgres` is there since 2026-12-27 (#52); this was written before that, and says what stopped it then. The rest of a small service can be written today. To find out, one was
 written: a JSON API with tokens, a log, metrics and a clean stop, on SQLite in place of PostgreSQL. It took 412 lines, and 402 lines
 of `examples/wiki` for HTTP (with their tests), and it works [ran].
 

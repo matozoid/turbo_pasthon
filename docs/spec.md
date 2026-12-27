@@ -6334,7 +6334,7 @@ writeln(v.field("user").field("name").string().getOr("nobody"))
 |---|---|
 | formats | `json`, `xml`, `toml`, `csv`, `md4c` (Markdown), `gumbo` and `libxml2` (HTML), `zlib`, `libarchive`, `qrcode`, `mvt` (map tiles) |
 | the network | `curl`, `oauth2` |
-| data | `sqlite` |
+| data | `sqlite`, `postgres` |
 | text | `pcre2` (regular expressions), `icu` (languages and their rules) |
 | a terminal | `display`, `prompts` |
 | a window | `gtk3`, `cairo`, `glib`, `geoclue`, `libsecret` |
@@ -6549,6 +6549,41 @@ for row in try db.query("SELECT name FROM song WHERE year < ?", [SqlInteger(1980
   `db.inTransaction()`, `db.lastInsertRowid()` and `db.changes()` ask for the state.
 - Errors are the messages of SQLite. `Database`, `Statement` and `Transaction` are resource
   records (§11.1).
+
+**`postgres`**: `Postgres` has databases on a server of PostgreSQL, on libpq (`libpq.so.5`; on
+Windows `libpq.dll`).
+
+```pascal
+let db := try connect("postgresql://app@localhost/shop")
+_ := try db.execute("insert into song (name, year) values ($1, $2)", ["Respect", 1967])
+for row in try db.query("select name, year from song where year < $1", [1970]) do
+    if row["name"] is String(name) then
+        writeln(name)
+```
+
+- `connect(parameters)` takes a URI or `host=... dbname=...`, as libpq reads them. The rest comes
+  from the environment (`PGHOST`, `PGPASSWORD`) and `~/.pgpass`. TLS is `sslmode` in there.
+- `db.execute`, `db.query`, `db.queryRow`, `db.executeScript` and `db.prepare` are as in `Sqlite`.
+  Parameters take the place of `$1`, `$2` and so on.
+- A `SqlValue` is a value of Pasthon itself: a `Boolean`, `Integer`, `Real`, `Decimal`
+  (`numeric`), `String`, `List[Byte]` (`bytea`), `Instant` (`timestamptz`), `LocalDateTime`,
+  `LocalDate`, `LocalTime`, a `SqlArray`, or `SqlNull`. A value of another type (`uuid`, `jsonb`,
+  an enum) is a `String`, and so is one that Pasthon's type doesn't have, as the date `infinity`.
+- A parameter goes as a text, of which PostgreSQL finds the type by its place in the SQL. Where it
+  can't, the SQL says it: `$1::integer`.
+- An error is a `PostgresError`: the `message`, PostgreSQL's code in `state` (`23505` is a key that
+  is there already), `detail`, `hint`, the `table`, `column` and `constraint` that it is about, the
+  `position` in the SQL, and `connectionLost`. `db.reset()` makes a lost connection again.
+- `db.begin(isolation)` starts a `Transaction`, which `t.commit()` or `t.rollback()` ends. One that is
+  dropped is rolled back. A `commit` after a statement failed is an error with state `25P02`, as
+  PostgreSQL rolls it back then without saying so.
+- `db.listen(channel)` listens to `NOTIFY`, `db.notifications()` gives what came, and `db.source()` is
+  what `wait` of `Sources` waits for.
+- How long a statement may take is a setting of the server, `set statement_timeout = '5s'`. A job or
+  worker that is asked to stop stops its statement on the server too, and gets an error.
+- There is no `COPY`, and no pool: each worker opens its own connection.
+- `decode[Song](rows)` of `PostgresCodec` makes records of rows, by the codecs of `tools/Reflect`
+  (§14). `sqlName(field, name)` names the column of a field that is called otherwise.
 
 **`pcre2`**: `Pcre2` has regular expressions, on PCRE2 (`libpcre2-8.so.0`), always in UTF-8.
 

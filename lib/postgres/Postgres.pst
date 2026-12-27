@@ -1,0 +1,949 @@
+unit Postgres
+
+{ PostgreSQL databases, on libpq (`libpq.so.5`, 14 or later). `connect` opens a `Connection`.
+  `execute` runs one statement and gives how many rows it changed, and `query` gives its rows.
+  A value goes to the statement's `$1`, `$2` and so on, and never becomes SQL text:
+
+      let db := try connect("postgresql://app@localhost/shop")
+      _ := try db.execute("insert into song (name, year) values ($1, $2)", ["Respect", 1967])
+      for row in try db.query("select name, year from song where year < $1", [1970]) do
+          if row["name"] is String(name) then writeln(name)
+
+  A value of the database is a value of Pasthon (`SqlValue`): `numeric` is a `Decimal`, `timestamptz`
+  an `Instant`, an array a `SqlArray`, null is `SqlNull`. `PostgresCodec` reads rows into records.
+
+  What fails gives a `PostgresError`, with PostgreSQL's code (`state`), so that a program can tell
+  a key that is there already from a connection that was lost. `begin` starts a transaction that
+  `commit` ends; one that isn't committed is rolled back.
+
+  How long a statement may take is a setting of the server, `set statement_timeout = '5s'`, and how
+  long connecting may take is part of what `connect` gets, `connect_timeout=5`. Notices of the
+  server go to standard error, as libpq does it; `set client_min_messages = error` stops them.
+
+  Threads: a `Connection` stays in the thread that opened it, with its statements. Each worker opens
+  its own. A job or worker that is asked to stop while it waits for an answer stops the
+  statement, and gets an error. }
+
+uses C, LibC, Strings, Encoding, Numbers, Sources, Time, Files, Paths, Processes, Workers, Clock
+
+external ["linux": "libpq.so.5", "windows": "libpq.dll"]
+    type
+        PgNotify = record
+            relname: CString
+            be_pid: CInt
+            extra: CString
+
+    symbol("PQconnectdbParams") function pqConnect(
+        keywords: Ptr[CString],
+        values: Ptr[CString],
+        expandDbname: CInt,
+    ): Pointer
+    symbol("PQfinish") procedure pqFinish(conn: Pointer)
+    symbol("PQreset") procedure pqReset(conn: Pointer)
+    symbol("PQstatus") function pqStatus(conn: Pointer): CInt
+    symbol("PQerrorMessage") function pqErrorMessage(conn: Pointer): CString
+    symbol("PQsocket") function pqSocket(conn: Pointer): CInt
+    symbol("PQtransactionStatus") function pqTransactionStatus(conn: Pointer): CInt
+    symbol("PQparameterStatus") function pqParameterStatus(conn: Pointer, name: CString): CString
+    symbol("PQsendQuery") function pqSendQuery(conn: Pointer, sql: CString): CInt
+    symbol("PQsendQueryParams") function pqSendQueryParams(
+        conn: Pointer,
+        sql: CString,
+        count: CInt,
+        types: Pointer,
+        values: Ptr[CString],
+        lengths: Ptr[CInt],
+        formats: Ptr[CInt],
+        resultFormat: CInt,
+    ): CInt
+    symbol("PQsendPrepare") function pqSendPrepare(
+        conn: Pointer,
+        name: CString,
+        sql: CString,
+        count: CInt,
+        types: Pointer,
+    ): CInt
+    symbol("PQsendQueryPrepared") function pqSendQueryPrepared(
+        conn: Pointer,
+        name: CString,
+        count: CInt,
+        values: Ptr[CString],
+        lengths: Ptr[CInt],
+        formats: Ptr[CInt],
+        resultFormat: CInt,
+    ): CInt
+    symbol("PQexec") function pqExec(conn: Pointer, sql: CString): Pointer
+    symbol("PQisBusy") function pqIsBusy(conn: Pointer): CInt
+    symbol("PQconsumeInput") function pqConsumeInput(conn: Pointer): CInt
+    symbol("PQgetResult") function pqGetResult(conn: Pointer): Pointer
+    symbol("PQgetCancel") function pqGetCancel(conn: Pointer): Pointer
+    symbol("PQcancel") function pqCancel(cancel: Pointer, message: Pointer, size: CInt): CInt
+    symbol("PQfreeCancel") procedure pqFreeCancel(cancel: Pointer)
+    symbol("PQputCopyEnd") function pqPutCopyEnd(conn: Pointer, message: CString): CInt
+    symbol("PQgetCopyData") function pqGetCopyData(conn: Pointer, buffer: Ptr[Pointer], async: CInt): CInt
+    symbol("PQnotifies") function pqNotifies(conn: Pointer): Ptr[PgNotify]
+    symbol("PQescapeIdentifier") function pqEscapeIdentifier(conn: Pointer, text: CString, length: CSize): CString
+    symbol("PQfreemem") procedure pqFreemem(p: Pointer)
+    symbol("PQresultStatus") function pqResultStatus(result: Pointer): CInt
+    symbol("PQresultErrorMessage") function pqResultErrorMessage(result: Pointer): CString
+    symbol("PQresultErrorField") function pqResultErrorField(result: Pointer, field: CInt): CString
+    symbol("PQntuples") function pqNtuples(result: Pointer): CInt
+    symbol("PQnfields") function pqNfields(result: Pointer): CInt
+    symbol("PQfname") function pqFname(result: Pointer, column: CInt): CString
+    symbol("PQftype") function pqFtype(result: Pointer, column: CInt): CUInt
+    symbol("PQcmdStatus") function pqCmdStatus(result: Pointer): CString
+    symbol("PQcmdTuples") function pqCmdTuples(result: Pointer): CString
+    symbol("PQgetvalue") function pqGetvalue(result: Pointer, row: CInt, column: CInt): Pointer
+    symbol("PQgetlength") function pqGetlength(result: Pointer, row: CInt, column: CInt): CInt
+    symbol("PQgetisnull") function pqGetisnull(result: Pointer, row: CInt, column: CInt): CInt
+    symbol("PQclear") procedure pqClear(result: Pointer)
+
+type
+    { Null, as a parameter or in a column. }
+    export SqlNull = record
+
+    { An array. One of more dimensions has arrays as its items. }
+    export SqlArray = record
+        export items: List[SqlValue]
+
+    { A value of PostgreSQL, as a parameter or in a column.
+
+      In a column it is what the column's type says: `boolean` is a `Boolean`, `smallint`, `integer`,
+      `bigint` and `oid` an `Integer`, `real` and `double precision` a `Real`, `numeric` a `Decimal`,
+      `bytea` a `List[Byte]`, `timestamptz` an `Instant`, `timestamp` a `LocalDateTime`, `date` a
+      `LocalDate`, `time` a `LocalTime`, and an array of these or of texts a `SqlArray`.
+
+      All else is a `String`, as PostgreSQL writes it: texts, `uuid`, `json`, `jsonb`, `interval`, an
+      enum. So is a value that Pasthon's type doesn't have: the date `infinity`, or the `numeric` `NaN`.
+
+      As a parameter, PostgreSQL reads it as the type that is needed there: a `String` goes for a `uuid`,
+      a `jsonb` or an `interval` too. Where it can't know the type, write it: `$1::integer`. }
+    export SqlValue = (
+        SqlNull | Boolean | Integer | Real | Decimal | String | List[Byte] | Instant | LocalDateTime | LocalDate
+        | LocalTime | SqlArray
+    )
+
+    { What went wrong. }
+    export PostgresError = record
+        { PostgreSQL's code of five characters: `23505` for a key that is there already, `40001` for a
+          transaction to do again, `57014` for a statement that was stopped. The full list is Appendix A
+          of PostgreSQL's manual. "" for an error of libpq, such as a server that isn't there. }
+        export state: String
+        export message: String
+        { More about it, and what may help; "" if PostgreSQL says nothing. }
+        export detail: String := ""
+        export hint: String := ""
+        { The table, column and constraint that it is about; "" if it is about none. }
+        export table: String := ""
+        export column: String := ""
+        export constraint: String := ""
+        { Where in the SQL text it is: the number of the character, from 1. }
+        export position: Option[Integer] := None
+        { Whether the connection is gone. `reset` makes it again. }
+        export connectionLost: Boolean := false
+
+    { A connection to a database. }
+    export Connection = resource record
+        handle: Pointer
+        { How many statements were prepared, for their names. }
+        prepared: Integer := 0
+
+    { A prepared statement, to run any number of times. }
+    export Statement = resource record
+        { Its SQL. }
+        export sql: String
+        connection: ref Connection
+        name: String
+
+    { A row of a result: the names of the columns and a value per column. }
+    export Row = record
+        export columns: List[String]
+        export values: List[SqlValue]
+
+    { How far a transaction is kept apart from the others that run at the same time. }
+    export Isolation = (ReadCommitted, RepeatableRead, Serializable)
+
+    { A transaction that `begin` started, until `commit` or `rollback` ends it. If the last
+      reference goes while it is still going, it is rolled back. }
+    export Transaction = resource record
+        connection: ref Connection
+        going: Boolean
+
+    { A message of `NOTIFY`, for a channel that this connection listens to. }
+    export Notification = record
+        export channel: String
+        export payload: String
+        { The process of the server that sent it. }
+        export process: Integer
+
+    { The memory of C with the parameters of a call. }
+    Parameters = resource record
+        count: Integer
+        values: Ptr[CString]
+        lengths: Ptr[CInt]
+        formats: Ptr[CInt]
+
+    { The answer to a statement. }
+    Answer = resource record
+        handle: Pointer
+
+const
+    ConnectionOk = CInt(0)
+    TransactionIdle = CInt(0)
+    TransactionUnknown = CInt(4)
+    { `ExecStatusType`. }
+    CommandOk = 1
+    TuplesOk = 2
+    CopyOut = 3
+    CopyIn = 4
+    { The numbers of PostgreSQL's own types (`pg_type.oid`), which don't change. }
+    BoolType = 16
+    ByteaType = 17
+    IntegerTypes: Set[Integer] = [20, 21, 23, 26]
+    RealTypes: Set[Integer] = [700, 701]
+    DateType = 1082
+    TimeType = 1083
+    TimestampType = 1114
+    TimestamptzType = 1184
+    NumericType = 1700
+    TextType = 25
+    { The type of an array, and that of its items. }
+    ArrayTypes: Map[Integer, Integer] = [
+        1000: BoolType,
+        1001: ByteaType,
+        1002: TextType,
+        1003: TextType,
+        1005: 21,
+        1007: 23,
+        1009: TextType,
+        1014: TextType,
+        1015: TextType,
+        1016: 20,
+        1021: 700,
+        1022: 701,
+        1028: 26,
+        1115: TimestampType,
+        1182: DateType,
+        1183: TimeType,
+        1185: TimestamptzType,
+        1231: NumericType,
+        199: TextType,
+        2951: TextType,
+        3807: TextType,
+    ]
+    { No limit on the rows of an answer. }
+    MaxRows = $7FFFFFFF
+    { The state of a transaction that a statement in it made impossible to commit. }
+    FailedTransaction = "25P02"
+
+unsafe procedure destroy(var self: Connection)
+    pqFinish(self.handle)
+
+unsafe procedure destroy(var self: Answer)
+    pqClear(self.handle)
+
+unsafe procedure destroy(var self: Parameters)
+    for i := 0 to self.count - 1 do free(cast[Pointer](deref(self.values + i)))
+    free(cast[Pointer](self.values))
+    free(cast[Pointer](self.lengths))
+    free(cast[Pointer](self.formats))
+
+{ Waits for the server, also in a job that was asked to stop: the server must not keep it. }
+unsafe procedure destroy(var self: Statement)
+    pqClear(pqExec(self.connection.handle, "deallocate {self.name}".toCString()))
+
+unsafe procedure destroy(var self: Transaction)
+    if self.going and self.connection.inTransaction() then
+        pqClear(pqExec(self.connection.handle, "rollback".toCString()))
+
+{ ----------------------------------------------------------------- the errors }
+
+{ PostgreSQL's message, with its detail and hint on lines of their own. }
+export function toString(self: PostgresError): String
+    var lines := [self.message]
+    if self.detail <> "" then lines.add("DETAIL: {self.detail}")
+    if self.hint <> "" then lines.add("HINT: {self.hint}")
+    return lines.join(separator: "\n")
+
+{ libpq's last error on `self`. }
+unsafe function lastError(self: ref Connection): PostgresError
+    let message := ofCString(pqErrorMessage(self.handle)).trim()
+    return PostgresError(state: "", message: message, connectionLost: self.isLost())
+
+{ Field `code` of the error that `self`, an answer, has; "" if it has none. }
+unsafe function errorField(self: Pointer, code: Char): String
+    let p := pqResultErrorField(self, field: CInt(Integer(code)))
+    return if isNull(p) then "" else ofCString(p)
+
+{ What `answer` says that went wrong. }
+unsafe function errorOf(self: ref Connection, answer: Pointer): PostgresError
+    let field: function(Char): String := code => answer.errorField(code)
+    let message := field('M')
+    return PostgresError(
+        state: field('C'),
+        message: if message <> "" then message else ofCString(pqResultErrorMessage(answer)).trim(),
+        detail: field('D'),
+        hint: field('H'),
+        table: field('t'),
+        column: field('c'),
+        constraint: field('n'),
+        position: Integer.parse(field('P')).orNone(),
+        connectionLost: self.isLost(),
+    )
+
+function ours(message: String): PostgresError
+    return PostgresError(state: "", message: message)
+
+{ ------------------------------------------------------------- the connection }
+
+{ Connects to the database that `parameters` says, as libpq reads it: a URI,
+  `postgresql://user@host:5432/name?sslmode=require`, or names with values, `host=/run/postgresql
+  dbname=shop`. What it leaves out comes from the environment (`PGHOST`, `PGUSER`, `PGPASSWORD`)
+  and the user's `~/.pgpass`. TLS is libpq's work: `sslmode=verify-full` checks the server's name.
+
+  It waits as long as the system does, unless there is a `connect_timeout`, in seconds. }
+export unsafe function connect(parameters: String := ""): Result[ref Connection, PostgresError]
+    if parameters.contains("\0") then return Err(ours("a NUL in the parameters of a connection"))
+    var names: Array[CString, 3] := ["dbname".toCString(), "client_encoding".toCString(), NullPointer]
+    var values: Array[CString, 3] := [parameters.toCString(), "UTF8".toCString(), NullPointer]
+    let handle := pqConnect(
+        cast[Ptr[CString]](addr(var names)),
+        values: cast[Ptr[CString]](addr(var values)),
+        expandDbname: 1,
+    )
+    assert not isNull(handle), "out of memory"
+    let c := new(Connection(handle: handle))
+    if c.isLost() then return Err(c.lastError())
+    try c.settle()
+    return Ok(c)
+
+{ Dates come in ISO's form, whatever the server or the user has chosen. }
+unsafe procedure settle(self: ref Connection): Err[PostgresError]
+    let style := pqParameterStatus(self.handle, name: "DateStyle".toCString())
+    if isNull(style) or not ofCString(style).startsWith("ISO") then try self.executeScript("set datestyle = iso")
+
+{ Whether the connection is gone, as far as is known: that shows when it is used. }
+export unsafe function isLost(self: ref Connection): Boolean
+    return pqStatus(self.handle) <> ConnectionOk
+
+{ Closes the connection and makes it again, with the same parameters. What belonged to it is gone: prepared
+  statements, settings, the channels that it listened to, and a transaction that was going. }
+export unsafe procedure reset(self: ref Connection): Err[PostgresError]
+    pqReset(self.handle)
+    if self.isLost() then return Err(self.lastError())
+    try self.settle()
+
+{ Whether a transaction is going on `self`, one that failed included. }
+export unsafe function inTransaction(self: ref Connection): Boolean
+    let status := pqTransactionStatus(self.handle)
+    return status <> TransactionIdle and status <> TransactionUnknown
+
+{ `name` as SQL writes the name of a table or column, between quotes, for SQL text in which it can't be a
+  parameter. }
+export unsafe function quoteIdentifier(self: ref Connection, name: String): Result[String, PostgresError]
+    if name.contains("\0") then return Err(ours("a NUL in a name"))
+    let p := pqEscapeIdentifier(self.handle, text: name.toCString(), length: CSize(name.byteLength()))
+    if isNull(p) then return Err(self.lastError())
+    let quoted := ofCString(p)
+    pqFreemem(cast[Pointer](p))
+    return Ok(quoted)
+
+{ ---------------------------------------------------------------- the answers }
+
+{ Asks the server to stop what it does for `self`. The statement then ends with an error. }
+unsafe procedure cancel(self: ref Connection)
+    let c := pqGetCancel(self.handle)
+    if isNull(c) then return
+    var message := [Byte(0)].repeated(count: 256)
+    message.lendTo(p => _ := pqCancel(c, message: cast[Pointer](p), size: 256))
+    pqFreeCancel(c)
+
+{ Waits until libpq has a whole answer. If this job or worker is asked to stop meanwhile, the statement
+  is stopped: true. }
+unsafe function waitForAnswer(self: ref Connection): Result[Boolean, PostgresError]
+    while pqIsBusy(self.handle) <> 0 do
+        if wait([readable([Integer(pqSocket(self.handle))])]) is Err(_) then
+            self.cancel()
+            return Ok(true)
+        if pqConsumeInput(self.handle) = 0 then return Err(self.lastError())
+    return Ok(false)
+
+{ Leaves a `COPY`, which this unit doesn't have. }
+unsafe procedure leaveCopy(self: ref Connection, status: Integer)
+    if status = CopyIn then
+        _ := pqPutCopyEnd(self.handle, message: "Postgres has no COPY".toCString())
+        return
+    var data := NullPointer
+    while pqGetCopyData(self.handle, buffer: addr(var data), async: 0) > 0 do pqFreemem(data)
+
+{ The answer to what was `sent`: the last one, or the first error. It reads all answers, as libpq takes no
+  other statement before. }
+unsafe function answer(self: ref Connection, sent: CInt): Result[ref Answer, PostgresError]
+    if sent = 0 then return Err(self.lastError())
+    var stopped := false
+    var last: Option[ref Answer] := None
+    var fault: Option[PostgresError] := None
+    while true do
+        if not stopped then
+            case self.waitForAnswer() of
+                Ok(s): stopped := s
+                Err(e): return Err(e)
+        let handle := pqGetResult(self.handle)
+        if isNull(handle) then break
+        let a := new(Answer(handle: handle))
+        let status := Integer(pqResultStatus(handle))
+        if status = CopyIn or status = CopyOut then
+            self.leaveCopy(status)
+            if fault is None then fault := Some(ours("Postgres has no COPY: use insert and select"))
+        else if status = CommandOk or status = TuplesOk then
+            last := Some(a)
+        else if fault is None then
+            fault := Some(self.errorOf(handle))
+    if stopped then
+        return Err(PostgresError(
+            state: "57014",
+            message: "the job or worker was asked to stop",
+            connectionLost: self.isLost(),
+        ))
+    if fault is Some(e) then return Err(e)
+    return if last is Some(a) then Ok(a) else Err(ours("no SQL statement"))
+
+{ The number of rows that the statement of `self` changed or gave. }
+unsafe function count(self: ref Answer): Integer
+    return Integer.parse(ofCString(pqCmdTuples(self.handle))).getOr(0)
+
+{ The first `most` rows of `self`. }
+unsafe function rows(self: ref Answer, most: Integer): List[Row]
+    let width := Integer(pqNfields(self.handle))
+    let columns := for c := 0 to width - 1 do ofCString(pqFname(self.handle, column: CInt(c)))
+    let types := for c := 0 to width - 1 do Integer(pqFtype(self.handle, column: CInt(c)))
+    return for r := 0 to min(Integer(pqNtuples(self.handle)), most) - 1 do
+        Row(columns: columns, values: for c := 0 to width - 1 do self.valueAt(r, c, types[c]))
+
+unsafe function valueAt(self: ref Answer, row, column, kind: Integer): SqlValue
+    let r := CInt(row)
+    let c := CInt(column)
+    if pqGetisnull(self.handle, row: r, column: c) <> 0 then return SqlNull
+    let size := Integer(pqGetlength(self.handle, row: r, column: c))
+    return valueOf(ofCBytes(pqGetvalue(self.handle, row: r, column: c), size), kind)
+
+{ ----------------------------------------------------------------- the values }
+
+{ The value of type `kind` that PostgreSQL writes as `text`; that text itself if it is none that Pasthon has. }
+function valueOf(text: String, kind: Integer): SqlValue
+    if ArrayTypes.get(kind) is Some(item) then
+        var at := if text.startsWith("[") then text.find("=").getOr(-1) + 1 else 0
+        let bytes := text.toBytes()
+        return if bytes.arrayAt(var at, item) is Some(a) and at = bytes.length() then a else text
+    if kind = BoolType then return text = "t"
+    if kind = ByteaType and text.startsWith("\\x") and ofHex(text.slice(2)) is Ok(v) then return v
+    if kind in IntegerTypes and Integer.parse(text) is Ok(v) then return v
+    if kind in RealTypes and realOf(text) is Some(v) then return v
+    if kind = NumericType and Decimal.parse(text) is Ok(v) then return v
+    if kind = DateType and LocalDate.parse(text) is Ok(v) then return v
+    if kind = TimeType and LocalTime.parse(text) is Ok(v) then return v
+    if kind = TimestampType and LocalDateTime.parse(text.replace(" ", replacement: "T")) is Ok(v) then return v
+    if kind = TimestamptzType and Instant.parse(text.replace(" ", replacement: "T")) is Ok(v) then return v
+    return text
+
+function orNone[T](self: Result[T, String]): Option[T]
+    return if self is Ok(v) then Some(v) else None
+
+function realOf(text: String): Option[Real]
+    return case text of
+        "NaN": Some(0.0 / 0.0)
+        "Infinity": Some(1.0 / 0.0)
+        "-Infinity": Some(-1.0 / 0.0)
+        else: Real.parse(text).orNone()
+
+{ The array that starts at `at` in `self`, `\{1,2,NULL}`, with items of type `kind`; `at` moves past it. }
+function arrayAt(self: List[Byte], var at: Integer, kind: Integer): Option[SqlArray]
+    let byte: function(Integer): Char := i => if i < self.length() then Char(Integer(self[i])) else '\0'
+    if byte(at) <> '{' then return None
+    inc(var at)
+    var items: List[SqlValue] := []
+    while byte(at) <> '}' do
+        if items.length() > 0 then
+            if byte(at) <> ',' then return None
+            inc(var at)
+        if byte(at) = '{' then
+            items.add(try self.arrayAt(var at, kind))
+            continue
+        let quoted := byte(at) = '"'
+        if quoted then inc(var at)
+        var text: List[Byte] := []
+        while at < self.length() and (if quoted then byte(at) <> '"' else not (byte(at) in [',', '}'])) do
+            if byte(at) = '\\' then inc(var at)
+            if at >= self.length() then return None
+            text.add(self[at])
+            inc(var at)
+        if quoted then inc(var at)
+        let t := ofBytes(text)
+        items.add(if not quoted and t = "NULL" then SqlNull else valueOf(t, kind))
+    inc(var at)
+    return Some(SqlArray(items: items))
+
+{ `self` as PostgreSQL writes and reads it as a text; `None` for null. }
+export function sqlText(self: SqlValue): Option[String]
+    return case self of
+        SqlNull(_): None
+        Boolean(b): Some(if b then "t" else "f")
+        Integer(i): Some("{i}")
+        Real(r): Some("{r}")
+        Decimal(d): Some("{d}")
+        String(s): Some(s)
+        List(b): Some("\\x{b.toHex()}")
+        Instant(t): Some("{t}")
+        LocalDateTime(t): Some("{t}")
+        LocalDate(d): Some("{d}")
+        LocalTime(t): Some("{t}")
+        SqlArray(a): Some("\{{(for i in a.items do i.itemText()).join(separator: ",")}}")
+
+{ `self` as an item of an array. }
+function itemText(self: SqlValue): String
+    let text := if self.sqlText() is Some(t) then t else return "NULL"
+    if self is SqlArray(_) then return text
+    return "\"{text.replace("\\", replacement: "\\\\").replace("\"", replacement: "\\\"")}\""
+
+{ `values` in C's memory. Bytes go as they are, all else as text. }
+unsafe function parametersOf(values: List[SqlValue]): Result[ref Parameters, PostgresError]
+    let room := CSize(max(values.length(), 1))
+    let p := new(Parameters(
+        count: values.length(),
+        values: cast[Ptr[CString]](calloc(room, 8)),
+        lengths: cast[Ptr[CInt]](calloc(room, 4)),
+        formats: cast[Ptr[CInt]](calloc(room, 4)),
+    ))
+    assert not isNull(p.values) and not isNull(p.lengths) and not isNull(p.formats), "out of memory"
+    for i, v in values.indexed() do
+        if v is List(bytes) then
+            let block := malloc(CSize(max(bytes.length(), 1)))
+            assert not isNull(block), "out of memory"
+            var data := bytes
+            data.lendTo(from => _ := memcpy(block, src: cast[Pointer](from), n: CSize(bytes.length())))
+            deref(p.values + i) := cast[CString](block)
+            deref(p.lengths + i) := CInt(bytes.length())
+            deref(p.formats + i) := 1
+        else if v.sqlText() is Some(text) then
+            if text.contains("\0") then return Err(ours("parameter {i + 1} has a NUL, which PostgreSQL has in no text"))
+            deref(p.values + i) := strdup(text.toCString())
+    return Ok(p)
+
+{ ------------------------------------------------------------ the statements }
+
+{ The answer to `sql`, one statement. }
+unsafe function run(self: ref Connection, sql: String, parameters: List[SqlValue]): Result[ref Answer, PostgresError]
+    if sql.contains("\0") then return Err(ours("a NUL in the SQL"))
+    let p := try parametersOf(parameters)
+    return self.answer(pqSendQueryParams(
+        self.handle,
+        sql.toCString(),
+        count: CInt(p.count),
+        types: NullPointer,
+        values: p.values,
+        lengths: p.lengths,
+        formats: p.formats,
+        resultFormat: 0,
+    ))
+
+{ Runs `script`, any number of SQL statements with `;` between them, without parameters; the rows that they
+  give are left out. It stops at the first one that fails. The whole is one transaction, unless it has `begin`
+  and `commit` itself. }
+export unsafe procedure executeScript(self: ref Connection, script: String): Err[PostgresError]
+    if script.contains("\0") then return Err(ours("a NUL in the SQL"))
+    _ := try self.answer(pqSendQuery(self.handle, script.toCString()))
+
+{ Runs `sql`, one statement, with `parameters` for its `$1`, `$2` and so on, and gives the number of rows that
+  it added, changed or deleted, or that a `select` gave. }
+export function execute(
+    self: ref Connection,
+    sql: String,
+    parameters: List[SqlValue] := [],
+): Result[Integer, PostgresError]
+    return Ok((try self.run(sql, parameters)).count())
+
+{ The rows that `sql`, one statement, gives with `parameters`. They are all in memory: for more than fits
+  there, use a cursor in a transaction, `declare c cursor for ...` and `fetch 1000 from c`. }
+export function query(
+    self: ref Connection,
+    sql: String,
+    parameters: List[SqlValue] := [],
+): Result[List[Row], PostgresError]
+    return Ok((try self.run(sql, parameters)).rows(most: MaxRows))
+
+{ The first row that `sql`, one statement, gives with `parameters`, or `None` if it gives none. }
+export function queryRow(
+    self: ref Connection,
+    sql: String,
+    parameters: List[SqlValue] := [],
+): Result[Option[Row], PostgresError]
+    return Ok((try self.run(sql, parameters)).rows(most: 1).first())
+
+{ `sql`, one statement, which the server reads once, to run it any number of times. }
+export unsafe function prepare(self: ref Connection, sql: String): Result[ref Statement, PostgresError]
+    if sql.contains("\0") then return Err(ours("a NUL in the SQL"))
+    inc(var self.prepared)
+    let name := "pasthon_{self.prepared}"
+    _ := try self.answer(pqSendPrepare(
+        self.handle,
+        name: name.toCString(),
+        sql: sql.toCString(),
+        count: 0,
+        types: NullPointer,
+    ))
+    return Ok(new(Statement(sql: sql, connection: self, name: name)))
+
+unsafe function run(self: ref Statement, parameters: List[SqlValue]): Result[ref Answer, PostgresError]
+    let p := try parametersOf(parameters)
+    return self.connection.answer(pqSendQueryPrepared(
+        self.connection.handle,
+        name: self.name.toCString(),
+        count: CInt(p.count),
+        values: p.values,
+        lengths: p.lengths,
+        formats: p.formats,
+        resultFormat: 0,
+    ))
+
+{ Runs `self`, as `execute` on a connection. }
+export function execute(self: ref Statement, parameters: List[SqlValue] := []): Result[Integer, PostgresError]
+    return Ok((try self.run(parameters)).count())
+
+{ The rows that `self` gives, as `query` on a connection. }
+export function query(self: ref Statement, parameters: List[SqlValue] := []): Result[List[Row], PostgresError]
+    return Ok((try self.run(parameters)).rows(most: MaxRows))
+
+{ The first row that `self` gives, as `queryRow` on a connection. }
+export function queryRow(self: ref Statement, parameters: List[SqlValue] := []): Result[Option[Row], PostgresError]
+    return Ok((try self.run(parameters)).rows(most: 1).first())
+
+{ -------------------------------------------------------------------- rows }
+
+{ The value of column `i` (from 0) of `self`. }
+export function elementAt(self: Row, i: Integer): SqlValue
+    requires i >= 0 and i < self.values.length()
+    return self.values[i]
+
+{ The value of the column named `name` of `self`, the first if more have that name. }
+export function elementAt(self: Row, name: String): SqlValue
+    if self.columns.indexOf(name) is Some(i) then return self.values[i]
+    assert false, "the row has no column '{name}': it has {self.columns.join(separator: ", ")}"
+    return SqlNull
+
+export function toString(self: SqlNull): String
+    return "null"
+
+export function toString(self: SqlArray): String
+    return "[{(for i in self.items do "{i}").join(separator: ", ")}]"
+
+{ Whether `self` is null. }
+export function isNull(self: SqlValue): Boolean
+    return self is SqlNull(_)
+
+{ ------------------------------------------------------------- transactions }
+
+function words(self: Isolation): String
+    return case self of
+        ReadCommitted: "read committed"
+        RepeatableRead: "repeatable read"
+        Serializable: "serializable"
+
+{ Starts a transaction on `self`, kept apart from others as `isolation` says, or else as the database is set
+  (`ReadCommitted`, if nobody changed it). With `Serializable` and `RepeatableRead` a statement or the
+  `commit` can fail with the state `40001`: then do the transaction again. }
+export function begin(
+    self: ref Connection,
+    isolation: Option[Isolation] := None,
+): Result[ref Transaction, PostgresError]
+    if self.inTransaction() then return Err(ours("a transaction is going already"))
+    let level := if isolation is Some(i) then " isolation level {i.words()}" else ""
+    try self.executeScript("begin{level}")
+    return Ok(new(Transaction(connection: self, going: true)))
+
+{ Makes the changes of `self` last. If a statement in it failed, PostgreSQL rolls it back, and this is an error
+  (`25P02`). After an error here the transaction has ended too, without its changes. }
+export unsafe procedure commit(self: ref Transaction): Err[PostgresError]
+    if not self.going then return Err(ours("the transaction has ended"))
+    let a := try self.connection.run("commit", [])
+    self.going := false
+    if ofCString(pqCmdStatus(a.handle)) = "ROLLBACK" then
+        return Err(PostgresError(
+            state: FailedTransaction,
+            message: "a statement in the transaction failed, so it was rolled back",
+        ))
+
+{ Undoes the changes of `self`. }
+export procedure rollback(self: ref Transaction): Err[PostgresError]
+    if not self.going then return Err(ours("the transaction has ended"))
+    try self.connection.executeScript("rollback")
+    self.going := false
+
+{ ---------------------------------------------------------------- messages }
+
+{ Listens to `channel`: what `notify` or `pg_notify` sends to it comes in `notifications`. To send one:
+  `db.execute("select pg_notify($1, $2)", ["songs", "7"])`. }
+export procedure listen(self: ref Connection, channel: String): Err[PostgresError]
+    try self.executeScript("listen {try self.quoteIdentifier(channel)}")
+
+{ Listens to `channel` no more. }
+export procedure unlisten(self: ref Connection, channel: String): Err[PostgresError]
+    try self.executeScript("unlisten {try self.quoteIdentifier(channel)}")
+
+{ The messages that came since the last call, without waiting. To wait for one:
+  `wait([db.source()])` of `Sources`. }
+export unsafe function notifications(self: ref Connection): Result[List[Notification], PostgresError]
+    if pqConsumeInput(self.handle) = 0 then return Err(self.lastError())
+    var out: List[Notification] := []
+    while true do
+        let p := pqNotifies(self.handle)
+        if isNull(p) then return Ok(out)
+        let n := deref(p)
+        out.add(Notification(
+            channel: ofCString(n.relname),
+            payload: ofCString(n.extra),
+            process: Integer(n.be_pid),
+        ))
+        pqFreemem(cast[Pointer](p))
+
+{ Ready when the server has sent something, such as a message for `notifications`: for `wait` of `Sources`,
+  beside other things. A message that came with the answer to a statement is there already, so ask
+  `notifications` first. }
+export unsafe function source(self: ref Connection): Source
+    let socket := Integer(pqSocket(self.handle))
+    return if socket < 0 then nothing() else readable([socket])
+
+{ ------------------------------------------------------------------- tests }
+
+type
+    { A server of PostgreSQL for a test, with its files and its socket in a directory of its own. }
+    TestServer = resource record
+        directory: Path
+        control: Path
+
+procedure destroy(var self: TestServer)
+    _ := runForOutput(self.control, ["stop", "-D", self.data(), "-m", "immediate"])
+    _ := self.directory.removeTree()
+
+function data(self: TestServer): String
+    return self.directory.resolve("data").toString()
+
+{ The program `name` of the server, which isn't on the `PATH` on Debian. }
+function serverProgram(name: String): Option[Path]
+    if findProgram(name) is Some(p) then return Some(p)
+    for version := 30 downto 14 do
+        if findProgram("/usr/lib/postgresql/{version}/bin/{name}") is Some(p) then return Some(p)
+    return None
+
+{ A new server; none if this computer has no PostgreSQL. }
+function testServer(): Option[ref TestServer]
+    let maker := try serverProgram("initdb")
+    let control := try serverProgram("pg_ctl")
+    let server := new(TestServer(directory: tempDirectory().value(), control: control))
+    let made := run(
+        maker,
+        ["-D", server.data(), "-A", "trust", "-U", "test", "-E", "UTF8", "--no-sync"],
+        output: Some(path("/dev/null")),
+    )
+    assert made = Ok(0)
+    let log := server.directory.resolve("log").toString()
+    let settings := "-c listen_addresses='' -c fsync=off -k {server.directory}"
+    let started := run(
+        control,
+        ["start", "-D", server.data(), "-w", "-l", log, "-o", settings],
+        output: Some(path("/dev/null")),
+    )
+    assert started = Ok(0)
+    return Some(server)
+
+function place(self: ref TestServer): String
+    return "host={self.directory} user=test dbname=postgres"
+
+function connected(self: ref TestServer): ref Connection
+    return connect(self.place()).value()
+
+{ The value that the expression `sql` has. }
+function valueIn(self: ref Connection, sql: String, parameters: List[SqlValue] := []): SqlValue
+    return self.queryRow("select {sql}", parameters).value().value()[0]
+
+function array(items: List[SqlValue]): SqlArray
+    return SqlArray(items: items)
+
+{ The state of the error that `r` is; "none" if it is none. }
+function stateOf[T](r: Result[T, PostgresError]): String
+    return if r is Err(e) then e.state else "none"
+
+{ Sends `value` as a `kind`, and gets it back. }
+procedure roundTrip(self: ref Connection, kind: String, value: SqlValue)
+    let back := self.valueIn("$1::{kind}", [value])
+    assert back = value, "{kind}: {back} in place of {value}"
+
+test "every type goes in and comes out"
+    let server := if testServer() is Some(s) then s else return
+    let db := server.connected()
+    let bytes: List[Byte] := [0, 1, 92, 255]
+    let none: List[Byte] := []
+    let at := Instant.parse("2026-12-27T12:30:00.123456Z").value()
+    db.roundTrip("boolean", true)
+    db.roundTrip("smallint", -5)
+    db.roundTrip("bigint", -9223372036854775807)
+    db.roundTrip("real", 0.1)
+    db.roundTrip("double precision", 1.0e-300)
+    db.roundTrip("double precision", -1.0 / 0.0)
+    db.roundTrip("numeric", Decimal.parse("-12345678901234567890.120").value())
+    db.roundTrip("text", "ab'; drop table song; -- naïve ☃ 𝄞")
+    db.roundTrip("text", "")
+    db.roundTrip("bytea", bytes)
+    db.roundTrip("bytea", none)
+    db.roundTrip("timestamptz", at)
+    db.roundTrip("timestamp", LocalDateTime.parse("1999-01-02T03:04:05.5").value())
+    db.roundTrip("date", localDate(2024, month: 2, day: 29))
+    db.roundTrip("time", LocalTime.parse("23:59:59.999999").value())
+    db.roundTrip("integer[]", array([1, SqlNull, 3]))
+    db.roundTrip("integer[]", array([array([1, 2]), array([3, 4])]))
+    db.roundTrip("text[]", array(["a,b", "NULL", "", "q\"\\", SqlNull]))
+    db.roundTrip("timestamptz[]", array([at]))
+    db.roundTrip("bytea[]", array([bytes]))
+    db.roundTrip("uuid", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")
+    db.roundTrip("jsonb", "\{\"a\": [1, null]}")
+    db.roundTrip("integer", SqlNull)
+    { Whatever the form of dates and the time zone of the session. }
+    try db.executeScript("set timezone = 'Asia/Kolkata'")
+    assert db.valueIn("$1::timestamptz", [at]) = at
+    assert db.valueIn("'infinity'::date") = "infinity" and db.valueIn("'NaN'::numeric") = "NaN"
+    if db.valueIn("'NaN'::float8") is Real(x) then
+        assert x <> x
+    else
+        assert false, "no Real"
+
+test "rows, errors and statements"
+    let server := if testServer() is Some(s) then s else return
+    let db := server.connected()
+    try db.executeScript("""
+        create table song (id serial primary key, name text not null unique, year integer check (year > 1900));
+        insert into song (name, year) values ('One', 1991), ('Two', 1992);
+        """)
+    assert db.execute("insert into song (name) values ($1)", ["Three"]) = Ok(1)
+    assert db.execute("update song set year = 2000 where year < $1", [1995]) = Ok(2)
+    assert db.execute("create table empty ()") = Ok(0)
+    let rows := try db.query("select name, year from song order by id")
+    assert rows.length() = 3 and rows[0].columns = ["name", "year"]
+    assert rows[0]["name"] = "One" and rows[2][1].isNull()
+    assert db.queryRow("select 1 from song where name = $1", ["x"]) = Ok(None)
+    { An error tells what it is about, and the connection goes on. }
+    let double := if db.execute("insert into song (name) values ('One')") is Err(e) then e else return
+    assert double.state = "23505" and double.table = "song" and double.constraint = "song_name_key"
+    assert double.detail.contains("(One)") and not double.connectionLost
+    let wrong := if db.query("select nope from song") is Err(e) then e else return
+    assert wrong.state = "42703" and wrong.position = Some(8)
+    assert stateOf(db.execute("insert into song (name, year) values ('Old', 3)")) = "23514"
+    assert stateOf(db.execute("select 1; select 2")) = "42601"
+    assert stateOf(db.execute("select $1::integer", ["x"])) = "22P02"
+    assert stateOf(db.execute("select $1::integer")) = "08P01"
+    assert db.execute("") is Err(_)
+    assert db.execute("select $1", ["a\0b"]) is Err(_) and db.execute("select '\0'") is Err(_)
+    { A time limit of the server. }
+    try db.executeScript("set statement_timeout = 50")
+    assert stateOf(db.execute("select pg_sleep(5)")) = "57014"
+    try db.executeScript("set statement_timeout = 0")
+    { `COPY` is refused both ways, and the connection goes on. }
+    assert db.execute("copy song to stdout") is Err(_) and db.execute("copy song from stdin") is Err(_)
+    assert db.valueIn("count(*)", []) = 1
+    let find := try db.prepare("select id from song where name = $1")
+    for name, id in ["One": 1, "Two": 2] do
+        assert find.queryRow([name]).value().value()[0] = id
+    assert find.execute(["Three"]) = Ok(1) and stateOf(find.query([])) = "08P01"
+    assert db.prepare("selec 1") is Err(_)
+    assert db.quoteIdentifier("a \"b\"") = Ok("\"a \"\"b\"\"\"")
+
+{ Adds a song in a transaction that ends without `commit`. }
+procedure leaveOpen(self: ref Connection): Err[PostgresError]
+    let t := try self.begin()
+    _ := try self.execute("insert into song values ('left')")
+    assert t.going
+
+test "transactions"
+    let server := if testServer() is Some(s) then s else return
+    let db := server.connected()
+    try db.executeScript("create table song (name text primary key)")
+    let t := try db.begin(isolation: Some(Isolation.Serializable))
+    assert db.inTransaction() and db.valueIn("current_setting('transaction_isolation')") = "serializable"
+    _ := try db.execute("insert into song values ('kept')")
+    assert db.begin() is Err(_)
+    try t.commit()
+    assert not db.inTransaction() and t.commit() is Err(_)
+    try db.leaveOpen()
+    assert not db.inTransaction()
+    let r := try db.begin()
+    _ := try db.execute("insert into song values ('undone')")
+    try r.rollback()
+    { PostgreSQL answers a `commit` after an error with a rollback, and no error. }
+    let f := try db.begin()
+    _ := try db.execute("insert into song values ('lost')")
+    assert db.execute("insert into song values ('kept')") is Err(_)
+    assert stateOf(db.execute("select 1")) = "25P02"
+    assert stateOf(f.commit()) = "25P02" and not db.inTransaction()
+    let names := for row in try db.query("select name from song") do row[0]
+    assert names = ["kept"]
+
+test "messages, and a connection that is lost and made again"
+    let server := if testServer() is Some(s) then s else return
+    let db := server.connected()
+    let other := server.connected()
+    try db.listen("new songs")
+    assert db.notifications() = Ok([])
+    _ := try other.execute("select pg_notify($1, $2)", ["new songs", "7"])
+    assert wait([db.source().within(milliseconds: 5000), after(6000)]) = Ok([0])
+    let got := try db.notifications()
+    assert got.length() = 1 and got[0].channel = "new songs" and got[0].payload = "7"
+    try db.unlisten("new songs")
+    let process := db.valueIn("pg_backend_pid()")
+    _ := try other.execute("select pg_terminate_backend($1::integer)", [process])
+    let e := if db.execute("select 1") is Err(e) then e else return
+    assert e.connectionLost and db.isLost() and not db.inTransaction()
+    assert db.execute("select 1") is Err(_)
+    try db.reset()
+    assert db.execute("select 1") = Ok(1)
+
+{ How many statements that sleep the server runs. }
+function sleeping(self: ref Connection): SqlValue
+    return self.valueIn("count(*) from pg_stat_activity where query like 'select pg_sleep%' and state = 'active'")
+
+function sleepLong(place: String): String
+    let db := connect(place).value()
+    return stateOf(db.execute("select pg_sleep(60)"))
+
+{ Starts a job that waits for a long statement; the end of this routine asks it to stop, and waits for it. }
+procedure stopSleeper(self: ref Connection, place: String)
+    let work := jobs[String](atOnce: 1)
+    work.add(() => sleepLong(place))
+    while self.sleeping() <> 1 do
+        _ := wait([after(5)])
+
+test "a job that is asked to stop stops its statement"
+    let server := if testServer() is Some(s) then s else return
+    let db := server.connected()
+    let start := monotonicMilliseconds()
+    db.stopSleeper(server.place())
+    while db.sleeping() <> 0 do
+        _ := wait([after(5)])
+    assert monotonicMilliseconds() - start < 30000
+
+test "arrays are read, and written so that they can be read again"
+    assert valueOf("\{1,NULL,-3}", 1007) = array([1, SqlNull, -3])
+    assert valueOf("[0:1]=\{\{t,f},\{f,NULL}}", 1000) = array([array([true, false]), array([false, SqlNull])])
+    assert valueOf("\{}", 1009) = array([])
+    let texts := array(["a,b", "NULL", "", "q\"\\\{}", SqlNull, "é"])
+    assert valueOf(texts.sqlText().value(), 1009) = texts
+    for bad in ["\{", "\{1", "\{\"a", "\{1}x", "\{\\", "x", "", "[1:2]"] do
+        assert valueOf(bad, 1007) = bad
+
+test "what Pasthon's types don't have stays a text"
+    assert valueOf("infinity", TimestamptzType) = "infinity" and valueOf("NaN", NumericType) = "NaN"
+    assert valueOf("0044-03-15 BC", DateType) = "0044-03-15 BC"
+    assert valueOf("Infinity", 701) = 1.0 / 0.0
+
+test "a server that isn't there"
+    let e := case connect("host=/nonexistent user=x") of
+        Ok(_): PostgresError(state: "", message: "")
+        Err(e): e
+    assert e.connectionLost and e.state = "" and e.message.contains("/nonexistent")
