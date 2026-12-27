@@ -1,8 +1,7 @@
 unit Md4c
 
 { Markdown as a tree, read by md4c (`libmd4c.so.0`, CommonMark 0.30): `parse` gives a
-  document's blocks, and `toPango` gives them as Pango markup for a label
-  (`Gtk::markupLabel`). `Flavor.GitHub` adds GitHub's tables, strikethrough, task lists and
+  document's blocks. `Flavor.GitHub` adds GitHub's tables, strikethrough, task lists and
   links without `<>` (`www.`, `https://…`, addresses), as GitHub and marked read them.
   Raw HTML is kept as it was written, as `Html` and `HtmlBlock`.
 
@@ -476,87 +475,6 @@ function plainOf(self: Inline): String
         HardBreak(_): "\n"
         SoftBreak(_): " "
 
-{ -------------------------------------------------------------------- to Pango }
-
-{ `self` as Pango markup for a label: headings larger and bold, emphasis in italics,
-  strong emphasis in bold, strikethrough struck through, code in a fixed-width font,
-  links as `<a href>` (which `Gtk::markupLabel` makes clickable), images by their
-  description, list items after a bullet, their number or a ballot box, indented by
-  their depth, block quotes in italics, a table's rows as lines with its cells between
-  bars, its head in bold, a line for a thematic break, and HTML as it was written. Text is
-  escaped. }
-export function toPango(self: List[Block]): String
-    return self.pangoBlocks(depth: 0, tight: false)
-
-function pangoBlocks(self: List[Block], depth: Integer, tight: Boolean): String
-    let parts := for b in self do b.pangoBlock(depth: depth)
-    return parts.join(separator: if tight then "\n" else "\n\n")
-
-function pangoBlock(self: Block, depth: Integer): String
-    return case self of
-        Paragraph(xs): xs.pangoInlines()
-        Heading(h): "<span size=\"{headingSize(h.level)}\" weight=\"bold\">{h.inlines.pangoInlines()}</span>"
-        CodeBlock(c): "<tt>{escape(c.text.withoutLastBreak())}</tt>"
-        HtmlBlock(t): escape(t.withoutLastBreak())
-        BlockQuote(bs): "<i>{bs.pangoBlocks(depth: depth, tight: false)}</i>"
-        ListBlock(l): l.pangoList(depth: depth)
-        ThematicBreak(_): "\u{2500}".repeated(count: 20)
-        Table(t): t.pangoTable()
-
-function headingSize(level: Integer): String
-    return if level = 1 then "x-large" else if level = 2 then "large" else "medium"
-
-function pangoList(self: ListBlock, depth: Integer): String
-    var items: List[String] := []
-    let indent := "\u{2003}".repeated(count: depth)
-    var number := self.start
-    for item in self.items do
-        var marker := if self.ordered then "{number}." else "\u{2022}"
-        if item.task is Some(done) then
-            marker := if done then "\u{2611}" else "\u{2610}"
-        number := number + 1
-        items.add(
-            "{indent}{marker} {item.blocks.pangoBlocks(depth: depth + 1, tight: self.tight)}",
-        )
-    return items.join(separator: if self.tight then "\n" else "\n\n")
-
-function pangoTable(self: Table): String
-    var lines: List[String] := ["<b>{pangoRow(self.head)}</b>"]
-    for row in self.rows do
-        lines.add(pangoRow(row))
-    return lines.join(separator: "\n")
-
-function pangoRow(cells: List[List[Inline]]): String
-    let parts := for cell in cells do cell.pangoInlines()
-    return parts.join(separator: " \u{2502} ")
-
-function withoutLastBreak(self: String): String
-    return if self.endsWith("\n") then self.slice(0, stop: self.byteLength() - 1) else self
-
-function pangoInlines(self: List[Inline]): String
-    let parts := for x in self do x.pangoInline()
-    return parts.join()
-
-function pangoInline(self: Inline): String
-    return case self of
-        Text(t): escape(t)
-        CodeSpan(t): "<tt>{escape(t)}</tt>"
-        Emphasis(cs): "<i>{cs.pangoInlines()}</i>"
-        Strong(cs): "<b>{cs.pangoInlines()}</b>"
-        Strikethrough(cs): "<s>{cs.pangoInlines()}</s>"
-        Link(l): "<a href=\"{escape(l.destination)}\">{l.children.pangoInlines()}</a>"
-        Image(i): escape(i.description)
-        Html(t): escape(t)
-        HardBreak(_): "\n"
-        SoftBreak(_): " "
-
-{ `text` with the characters that mean something in markup as entities. }
-function escape(text: String): String
-    for pair in [["&", "&amp;"], ["<", "&lt;"], [">", "&gt;"], ["\"", "&quot;"]] do
-        if text.contains(pair[0]) then
-            text := text.replace(pair[0], replacement: pair[1])
-    return text
-
 test "blocks and inlines"
     let doc := parse("""
         # Title
@@ -640,27 +558,3 @@ test "GitHub's tables, strikethrough, task lists and bare links"
     else
         assert false
     assert parse(text)[0] is Paragraph(_)  { CommonMark has no tables }
-
-test "Pango markup"
-    let doc := parse("""
-        ## Fix <this>
-
-        A **way** has no `name`; see [the wiki](https://wiki.osm.org/Key:name).
-
-        - one
-        - two
-          1. sub
-
-        <div>raw</div>
-        """)
-    assert doc.toPango() = """
-        <span size="large" weight="bold">Fix &lt;this&gt;</span>
-
-        A <b>way</b> has no <tt>name</tt>; see <a href="https://wiki.osm.org/Key:name">the wiki</a>.
-
-        • one
-        • two
-        \u{2003}1. sub
-
-        &lt;div&gt;raw&lt;/div&gt;
-        """

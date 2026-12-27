@@ -248,7 +248,7 @@ unsafe function fileSurface(
   If the last reference goes without it, the file is completed all the same, but nobody hears of
   an error. An `Err` if the file can't be made, or the size isn't above 0.
 
-  A page has no pixels, so `pixel`, `blur`, `filterColors` and `writePng` panic on it, and so does
+  A page has no pixels, so `pixel`, `pixels` and `writePng` panic on it, and so does
   `present` of `Gtk`. An `Image` drawn on it keeps its own pixels, and so does a `surface` or
   `sprite`, whatever size they are drawn at. }
 export unsafe function createPdf(path: Path, width, height: Real): Result[ref Surface, String]
@@ -337,6 +337,18 @@ export function image(width, height: Integer): ref Image
     let w := max(width, 1)
     let h := max(height, 1)
     return new(Image(handle: created(0, w, h), width: w, height: h))
+
+{ The pixels of a picture as they are now, also those of something drawn on it: `image(s.pixels())` is a copy
+  that can be drawn, and a program that computes with colours takes them here and gives them back so. }
+export unsafe function pixels(self: ref Surface): Pixels
+    self.needPixels("pixels")
+    cairoSurfaceFlush(self.handle)
+    let w := Integer(cairoImageSurfaceGetWidth(self.handle))
+    let h := Integer(cairoImageSurfaceGetHeight(self.handle))
+    let data := cairoImageSurfaceGetData(self.handle)
+    let stride := Integer(cairoImageSurfaceGetStride(self.handle))
+    let bytes := for y := 0 to h - 1, i := 0 to w * 4 - 1 do deref(data + y * stride + i)
+    return Pixels(width: w, height: h, bytes: bytes)
 
 { An image of `pixels`, whose `bytes` must be as many as its size asks for. }
 export unsafe function image(pixels: Pixels): ref Image
@@ -457,120 +469,6 @@ export unsafe function pixel(self: ref Surface, x, y: Integer): Integer
     let row := cairoImageSurfaceGetData(self.handle) + y * Integer(cairoImageSurfaceGetStride(self.handle))
     let p := row + x * 4
     return Integer(deref(p + 2)) * 65536 + Integer(deref(p + 1)) * 256 + Integer(deref(p))
-
-function channel(x: Real): Real
-    return if x < 0.0 then 0.0 else if x > 1.0 then 1.0 else x
-
-{ Changes the colours of everything drawn on the surface as the CSS filters
-  `brightness(b) contrast(c) saturate(s)` do, in that order, then `invert(1)` if asked
-  (as a browser filters an image). 1, 1, 1 and no invert change nothing. }
-export unsafe procedure filterColors(
-    self: ref Surface,
-    brightness,
-    contrast,
-    saturation: Real,
-    invert: Boolean := false,
-)
-    self.needPixels("filterColors")
-    if brightness = 1.0 and contrast = 1.0 and saturation = 1.0 and not invert then
-        return
-    cairoSurfaceFlush(self.handle)
-    let data := cairoImageSurfaceGetData(self.handle)
-    let stride := Integer(cairoImageSurfaceGetStride(self.handle))
-    let w := Integer(cairoImageSurfaceGetWidth(self.handle))
-    let h := Integer(cairoImageSurfaceGetHeight(self.handle))
-    { saturate's matrix (Filter Effects, feColorMatrix type="saturate") }
-    let sat := saturation
-    for y := 0 to h - 1 do
-        let row := data + y * stride
-        for x := 0 to w - 1 do
-            let p := row + x * 4
-            let a := Integer(deref(p + 3))
-            if a = 0 then
-                continue
-            let alpha := Real(a) / 255.0
-            { the bytes are blue, green, red, alpha, with premultiplied alpha }
-            var r := Real(Integer(deref(p + 2))) / 255.0 / alpha
-            var g := Real(Integer(deref(p + 1))) / 255.0 / alpha
-            var b := Real(Integer(deref(p))) / 255.0 / alpha
-            r := channel(r * brightness)
-            g := channel(g * brightness)
-            b := channel(b * brightness)
-            r := channel((r - 0.5) * contrast + 0.5)
-            g := channel((g - 0.5) * contrast + 0.5)
-            b := channel((b - 0.5) * contrast + 0.5)
-            let r2 := channel(
-                (0.213 + 0.787 * sat) * r + (0.715 - 0.715 * sat) * g + (0.072 - 0.072 * sat) * b,
-            )
-            let g2 := channel(
-                (0.213 - 0.213 * sat) * r + (0.715 + 0.285 * sat) * g + (0.072 - 0.072 * sat) * b,
-            )
-            let b2 := channel(
-                (0.213 - 0.213 * sat) * r + (0.715 - 0.715 * sat) * g + (0.072 + 0.928 * sat) * b,
-            )
-            r := if invert then 1.0 - r2 else r2
-            g := if invert then 1.0 - g2 else g2
-            b := if invert then 1.0 - b2 else b2
-            deref(p + 2) := Byte(round(r * alpha * 255.0))
-            deref(p + 1) := Byte(round(g * alpha * 255.0))
-            deref(p) := Byte(round(b * alpha * 255.0))
-    cairoSurfaceMarkDirty(self.handle)
-
-{ One box blur of `radius` pixels along a line of `n` pixels of the image at `data`,
-  the first at byte `start` and each `step` bytes from the last: all four bytes of a
-  pixel at once, `line` holding the line's bytes as they were. Edges repeat. }
-unsafe procedure boxLine(data: Ptr[Byte], var line: List[Integer], start, n, step, radius: Integer)
-    for i := 0 to n - 1 do
-        let p := data + start + i * step
-        line[i * 4] := Integer(deref(p))
-        line[i * 4 + 1] := Integer(deref(p + 1))
-        line[i * 4 + 2] := Integer(deref(p + 2))
-        line[i * 4 + 3] := Integer(deref(p + 3))
-    let width := 2 * radius + 1
-    let last := (n - 1) * 4
-    for c := 0 to 3 do
-        var sum := 0
-        for i := -radius to radius do
-            let k := if i < 0 then 0 else if i > n - 1 then n - 1 else i
-            sum := sum + line[k * 4 + c]
-        var p := data + start + c
-        for i := 0 to n - 1 do
-            deref(p) := Byte((sum + radius) div width)
-            p := p + step
-            let out := c + (i - radius) * 4
-            let next := c + (i + radius + 1) * 4
-            sum := sum + line[
-                if next > last + c then last + c else next,
-            ] - line[if out < c then c else out]
-
-{ The CSS filter `blur(sigma)`: a Gaussian blur of standard deviation `sigma` (in the
-  surface's units), as three box blurs. Edges repeat their pixels. }
-export unsafe procedure blur(self: ref Surface, sigma: Real)
-    self.needPixels("blur")
-    let d := sigma * Real(self.scale)
-    if d <= 0.0 then
-        return
-    { the box size of the Filter Effects spec, `floor(d * 3 * sqrt(2 * pi) / 4 + 0.5)` }
-    let size := max(1, floor(d * 3.0 * sqrt(2.0 * Pi) / 4.0 + 0.5))
-    let radius := size div 2
-    if radius = 0 then
-        return
-    cairoSurfaceFlush(self.handle)
-    let data := cairoImageSurfaceGetData(self.handle)
-    let stride := Integer(cairoImageSurfaceGetStride(self.handle))
-    let w := Integer(cairoImageSurfaceGetWidth(self.handle))
-    let h := Integer(cairoImageSurfaceGetHeight(self.handle))
-    var line: List[Integer] := []
-    while line.length() < max(w, h) * 4 do
-        line.add(0)
-    var passes := 0
-    while passes < 3 do
-        inc(var passes)
-        for y := 0 to h - 1 do
-            boxLine(data, var line, start: y * stride, n: w, step: 4, radius: radius)
-        for x := 0 to w - 1 do
-            boxLine(data, var line, start: x * 4, n: h, step: stride, radius: radius)
-    cairoSurfaceMarkDirty(self.handle)
 
 { Writes the surface to the PNG file `path`. }
 export procedure writePng(self: ref Surface, path: Path): Err[String]
@@ -780,71 +678,10 @@ export procedure textPath(self: ref Surface, x, y: Real, text: String)
     cairoMoveTo(self.cr(), x, y)
     cairoTextPath(self.cr(), text.toCString())
 
-{ Adds the outlines of the letters of `text` to the current path, written along the
-  line through the points (`xs[i]`, `ys[i]`), as SVG's `<textPath>` writes a name along
-  a road. The first letter's left edge is `startOffset` along the line; each letter
-  stands on the line with the middle of its advance at its distance along it, turned
-  with the segment there, and moved `dy` along its own downward direction (towards the
-  bottom of the letters, across the line), as SVG's `dy` moves it. A letter whose middle
-  falls before the line's start or past its end is left out, as SVG leaves it out. The
-  caller strokes or fills. }
-export unsafe procedure textAlongPath(
-    self: ref Surface,
-    xs,
-    ys: List[Real],
-    text: String,
-    startOffset: Real,
-    dy: Real := 0.0,
-)
-    requires xs.length() = ys.length()
-    { the distance along the line at each point }
-    var at: List[Real] := [0.0]
-    for i := 1 to xs.length() - 1 do
-        at.add(at[i - 1] + hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]))
-    let total := if at.length() > 1 then at[at.length() - 1] else 0.0
-    var segment := 1
-    for c in text do
-        let letter := "{c}"
-        var e := TextExtents(
-            xBearing: 0.0,
-            yBearing: 0.0,
-            width: 0.0,
-            height: 0.0,
-            xAdvance: 0.0,
-            yAdvance: 0.0,
-        )
-        cairoTextExtents(self.cr(), letter.toCString(), addr(var e))
-        let middle := startOffset + e.xAdvance / 2.0
-        startOffset := startOffset + e.xAdvance  { now where the next letter starts }
-        if at.length() > 1 and middle >= 0.0 and middle <= total then
-            { the segment that holds `middle`: letters go forward along the line }
-            while segment < at.length() - 1 and at[segment] < middle do
-                segment := segment + 1
-            let dx := xs[segment] - xs[segment - 1]
-            let rise := ys[segment] - ys[segment - 1]
-            let run := at[segment] - at[segment - 1]
-            let t := if run > 0.0 then (middle - at[segment - 1]) / run else 0.0
-            cairoSave(self.cr())
-            cairoTranslate(self.cr(), xs[segment - 1] + t * dx, ys[segment - 1] + t * rise)
-            cairoRotate(self.cr(), atan2(rise, dx))
-            cairoMoveTo(self.cr(), -e.xAdvance / 2.0, dy)
-            cairoTextPath(self.cr(), letter.toCString())
-            cairoRestore(self.cr())
-
 { Draws `text` with its baseline starting at (`x`, `y`). }
 export procedure drawText(self: ref Surface, x, y: Real, text: String)
     cairoMoveTo(self.cr(), x, y)
     cairoShowText(self.cr(), text.toCString())
-
-{ Draws `text` in color `rgb` with an outline of color `halo` around the letters. }
-export procedure drawHaloText(self: ref Surface, x, y: Real, text: String, rgb: Integer, halo: Integer)
-    cairoMoveTo(self.cr(), x, y)
-    cairoTextPath(self.cr(), text.toCString())
-    self.setColor(halo, alpha: 0.9)
-    cairoSetLineWidth(self.cr(), 3.0)
-    cairoStrokePreserve(self.cr())
-    self.setColor(rgb)
-    cairoFill(self.cr())
 
 { Draws `image` scaled into the rectangle; nothing if it is empty. }
 export procedure drawImage(self: ref Surface, image: ref Image, x, y, w, h: Real, alpha: Real := 1.0)
@@ -1015,32 +852,19 @@ test "after a group, paint is what it was before it"
     s.fill()
     assert s.pixel(0, y: 0) = $CC0000 and s.pixel(3, y: 0) = $0000CC
 
-test "filterColors works as the CSS filters"
-    let s := surface(2, 1, scale: 1)
-    s.paint($804020)
-    s.filterColors(2.0, contrast: 1.0, saturation: 1.0)
-    assert s.pixel(0, y: 0) = $FF8040
-    s.paint($804020)
-    s.filterColors(1.0, contrast: 1.0, saturation: 0.0)
-    let grey := s.pixel(1, y: 0)
-    assert grey div 65536 = (grey div 256) mod 256 and grey mod 256 = (grey div 256) mod 256
-    s.paint($000000)
-    s.filterColors(1.0, contrast: 1.0, saturation: 1.0, invert: true)
-    assert s.pixel(0, y: 0) = $FFFFFF
-
-test "blur spreads a dot and keeps its sum; overlay darkens dark and lightens light"
-    let s := surface(21, 21, scale: 1)
-    s.paint($000000)
-    s.setColor($FFFFFF)
-    s.moveTo(10.0, y: 10.0)
-    s.lineTo(11.0, y: 10.0)
-    s.lineTo(11.0, y: 11.0)
-    s.lineTo(10.0, y: 11.0)
+test "the pixels of a picture make the same picture"
+    let s := sprite(3, 2, scale: 2)
+    s.setColor($3366CC)
+    s.rectangle(1.0, y: 0.0, w: 1.0, h: 1.0)
     s.fill()
-    s.blur(2.0)
-    let centre := s.pixel(10, y: 10) mod 256
-    let near := s.pixel(12, y: 10) mod 256
-    assert centre < 255 and near > 0 and near < centre and s.pixel(0, y: 0) = 0
+    let p := s.pixels()
+    assert p.width = 6 and p.height = 4 and p.bytes.length() = 96
+    assert p.bytes.slice(8, stop: 12) = [$CC, $66, $33, $FF] and p.bytes.slice(0, stop: 4) = [0, 0, 0, 0]
+    let t := sprite(3, 2, scale: 2)
+    t.drawImage(image(p), x: 0.0, y: 0.0, w: 3.0, h: 2.0)
+    assert t.pixels() = p
+
+test "overlay darkens dark and lightens light"
     let base := surface(2, 1, scale: 1)
     base.paint($404040)
     let top := surface(2, 1, scale: 1)
@@ -1075,7 +899,7 @@ function solidWith(dashes: List[Real]): Boolean
     assert s.pixel(1, y: 2) = $000000
     return s.pixel(5, y: 2) = $000000
 
-test "text as a path, the font's extents, and text along a line"
+test "text as a path, and the font's extents"
     let s := surface(120, 40, scale: 1)
     s.paint($FFFFFF)
     s.setColor($000000)
@@ -1085,37 +909,6 @@ test "text as a path, the font's extents, and text along a line"
     s.textPath(2.0, y: 30.0, text: "H")
     s.fill()
     assert s.inked(0, y: 10, w: 20, h: 20) and not s.inked(30, y: 0, w: 90, h: 40)
-    { down a vertical line at x 60: the letters lie along it, turned }
-    let v := surface(120, 120, scale: 1)
-    v.paint($FFFFFF)
-    v.setColor($000000)
-    v.setFont(16.0)
-    v.textAlongPath([60.0, 60.0, 60.0], ys: [0.0, 50.0, 120.0], text: "HHHH", startOffset: 10.0)
-    v.fill()
-    assert v.inked(40, y: 10, w: 40, h: 40) and not v.inked(0, y: 0, w: 35, h: 120)
-    assert not v.inked(85, y: 0, w: 35, h: 120)
-    { dy moves the letters across the line, towards their bottoms: here to the left }
-    let moved := surface(120, 120, scale: 1)
-    moved.paint($FFFFFF)
-    moved.setColor($000000)
-    moved.setFont(16.0)
-    moved.textAlongPath(
-        [60.0, 60.0, 60.0],
-        ys: [0.0, 50.0, 120.0],
-        text: "HHHH",
-        startOffset: 10.0,
-        dy: 30.0,
-    )
-    moved.fill()
-    assert moved.inked(25, y: 10, w: 20, h: 40) and not moved.inked(55, y: 0, w: 65, h: 120)
-    { a line too short for the text keeps only the letters whose middle is on it }
-    let short := surface(120, 40, scale: 1)
-    short.paint($FFFFFF)
-    short.setColor($000000)
-    short.setFont(16.0)
-    short.textAlongPath([0.0, 20.0], ys: [30.0, 30.0], text: "HHHHHH", startOffset: 0.0)
-    short.fill()
-    assert short.inked(0, y: 10, w: 25, h: 25) and not short.inked(40, y: 0, w: 80, h: 40)
 
 { Whether any pixel in the rectangle isn't white. }
 function inked(self: ref Surface, x, y, w, h: Integer): Boolean

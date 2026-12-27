@@ -2248,33 +2248,20 @@ types and expressions in two. The review of the architecture, which the user wan
 
 ### #524 The wrappers of C libraries have what the C library has, and no more
 
-lib · cleanup · filed 2026-12-27, from #523
+lib · cleanup · waits for the user's decision on the doubtful ones · filed 2026-12-27, from #523
 
-The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it is in docs/spec.md §14.1. Proposed by Claude from it, not decided yet:
+The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it is in docs/spec.md §14.1. An agent read all wrappers in lib/ for what breaks it.
 
-- **`completingEntry` of `Gtk`** (#127, #187, #467) is a widget of our own, after iD's `combobox.js`. GTK's own is `GtkEntryCompletion`. With #523 did can have
-  it in its own code: it makes one in one place only, `src/ui/UiCombobox.pst`.
-- **The placeholder of a `textArea`** (#186): GTK 3 has none, so `Gtk` lays a label over the text and shows and hides it. That of an `entry` is GTK's and stays.
-- **`overlay` and `setHole`** (#130) are made of what GTK has (`GtkOverlay`, a canvas, an input shape), but tied into one thing for iD's walkthrough: always over the whole window, hidden at
-  first, with one hole. In place of them: `GtkOverlay` as a container for any widget, and the input shape of a widget. The modal window and `bounds`, of the same issue, are
-  GTK's and stay.
+**Done 2026-12-27.** The user decided: "proactively donate code to the projects depending on the code we will cut, then cut it. They will figure it out."
 
-The container also lets did make the placeholder, with an event for the focus that comes and goes. Taking these out breaks did, so the parts come first, and the old routines go when did has
-moved, with a migration note.
-
-**Scanned 2026-12-27**, at the user's request, by an agent that read all wrappers in lib/. What breaks the rule besides the three above; nothing
-is decided. The uses are those in did; of the other programs only dungeonvillage has any, `drawHaloText` in 12 places and `windowKeys` in one:
-
-| Routine | What the C library doesn't have | Uses in did | Proposed |
-|---|---|---|---|
-| `toPango` of `Gumbo` and `Md4c` | HTML and Markdown as Pango markup, with our choice of tags, sizes and bullets (#172, #136) | 8 | one library of its own for both |
-| `filterColors` and `blur` of `Cairo` | CSS's filters, computed for each pixel in Pasthon | 6 | to did, or a library for pictures; first the `Pixels` of a `Surface`, which cairo gives |
-| `textAlongPath`, `drawHaloText` of `Cairo` | the text path of SVG (#121), and text with a fixed outline | 3 | to the programs, which can make both now; two of them use `drawHaloText`, so perhaps a library of its own |
-| `setMaxLength` for a `textArea` | cutting the text after each change (#170); GTK has it for an entry only | 1 | to did, with the `Change` and `selection` of #523 |
-| `Row`, `Badge` of `listBox`, and `badgeLabel` | one fixed design of a row | 9 | a `listBox` that takes any widget as a row; the design to did |
-| `rowPointer` of `Gtk` | pointer events with the row of a column (#134) | 0 | out |
-| `parseWkt`, `toWkt` of `Geos` | a reader and writer of WKT of our own, where GEOS has both; the reader drops other geometries without a word | 2 | a `Geometry` that GEOS reads and writes, for `union`, `difference` and `area` too |
-| `union`, `difference`, `area` of `Geos` | nothing, but each first repairs what it gets (`GEOSMakeValid`), which GEOS keeps apart | 1 | `makeValid` of its own, in the same change |
+- Out of `Gtk`: `completingEntry` (#127, #187, #467), the fixed rows and badges of `listBox`, `overlay(window)` with `setHole` (#130), the placeholder (#186) and the length limit (#170) of a `textArea`, and `rowPointer` (#134). In: a `listBox`
+  that takes any widget as a row, `overlay(content)` with `putOver`, `setInputShape`, `trackFocus`, `frame`, `maxHeight` of a `scroller`, and a `Click` of an `entry`.
+- Out of `Cairo`: `filterColors`, `blur`, `textAlongPath` (#121) and `drawHaloText`. In: `s.pixels()`.
+- Out of `Gumbo` and `Md4c`: `toPango` (#172, #136).
+- `Geos` has a `Geometry` of GEOS itself, made of coordinates or read from WKT, in place of a reader and writer of our own; `makeValid` is a call of its own.
+- The old code, made of what the libraries offer, is in `donated/` of did (nine units) and dungeonvillage (one), each with a README. It isn't committed there. In a scratch copy of did with all of it put in, its unit tests of the changed
+  files pass and its edit script gives what is expected. Real clicks weren't tried: the hole of the curtain, and a click in the list of a combobox.
+- docs/renames-v0.23.md says what goes and what there is in its place.
 
 Doubtful, to look at one by one:
 

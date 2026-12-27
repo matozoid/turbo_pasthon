@@ -331,7 +331,7 @@ our bindings and that test are all there is. Not tried: libsecret and GeoClue, w
 | `Sqlite` | A `Database` is a `ref`, so it stays in its thread. Two threads each open one. |
 | `Gexiv2` | `gexiv2_initialize` must have run before a second thread uses it: it is a constant, which is built once for all threads. |
 | `LibXml2` | Its place for errors is per thread. |
-| `Geos` | Uses the reentrant calls, with a context per call. |
+| `Geos` | Uses the reentrant calls, with a context for each geometry that is read or made. |
 | `Icu` | Any thread: `u_init` isn't needed for that (`uclean.h`). Each call opens what it uses. |
 | `Pcre2` | Has no state of its own (`pcre2api`). A `Regex` is a `ref`, so a constant one is compiled in each thread. |
 | `LibArchive` | Any thread. Its names need the locale `C.UTF-8`, which `setlocale` gave to all threads: now `uselocale`, for its own. |

@@ -6668,10 +6668,10 @@ while running do
 
 | To | There are |
 |---|---|
-| put widgets together | `column`, `row`, `scroller`, `split`, `expander`, `board`, `overlay`, `popover`, `put`, `clear`, `remove` |
-| show | `label`, `markupLabel`, `badgeLabel`, `image`, `animation`, `spinner`, `separator`, `canvas` |
+| put widgets together | `column`, `row`, `scroller`, `split`, `expander`, `board`, `overlay`, `frame`, `popover`, `put`, `putOver`, `clear`, `remove` |
+| show | `label`, `markupLabel`, `image`, `animation`, `spinner`, `separator`, `canvas` |
 | let the user choose | `button`, `iconButton`, `imageButton`, `toggle`, `iconToggle`, `checkBox`, `radios`, `choice`, `combo`, `listBox`, `slider`, `calendar`, `colorButton`, `linkButton`, `iconLink`, `imageLink` |
-| let the user type | `entry`, `searchEntry`, `completingEntry`, `textArea` |
+| let the user type | `entry`, `searchEntry`, `textArea` |
 | ask | `message`, `confirm`, `ask`, `askText`, `openDialog`, `saveDialog`, `dialogWindow`, `menu`, `popoverButton` |
 | change a widget | `setText`, `setMarkup`, `setActive` (`isActive`), `setSpinning`, `setVisible`, `setEnabled`, `setTooltip`, `setSize`, `setBackground`, `setTint`, `setOpacity`, `setMixed`, `setCursor`, ... |
 | use icons of your own | `addIconPath(directory)`: each file in it by its name, `x-symbolic.svg` in the colour of the text |
@@ -6687,8 +6687,14 @@ All are called on the `ref Ui`. The fine points:
   window grows. `ui.bounds(widget, window)` says where a widget, or a menu, is. A `split` has a
   handle that can be dragged, which gives a `Change` with the position as `index`, or
   `DoubleClick`; `position` and `setPosition` read and set it. `scroller` takes a `height` that
-  can be `None`, `fixedWidth`, and `wholeHeight` for one that is as high as what is in it and doesn't scroll down. An `overlay` is a canvas over the whole window that takes
-  all input but in its hole (`setHole`).
+  can be `None`, `fixedWidth`, `wholeHeight` for one that is as high as what is in it and doesn't scroll down, and `maxHeight` for one that is so up to
+  a height.
+- *One over another.* `ui.overlay(content)` holds a widget, and `ui.putOver(overlay, child, passThrough)` lays others over it, as big as the first: a
+  canvas that darkens it, or a label. With `passThrough` the pointer's input goes on to what is under `child` where that doesn't take it, and
+  `setInputShape(canvas, parts)` says which parts of a canvas do.
+- *A list.* `ui.listBox()` is empty, and `put` adds any widget as a row. Choosing one gives a `Row` with its `index`; `setActivatable(list, index, false)` prevents that for
+  one row. A `listBox(selection: true)` has a selected row as well (`selectRow`, `selectedRow`), and gives a `Change` when the user selects another. `remove` of the widget
+  takes its row away.
 - *A popover.* `ui.popover(at, content, takesFocus)` makes a small window that hangs under a widget, for `open` and `close`
   (`isOpen`). It gives `Closed`. With `takesFocus` false the focus stays where it is, as for suggestions under a text that is
   being typed; `setFocusable(list, false)` keeps a click in it from taking the focus too.
@@ -6702,19 +6708,15 @@ All are called on the `ref Ui`. The fine points:
   `image(pixels)` of `Cairo` an `Image` of them, in the main thread.
 - *Choosing.* Of a `choice` and `radios`, a choice gives a `Commit` with its `index`
   (`selected`, `setSelected`). The list of a `choice` or `combo` gives `Opened`, `Highlight`
-  and `Closed` (`isOpen`), and Escape in a `combo` or `completingEntry` gives `Cancel`, after
+  and `Closed` (`isOpen`), and Escape in a `combo` gives `Cancel`, after
   the `Closed` of an open list. The close of a menu gives `Closed` too. `setMixed` makes a
   toggle or check box neither on nor off. A `calendar` gives `Change` for a day, also one in
   the month before or after, `Browse` for another month or year, and `Commit` for a double
   click (`calendarDate`, `setCalendarDate`).
-- *Typing.* The program fills the list of a `completingEntry` with
-  `ui.setSuggestions(widget, options, complete, open)`, which opens it unless `open` is false. A
-  click in the entry gives a `Click`, to offer all options on. The arrow keys and the pointer give
-  `Highlight`, and Enter, Tab or a click a `Commit` with its `index` (`highlighted`,
-  `suggestionsOpen`). A `placeholder` is shown while a text is empty (`setPlaceholder`), and
-  `setMaxLength` limits it. `hasSelectedText(window)` is whether the focus has a selection.
-  `selection` and `setSelection` read and set the cursor and what is selected, in characters. A `textArea` gives a `Change` as an entry
-  does, and a `Click`.
+- *Typing.* An `entry` and a `textArea` give a `Change` when the user types, a `Commit` when they are done, and a `Click`. An entry or `combo` shows its `placeholder` while it is empty
+  (`setPlaceholder`), and `setMaxLength` limits it; GTK has neither for a `textArea`. `trackFocus(widget)` gives `FocusIn` and `FocusOut`. A list of
+  suggestions is made of an `entry`, a `popover` and a `listBox`, with `entryKeys` and `blockKeys` for the arrow keys. `hasSelectedText(window)` is whether the focus has a selection.
+  `selection` and `setSelection` read and set the cursor and what is selected, in characters.
 - *Keys.* `entryKeys` gives the keys typed in an entry or a `textArea`, `blockKeys(widget, keys)` keeps keys
   from it (`AllKeys` for all). `windowKeys(window)` gives those that the focus leaves alone,
   though none while a text has the focus, and `dropFocus(window)` takes the focus away. A
@@ -6723,16 +6725,14 @@ All are called on the `ref Ui`. The fine points:
 - *Pointer and touch.* An event has a `pointerType` (`Mouse`, `Touch` or `Pen`) and a
   `pointerId`, as in the DOM: 1 is the mouse, 2 a pen, and from 3 on each touch has its own
   while it lasts. A canvas gives each touch as `MouseDown`, `MouseMove`, `MouseUp` or
-  `MouseCancel`, and `LongPress` and `Pinch`. `rowPointer(column)` gives pointer events with
-  the row as `index`, to drag rows. `scrollEvents(scroller, block)` gives `Scroll`, and with
+  `MouseCancel`, and `LongPress` and `Pinch`. `scrollEvents(scroller, block)` gives `Scroll`, and with
   `block` the wheel doesn't scroll. `acceptFileDrops` gives `FileDrop`, with the paths in
   `files`.
 - *Markup.* `markupLabel(markup, openLinks)` shows Pango markup, and what GTK can't read as
   plain text. With `openLinks` false a link gives a `Link` event, with its address in `text`.
   `s.markupEscape()` makes plain text safe for it.
 - *Colours* are `$RRGGBB`; `setBackground` and `setTint` take an `Option`, and that of
-  `setTint` is `$RRGGBBAA`, laid over the colours of the theme. Rows of a `listBox` can have
-  `badges` and a `tooltip`.
+  `setTint` is `$RRGGBBAA`, laid over the colours of the theme.
 - *Dialogs* for files take `FileFilter`s and give an `Option[Path]`, `None` if the user
   cancels. A `dialogWindow` keeps the user from the window behind it, and Escape gives its
   `Quit`.
@@ -6774,18 +6774,16 @@ try s.writePng(path("dot.png"))
   try pdf.finish()
   ```
 
-  A page has no pixels: `pixel`, `blur`, `filterColors`, `writePng` and `present` of `Gtk` panic on it. So do `showPage` on
+  A page has no pixels: `pixel`, `pixels`, `writePng` and `present` of `Gtk` panic on it. So do `showPage` on
   an SVG file, which has one page, both routines on a picture and inside a group, and whatever draws or measures after
   `finish`.
 - A path is made with `moveTo`, `lineTo`, `curveTo`, `closePath`, `rectangle`, `circle` and
   `roundedRect`, and then used by `stroke`, `fill` or `clip`. `setLineWidth`, `setDash`,
   `setLineCap` and others say how, and `translate`, `scale` and `rotate` move what comes.
-- `setFont`, `textWidth`, `fontExtents` (`ascent`, `descent`, `height`), `drawText` and
-  `drawHaloText` are for text. `textPath` adds its outlines to the path, and
-  `s.textAlongPath(xs, ys: ys, text: t, startOffset: o)` sets it along a line, as `<textPath>`
-  of SVG does, without the letters whose middle is off the line.
+- `setFont`, `textWidth`, `fontExtents` (`ascent`, `descent`, `height`) and `drawText`
+  are for text. `textPath` adds its outlines to the path, for text with an outline or along a line.
 - `drawImage`, `drawImagePart` and `drawSurface` draw another picture. `s.pixel(x, y: y)` reads
-  a colour back.
+  a colour back, and `s.pixels()` all of them, as the `Pixels` that `image` takes: for a filter that cairo doesn't have.
 - `s.inFill(x, y: y)` and `s.inStroke(x, y: y)` ask whether a point is in the current path, the
   first by the fill rule, its edge included, the second by the width, caps, joins and dashes of
   the line. `fillExtents` and `strokeExtents` give its `Extents`.
@@ -6805,7 +6803,7 @@ and `l.result()` gives the place once it is there.
 
 **`libsecret`**: `LibSecret` keeps passwords in the keyring of the desktop
 (`libsecret-1.so.0`), with `store`, `lookup` and `clear`, by the name of a schema and one
-attribute. Without a keyring `store` and `clear` fail, and `lookup` finds nothing.
+attribute. Without a keyring all three give an `Err`; `lookup` gives `Ok(None)` when there is no such secret.
 
 **`libarchive`**: `LibArchive` reads and writes zip, tar (plain, or with gzip, bzip2 or xz), 7z
 and others, on libarchive (`libarchive.so.13`).
@@ -6842,19 +6840,13 @@ of `Block`s: `Paragraph`, `Heading`, `CodeBlock`, `HtmlBlock`, `BlockQuote`, `Li
 
 - With `Flavor.GitHub` it knows tables, text that is struck out, lists of tasks, and links
   without `<>`.
-- `blocks.toPango()` gives markup for a `markupLabel` of `Gtk`, with links, and
-  `inlines.toPlainText()` text.
+- `inlines.toPlainText()` gives text without its form.
 - The entities are those of HTML, by the list that `tools/HtmlEntities.pst` writes;
   `name.decodeEntity()` reads one.
 
 **`gumbo`**: `Gumbo` reads HTML as the HTML Standard and browsers do, errors included
 (`libgumbo.so.2`). `parse(html)` gives `Node`s: `Element(tag, attributes, children)` and
 `Text`. Names are in lower case, and `""` for a tag that gumbo doesn't know.
-
-- `html.toPango()`, or that of the nodes, gives markup that is safe for a `markupLabel` of
-  `Gtk`. It keeps links to http, https and mailto, bold, italic, code, underlined and struck
-  text, line breaks, paragraphs, headings and lists. Scripts, styles, forms and attributes go,
-  and of all else only the text stays.
 
 **`libxml2`**: `LibXml2` reads HTML and XML that break the rules, as Beautiful Soup does
 through lxml (`libxml2.so.2`), into the `Document` of `Xml`. `readXml(text)` goes on after an
@@ -6874,10 +6866,9 @@ error, and `readHtml(text)` adds what HTML leaves out.
 `t.layer(name)` a layer of it, `g.rings()` the rings of a geometry, and `p.lonLat(extent, ...)`
 where a point is on earth.
 
-**`geos`**: `Geos` calculates with polygons, on GEOS (`libgeos_c.so.1`): `union(wkt)` of the
-parts of a geometry, `difference(a, b)` and `area(wkt)`, on WKT text. Input that isn't valid is
-made so first. `polygons.toWkt()` and `parseWkt(wkt)` go between that and `Polygon`s, which are
-rings of `Coordinate`s.
+**`geos`**: `Geos` calculates with polygons, on GEOS (`libgeos_c.so.1`). A `Geometry`, held as a `ref`, comes from coordinates (`multiPolygon(polygons)`) or WKT
+(`readWkt(text)`), and gives them back (`polygons()`, `toWkt()`). It has `union()`, `a.difference(b)`, `area()`, `isValid()` and `makeValid()`. GEOS expects valid geometries, and
+doesn't repair them by itself. What it can't do is an `Err` with its message.
 
 **`gexiv2`**: `Gexiv2` says what a photo tells about itself, on gexiv2 (`libgexiv2.so.2`):
 JPEG, PNG, HEIC, TIFF, WebP and raw files. `openPhoto(path)` and `openPhotoBytes(bytes)` give a

@@ -42,6 +42,25 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
 
 ## The libraries
 
+**The wrappers of C libraries have what the C library has, and no more** (#524). What was made of it besides is out. The programs that use it got the old code, made of
+what the libraries offer, in their folder `donated/`: did and dungeonvillage. What goes, and what there is in its place:
+
+| Gone | In its place |
+|---|---|
+| `Gtk`: `completingEntry`, `highlighted`, `suggestionsOpen`, and `complete` and `open` of `setSuggestions` | an `entry`, a `popover`, a `scroller(maxHeight: ...)` and a `listBox(selection: true)` |
+| `Gtk`: `listBox(rows)`, `Row`, `Badge`, `badgeLabel` | `listBox()`, to which `put` adds any widget as a row; `setActivatable`, `selectRow`. It has no frame of its own any more: `frame(list)` |
+| `Gtk`: `overlay(window)`, `setHole` | `overlay(content)` with `putOver`, and `setInputShape` |
+| `Gtk`: the `placeholder` of a `textArea`, also with `setPlaceholder` | an `overlay` with a label over the text, and `trackFocus` |
+| `Gtk`: `setMaxLength` of a `textArea` | cut the text at its `Change`, with `selection` and `setSelection` |
+| `Gtk`: `rowPointer` | no program used it |
+| `Cairo`: `filterColors`, `blur` | compute with `s.pixels()`, and draw `image(pixels)` |
+| `Cairo`: `textAlongPath`, `drawHaloText` | `textPath`, `textWidth`, `strokePreserve`, `translate` and `rotate` |
+| `Gumbo` and `Md4c`: `toPango` | the tree that `parse` gives, written by the program |
+| `Geos`: `parseWkt`, `toWkt(polygons)`, and `union`, `difference` and `area` of texts | a `Geometry`: `multiPolygon(polygons)`, `readWkt`, `g.polygons()`, `g.union()`, ... `makeValid` is a call of its own now |
+
+- **Three of these still compile, and panic when they run**: `setPlaceholder` and `setMaxLength` of a `textArea`, and `overlay` of a window.
+- An `entry` gives a `Click` now, as a `textArea` does: a program that takes each `Click` as one of a button has to look at `widget`.
+
 - **`LibSecret.lookup` gives an error when the keyring fails** (#525), as when it stays locked: a `Result[Option[String], String]` in place of an `Option[String]`, which gave `None`. `Ok(None)`
   is that there is no such secret. `lookup(...).getOr(None)` does what it did; better is to show the error.
 - **`linkStatic` works for `sqlite3`, `crypto` and `ssl`** (#494). A program that left one of them out can put it in. A library that needs a name which
