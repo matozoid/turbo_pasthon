@@ -12,7 +12,7 @@ The checks stand in `docs/reviews.md`. Read it first: it also has what every age
 - **Nothing, or `list`**: show a table with each check, when it last ran, and how many files under its `Read` changed since (`git diff --name-only COMMIT -- PATHS | wc -l`). Name what is due. Start nothing.
 - **One or more names**: run those.
 - **`due`**: run each check with changes since `Last`, and each that never ran. If that is more than three, say which and how many first, and ask: each costs about 200,000 tokens.
-- **A new check, or a change of one**: write the block in the form of the others, show it, and save it once the user agrees.
+- **A new check, or a change of one**: write the block in the form of the others, save it, and show what it says, so that the user can correct it.
 - **An unknown name**: say so, and give the names. Don't guess.
 
 ## Running a check

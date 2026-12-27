@@ -78,6 +78,23 @@ A check has these lines:
 - **When**: a new reader or format
 - **Last**: never as a review; `tests/BadInput.pst` does a part
 
+## architecture
+
+- **Question**: is the design of the compiler right, and is each feature in the right place? In particular:
+  - Does each unit do one job, the one that the comment at its top names? What does it do besides?
+  - Is each feature done in the right step (reading, names, types, lowering, passes, registers, machine code, the executable)? Is something decided in a later step that an earlier one knows, or decided
+    twice, in two steps that can differ?
+  - Do the steps go one way? Does a later one look back into the source, or an earlier one know about x86-64, Linux or Windows?
+  - Does the compiler know names of std that std could say itself, by a directive or a trait? Is something in the compiler that could be plain Pasthon in std, or the other way round?
+  - Do the tools (`Lsp`, `Mcp`, `Query`, `Fmt`) take their answers from the one front end, or work something out again?
+  - What would one have to change for a new platform, a new directive or a new form of the language, and in how many places?
+  - Do docs/spec.md §15.2 and `docs/ir-design.md` say what the code does?
+- **Read**: `compiler/`, `docs/ir-design.md`, `docs/compiler-notes.md`, `docs/compiler-units.md`, and docs/spec.md §15 and §16
+- **Not**: the size of `Typecheck.pst` and `Lower.pst` by itself (#514, #522). What `docs/compiler-notes.md` or `docs/ir-design.md` gives a reason for, unless the reason no longer holds. Double or
+  dead code within one unit is for `simplify`. A finding names what goes wrong or costs more by the place where something is now; "elsewhere is neater" is none
+- **When**: before large work on the compiler, such as #522 or a new platform, and after a new step or a large feature
+- **Last**: never
+
 ## simplify
 
 - **Question**: which code in the compiler is there twice, isn't used, or is more complicated than what it does?
