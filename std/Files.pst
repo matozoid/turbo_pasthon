@@ -176,7 +176,11 @@ unsafe function readFd(fd: Integer, var n: Integer): Result[Ptr[Byte], String]
     while true do
         if n = size then
             size := size * 2
-            buf := cast[Ptr[Byte]](realloc(cast[Pointer](buf), CSize(size)))
+            let more := realloc(cast[Pointer](buf), CSize(size))
+            if isNull(more) then
+                free(cast[Pointer](buf))
+                return Err("out of memory")
+            buf := cast[Ptr[Byte]](more)
         let got := cRead(CInt(fd), cast[Pointer](buf + n), CSize(size - n))
         if got < 0 then
             let message := lastError()
@@ -341,6 +345,13 @@ unsafe function fileType(path: Path): Integer
     if cStat(path.toString().toCString(), addr(var st)) <> 0 then return -1
     return Integer(st.w3 and $F000)
 
+{ The time `seconds` and `nanoseconds` of a file: the first or last instant for one outside what an `Instant` holds, which
+  some file systems can keep. }
+function timeOf(seconds, nanoseconds: Integer): Instant
+    if seconds < Instant.min().epochSecond() then return Instant.min()
+    if seconds > Instant.max().epochSecond() then return Instant.max()
+    return Instant.ofEpochSecond(seconds, nanoseconds: nanoseconds)
+
 { What `fileInfo` gives: what the entry is, its size in bytes, and when its contents last
   changed. }
 export unsafe function fileInfo(self: Path): Result[FileInfo, String]
@@ -355,7 +366,7 @@ export unsafe function fileInfo(self: Path): Result[FileInfo, String]
     return Ok(FileInfo(
         kind: kind,
         size: Integer(st.w6),
-        modified: Instant.ofEpochSecond(Integer(st.w11), nanoseconds: Integer(st.w12)),
+        modified: timeOf(Integer(st.w11), nanoseconds: Integer(st.w12)),
         permissions: Integer(st.w3 and $FFF),
     ))
 
@@ -627,6 +638,11 @@ test "file info"
     case five.fileInfo() of
         Ok(_): assert false
         Err(e): assert e = "{five}: No such file or directory"
+
+test "a time of a file outside the range of Instant"
+    assert timeOf(9_000_000_000_000_000_000, nanoseconds: 5) = Instant.max()
+    assert timeOf(-9_000_000_000_000_000_000, nanoseconds: 5) = Instant.min()
+    assert timeOf(-1, nanoseconds: 5) = Instant.ofEpochSecond(-1, nanoseconds: 5)
 
 test "the current directory"
     assert currentDirectory().isAbsolute()

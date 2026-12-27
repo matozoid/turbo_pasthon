@@ -142,6 +142,12 @@ unsafe procedure answer(self: ref Connection, status, page: String)
     _ := self.write(text: "{head}{length}{body}", timeout: Some(1000))
     _ := self.close()
 
+const
+    { The largest request that `poll` takes, in bytes: a redirect is far smaller. }
+    MaxRequest = 1024 * 1024
+    { What `Net` says when nothing came in time. }
+    TimedOut = "timed out"
+
 { What the redirect `target` (`/?code=…&state=…`) says: the code if its state is `state`,
   else an error (the server's, or that the state differs); `None` if it is something else
   (`/favicon.ico`). }
@@ -181,7 +187,18 @@ export unsafe function poll(
     var kept: List[String] := []
     for i := 0 to self.connections.length() - 1 do
         let c := self.connections[i]
-        let text := "{self.requests[i]}{c.readText(timeout: Some(0)).getOr("")}"
+        var text := self.requests[i]
+        case c.readText(timeout: Some(0)) of
+            Ok(more):
+                { "" is the end: a browser opens connections that it may not use. }
+                if more = "" or text.byteLength() > MaxRequest then
+                    _ := c.close()
+                    continue
+                text := "{text}{more}"
+            Err(e):
+                if e <> TimedOut then
+                    _ := c.close()
+                    continue
         if not text.contains("\r\n\r\n") then
             keep.add(c)
             kept.add(text)
@@ -484,6 +501,15 @@ test "discovery"
     let p := try Provider.parse(answer, issuer: "https://auth.example.com")
     assert p.tokenEndpoint = "https://auth.example.com/token" and p.deviceEndpoint = ""
     assert Provider.parse(answer, issuer: "https://evil.example.com") is Err(_)
+
+test "a connection that the browser closes without a request is dropped"
+    let lb := try listenLoopback()
+    let spare := try connect(ipv4(127, 0, 0, 1), lb.port)
+    assert wait([lb.source(), after(5000)]) = Ok([0]) and lb.poll("s") = Ok(None) and lb.connections.length() = 1
+    _ := spare.close()
+    assert wait([lb.source(), after(5000)]) = Ok([0]) and lb.poll("s") = Ok(None) and lb.connections.length() = 0
+    assert wait([lb.source(), after(20)]) = Ok([1])
+    lb.close()
 
 test "the browser's redirect over loopback"
     let lb := try listenLoopback()

@@ -2329,7 +2329,66 @@ For the user, as they are new or wider warnings:
 
 Not a fault: `for i := 0 to xs.length() - 1`, some 190 times. `xs.indexed()` reads better, but the reviewer measured it as 2 to 3 times as slow over integers in a release build. That is worth a look by itself.
 
+### #535 What wrong input can still do: limits that a program can't set yet
+
+std, lib · review · filed 2026-12-27, from the check `wrong-input` of docs/reviews.md
+
+The faults that it found are #536, repaired. What is left asks for a new argument or another promise, so it is for the user:
+
+- **`readAll` of `Net` and `Files`, and `readText`, have no limit.** A server that never stops sending, or `/dev/zero`, fills the memory before the error comes. A `maxBytes: Option[Integer] := None` would do, as `Curl` has. `fetch` of `Curl`
+  has none either; its comment says so.
+- **`readArchive` limits each entry and not all together** (`maxSize`): 400 entries of 1 MB pass a limit of 2 MB. A `maxTotal`, or another meaning for `maxSize`.
+- **A picture has no limit on its pixels**: a PNG of 140 KB of 12000 by 12000 pixels took 1.5 GB in `decodeImage`.
+- **A NUL in a path ends it**: `path("ok.txt\0.png").readText()` reads `ok.txt`, so that a check of the extension can be fooled. The spec says that C stops there; `Files` could give an `Err`.
+- **`Pcre2` panics at PCRE2's own limit on backtracking**, for a pattern like `(a+)+` and a text made for it. Its comment says so. For a pattern of the program's own with text of others an `Err` is better, but then each
+  `find` gives a `Result`.
+
+Doubtful, not looked into: `readWkt` of `Geos` overflows the stack at 200,000 nested collections, probably inside libgeos; a hard link in a tar comes back from `LibArchive` as `Other`, without its target.
+
+### #537 Names in std and the libraries that differ for one thing: the first review
+
+std, lib · review · filed 2026-12-27, from the check `std-names` of docs/reviews.md
+
+Every point changes a name or a form that programs use, so it is for the user. **The proposal is on the branch `std-names-537`**, not in master, for the points marked with a star.
+
+The same name does something else:
+
+- **`replace` of `Pcre2` changes the first match, `replace` of a text all of them.** `"banana".replace("a", replacement: "o")` is `bonono`, with the regex `a` it is `bonana`. Proposal: `replaceFirst` for the first*, and a release later
+  `replace` for `replaceAll`. In one release an old `replace` would compile still, and change all.
+- **`readText` of a path is the whole file, of a connection one piece of what comes**, which can cut a character. Proposal: `readPiece` for the connection*.
+- **Whole seconds as an `Integer`**, where docs/spec.md §2.5 has milliseconds or a `Duration`: `formatDuration` of `Display`*, and `mtime` of `LibArchive`, where `Files` has an `Instant`*.
+- **-1 for "none"** in `selectedRow`, `selected` and `ask` of `Gtk`, where §2.5 has an `Option`: `answers[ui.ask(...)]` panics when the user closes the window. Proposal: `Option[Integer]`*. GTK itself gives -1.
+
+One thing with two forms:
+
+- `timeout` in `Net` is an `Integer` in `read` and `write` of bytes, and an `Option[Integer]` elsewhere. Proposal: the second everywhere*.
+- `parseQuery` and `buildQuery` of `Url` do what `lenientFormFields` and `formEncode` of `Encoding` do. Dropping a name is for the user.
+- `read(count)` of `GzReader` in `Zlib` gives a list, all others fill `into`, so a gzip file is no stream for `copy`. Proposal: as the others*.
+- `makeDirectory(p)` and `makeDirectories(p)` have no dot, `p.removeDirectory()` has*.
+- `locale(tag)` of `Icu` reads a text, so by §2.5 it is `Locale.parse(tag)` with a `Result`*.
+
+I advise against `removeAt` for `xs.remove(i)` of a list: `xs.remove(0)` can surprise beside `remove(x)` of a set, but some 68 calls would change for it. Taste: `stopping` of `Workers`, `finished` of `Prompts`, `ended` of `Zlib`, `expanded` of
+`Gtk` and `colorEnabled` of `Terminal` are questions without `is`.
+
 ## Closed
+
+### #536 Input from outside that ended or filled a program: the first review
+
+std, lib · bug · filed and closed 2026-12-27, from #535
+
+Each was shown with a program, and has a test where it says so.
+
+- **`Pcre2` panicked on ordinary texts of 2,000 bytes** with a pattern such as `^(a|b)*$`. The JIT has a stack of 32 KB, and nothing else was tried. Now the interpreter does the match then, with memory of its own. Test: 100,000 bytes.
+- **`Curl`'s `maxBytes` didn't count what was unpacked**: a gzip body of 292 KB gave 300 MB. curl counts what comes over the line. The callback that takes the body counts too now. Test.
+- **`OAuth2`'s `Loopback` made the program spin** when the browser closed a connection without a request, as `source()` then is always ready. It drops the connection now, and one whose request passes 1 MB. Test.
+- **`decodeImage` and `loadImage` of `Gtk` panicked** on a picture wider or higher than 32767 pixels, cairo's limit. `None`, and an `Err`. Test.
+- **`Gumbo` kept every error of the HTML**, which nobody can read: 50 KB of nested `div` took 797 MB, now 15.
+- **`fileInfo` panicked on a time that no `Instant` can be.** It gives the first or last instant, as Java's `FileTime.toInstant`. Test.
+- **`readKey` panicked on a long number in an escape sequence**, and kept a sequence without an end for ever. Test.
+- **A program out of memory crashed** in `readAll` of `Net` and `Files`, in `readln`, and in `read` with a large count: `Err("out of memory")`.
+- **`Sqlite` left out all SQL after a NUL** without a word: an error. Test. **`Postgres`** says "no SQL statement" for an empty one, where the message was empty. Test.
+- **Slow with the square of the size**: 20,000 attributes in one element of `Xml` took 2 s, now 13 ms, and `normalize` of a letter with 20,000 marks took 1.1 s, now 7 ms.
+- **`Curl`'s WebSocket** put a ping that comes between the fragments of a message into that message, and had no limit for one. Read only, not run: the libcurl of this machine has no WebSocket.
 
 ### #534 A panic in one tool ended `pst mcp`, and tools named a file twice
 

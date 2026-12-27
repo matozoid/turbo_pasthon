@@ -3349,10 +3349,18 @@ export function openDialog(
 
 { Pictures }
 
-unsafe function fromPixbuf(pixbuf: Pointer): ref Image
-    let image := image(Integer(gdkPixbufGetWidth(pixbuf)), Integer(gdkPixbufGetHeight(pixbuf)))
+const
+    { cairo's limit for a surface, in pixels. }
+    MaxAcross = 32767
+
+{ `pixbuf` as an `Image`; `None` if it is wider or higher than cairo can have it. }
+unsafe function fromPixbuf(pixbuf: Pointer): Option[ref Image]
+    let width := Integer(gdkPixbufGetWidth(pixbuf))
+    let height := Integer(gdkPixbufGetHeight(pixbuf))
+    if max(width, height) > MaxAcross then return None
+    let image := image(width, height)
     image.fillFrom((cr) => gdkCairoSetSourcePixbuf(cr, cast[Ptr[Byte]](pixbuf), 0.0, 0.0))
-    return image
+    return Some(image)
 
 { The pixels of `pixbuf`, for which GDK isn't needed: that is for the main thread only. }
 unsafe function pixelsOf(pixbuf: Pointer): Pixels
@@ -3401,9 +3409,10 @@ function decoded[T](data: List[Byte], make: function(Pointer): T): Option[T]
     gObjectUnref(loader)
     return made
 
-{ The picture in `data`: a PNG, JPEG or other common format. `None` if it isn't one. }
+{ The picture in `data`: a PNG, JPEG or other common format. `None` if it isn't one, or if it is more than
+  32767 pixels wide or high, the most that an `Image` can be. }
 export function decodeImage(data: List[Byte]): Option[ref Image]
-    return decoded(data, make: p => fromPixbuf(p))
+    return try decoded(data, make: p => fromPixbuf(p))
 
 { The same picture as `decodeImage` gives, as a value. So a job can decode it, while the window
   goes on, and `image(pixels)` of `Cairo` makes the `Image` in the main thread:
@@ -3420,7 +3429,7 @@ export function loadImage(path: Path): Result[ref Image, String]
         return Err("can't read the picture in {path}")
     let image := fromPixbuf(pixbuf)
     gObjectUnref(pixbuf)
-    return Ok(image)
+    return if image is Some(i) then Ok(i) else Err("the picture in {path} is more than {MaxAcross} pixels wide or high")
 
 { Presses a button, a check box or a toggle, or chooses an item of a menu, as if the user did it: it gives its
   `Click`. }
@@ -4109,6 +4118,12 @@ test "decodeImage reads a picture from bytes, and gives None for others"
         assert decodeImage(junk) is None
         let cut := for i := 0 to 19 do large[i]
         assert decodeImage(cut) is None, "a picture cut before its size"
+
+test "a picture wider than an Image can be"
+    { 40000 by 1 pixels. }
+    let wide := ofBase64("iVBORw0KGgoAAAANSUhEUgAAnEAAAAABAQAAAACVG/YpAAAAHElEQVR42u3BMQEAAADCoPVPbQo/oAAAAACAuwETiQABoJhm3QAAAABJRU5ErkJggg==").value()
+    if ui(offscreen: true) is Ok(_) then
+        assert decodeImage(wide) is None and decodePixels(wide) is Some(_)
 
 test "a colour button keeps its colour"
     if ui(offscreen: true) is Ok(u) then

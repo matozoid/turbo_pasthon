@@ -68,7 +68,7 @@ A check has these lines:
 - **Read**: `std/`, `lib/`
 - **Not**: names that a C library or java.time gives (#452)
 - **When**: before a release, as a new name breaks programs
-- **Last**: never
+- **Last**: 2026-12-27, 08280c50, #537
 
 ## wrong-input
 
@@ -76,7 +76,7 @@ A check has these lines:
 - **Read**: `std/`, `lib/`, `tests/BadInput.pst`
 - **Not**: what `tests/BadInput.pst` tries at random already. Not tried yet: `Curl`, `Net`, `Sqlite`, `LibArchive`, `Gtk`
 - **When**: a new reader or format
-- **Last**: never as a review; `tests/BadInput.pst` does a part
+- **Last**: 2026-12-27, d99ac31b, #535 and #536; `tests/BadInput.pst` does a part. Not read: the Windows units, `Display`, `GeoClue`, `LibSecret`, `Icu`, `Processes`
 
 ## own-features
 

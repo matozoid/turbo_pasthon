@@ -131,6 +131,7 @@ type
         going: Boolean
 
 const
+    NulInSql = "the SQL has a NUL character in it, where SQLite would stop"
     SqliteOk = CInt(0)
     SqliteRow = CInt(100)
     SqliteDone = CInt(101)
@@ -197,6 +198,7 @@ unsafe function opened(path: Option[Path], name: String, mode: OpenMode): Result
   without parameters; rows they give are left unread. It stops at the first statement
   that fails, with SQLite's message. }
 export unsafe procedure executeScript(self: ref Database, script: String): Err[String]
+    if script.contains("\0") then return Err(NulInSql)
     var message: CString := NullPointer
     let rc := sqliteExec(
         self.handle,
@@ -236,6 +238,7 @@ unsafe function columnNames(handle: Pointer): List[String]
 { `sql`, one statement, prepared for `self`. Text after it other than white space and
   comments is an error, so that a second statement isn't left out unnoticed. }
 export unsafe function prepare(self: ref Database, sql: String): Result[ref Statement, String]
+    if sql.contains("\0") then return Err(NulInSql)
     let text := sql.toCString()
     let start := cast[Pointer](text)
     var handle := NullPointer
@@ -519,6 +522,11 @@ test "null goes in as a parameter and comes out as a column"
     assert not SqlInteger(0).isNull()
     let none := db.queryRow("SELECT size FROM media WHERE sha256 = ?", [SqlText("b")])
     assert none = Ok(None)
+
+test "a NUL in the SQL is an error, as C would stop there"
+    let db := try openMemoryDatabase()
+    assert db.query("SELECT 1\0; DROP TABLE t") = Err(NulInSql)
+    assert db.executeScript("SELECT 1;\0 nonsense") = Err(NulInSql)
 
 test "a prepared statement runs again with other parameters"
     let db := testDatabase()

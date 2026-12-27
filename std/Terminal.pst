@@ -381,6 +381,11 @@ function controlKey(b: Integer): Key
         0..7, 11, 12, 14..31: return Control(Char(b + 64).toLowerCase())
         else: return Character(Char(b))
 
+const
+    { The most that a number in an escape sequence counts to, and the most bytes of a sequence. No key comes near them. }
+    MaxParameter = 65535
+    MaxSequence = 256
+
 { The key of the escape sequence at the start of `bytes`: `ESC [` or `ESC O`, numbers
   separated by `;`, and a final byte. }
 function decodeEscape(bytes: List[Byte], final: Boolean): Option[Decoded]
@@ -394,14 +399,14 @@ function decodeEscape(bytes: List[Byte], final: Boolean): Option[Decoded]
     var params: List[Integer] := [0]
     var i := 2
     while true do
-        if i >= bytes.length() then
-            if final then
-                return Some(Decoded(key: Unknown(bytes), used: bytes.length()))
+        if i >= bytes.length() or i >= MaxSequence then
+            if final or i >= MaxSequence then
+                return Some(Decoded(key: Unknown(bytes.dropLast(i)), used: i))
             return None
         let c := Integer(bytes[i])
         if c >= Integer('0') and c <= Integer('9') then
             let last := params.length() - 1
-            params[last] := params[last] * 10 + c - Integer('0')
+            params[last] := min(params[last] * 10 + c - Integer('0'), MaxParameter)
         else if c = Integer(';') then
             params.add(0)
         else if c >= $40 and c <= $7E then
@@ -503,6 +508,12 @@ test "escape sequences"
         FunctionKey(12),
     ])
     assert decodeAll("\u{1B}[99~x".toBytes()) = ks([Unknown("\u{1B}[99~".toBytes()), Character('x')])
+
+test "an escape sequence with a number or a length that no key has"
+    let number := "{Char(27)}[99999999999999999999~".toBytes()
+    assert decode(number, final: false) = Some(Decoded(key: Unknown(number), used: number.length()))
+    let endless := "{Char(27)}[{"1;".repeated(1000)}".toBytes()
+    assert decode(endless, final: false).value().used = MaxSequence
 
 test "cut-short input waits for more unless it is final"
     assert decode(bs([27]), final: false) is None

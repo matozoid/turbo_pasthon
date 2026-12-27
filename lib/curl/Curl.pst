@@ -187,9 +187,13 @@ external "libcurl.so.4"
 
 type
     { A response's body and headers as they arrive: curl's write and header callbacks
-      find it by its handle. The body goes to `file` if there is one, else to `bytes`. }
+      find it by its handle. The body goes to `file` if there is one, else to `bytes`, of
+      which `limit` says the most there may be: curl counts them before it unpacks them.
+      `tooLarge` says that more came. }
     Body = record
         bytes: List[Byte]
+        limit: Option[Integer] := None
+        tooLarge: Boolean := false
         headers: List[Header]
         file: Option[ref File]
 
@@ -670,6 +674,7 @@ const
     AbortedByCallback = 42
     ReadError = 26
     WriteError = 23
+    FileSizeExceeded = 63
 
 { Ends the transfer and frees what curl holds for it. }
 unsafe procedure discard(multi: Pointer, t: Transfer)
@@ -703,6 +708,9 @@ unsafe function onWrite(data: Ptr[Byte], size, count: CSize, body: Pointer): CSi
     let n := Integer(size) * Integer(count)
     if b.file is Some(f) then
         return CSize(if f.writeRaw(data: cast[Pointer](data), count: n) is Ok(_) then n else 0)
+    if b.limit is Some(most) and b.bytes.length() + n > most then
+        b.tooLarge := true
+        return 0
     for i := 0 to n - 1 do
         b.bytes.add(deref(data + i))
     return CSize(n)
@@ -864,6 +872,7 @@ export unsafe function send(self: ref Transfers, r: Request): Integer
         code := OutOfMemory
     else
         let limit: Option[Integer] := if r.outputFile is None and not r.outputPieces then Some(self.maxBytes) else None
+        received.limit := if limit is Some(_) and r.maxFileSize is Some(n) then Some(n) else limit
         code := configure(h, r, self.agent, limit, received, outgoing, var held, var why)
         if code = 0 then
             code := Integer(curlEasySetopt(h, OptShare, self.share))
@@ -1291,7 +1300,7 @@ export unsafe function poll(self: ref Transfers): List[Response]
     var ended: List[Integer] := []
     for key, t in self.transfers do
         if t.socket.open then
-            if exchange(t.handle, t.socket) is Some(code) then
+            if exchange(t.handle, t.socket, self.maxBytes) is Some(code) then
                 done.add(finished(t.handle, t.id, code: code, body: t.body))
                 if t.socket.inbox.length() > 0 then
                     self.leftover[t.id] := t.socket.inbox
@@ -1303,8 +1312,8 @@ export unsafe function poll(self: ref Transfers): List[Response]
 
 { Sends what the WebSocket `w` on handle `h` has queued and receives what came, as
   far as its socket lets it without waiting. `Some` of curl's code once it has ended:
-  0 when the other side closed it. }
-unsafe function exchange(h: Pointer, w: ref WebSocket): Option[Integer]
+  0 when the other side closed it, 63 when a message has more than `most` bytes. }
+unsafe function exchange(h: Pointer, w: ref WebSocket, most: Integer): Option[Integer]
     while w.queue.length() > 0 do
         let m := w.queue[0]
         let n := m.data.length() - w.sent
@@ -1348,6 +1357,18 @@ unsafe function exchange(h: Pointer, w: ref WebSocket): Option[Integer]
             ended := Some(code)
             break
         let frame := deref(cast[Ptr[WsFrame]](meta))
+        { A ping, a pong or the end may come between the fragments of a message (RFC 6455 §5.4), and is always whole. }
+        let single := Integer(frame.flags) and (WsPing or WsPong or WsClose)
+        if single <> 0 and frame.bytesLeft = 0 and frame.offset = 0 then
+            let data := for i := 0 to Integer(got) - 1 do deref(buf + i)
+            w.inbox.add(WsMessage(data: data, flags: single))
+            if (single and WsClose) <> 0 then
+                ended := Some(0)
+                break
+            continue
+        if w.partial.length() + Integer(got) > most then
+            ended := Some(FileSizeExceeded)
+            break
         if w.partial.length() = 0 then
             w.partialFlags := Integer(frame.flags) and not WsCont
         for i := 0 to Integer(got) - 1 do
@@ -1405,6 +1426,7 @@ unsafe function finished(h: Pointer, id: Integer, code: Integer, body: ref Body)
         body.file := None
         if code = 0 and closed is Err(_) then
             code := WriteError
+    if body.tooLarge then code := FileSizeExceeded
     return Response(
         id: id,
         code: code,
@@ -1864,6 +1886,27 @@ test "a body larger than the limit ends the request"
     let done := net.finish()
     assert done.length() = 1 and done[0].id = id
     assert done[0].code = 63 and done[0].body.length() <= 200000
+
+test "a small body that unpacks to more than the limit ends the request"
+    { 200,000 zeros, compressed. }
+    let packed := ofBase64(
+        [
+            "H4sIAAAAAAACA+3BMQEAAADCoPVPbQZ/oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACA1wB7WOBc",
+            "QA0DAA==",
+        ].join(""),
+    ).value()
+    let l := try listen(ipv4(127, 0, 0, 1), 0)
+    let net := startTransfers("pst-test", maxBytes: 100_000)
+    _ := net.get(l.urlOf("/x"))
+    _ := net.poll()
+    let c := try l.accept(timeout: Some(5000))
+    let head := "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {packed.length()}\r\n\r\n"
+    _ := c.write(text: head).value()
+    _ := c.write(packed).value()
+    let r := net.finish()[0]
+    assert r.code = 63 and r.body.length() <= 100_000
 
 test "an HTTP download over loopback, waited for with the program's other sources"
     let l := try listen(ipv4(127, 0, 0, 1), 0)

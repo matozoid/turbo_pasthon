@@ -229,7 +229,7 @@ compiler doesn't check:
 - **Reading a text.** A routine that reads a text as one type is called `parse`, whatever the type:
   `Instant.parse(text)`, `Decimal.parse(text)`. So there is one name to know, and a trait can ask
   for it (§4.10). `parse(text)` alone is `E0510` where several are in sight, which is so wherever
-  `Strings` is used. A name that says the format stays, `parseWkt`, `parseQuery`. What
+  `Strings` is used. A name that says the format stays, `parseQuery`. What
   gives a type of another unit, as an `Integer` or a list, is named for what it reads, `parsePort`:
   called `parse`, it would go before that of the other unit (§6.7).
 - **Making a value.** A routine that makes one in another way says what it starts from, as

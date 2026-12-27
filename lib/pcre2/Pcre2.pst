@@ -97,6 +97,9 @@ const
     NotEmptyAtStart = $00000008
     AnchoredOption = $80000000
     EndAnchored = $20000000
+    NoJit = $00002000
+    { PCRE2_ERROR_JIT_STACKLIMIT }
+    JitStackLimit = CInt(-46)
     NoMatch = CInt(-1)
     InfoCaptureCount = CUInt(4)
     InfoNameCount = CUInt(17)
@@ -185,15 +188,20 @@ unsafe function run(self: ref Regex, text: String, start: Integer, options: Inte
     let data := pcre2MatchDataCreateFromPattern(self.code, context: NullPointer)
     assert not isNull(data), "out of memory"
     defer pcre2MatchDataFree(data)
-    let rc := pcre2Match(
-        self.code,
-        subject,
-        length: CSize(text.byteLength()),
-        start: CSize(start),
-        options: CUInt(options or NoUtfCheck),
-        data: data,
-        context: NullPointer,
-    )
+    var rc := NoMatch
+    { The JIT has 32 KB of stack, too little for `(a|b)*` over a few thousand characters. The interpreter keeps its places
+      in memory of its own. }
+    for how in [0, NoJit] do
+        rc := pcre2Match(
+            self.code,
+            subject,
+            length: CSize(text.byteLength()),
+            start: CSize(start),
+            options: CUInt(options or NoUtfCheck or how),
+            data: data,
+            context: NullPointer,
+        )
+        if rc <> JitStackLimit then break
     if rc = NoMatch then
         return None
     assert rc > 0, "PCRE2 couldn't finish the match (a limit on backtracking was reached)"
@@ -384,6 +392,11 @@ test "matches takes the whole text"
     assert not re.matches("abc123!") and not re.matches("1abc") and not re.matches("")
     let either := try compile("ab|abc")
     assert either.matches("abc")
+
+test "a group that repeats over a long text"
+    let re := try compile("^(a|b)*$")
+    let long := "ab".repeated(50000)
+    assert re.matches(long) and re.find(long) is Some(_) and not re.matches("{long}c")
 
 test "find gives the match and its groups as byte ranges"
     let re := try compile("(\\w+)@(\\w+)(\\.org)?")

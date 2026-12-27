@@ -403,11 +403,35 @@ function lookupPrefix(self: Reader, prefix: String): Option[String]
         return Some("")
     return None
 
+const
+    { From so many attributes on, a set finds a name that is there twice: comparing each with each is faster for a few. }
+    Few = 16
+
+{ A name in a namespace that two of `self` have. }
+function sameName(self: List[Attribute]): Option[QName]
+    if self.length() < Few then
+        for i := 1 to self.length() - 1 do
+            let a := self[i].name
+            if a.uri = "" then continue
+            for j := 0 to i - 1 do
+                if self[j].name.uri = a.uri and self[j].name.local = a.local then return Some(a)
+        return None
+    var seen: Set[String] := []
+    for x in self do
+        if x.name.uri = "" then continue
+        { No name has a space in it. }
+        let key := "{x.name.local} {x.name.uri}"
+        if key in seen then return Some(x.name)
+        seen.add(key)
+    return None
+
 function startTag(var self: Reader): Result[Event, String]
     let at := self.pos
     self.pos := self.pos + 1
     var tag := try self.rawName()
     var attributes: List[Attribute] := []
+    { The names in `attributes`, from `Few` on. }
+    var seen: Set[String] := []
     var empty := false
     while true do
         let space := self.skipSpace()
@@ -428,10 +452,19 @@ function startTag(var self: Reader): Result[Event, String]
         _ := try self.expect("=")
         _ := self.skipSpace()
         let value := try self.attributeValue()
-        for other in attributes do
-            if other.name.local = an.local and other.name.prefix = an.prefix then
-                self.pos := attrAt
-                return Err(self.failure("a second attribute '{an.qualified()}'"))
+        var second := false
+        if attributes.length() < Few then
+            for other in attributes do
+                if other.name.local = an.local and other.name.prefix = an.prefix then
+                    second := true
+        else
+            if seen.length() = 0 then
+                for other in attributes do seen.add(other.name.qualified())
+            second := an.qualified() in seen
+            seen.add(an.qualified())
+        if second then
+            self.pos := attrAt
+            return Err(self.failure("a second attribute '{an.qualified()}'"))
         attributes.add(Attribute(name: an, value: value))
     self.marks.add(self.scopes.length())
     for a in attributes do
@@ -459,13 +492,9 @@ function startTag(var self: Reader): Result[Event, String]
             else
                 self.pos := at + 1
                 return Err(self.failure("the prefix '{n.prefix}' isn't declared"))
-    for i := 0 to attributes.length() - 1 do
-        for j := 0 to i - 1 do
-            let a := attributes[i].name
-            let b := attributes[j].name
-            if a.uri <> "" and a.uri = b.uri and a.local = b.local then
-                self.pos := at + 1
-                return Err(self.failure("two attributes '{a.local}' in namespace '{a.uri}'"))
+    if attributes.sameName() is Some(n) then
+        self.pos := at + 1
+        return Err(self.failure("two attributes '{n.local}' in namespace '{n.uri}'"))
     self.open.add(tag)
     self.seenRoot := true
     self.pendingEnd := empty
@@ -1035,6 +1064,19 @@ function roundTrip(s: String, indent: String := ""): String
             return d.toXml(indent: indent, declaration: false)
         Err(e):
             return "error: {e}"
+
+{ Why `r` has no document. }
+function failed(r: Result[Document, String]): String
+    return if r is Err(e) then e else ""
+
+test "an attribute that is there twice among many"
+    let many := for i := 1 to 40 do "p:a{i}='{i}'"
+    let start := "<r xmlns:p='u' xmlns:q='u' {many.join(" ")}"
+    assert parse("{start}/>").value().root.attributes.length() = 42
+    let second := parse("{start} p:a7='x'/>")
+    assert failed(second).contains("a second attribute 'p:a7'")
+    let other := parse("{start} q:a7='x'/>")
+    assert failed(other).contains("two attributes 'a7' in namespace 'u'")
 
 test "events"
     assert events("<a x='1'>hi<b/></a>") = "<a\{} x\{}=1> text(hi) <b\{}> </b> </a> end"
