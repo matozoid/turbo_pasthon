@@ -60,6 +60,7 @@ const
     DtRunpath = 29
     { Plus one NEEDED per library, and one RUNPATH if there is a run path. }
     DynamicEntries = 10
+    RX866464 = 1
     RX8664GlobDat = 6
     ShProgbits = 1
     ShSymtab = 2
@@ -71,6 +72,12 @@ const
     ShDynsym = 11
 
 type
+    { A word at `address` that the dynamic loader fills in: the address of `name`, one of the imports, plus `addend`. }
+    export Load = record
+        export address: Integer
+        export name: String
+        export addend: Integer
+
     { File offsets of every part. The read+write segment is mapped one page above its
       file offset, so it never shares a page with the read+execute one. }
     Layout = record
@@ -104,6 +111,7 @@ function layout(
     globals: Integer,
     statics: List[String],
     runPath: String,
+    loads: Integer,
 ): Layout
     let dyn := dynamicImports(imports, statics: statics)
     let n := dyn.length()
@@ -112,7 +120,7 @@ function layout(
     let dynsym := align(dynstr + dynamicStrings(dyn, needed: needed, runPath: runPath).length(), 8)
     let hash := dynsym + 24 * (n + 1)
     let rela := align(hash + 4 * (3 + n + 1), 8)
-    let roEnd := rela + 24 * n
+    let roEnd := rela + 24 * (n + loads)
     let dynamic := align(roEnd, 8)
     let got := dynamic + 16 * dynamicEntries(needed, runPath: runPath)
     let rodata := align(got + 8 * (imports.length() + globals), 16)
@@ -151,8 +159,18 @@ export function rodataOffset(
     globals: Integer,
     statics: List[String] := [],
     runPath: String := "",
+    loads: Integer := 0,
 ): Integer
-    let lay := layout(codeLen, 0, imports, needed: needed, globals: globals, statics: statics, runPath: runPath)
+    let lay := layout(
+        codeLen,
+        0,
+        imports,
+        needed: needed,
+        globals: globals,
+        statics: statics,
+        runPath: runPath,
+        loads: loads,
+    )
     return lay.fromCode(lay.rodata)
 
 { Where the GOT is, counted from the start of the code (in memory). }
@@ -162,8 +180,9 @@ export function gotOffset(
     needed: List[String],
     statics: List[String] := [],
     runPath: String := "",
+    loads: Integer := 0,
 ): Integer
-    let lay := layout(codeLen, 0, imports, needed: needed, globals: 0, statics: statics, runPath: runPath)
+    let lay := layout(codeLen, 0, imports, needed: needed, globals: 0, statics: statics, runPath: runPath, loads: loads)
     return lay.fromCode(lay.got)
 
 procedure putString(var self: List[Byte], s: String)
@@ -210,7 +229,8 @@ procedure programHeader(var self: List[Byte], i: Integer, h: List[Integer], room
   thread has `words` of its own.
   `symbols` are names for places in the code, by offset (see `symbolTable`). `runPath`,
   directories joined by `:`, is where the dynamic loader looks for the libraries
-  first (`DT_RUNPATH`; `$ORIGIN` is the executable's directory). }
+  first (`DT_RUNPATH`; `$ORIGIN` is the executable's directory). `loads` are the words that
+  static libraries want filled in. }
 export function executable(
     code,
     rodata: List[Byte],
@@ -222,6 +242,7 @@ export function executable(
     symbols: Map[String, Integer] := [:],
     resolved: Map[String, Integer] := [:],
     runPath: String := "",
+    loads: List[Load] := [],
 ): List[Byte]
     let statics := for name, _ in resolved do name
     let lay := layout(
@@ -232,6 +253,7 @@ export function executable(
         globals: globals,
         statics: statics,
         runPath: runPath,
+        loads: loads.length(),
     )
     let dynImports := dynamicImports(imports, statics: statics)
     let n := dynImports.length()
@@ -294,6 +316,11 @@ export function executable(
         let slot := imports.indexOf(dynImports[i]).value()
         out.putInt(rela, lay.addr(lay.got + 8 * slot), n: 8)
         out.putInt(rela + 8, (i + 1) * 4294967296 + RX8664GlobDat, n: 8)
+    for i := 0 to loads.length() - 1 do
+        let rela := lay.rela + 24 * (n + i)
+        out.putInt(rela, loads[i].address, n: 8)
+        out.putInt(rela + 8, (dynImports.indexOf(loads[i].name).value() + 1) * 4294967296 + RX866464, n: 8)
+        out.putInt(rela + 16, loads[i].addend, n: 8)
     for slot := 0 to imports.length() - 1 do
         if imports[slot] in resolved then
             out.putInt(lay.got + 8 * slot, resolved[imports[slot]], n: 8)
@@ -307,7 +334,7 @@ export function executable(
     dyn.add(Pair(first: DtStrsz, second: strings.length()))
     dyn.add(Pair(first: DtSyment, second: 24))
     dyn.add(Pair(first: DtRela, second: lay.addr(lay.rela)))
-    dyn.add(Pair(first: DtRelasz, second: 24 * n))
+    dyn.add(Pair(first: DtRelasz, second: 24 * (n + loads.length())))
     dyn.add(Pair(first: DtRelaent, second: 24))
     dyn.add(Pair(first: DtDebug, second: 0))
     if runPath <> "" then  { after the libraries' and imports' names }

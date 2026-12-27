@@ -14,7 +14,11 @@ unit Link
   A symbol the members take from a shared library is reached through the executable's
   GOT slot for it: a call goes through a stub, `jmp [rip + slot]`, in `text`. A symbol
   defined in the members that code reaches through the GOT (`GOTPCREL`) gets a word of
-  its own in `data`. Thread-local data and constructors (`.init_array`) aren't
+  its own in `data`. The address of one from a shared library in the members' data is
+  filled in by the dynamic loader (`Load`). What the C compiler and libc expect of a linker is
+  done too: the names in `Made`, the few routines that libc only has in
+  `libc_nonshared.a`, and the `.init` code of the members, which runs before the program.
+  Thread-local data and constructors (`.init_array`) aren't
   supported: such a member is an error. Unwinding tables (`.eh_frame`) are left out. }
 
 uses IO, Strings, X86, Elf, Files, Paths
@@ -22,6 +26,7 @@ uses IO, Strings, X86, Elf, Files, Paths
 const
     ShtSymtab = 2
     ShtRela = 4
+    ShtDynsym = 11
     ShtNobits = 8
     ShtInitArray = 14
     ShtFiniArray = 15
@@ -36,6 +41,7 @@ const
     StbLocal = 0
     StbWeak = 2
     SttSection = 3
+    SttIfunc = 10
     RNone = 0
     R64 = 1
     Pc32 = 2
@@ -48,6 +54,14 @@ const
     RexGotPcRelX = 42
     { The directories `select` looks for `libNAME.a` in, in order. }
     Dirs = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/usr/local/lib"]
+
+    { The part of libc that isn't in `libc.so.6`: `atexit` above all. }
+    LibcRest = "libc_nonshared.a"
+    { Shared libraries that an archive may need without the program naming them. }
+    Usual = ["libm.so.6"]
+    { Names that no library has, as the linker makes them: a word of zeros for each. libc wants to know by `__dso_handle` which
+      library registers a routine for the end; 0 is the executable. Of the other only the name occurs. }
+    Made = ["__dso_handle", "_GLOBAL_OFFSET_TABLE_"]
 
 type
     Sec = record
@@ -84,27 +98,44 @@ type
         obj: Integer
         sym: Integer
 
+    { A word in `data`, at `at`, for a symbol that is reached through the GOT; without `target` it is a weak one that no one
+      defines, and stays 0. }
+    Word = record
+        at: Integer
+        target: Option[Ref]
+
     export Selection = record
         objs: List[Obj]
         chosen: List[Boolean]
         defs: Map[String, Ref]
-        { The offset in `data` of each common symbol. }
+        { The offset in `data` of each common symbol, and of those in `Made`. }
         commons: Map[String, Integer]
         { The offset in `text` of the stub for each import called directly. }
         stubs: Map[String, Integer]
-        { The offset in `data` of the word that holds a defined symbol reached through the
-          GOT. }
-        words: Map[String, Integer]
+        { By `wordKey`. }
+        words: Map[String, Word]
+        { The offset in `text` where the `.init` code starts, if there is any, and of the jump to the program after it. }
+        export start: Option[Integer]
+        startEnd: Integer
+        { How many words the dynamic loader fills in. }
+        export loads: Integer
+        { What the addresses of `text` and `data` must be a multiple of. }
+        export alignment: Integer
         export textLen: Integer
         export dataLen: Integer
         { What the chosen members take from shared libraries. }
         export imports: List[String]
+        { The same, to look one up. }
+        imported: Set[String]
+        { The libraries of `Usual` that have some of them. }
+        export needed: List[String]
 
     export Placed = record
         export text: List[Byte]
         export data: List[Byte]
         { The address of each name `select` was asked for. }
         export addresses: Map[String, Integer]
+        export loads: List[Load]
 
 { The archive for library `name` ("z" for `libz.a`), if one of `Dirs` has it. }
 export function archiveFor(name: String): Option[Path]
@@ -199,6 +230,22 @@ unsafe function readObject(bs: List[Byte], base: Integer, name: String): Result[
         return Err("{name} isn't a 64-bit little-endian ELF object")
     if bs.num(base + 16, 2) <> 1 or bs.num(base + 18, 2) <> $3E then
         return Err("{name} isn't an x86-64 relocatable object")
+    let secs := sections(bs, base)
+    return Ok(Obj(name: name, data: bs, base: base, secs: secs, syms: symbols(bs, base, secs: secs, table: ShtSymtab)))
+
+{ What the shared library `name` defines, or `None` if it isn't in one of `Dirs`. }
+unsafe function sharedNames(name: String): Option[Set[String]]
+    for d in Dirs do
+        if open(path(d).resolve(name)) is Ok(f) and f.readAllBytes() is Ok(bs) then
+            if bs.length() < 64 or bs.num(0, 4) <> $464C457F then return None
+            var out: Set[String] := []
+            for s in symbols(bs, 0, secs: sections(bs, 0), table: ShtDynsym) do
+                if s.shndx <> ShnUndef then out.add(s.name)
+            return Some(out)
+    return None
+
+{ The sections of the ELF file at `base`. }
+unsafe function sections(bs: List[Byte], base: Integer): List[Sec]
     let shoff := bs.num(base + 40, 8)
     let shnum := bs.num(base + 60, 2)
     let shstrndx := bs.num(base + 62, 2)
@@ -220,9 +267,13 @@ unsafe function readObject(bs: List[Byte], base: Integer, name: String): Result[
     let names := secs[shstrndx].offset
     for i := 0 to shnum - 1 do
         secs[i].name := bs.cText(base + names + bs.num(base + shoff + 64 * i, 4))
+    return secs
+
+{ The symbols in the sections of kind `table`. }
+unsafe function symbols(bs: List[Byte], base: Integer, secs: List[Sec], table: Integer): List[Sym]
     var syms: List[Sym] := []
     for s in secs do
-        if s.kind = ShtSymtab then
+        if s.kind = table then
             let strtab := secs[s.link].offset
             for k := 0 to s.size div 24 - 1 do
                 let e := base + s.offset + 24 * k
@@ -235,7 +286,7 @@ unsafe function readObject(bs: List[Byte], base: Integer, name: String): Result[
                     value: bs.num(e + 8, 8),
                     size: bs.num(e + 16, 8),
                 ))
-    return Ok(Obj(name: name, data: bs, base: base, secs: secs, syms: syms))
+    return syms
 
 { ------------------------------------------------------------------ selecting }
 
@@ -244,9 +295,15 @@ function defines(self: Sym): Boolean
     return self.bind <> StbLocal and self.shndx <> ShnUndef and self.name <> ""
 
 { Takes from the archives at `paths` the members that define `wanted` (the C functions
-  the program calls in them) and what those need, and places their sections. }
-export unsafe function select(paths: List[Path], wanted: List[String]): Result[Selection, String]
-    let objs := for p in paths, o in try readArchive(p) do o
+  the program calls in them) and what those need, and places their sections. `shared` are the
+  shared libraries that the program uses. }
+export unsafe function select(paths: List[Path], wanted, shared: List[String]): Result[Selection, String]
+    var objs := for p in paths, o in try readArchive(p) do o
+    for d in Dirs do
+        let rest := path(d).resolve(LibcRest)
+        if rest.isFile() then
+            for o in try readArchive(rest) do objs.add(o)
+            break
     var defs: Map[String, Ref] := [:]
     for i := 0 to objs.length() - 1 do
         for k := 0 to objs[i].syms.length() - 1 do
@@ -278,18 +335,54 @@ export unsafe function select(paths: List[Path], wanted: List[String]): Result[S
         commons: [:],
         stubs: [:],
         words: [:],
+        start: None,
+        startEnd: 0,
+        loads: 0,
+        alignment: 16,
         textLen: 0,
         dataLen: 0,
         imports: [],
+        imported: [],
+        needed: [],
     )
     try sel.layOut()
-    { What no member defines comes from the shared libraries; but a weak reference no one
-      defines stays 0, as a linker leaves it. }
-    for name in undefined do
-        if not sel.weakOnly(name) then
-            sel.imports.add(name)
+    try sel.findShared(undefined, shared: shared)
     try sel.reach()
     return Ok(sel)
+
+{ What no member defines, `undefined`, comes from the shared libraries: from `shared`, or else from one of `Usual`. A weak
+  reference that no one defines stays 0, as a linker leaves it. A library that isn't on this computer may have a name that wasn't found. }
+unsafe procedure findShared(var self: Selection, undefined, shared: List[String]): Err[String]
+    var known: Set[String] := []
+    var isAllKnown := true
+    for lib in shared do
+        case sharedNames(lib) of
+            Some(names):
+                for n in names do known.add(n)
+            None: isAllKnown := false
+    let usual := for lib in Usual do
+        if not (lib in shared) and sharedNames(lib) is Some(names) then Pair(first: lib, second: names)
+    for name in undefined do
+        if name in Made then
+            self.dataLen := align(self.dataLen, 8)
+            self.commons[name] := self.dataLen
+            self.dataLen := self.dataLen + 8
+            continue
+        if not (name in known) then
+            if usual.find(u => name in u.second) is Some(u) then
+                if not (u.first in self.needed) then self.needed.add(u.first)
+            else if self.weakOnly(name) then
+                continue
+            else if isAllKnown then
+                return Err("{self.userOf(name)} needs '{name}', which is in no library that the program uses")
+        self.imports.add(name)
+        self.imported.add(name)
+
+{ The first chosen member that refers to `name`. }
+function userOf(self: Selection, name: String): String
+    for i := 0 to self.objs.length() - 1 do
+        if self.chosen[i] and self.objs[i].syms.any(s => s.name = name) then return self.objs[i].name
+    return "a member"
 
 { Whether every chosen member that refers to `name` does so weakly. }
 function weakOnly(self: Selection, name: String): Boolean
@@ -302,12 +395,15 @@ function weakOnly(self: Selection, name: String): Boolean
 
 { Places the sections of the chosen members, and their common symbols. }
 procedure layOut(var self: Selection): Err[String]
+    var starts: List[Ref] := []  { the `.init` sections: `sym` is the section }
     for i := 0 to self.objs.length() - 1 do
         if self.chosen[i] then
             let o := self.objs[i]
             for k := 0 to o.secs.length() - 1 do
                 let s := o.secs[k]
-                if s.kind = ShtInitArray or s.kind = ShtFiniArray or s.kind = ShtPreinitArray or s.name.startsWith(".ctors") or s.name.startsWith(".dtors") then
+                if s.name = ".init" and s.size > 0 then
+                    starts.add(Ref(obj: i, sym: k))
+                else if s.kind = ShtInitArray or s.kind = ShtFiniArray or s.kind = ShtPreinitArray or s.name.startsWith(".ctors") or s.name.startsWith(".dtors") or s.name = ".fini" then
                     if s.size > 0 then
                         return Err(
                             "{o.name} has constructors or destructors ({s.name}), which static linking doesn't run",
@@ -317,6 +413,7 @@ procedure layOut(var self: Selection): Err[String]
                         return Err("{o.name} has thread-local data ({s.name}), which static linking doesn't support")
                 else if (s.flags and ShfAlloc) <> 0 and s.size > 0 and not s.name.startsWith(".eh_frame") then
                     let al := if s.align > 1 then s.align else 1
+                    self.alignment := max(self.alignment, al)
                     if (s.flags and ShfWrite) <> 0 or s.kind = ShtNobits then
                         self.dataLen := align(self.dataLen, al)
                         self.objs[i].secs[k].area := 2
@@ -328,14 +425,38 @@ procedure layOut(var self: Selection): Err[String]
                         self.objs[i].secs[k].at := self.textLen
                         self.textLen := self.textLen + s.size
             for s in o.syms do
+                if s.kind = SttIfunc and s.shndx <> ShnUndef then
+                    return Err("{o.name} chooses '{s.name}' when it is loaded, which static linking doesn't support")
                 if s.shndx = ShnCommon and s.defines() and not (s.name in self.commons) then
                     let al := if s.value > 1 then s.value else 1
+                    self.alignment := max(self.alignment, al)
                     self.dataLen := align(self.dataLen, al)
                     self.commons[s.name] := self.dataLen
                     self.dataLen := self.dataLen + s.size
 
+    { Each `.init` is a piece of one routine, without a return: they go one right after the other. }
+    if starts.length() > 0 then
+        self.textLen := align(self.textLen, 16)
+        self.start := Some(self.textLen)
+        for r in starts do
+            self.objs[r.obj].secs[r.sym].area := 1
+            self.objs[r.obj].secs[r.sym].at := self.textLen
+            self.textLen := self.textLen + self.objs[r.obj].secs[r.sym].size
+        self.startEnd := self.textLen
+        self.textLen := self.textLen + 5
+
+{ The key in `words` of symbol `k` of object `i`: its name, but for a local one, of which another object can have the name. }
+function wordKey(self: Selection, i, k: Integer): String
+    let s := self.objs[i].syms[k]
+    return if s.bind = StbLocal then "{i}:{k}" else s.name
+
+{ Whether `s` comes from a shared library. }
+function isImported(self: Selection, s: Sym): Boolean
+    return s.bind <> StbLocal and s.shndx = ShnUndef and s.name in self.imported
+
 { The relocations of the placed sections: a stub for each import they call or jump to
-  directly, and a word for each defined symbol they reach through the GOT. }
+  directly, a word for each defined symbol they reach through the GOT, and how many words the
+  dynamic loader has to fill in. }
 procedure reach(var self: Selection): Err[String]
     for i := 0 to self.objs.length() - 1 do
         if self.chosen[i] then
@@ -346,17 +467,25 @@ procedure reach(var self: Selection): Err[String]
                         let e := o.base + rs.offset + 24 * k
                         let info := o.data.num(e + 8, 8)
                         let kind := info and $FFFFFFFF
-                        let s := o.syms[info shr 32]
-                        let imported := s.bind <> StbLocal and s.shndx = ShnUndef and s.name in self.imports
+                        let si := info shr 32
+                        let s := o.syms[si]
+                        let imported := self.isImported(s)
                         if kind = Pc32 or kind = Plt32 then
                             if imported and not (s.name in self.stubs) then
                                 self.stubs[s.name] := 0
                         else if kind = GotPcRel or kind = GotPcRelX or kind = RexGotPcRelX then
-                            if not imported and not (s.name in self.words) then
-                                self.words[s.name] := 0
+                            let key := self.wordKey(i, si)
+                            if not imported and not (key in self.words) then
+                                let target := (
+                                    if s.shndx <> ShnUndef then Some(Ref(obj: i, sym: si))
+                                    else self.defs.get(s.name)
+                                )
+                                self.words[key] := Word(at: 0, target: target)
+                        else if kind = R64 and imported and o.secs[rs.info].area = 2 then
+                            self.loads := self.loads + 1
                         else if kind = R64 or kind = R32 or kind = R32S or kind = Pc64 then
                             if imported then
-                                return Err("{o.name} needs the address of '{s.name}' from a shared library in its data, which static linking doesn't support")
+                                return Err("{o.name} needs the address of '{s.name}' from a shared library in its code or its constants, which static linking doesn't support")
                         else if kind <> RNone then
                             return Err("{o.name} has a relocation of type {kind} (to '{s.name}'), which static linking doesn't support")
     for name, _ in self.stubs do
@@ -365,7 +494,7 @@ procedure reach(var self: Selection): Err[String]
         self.textLen := self.textLen + 8
     for name, _ in self.words do
         self.dataLen := align(self.dataLen, 8)
-        self.words[name] := self.dataLen
+        self.words[name].at := self.dataLen
         self.dataLen := self.dataLen + 8
 
 { ------------------------------------------------------------------- placing }
@@ -388,6 +517,7 @@ function address(
             let d := self.defs[s.name]
             if d.obj <> i or d.sym <> k then
                 return self.address(d.obj, d.sym, textAddr, dataAddr)
+        if s.name in self.commons then return dataAddr + self.commons[s.name]
         if s.name in self.stubs then return textAddr + self.stubs[s.name]
         return 0  { a weak reference no one defines }
     let sec := o.secs[s.shndx]
@@ -396,13 +526,14 @@ function address(
     return at + s.value
 
 { Fills in the placed sections at `textAddr` and `dataAddr`; `got` has the address of
-  the GOT slot of each import. }
+  the GOT slot of each import, and `program` is where the program starts. }
 export function place(
     self: Selection,
     wanted: List[String],
     textAddr,
     dataAddr: Integer,
     got: Map[String, Integer],
+    program: Integer,
 ): Result[Placed, String]
     var text: List[Byte] := []
     while text.length() < self.textLen do
@@ -410,6 +541,7 @@ export function place(
     var data: List[Byte] := []
     while data.length() < self.dataLen do
         data.add(Byte(0))
+    var loads: List[Load] := []
     for i := 0 to self.objs.length() - 1 do
         if self.chosen[i] then
             let o := self.objs[i]
@@ -441,11 +573,14 @@ export function place(
                             n := 0
                         else if kind = GotPcRel or kind = GotPcRelX or kind = RexGotPcRelX then
                             var slot := 0
-                            if s.name in self.words then
-                                slot := dataAddr + self.words[s.name]
+                            if self.words.get(self.wordKey(i, si)) is Some(w) then
+                                slot := dataAddr + w.at
                             else
                                 slot := got[s.name]
                             v := slot + addend - p
+                        else if kind = R64 and self.isImported(s) then
+                            loads.add(Load(address: p, name: s.name, addend: addend))
+                            n := 0
                         else
                             let sv := self.address(i, si, textAddr, dataAddr)
                             if kind = R64 then
@@ -473,11 +608,13 @@ export function place(
         text[off] := Byte($FF)
         text[off + 1] := Byte($25)
         text.setLE(off + 2, got[name] - (textAddr + off + 6), n: 4)
-    for name, off in self.words do
-        let d := self.defs[name]
-        data.setLE(off, self.address(d.obj, d.sym, textAddr, dataAddr), n: 8)
+    if self.start is Some(_) then  { jmp program }
+        text[self.startEnd] := Byte($E9)
+        text.setLE(self.startEnd + 1, program - (textAddr + self.startEnd + 5), n: 4)
+    for _, w in self.words do
+        if w.target is Some(d) then data.setLE(w.at, self.address(d.obj, d.sym, textAddr, dataAddr), n: 8)
     var addresses: Map[String, Integer] := [:]
     for w in wanted do
         let d := self.defs[w]
         addresses[w] := self.address(d.obj, d.sym, textAddr, dataAddr)
-    return Ok(Placed(text: text, data: data, addresses: addresses))
+    return Ok(Placed(text: text, data: data, addresses: addresses, loads: loads))

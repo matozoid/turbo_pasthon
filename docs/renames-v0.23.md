@@ -36,6 +36,9 @@ directory. A program on an older release first goes to v0.22 (docs/renames-v0.22
 
 ## The libraries
 
+- **`linkStatic` works for `sqlite3`, `crypto` and `ssl`** (#494). A program that left one of them out can put it in. A library that needs a name which
+  the program's libraries don't have is `E0992` when it is built; before, the executable didn't start.
+
 - **`XmlCodec` reads an element with attributes and text** (#390): `<price currency="EUR">2.50</price>` is a record in which `xmlText` marks the field
   that is the text. A program that worked around it with `skipUnknown` or by reading the text only can use that.
 - An element that is read as a text and has an attribute is now an error that names both. Before, the attribute was taken for a field of the record

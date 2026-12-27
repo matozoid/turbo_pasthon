@@ -4701,13 +4701,15 @@ Calls and loading:
   `"pcre2-8"` for `"libpcre2-8.so.0"`.
 - `libNAME.a` is looked for in `/usr/lib/x86_64-linux-gnu`, `/usr/lib64`, `/usr/lib` and
   `/usr/local/lib`. The parts with what the program calls are linked in, and the parts that
-  those need. What they use of other libraries, libc above all, is still loaded at the start.
+  those need. What they use of other libraries, libc above all, is still loaded at the start. `libm` is added if a part needs
+  it. Another library that a part needs has to be one that the program uses.
+- Code that such a part must have run first (`.init`, as in `libcrypto.a`) runs before the program.
 - The errors come when the program is built:
   - `E0818`: no `external` block of the units in use names the library;
   - `E0830`: nothing that the program calls is in it;
   - `E0991`: there is no archive;
   - `E0992`: a part can't be linked, because it has thread-local data or constructors
-    (`.init_array`), or needs the address of a shared library's symbol in its data.
+    (`.init_array`), or needs a name that is in none of the libraries.
 
 `runPath`:
 
@@ -8053,7 +8055,7 @@ Found when the program is built, after it checks: `pst check` doesn't report the
 |---|---|
 | `E0990` | the program is right, but the compiler can't write code yet for something in it (§15.2) |
 | `E0991` | there is no archive `libX.a` of a library in `linkStatic` (§10.1) |
-| `E0992` | a library in `linkStatic` has a part that can't be linked: with thread-local data, constructors, or the address of a shared library's symbol (§10.1) |
+| `E0992` | a library in `linkStatic` has a part that can't be linked: with thread-local data, constructors, or a name that no library has (§10.1) |
 | `E0993` | a call of a C routine whose `external` block names no library for this target (§10.1) |
 | `E0994` | a unit can't be built, only a program (§3.1) |
 

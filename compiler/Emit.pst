@@ -487,24 +487,28 @@ function run(var self: Em): Built
             wanted.add(name)
     var sel: Option[Selection] := None
     if paths.length() > 0 then
-        case select(paths, wanted: wanted) of
+        case select(paths, wanted: wanted, shared: self.l.needed) of
             Ok(sl):
                 for name in sl.imports do
                     if not (name in a.imports) then
                         a.imports.add(name)
+                self.l.needed.append(sl.needed)
                 sel := Some(sl)
             Err(e):
                 self.linkError(e)
     if self.l.diagnostics.length() > 0 then
         return Built(executable: None, diagnostics: self.l.diagnostics)
-    let progLen := align(a.code.length(), 16)
+    let codeAddr := Base + CodeOffset
+    let alignment := if sel is Some(sl) then sl.alignment else 16
+    let progLen := align(codeAddr + a.code.length(), alignment) - codeAddr
     var codeLen := a.code.length()
     if sel is Some(sl) then
         codeLen := progLen + sl.textLen
     let runPath := self.runPathOf()
     if self.l.diagnostics.length() > 0 then
         return Built(executable: None, diagnostics: self.l.diagnostics)
-    let got := gotOffset(codeLen, a.imports, needed: self.l.needed, statics: wanted, runPath: runPath)
+    let loads := if sel is Some(sl) then sl.loads else 0
+    let got := gotOffset(codeLen, a.imports, needed: self.l.needed, statics: wanted, runPath: runPath, loads: loads)
     let ro := rodataOffset(
         codeLen,
         a.imports,
@@ -512,16 +516,26 @@ function run(var self: Em): Built
         globals: a.globals.length(),
         statics: wanted,
         runPath: runPath,
+        loads: loads,
     )
-    a.finish(ro, gotOffset: got, codeAddr: Base + CodeOffset)
+    a.finish(ro, gotOffset: got, codeAddr: codeAddr)
     var resolved: Map[String, Integer] := [:]
+    var filled: List[Load] := []
+    var entry := a.labels["_start"]
     if sel is Some(sl) then
-        let codeAddr := Base + CodeOffset
-        let dataAt := align(a.rodata.length(), 16)
+        let dataAt := align(codeAddr + ro + a.rodata.length(), alignment) - codeAddr - ro
         var slots: Map[String, Integer] := [:]
         for k := 0 to a.imports.length() - 1 do
             slots[a.imports[k]] := codeAddr + got + 8 * k
-        case sl.place(wanted, codeAddr + progLen, dataAddr: codeAddr + ro + dataAt, got: slots) of
+        let placed := sl.place(
+            wanted,
+            codeAddr + progLen,
+            dataAddr: codeAddr + ro + dataAt,
+            got: slots,
+            program: codeAddr + entry,
+        )
+        if sl.start is Some(s) then entry := progLen + s
+        case placed of
             Ok(pl):
                 while a.code.length() < progLen do
                     a.code.add(Byte($CC))
@@ -532,13 +546,14 @@ function run(var self: Em): Built
                 for b in pl.data do
                     a.rodata.add(b)
                 resolved := pl.addresses
+                filled := pl.loads
             Err(e):
                 self.linkError(e)
                 return Built(executable: None, diagnostics: self.l.diagnostics)
     let exe := executable(
         a.code,
         a.rodata,
-        a.labels["_start"],
+        entry,
         a.imports,
         needed: self.l.needed,
         globals: a.globals.length(),
@@ -546,6 +561,7 @@ function run(var self: Em): Built
         symbols: a.symbols(),
         resolved: resolved,
         runPath: runPath,
+        loads: filled,
     )
     return Built(executable: Some(exe), diagnostics: [])
 

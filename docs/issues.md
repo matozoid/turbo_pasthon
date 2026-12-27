@@ -2106,24 +2106,6 @@ variable follows from the field (`SHOP_DATABASE_URL` for `database.url`). At the
 one without a default, a wrong type. A secret is read from the file that a variable names, and is of a type that writes itself as `***`.
 A tool or `--help` lists the settings from the doc comments of the fields. It needs a `Decoder` for TOML, which `Reflect` lacks.
 
-### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
-
-tooling · bug · medium priority · filed 2026-12-26, from #56
-
-Tried with the archives of Ubuntu 24.04 (SQLite, OpenSSL 3.0.13):
-
-1. `linkStatic(["sqlite3"])`, which docs/spec.md §10.1 has as its example, in a program that uses `Sqlite`: `E0992`, `libsqlite3.a(func.o) needs the
-   address of 'trunc' from a shared library in its data`. #190 was the same with `malloc` in libxml2, and was closed because its program
-   no longer needed it.
-2. `linkStatic(["crypto"])` in a program that calls `PKCS5_PBKDF2_HMAC`: the compiler panics, `P0008: missing map key at Link.pst:477`,
-   where a stub's name isn't in `got`.
-3. `linkStatic(["crypto"])` in a program that calls only `OPENSSL_cleanse`: it builds, and then says `undefined symbol: _GLOBAL_OFFSET_TABLE_`.
-
-Asked: the address of a shared library's function in an archive's data, through a relocation for the loader; and for 2 and 3 a program that
-works, or an error of the compiler. A service in one file is easier to deliver, but an image can carry the `.so` files, so this comes last.
-
-Decided by the user, 2026-12-27: both must work, `sqlite3` and `crypto`. A clear error for `crypto` isn't enough; the issue stays open until it works.
-
 ### #496 A program with a window on Windows: no console, a manifest, an icon
 
 tooling · request · medium priority · filed 2026-12-26, from #57; needed by widgetlink's display server for Windows (its issue 099)
@@ -2270,6 +2252,29 @@ Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`Ne
 types and expressions in two.
 
 ## Closed
+
+### #494 `linkStatic` fails for `sqlite3` and `crypto`: `E0992`, a panic of the compiler, and an executable that doesn't start
+
+tooling · bug · medium priority · filed 2026-12-26, from #56 · closed 2026-12-27
+
+Tried with the archives of Ubuntu 24.04 (SQLite, OpenSSL 3.0.13):
+
+1. `linkStatic(["sqlite3"])`, which docs/spec.md §10.1 has as its example, in a program that uses `Sqlite`: `E0992`, `libsqlite3.a(func.o) needs the
+   address of 'trunc' from a shared library in its data`. #190 was the same with `malloc` in libxml2, and was closed because its program
+   no longer needed it.
+2. `linkStatic(["crypto"])` in a program that calls `PKCS5_PBKDF2_HMAC`: the compiler panics, `P0008: missing map key at Link.pst:477`,
+   where a stub's name isn't in `got`.
+3. `linkStatic(["crypto"])` in a program that calls only `OPENSSL_cleanse`: it builds, and then says `undefined symbol: _GLOBAL_OFFSET_TABLE_`.
+
+Asked: the address of a shared library's function in an archive's data, through a relocation for the loader; and for 2 and 3 a program that
+works, or an error of the compiler. A service in one file is easier to deliver, but an image can carry the `.so` files, so this comes last.
+
+Decided by the user, 2026-12-27: both must work, `sqlite3` and `crypto`. A clear error for `crypto` isn't enough; the issue stays open until it works.
+
+Done 2026-12-27: both work, in a debug and in a release build, and so does `ssl`. Tried with a query with functions of libm, a key from a password compared with another
+implementation, random bytes, an RSA key and a TLS context. What was missing: relocations for the loader in the data; the names that a linker makes itself; weak names; `libm` and
+`libc_nonshared.a` (`atexit`); and the `.init` code of `crypto`. One more fault came out, for every static library: the linked part began at a multiple of 16, also when its constants
+need 32 or more, so a program could crash depending on its size.
 
 ### #390 `XmlCodec` can't read an element that has an attribute and text: `<Amt Ccy="EUR">61.15</Amt>`
 
