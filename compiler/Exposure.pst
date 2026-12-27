@@ -1,0 +1,101 @@
+unit Exposure
+
+{ What an exported declaration shows: a type that isn't exported itself (SPEC §3.5). }
+
+uses Ast, Symbols, Typecheck
+
+{ Checks what each declaration of the file of `self` shows. }
+export procedure exposures(self: TC)
+    if self.home.parsed.file.kind <> "unit" then return
+    for item in self.home.parsed.file.items do
+        if item is Decl(d) then self.exposure(d)
+
+{ Checks that what a unit exports doesn't show what it keeps private (SPEC §3.5): an
+  exported union's variants and an exported routine's parameters and result are types
+  another unit can name (E0322), and only an exported record or enum has exported fields
+  (E0323). A C record's fields are its layout and always exported (§10.5). }
+procedure exposure(self: TC, d: Decl)
+    case d of
+        TypeSection(ts):
+            for td in ts.decls do
+                case td.body of
+                    UnionType(u):
+                        if td.exported then
+                            for v in u.variants do
+                                if self.privateType(v) is Some(p) then
+                                    self.fail(
+                                        p.span,
+                                        "E0322",
+                                        "the exported union '{td.name.name}' has the variant '{p.name}', which isn't exported: another unit couldn't name it in a 'case'; export '{p.name}' too",
+                                    )
+                    RecordType(r):
+                        if not td.exported and not r.c and not r.isDistinct then
+                            self.fieldsExposed(td, r.fields)
+                    EnumType(e):
+                        if not td.exported then
+                            self.fieldsExposed(td, e.fields)
+                    else:
+                        pass
+        Routine(r):
+            if self.symAt(r.sig.name.span) is Some(s) and s.exported then
+                self.sigExposed(r.sig)
+        ExternBlock(b):
+            for item in b.decls do
+                if item is ExternDecl(x) and x.exported then
+                    self.sigExposed(x.sig)
+        else:
+            pass
+
+{ E0322 for each parameter or result of the exported routine `sig` whose type isn't
+  exported. }
+procedure sigExposed(self: TC, sig: Signature)
+    for p in sig.params do
+        if p.declType is Some(t) and self.privateType(t) is Some(x) then
+            self.fail(
+                x.span,
+                "E0322",
+                "the exported routine '{sig.name.name}' takes a '{x.name}', which isn't exported: another unit couldn't name it; export '{x.name}' too",
+            )
+    if sig.result is Some(t) and self.privateType(t) is Some(x) then
+        self.fail(
+            x.span,
+            "E0322",
+            "the exported routine '{sig.name.name}' gives a '{x.name}', which isn't exported: another unit couldn't name it; export '{x.name}' too",
+        )
+
+{ E0323 for each field marked `export` of `td`, a record or enum that isn't exported. }
+procedure fieldsExposed(self: TC, td: TypeDecl, fields: List[FieldDecl])
+    for f in fields do
+        if f.exported then
+            self.fail(
+                f.name.span,
+                "E0323",
+                "'{f.name.name}' is marked 'export', but '{td.name.name}' isn't exported: its fields are private with it; export '{td.name.name}', or remove 'export' here",
+            )
+
+{ The first type that type expression `t` names, declared in the unit being checked and
+  not exported, so that another unit can't name it. }
+function privateType(self: TC, t: TypeExpr): Option[Ident]
+    case t of
+        RefType(r):
+            return self.privateType(r.target)
+        FuncType(f):
+            for p in f.params do
+                if self.privateType(p.ty) is Some(x) then return Some(x)
+            if f.result is Some(res) then return self.privateType(res)
+            return None
+        NamelessUnion(u):
+            for v in u.variants do
+                if self.privateType(v) is Some(x) then return Some(x)
+            return None
+        TypeName(n):
+            let spans := if n.partSpans.length() > 0 then n.partSpans else [n.span]
+            let last := spans[spans.length() - 1]
+            if self.env.index.lookup(self.file, last) is Some(found) and found.targets.length() = 1 then
+                let s := found.targets[0]
+                if s.kind = Kind.TypeSym and not s.exported and s.unitName = self.home.name then
+                    return Some(Ident(span: last, name: s.name))
+            for a in n.args do
+                if a is TypeExpr(x) and self.privateType(x) is Some(found) then
+                    return Some(found)
+            return None

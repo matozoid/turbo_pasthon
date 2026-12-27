@@ -1,0 +1,1008 @@
+unit Advice
+
+{ Warnings that a checked block or routine could be written shorter, with the fix: a statement that could be an expression
+  (W0801, W0806), a copy that nobody needs (W0803, W0821), `putIfAbsent` (W0826), and `value()` where a check has just asked (W0824). }
+
+uses Strings, Source, Diagnostics, Ast, Symbols, Types, Typecheck
+
+type
+    { How a statement that could be an expression would begin: `text`, at offset `start`
+      and column `col`. }
+    FormHead = record
+        start: Integer
+        col: Integer
+        text: String
+
+    { That the `Option` or `Result` in `place` holds a value, by a check of it that comes before. }
+    Asked = record
+        { `o` or `p.store`, as written, and the variable that it starts at. }
+        place: String
+        root: ref Symbol
+        { `Some` or `Ok`. }
+        variant: String
+        how: AskedHow
+        check: IsExpr
+        { Where it holds from. }
+        from: Integer
+        { For `AskedHow.Guard`: the `if` whose branch leaves; the statement after it; else the first of the branch. }
+        guard: Option[If] := None
+        next: Option[Stmt] := None
+        { The calls of `value()` that ask again. }
+        uses: List[Span] := []
+
+    { After an `if` that leaves without a value, in the branch where there is one, or in the `else` of the other. }
+    AskedHow = (Guard, Branch, Otherwise)
+
+const
+    { The longest line that W0801 and W0806 suggest, in columns. The formatter allows more
+      (SPEC §15.3), but a condition and its values in a line that long read worse than the
+      statement. }
+    FormWidth = 100
+
+{ What is needless in the routine `r`, checked just before: copies, and values that are asked for twice. }
+export procedure routineAdvice(self: ref TC, r: Routine)
+    for i, st in r.body.stmts.indexed() do
+        if st is VarDecl(v) then
+            self.paramCopy(r, v)
+            self.fieldCopy(r, i)
+    self.heldCopies(r, r.body.stmts)
+    self.askedTwice(r)
+
+{ W0801 and W0806 for the statements `ss` of a block, checked just before: an `if` or
+  `case` that only gives a variable its value, and a loop that only fills a list, could be
+  the expression (SPEC §9.3, §9.4). }
+export procedure expressionForms(self: ref TC, ss: List[Stmt])
+    for i := 0 to ss.length() - 1 do
+        let before: Option[VarDecl] := if i > 0 then ss[i - 1].plainVar() else None
+        case ss[i] of
+            If(x):
+                self.ifForm(x, before)
+                self.absentForm(x)
+            Case(x): self.caseForm(x, before)
+            ForRange(_), ForIn(_):
+                if before is Some(v) then
+                    self.loopForm(ss[i], v)
+            else: pass
+
+function plainVar(self: Stmt): Option[VarDecl]
+    if self is VarDecl(v) and v.mutable then return Some(v)
+    return None
+
+{ W0826 for `if not (k in m) then m[k] := v` of a `Map`, where making `v` costs nothing: that is `putIfAbsent`. }
+procedure absentForm(self: TC, x: If)
+    if x.branches.length() <> 1 or x.elseBody is Some(_) or x.branches[0].body.stmts.length() <> 1 then return
+    let no := (if x.branches[0].cond is Unary(u) and u.op = "not" then u.operand.unparen() else return)
+    let asks := (if no is Binary(b) and b.op = "in" then b else return)
+    let puts := (if x.branches[0].body.stmts[0] is Assign(a) then a else return)
+    let entry := (if puts.target is Index(i) and i.items.length() = 1 then i else return)
+    let map := self.text(asks.right.exprSpan())
+    let key := self.text(asks.left.exprSpan())
+    if self.text(entry.target.exprSpan()) <> map or self.text(entry.span) <> "{map}[{key}]" then return
+    if not self.env.isMap(self.types.getOr(asks.right.exprId(), default: noType()).unref()) then return
+    if not (asks.right.isPath() and asks.left.isReady() and puts.value.isReady()) then return
+    if self.commentIn(x.span.start, end: x.span.end) then return
+    let form := "{map}.putIfAbsent({key}, {self.text(puts.value.exprSpan())})"
+    self.warn(
+        x.span,
+        "W0826",
+        "this puts a value in the map where the key has none yet: write '{form}'",
+        fixes: [Fix(description: "write '{form}'", edits: [Edit(span: x.span, text: form)])],
+    )
+
+{ Whether `self` is a name, or a field of such a path: `a.b.c`. }
+function isPath(self: Expr): Boolean
+    return case self of
+        Name(_): true
+        FieldAccess(f): f.target.isPath()
+        else: false
+
+{ Whether `self` can be had without computing: a literal, also of a list or map of such, a name or a field. }
+function isReady(self: Expr): Boolean
+    return case self of
+        Name(_), IntLit(_), StringLit(_), CharLit(_), BoolLit(_), RealLit(_): true
+        Unary(u): u.operand.isReady()
+        FieldAccess(f): f.target.isReady()
+        ListLit(_), MapLit(_): self.exprKids().all(e => e.isReady())
+        else: false
+
+{ The assignment that is all of the body `self`. }
+function onlyAssign(self: ArmBody): Option[Assign]
+    case self of
+        Block(x):
+            if x.stmts.length() = 1 and x.stmts[0] is Assign(a) then
+                return Some(a)
+        Stmt(s):
+            if s is Assign(a) then return Some(a)
+    return None
+
+{ The variable that each of `assigns` gives a value, if it is one and none of the values
+  reads it. }
+function onlyTarget(self: TC, assigns: List[Assign]): Option[ref Symbol]
+    var found: Option[ref Symbol] := None
+    for a in assigns do
+        if not (a.target is Name(_)) then return None
+        let sym := self.targetAt(a.target.exprSpan())
+        if sym is None or (found is Some(_) and found <> sym) then return None
+        found := sym
+    if found is Some(x) then
+        for a in assigns do
+            if self.readIn(x, a.value.exprSpan()) then return None
+    return found
+
+{ The variable the name at `span` stands for. }
+function targetAt(self: TC, span: Span): Option[ref Symbol]
+    if self.refAt(span) is Some(r) and r.targets.length() = 1 and r.targets[0].kind = Kind.VarSym then
+        return Some(r.targets[0])
+    return None
+
+{ Whether the source at `span` names `x`, or something else called that. }
+function readIn(self: TC, x: ref Symbol, span: Span): Boolean
+    return self.timesNamed(x, span) > 0
+
+{ How often the name of `x` is a word of the source at `span`, text in a string included. }
+function timesNamed(self: TC, x: ref Symbol, span: Span): Integer
+    let first := textOf(x.name).chars
+    let cs := self.src.chars
+    var n := 0
+    for i := span.start to span.end - first.length() do
+        if cs[i] = first[0] and (i = 0 or not wordChar(cs[i - 1])) then
+            let stop := i + first.length()
+            if (stop = cs.length() or not wordChar(cs[stop])) and self.src.sub(i, end: stop) = x.name then
+                n := n + 1
+    return n
+
+function wordChar(c: Char): Boolean
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c = '_'
+
+{ How the statement at `at` that gives `x` its value begins as an expression:
+  `x := `, or `let x := ` when `before`, the `var` just above, is only a place for that
+  value. None if something would be lost. }
+function formHead(
+    self: ref TC,
+    x: ref Symbol,
+    before: Option[VarDecl],
+    at: Span,
+    conds: List[Expr],
+    values: List[Expr],
+): Option[FormHead]
+    let plain := FormHead(start: at.start, col: at.col, text: "{x.name} := ")
+    let v := if before is Some(held) then held else return Some(plain)
+    if v.name.name <> x.name or not (self.symAt(v.name.span) = Some(x)) then
+        return Some(plain)
+    for c in conds do
+        if self.readIn(x, c.exprSpan()) then return Some(plain)
+    if not self.withoutEffect(v.value) then return Some(plain)
+    if self.commentIn(v.span.start, end: at.start) then return None
+    let word := if self.changedAfter(x, at.end) then "var" else "let"
+    let shown := if v.declType is Some(t) then ": {self.text(t.wholeSpan())}" else ""
+    if shown = "" and not self.typedAlone(values, x) then return None
+    return Some(FormHead(start: v.span.start, col: v.span.col, text: "{word} {x.name}{shown} := "))
+
+{ Whether a `var` may lose its first value `e`: it only makes a value. }
+function withoutEffect(self: ref TC, e: Expr): Boolean
+    case e of
+        IntLit(_), RealLit(_), CharLit(_), BoolLit(_), StringLit(_): return true
+        ListLit(x): return x.items.length() = 0
+        MapLit(x): return x.entries.length() = 0
+        Unary(x): return x.op = "-" and self.withoutEffect(x.operand)
+        FieldAccess(x): return self.staticOwner(x.target) is Some(_)
+        Name(x):  { a record without fields: `None` }
+            if self.refAt(x.span) is Some(r) and r.targets.length() = 1 then
+                let made := r.targets[0].named([])
+                return self.fieldless(made) and not self.env.isResource(made)
+            return false
+        Call(x):  { a record without a destroy hook, all its fields given }
+            let made := self.types.getOr(x.id, default: noType())
+            if made is NamedT(n) and self.refAt(x.callee.exprSpan()) is Some(r) then
+                let plain := r.targets.length() = 1 and r.targets[0] = n.sym and not self.env.isResource(made)
+                if plain and x.args.length() = self.env.decl(n.sym).fields.length() then
+                    return x.args.all(a => self.withoutEffect(a.value))
+            return false
+        else: return false
+
+function changedAfter(self: TC, x: ref Symbol, offset: Integer): Boolean
+    return self.changed.getOr(x.id, default: -1) >= offset
+
+{ Whether `values`, as the branches of a conditional or the values of a `for` expression
+  without a type expected of them, have the type of `x`, or with `item` of its items. }
+function typedAlone(self: ref TC, values: List[Expr], x: ref Symbol, item: Boolean := false): Boolean
+    let have := self.env.symTypes.getOr(x.id, default: errorT())
+    if have.hasError() then return false
+    let want := if item then have.argsOf()[0] else have
+    if values.length() > 1 and self.fieldless(want) then  { `None` twice is E0316 (`sharedType`) }
+        let unions := self.holders([want])
+        if unions.length() > 0 and unions.all(t => self.isOpen(t)) then return false
+    let types := self.types
+    let calls := self.calls
+    let capturing := self.capturing
+    let tried := self.tried
+    var ok := true
+    for i := 0 to values.length() - 1 do
+        ok := ok and self.quietly(values[i], if i = 0 then noType() else want) = want
+    self.types := types
+    self.calls := calls
+    self.capturing := capturing
+    self.tried := tried
+    return ok
+
+{ Whether `self`, as a branch, would say something else than as a statement's value, or would
+  be hard to read there: a conditional, a `for` expression or a lambda. }
+function unfitBranch(self: Expr): Boolean
+    case self.unparen() of
+        IfExpr(_), CaseExpr(_), ForExpr(_), Lambda(_): return true
+        Unary(u): return u.operand.unfitBranch()
+        else: return false
+
+{ W0801 for an `if` whose branches all only assign the same variable. }
+procedure ifForm(self: ref TC, s: If, before: Option[VarDecl])
+    if s.elseBody is None or s.branches.length() > 2 then return
+    var assigns := for b in s.branches do if b.body.onlyAssign() is Some(a) then a
+    if s.elseBody.value().onlyAssign() is Some(a) then
+        assigns.add(a)
+    if assigns.length() <> s.branches.length() + 1 then return
+    let target := self.onlyTarget(assigns)
+    if target is None or self.commentIn(s.span.start, end: self.lineEnd(s.span.end)) then
+        return
+    var conds: List[Expr] := []
+    var values: List[Expr] := []
+    for b in s.branches do
+        conds.add(b.cond)
+    for a in assigns do
+        values.add(a.value)
+        if a.value.unfitBranch() then return
+    for e in concat(conds, values) do
+        if e.exprSpan().severalLines() then return
+    if self.formHead(target.value(), before, s.span, conds, values: values) is Some(head) then
+        var line := head.text
+        for i := 0 to conds.length() - 1 do
+            line := "{line}if {self.text(conds[i].exprSpan())} then {self.text(values[i].exprSpan())} else "
+        line := "{line}{self.text(values[conds.length()].exprSpan())}"
+        if head.col - 1 + line.charCount() > FormWidth then return
+        self.warn(
+            s.span,
+            "W0801",
+            "each branch of this 'if' only assigns '{target.value().name}': write '{head.text}if ...'",
+            fixes: [Fix(
+                description: "write it as an 'if' expression",
+                edits: [Edit(span: self.src.span(head.start, end: s.span.end), text: line)],
+            )],
+        )
+
+{ W0801 for a `case` whose arms all only assign the same variable. The arms keep their
+  lines, and the comments after them. }
+procedure caseForm(self: ref TC, s: Case, before: Option[VarDecl])
+    let assigns := for arm in s.arms do if arm.body.onlyAssign() is Some(a) then a
+    if assigns.length() = 0 or assigns.length() <> s.arms.length() then return
+    let target := self.onlyTarget(assigns)
+    if target is None or s.subject.exprSpan().severalLines() then return
+    var values: List[Expr] := []
+    for a in assigns do
+        values.add(a.value)
+        let unfit := a.value.unparen() is CaseExpr(_) or a.value is Unary(_) and a.value.unfitBranch()
+        if unfit or a.value.exprSpan().severalLines() then return
+    if self.formHead(target.value(), before, s.span, [s.subject], values: values) is Some(head) then
+        let subject := s.subject.exprSpan()
+        if head.col - 1 + head.text.charCount() + subject.end - s.span.start + 3 > FormWidth then
+            return
+        var edits := [Edit(span: self.src.span(head.start, end: s.span.start), text: head.text)]
+        for i := 0 to s.arms.length() - 1 do
+            let value := assigns[i].value.exprSpan()
+            let start := assigns[i].span.start
+            var colon := start - 1
+            while self.src.chars[colon] <> ':' do
+                colon := colon - 1
+                if colon <= s.span.start then return
+            if self.commentIn(colon, end: value.start) then return
+            let line := self.src.span(colon, end: colon)
+            if line.col + 1 + self.lineEnd(value.end) - value.start > FormWidth then
+                return
+            edits.add(Edit(span: self.src.span(colon + 1, end: value.start), text: " "))
+        self.warn(
+            s.span,
+            "W0801",
+            "each arm of this 'case' only assigns '{target.value().name}': write '{head.text}case ...'",
+            fixes: [Fix(description: "write it as a 'case' expression", edits: edits)],
+        )
+
+{ W0806 for the loop `s`, if it only adds to the list that `before`, the `var` just above
+  it, makes empty. }
+procedure loopForm(self: ref TC, s: Stmt, before: VarDecl)
+    let own := self.symAt(before.name.span)
+    if own is None or not (before.value is ListLit(_)) or not self.withoutEffect(before.value) then
+        return
+    let x := own.value()
+    if not self.env.symTypes.getOr(x.id, default: errorT()).isBuiltin("List") then
+        return
+    let whole := s.stmtSpan()
+    if self.commentIn(before.span.start, end: self.lineEnd(whole.end)) then return
+    if self.blockForm(s, before, x, whole) then return
+    var line := ""
+    var skips := false
+    var clauses := 0
+    while s is ForRange(_) or s is ForIn(_) do
+        let head := s.stmtSpan()
+        var last := head
+        var body: List[Stmt] := []
+        case s of
+            ForRange(f):
+                last := f.stop.exprSpan()
+                body := f.body.stmts
+            ForIn(f):
+                if f.tries is Some(_) and (
+                    clauses > 0
+                    or f.body.stmts.length() <> 1
+                    or f.body.stmts[0] is ForIn(_)
+                ) then
+                    return
+                last := f.iterable.exprSpan()
+                body := f.body.stmts
+            else:
+                pass
+        if body.length() <> 1 or last.endLine <> head.line then return
+        let written := self.src.sub(head.start, end: last.end)
+        line := if clauses = 0 then written else "{line}, {written.slice(3).trimStart()}"
+        clauses := clauses + 1
+        s := body[0]
+    var values: List[Expr] := []
+    if s is If(c) then
+        if c.branches.length() > 1 or clauses > 1 then return
+        skips := c.elseBody is None
+        let cond := c.branches[0].cond.exprSpan()
+        if cond.severalLines() or c.branches[0].body.stmts.length() <> 1 then
+            return
+        if self.addedTo(x, c.branches[0].body.stmts[0]) is Some(e) then
+            values.add(e)
+            line := "{line} do if {self.text(cond)} then {self.text(e.exprSpan())}"
+        if c.elseBody is Some(b) then
+            if values.length() = 0 or b.stmts.length() <> 1 then return
+            case self.addedTo(x, b.stmts[0]) of
+                Some(e):
+                    values.add(e)
+                    line := "{line} else {self.text(e.exprSpan())}"
+                None: return
+    else if self.addedTo(x, s) is Some(e) then
+        values.add(e)
+        line := "{line} do {self.text(e.exprSpan())}"
+    if values.length() = 0 then return
+    for v in values do
+        if v.exprSpan().severalLines() then return
+    if self.timesNamed(x, whole) > values.length() then  { read, not only added to }
+        return
+    let word := if self.changedAfter(x, whole.end) then "var" else "let"
+    var shown := ""
+    if not self.typedAlone(values, x, item: true) then
+        if before.declType is Some(t) then
+            shown := ": {self.text(t.wholeSpan())}"
+    line := "{word} {x.name}{shown} := {line}"
+    if before.span.col - 1 + line.charCount() > FormWidth then return
+    self.warn(
+        whole,
+        "W0806",
+        "this loop only fills '{x.name}'{if skips then ", leaving items out" else ""}: write '{word} {x.name}{shown} := for ... do {if skips then "if ... then " else ""}...'",
+        fixes: [Fix(
+            description: "write it as a 'for' expression",
+            edits: [Edit(span: self.src.span(before.span.start, end: whole.end), text: line)],
+        )],
+    )
+
+{ W0806 for the loop `s` whose body has more lines than one, the last of which adds to `x`, the
+  list that `before`, the `var` just above it, makes empty: a `for` expression whose body is that
+  block, with the item on its last line (SPEC §9.4). Whether the body has more lines than one. }
+function blockForm(self: ref TC, s: Stmt, before: VarDecl, x: ref Symbol, whole: Span): Boolean
+    var body: List[Stmt] := []
+    var last := whole
+    case s of
+        ForRange(f):
+            body := f.body.stmts
+            last := f.stop.exprSpan()
+        ForIn(f):
+            if f.tries is Some(_) then return f.body.stmts.length() > 1
+            body := f.body.stmts
+            last := f.iterable.exprSpan()
+        else:
+            return false
+    if body.length() < 2 then return false
+    if last.endLine <> whole.line then return true
+    let item := body[body.length() - 1]
+    if item.stmtSpan().endLine - body[0].stmtSpan().line + 1 > LongBranch then return true
+    let e := self.addedTo(x, item)
+    if e is None or self.timesNamed(x, whole) > 1 or self.changesOutside(x, whole) then return true
+    let value := e.value()
+    let word := if self.changedAfter(x, whole.end) then "var" else "let"
+    var shown := ""
+    if not self.typedAlone([value], x, item: true) then
+        if before.declType is Some(t) then
+            shown := ": {self.text(t.wholeSpan())}"
+    self.warn(
+        whole,
+        "W0806",
+        "this loop only fills '{x.name}': write '{word} {x.name}{shown} := for ... do', with the lines below it and the item on the last",
+        fixes: [Fix(
+            description: "write it as a 'for' expression",
+            edits: [
+                Edit(span: self.src.span(before.span.start, end: whole.start), text: "{word} {x.name}{shown} := "),
+                Edit(span: item.stmtSpan(), text: self.text(value.exprSpan())),
+            ],
+        )],
+    )
+    return true
+
+{ Whether a `var` or parameter declared before `whole`, other than `x`, is changed in it: then a
+  loop does more than fill `x`. }
+function changesOutside(self: TC, x: ref Symbol, whole: Span): Boolean
+    for c in self.changes do
+        if c.second > whole.start and c.second < whole.end and c.first.id <> x.id then
+            if c.first.span is Some(d) and d.start < whole.start then return true
+    return false
+
+{ `e` of `xs.add(e)` with System's `add`, if that is the statement `s` and `e` can be
+  the value of a `for` expression. }
+function addedTo(self: TC, x: ref Symbol, s: Stmt): Option[Expr]
+    if s is ExprStmt(st) and st.expr is Call(c) then
+        let args := self.calls.passed(c)
+        if args.length() = 2 and args[0].isVar and self.calls.get(c.id) is Some(m) and m.sig.sym is Some(sym) then
+            if sym.name = "add" and sym.isCore then
+                let e := args[1].value
+                if self.targetAt(args[0].value.exprSpan()) = Some(x) and not e.unfitBranch() then
+                    return Some(e)
+    return None
+
+{ W0803: `var y := x`, a statement of the routine's body itself, where `x` is a value
+  parameter that isn't read after it: the routine can change `x` itself (SPEC §6.2). The
+  fix drops the line and renames `y` to `x`. Not in a block, where the copy is made again
+  each time. }
+procedure paramCopy(self: TC, r: Routine, v: VarDecl)
+    if not v.mutable or v.declType is Some(_) or not (v.value is Name(_)) then
+        return
+    let src := self.refAt(v.value.exprSpan())
+    let own := self.symAt(v.name.span)
+    if src is None or own is None or src.value().targets.length() <> 1 then
+        return
+    let x := src.value().targets[0]
+    let y := own.value()
+    if x.kind <> Kind.ParamSym then return
+    let byValue := if x.node is Param(p) then not p.isVar else false
+    if not byValue then return
+    var later: List[Span] := []
+    for i := self.c.index.fresh to self.c.index.refs.length() - 1 do
+        let rf := self.c.index.refs[i]
+        if rf.file <> self.file or rf.span.start < v.span.end or rf.span.start > r.span.end then
+            continue
+        if rf.targets.length() <> 1 then continue
+        if rf.targets[0].id = x.id then
+            return  { read after the copy: the copy keeps the value passed }
+        if rf.targets[0].id = y.id and not rf.isDef then
+            later.add(rf.span)
+    if self.src.sub(v.span.end, end: v.span.end + 1) <> "\n" then
+        return  { a comment after it: left to the programmer }
+    var edits := [Edit(
+        span: Span(
+            start: v.span.start - (v.span.col - 1),
+            end: v.span.end + 1,
+            line: v.span.line,
+            col: 1,
+            endLine: v.span.line + 1,
+            endCol: 1,
+        ),
+        text: "",
+    )]
+    for u in later do
+        edits.add(Edit(span: u, text: x.name))
+    self.warn(
+        v.span,
+        "W0803",
+        "'{y.name}' only copies parameter '{x.name}', which isn't read after it: change '{x.name}' itself",
+        fixes: [Fix(description: "use '{x.name}' instead of '{y.name}'", edits: edits)],
+    )
+
+{ W0821: `var y := p.f`, a statement of the routine's body itself, where `p` is a `var` parameter
+  or variable, `y` is changed, and a later statement there is `p.f := y`, after which `y` isn't
+  read. While `y` is changed the value has two holders, so a change copies it: `var p.f` can be
+  passed instead (SPEC §6.2). Only where nothing between them reads or changes `p.f` another way,
+  `p` is used only through its other fields, and nothing leaves; and `y` is a list, map, set or
+  record, which a change copies while another holds it. The fix drops both lines and writes `p.f`
+  for `y`. }
+procedure fieldCopy(self: TC, r: Routine, i: Integer)
+    let v := (if r.body.stmts[i] is VarDecl(d) then d else return)
+    if not v.mutable or v.declType is Some(_) then return
+    let fa := (if v.value is FieldAccess(x) then x else return)
+    let root := (if fa.target is Name(n) then n else return)
+    let place := "{root.name}.{fa.name.name}"
+    let rootRef := self.refAt(root.span)
+    let own := self.symAt(v.name.span)
+    if rootRef is None or own is None or rootRef.value().targets.length() <> 1 then return
+    let p := rootRef.value().targets[0]
+    let y := own.value()
+    let changes := case p.node of
+        Param(q): q.isVar
+        VarDecl(d): d.mutable
+        else: false
+    if not changes or self.env.symTypes.getOr(p.id, default: errorT()).isRefT() then return
+    if not self.isCopiedByChange(self.env.symTypes.getOr(y.id, default: errorT())) then return
+    { The statement that puts it back, alone on its line. }
+    var back: Option[Assign] := None
+    for j := i + 1 to r.body.stmts.length() - 1 do
+        if back is None and r.body.stmts[j] is Assign(a) and a.value is Name(n) and n.name = y.name then
+            if self.text(a.target.exprSpan()) = place then
+                back := Some(a)
+    let a := if back is Some(held) then held else return
+    let from := v.span.end
+    let upTo := a.span.start
+    if self.changed.getOr(y.id, default: -1) < from or self.changed.getOr(y.id, default: -1) > upTo then return
+    if not self.isStraight(v.span, a.span) then return
+    let reads := (
+        if self.readsBetween(r, y, [], p, fa.name.name, from: from, upTo: upTo, putBack: a.span.end) is Some(found)
+        then found
+        else return
+    )
+    if reads.length() = 0 then return
+    var edits := [self.lineOf(v.span), self.lineOf(a.span)]
+    for u in reads do
+        edits.add(Edit(span: u, text: place))
+    self.warn(
+        v.span,
+        "W0821",
+        "'{y.name}' only copies '{place}', which it is put back into: while '{y.name}' changes, the value has two holders, so a change copies it; change '{place}' itself, as 'var {place}' where it is passed",
+        fixes: [Fix(description: "change '{place}' instead of '{y.name}'", edits: edits)],
+    )
+
+{ Where `y`, a copy of `p.field` or of what that holds, is used from `from` to `upTo`, or None if that can't be
+  changed in its place: `y` is read after it is put back, one of `held` is used from `from` on, or
+  `p` is used between otherwise than through another field. With `field` "" the place is `p`. }
+function readsBetween(
+    self: TC,
+    r: Routine,
+    y: ref Symbol,
+    held: List[ref Symbol],
+    p: ref Symbol,
+    field: String,
+    from,
+    upTo,
+    putBack: Integer,
+): Option[List[Span]]
+    var reads: List[Span] := []
+    for k := self.c.index.fresh to self.c.index.refs.length() - 1 do
+        let rf := self.c.index.refs[k]
+        if rf.file <> self.file or rf.span.start < from or rf.span.start > r.span.end or rf.targets.length() <> 1 then
+            continue
+        let t := rf.targets[0]
+        if t.id = y.id and not rf.isDef then
+            if rf.span.start > putBack then return None
+            if rf.span.start < upTo then
+                reads.add(rf.span)
+        if held.any(h => h.id = t.id) then return None
+        if t.id = p.id and rf.span.start < upTo then
+            { Only through another field: `p.g`. }
+            let after := self.src.sub(rf.span.end, end: min(
+                rf.span.end + field.charCount() + 2,
+                b: self.src.chars.length(),
+            ))
+            if field = "" or not after.startsWith(".") then return None
+            if after.startsWith(".{field}") and not after.endsWithNameChar() then return None
+    return Some(reads)
+
+{ W0821 for what a variant holds, in `stmts` and the blocks in them (#476): `var y := l`, where `l` is the
+  name in the label of the branch or arm that has it as a statement, `if o is Some(l) then`, and later
+  there `o := Some(y)`; and `var y := o.value()` with the same. `Some(var l)` changes it where it
+  is. The first has a fix. In a loop inside the branch `l` would start again as it was, so there it isn't said. }
+procedure heldCopies(self: ref TC, r: Routine, stmts: List[Stmt])
+    for i, st in stmts.indexed() do
+        case st of
+            VarDecl(v):
+                self.valueCopy(r, stmts, i, v)
+            If(x):
+                for b in x.branches do
+                    self.labelCopies(r, b.cond.labelsOf(), b.body)
+                    self.heldCopies(r, b.body.stmts)
+                if x.elseBody is Some(b) then self.heldCopies(r, b.stmts)
+            While(x):
+                self.labelCopies(r, x.cond.labelsOf(), x.body)
+                self.heldCopies(r, x.body.stmts)
+            Repeat(x): self.heldCopies(r, x.body.stmts)
+            ForRange(x): self.heldCopies(r, x.body.stmts)
+            ForIn(x): self.heldCopies(r, x.body.stmts)
+            Case(x):
+                for arm in x.arms do
+                    if arm.body is Block(b) then
+                        self.labelCopies(r, arm.labels, b)
+                        self.heldCopies(r, b.stmts)
+            else: pass
+
+{ The labels of `x is Some(l)` in the condition `self`, also of several with `and`. }
+function labelsOf(self: Expr): List[Label]
+    return case self.unparen() of
+        IsExpr(x): [x.label]
+        Binary(b): if b.op = "and" then concat(b.left.labelsOf(), b.right.labelsOf()) else []
+        else: []
+
+{ W0821 for each statement `var y := l` of `body` where `l` is the name in one of `labels`. }
+procedure labelCopies(self: ref TC, r: Routine, labels: List[Label], body: Block)
+    for i, st in body.stmts.indexed() do
+        let v := (if st is VarDecl(d) then d else continue)
+        let from := (if v.value is Name(n) then n else continue)
+        for lb in labels do
+            let whole := (if lb is VariantLabel(x) then x.span else continue)
+            let name := (if lb.bindingOf() is Some(b) then b else continue)
+            if name.name <> from.name or lb.varBindingOf() is Some(_) then continue
+            let l := (if self.symAt(name.span) is Some(found) then found else continue)
+            if self.refAt(from.span) is Some(rf) and rf.targets.length() = 1 and rf.targets[0].id = l.id then
+                let subject := (if self.labelSubjects.get(l.id) is Some(e) then e else continue)
+                let start := self.src.sub(whole.start, end: name.span.start)
+                let stop := self.src.sub(name.span.end, end: whole.end)
+                self.heldCopy(r, body.stmts, i, v, subject, start, stop, Some(l), body.span)
+
+{ W0821 for `var y := o.value()`, the statement `v` at `i` of `stmts`. }
+procedure valueCopy(self: ref TC, r: Routine, stmts: List[Stmt], i: Integer, v: VarDecl)
+    let c := (if v.value is Call(x) and x.args.length() = 0 then x else return)
+    let f := (if c.callee is FieldAccess(x) and x.name.name = "value" then x else return)
+    let t := self.types.getOr(f.target.exprId(), default: noType())
+    let variant := (
+        if self.env.isSysType(t, "Option") then "Some"
+        else if self.env.isSysType(t, "Result") then "Ok"
+        else return
+    )
+    self.heldCopy(r, stmts, i, v, f.target, "{variant}(", ")", None, v.span)
+
+{ W0821 if `v`, the statement at `i` of `stmts`, copies what `subject` holds, is changed, and is put back
+  later in `stmts` as `start`, its name and `stop`, in the span `branch`. `l`: the label's name for it, which the fix makes a `var`. }
+procedure heldCopy(
+    self: ref TC,
+    r: Routine,
+    stmts: List[Stmt],
+    i: Integer,
+    v: VarDecl,
+    subject: Expr,
+    start,
+    stop: String,
+    l: Option[ref Symbol],
+    branch: Span,
+)
+    if not v.mutable or v.declType is Some(_) then return
+    let y := (if self.symAt(v.name.span) is Some(found) then found else return)
+    if not self.isCopiedByChange(self.env.symTypes.getOr(y.id, default: errorT())) then return
+    let place := self.text(subject.exprSpan())
+    let back := (if self.putBack(stmts, i, place, ["{start}{y.name}{stop}", y.name]) is Some(a) then a else return)
+    let from := v.span.end
+    let upTo := back.span.start
+    let last := self.changed.getOr(y.id, default: -1)
+    if last < from or last > upTo or not self.isStraight(v.span, back.span) then return
+    let root := (if subject.rootName() is Name(n) then n else return)
+    let p := (if self.refAt(root.span) is Some(rf) and rf.targets.length() = 1 then rf.targets[0] else return)
+    let field := if subject.unparen() is Name(_) then "" else (if subject.firstField() is Some(f) then f else return)
+    let before := self.changed
+    let count := self.changes.length()
+    let why := self.notInPlace(subject)
+    self.changed := before
+    while self.changes.length() > count do
+        self.changes.removeLast()
+    if why <> "" then return
+    { In a branch with `var l` nothing else of `p` may change (`E0610`). }
+    let first := min(branch.start, v.span.start)
+    let stopAt := max(branch.end, upTo)
+    for c in self.changes do
+        let at := c.second
+        if c.first.id = p.id and at >= first and at < stopAt and (at < upTo or at > back.span.end) then return
+    let held := if l is Some(s) then [s] else []
+    { The `l` of `var y := l` itself ends at `from`. }
+    let reads := (
+        if self.readsBetween(r, y, held, p, field, from: from, upTo: upTo, putBack: back.span.end) is Some(found)
+        then found
+        else return
+    )
+    if reads.length() = 0 then return
+    var fixes: List[Fix] := []
+    let named := if l is Some(s) then s.name else y.name
+    if l is Some(s) and s.span is Some(at) then
+        var edits := [Edit(span: at, text: "var {s.name}"), self.lineOf(v.span), self.lineOf(back.span)]
+        for u in reads do
+            edits.add(Edit(span: u, text: s.name))
+        fixes.add(Fix(
+            description: "write '{start}var {s.name}{stop}', and change '{s.name}' instead of '{y.name}'",
+            edits: edits,
+        ))
+    self.warn(
+        v.span,
+        "W0821",
+        "'{y.name}' only copies what '{place}' holds, and is put back into it: while '{y.name}' changes, the value has two holders, so a change copies it; name its place with 'var', '{place} is {start}var {named}{stop}', and change '{named}' itself",
+        fixes: fixes,
+    )
+
+{ The first field in the path `self`: `a` of `p.a.b`; None if the path has something else than fields. }
+function firstField(self: Expr): Option[String]
+    return case self.unparen() of
+        FieldAccess(f): if f.target.unparen() is Name(_) then Some(f.name.name) else f.target.firstField()
+        else: None
+
+{ Whether a change to a value of type `t` copies it while another holds it. }
+function isCopiedByChange(self: TC, t: Type): Boolean
+    return t.isBuiltin("List") or self.env.isMap(t) or self.env.isAnySet(t) or self.env.kindOf(t) = "record"
+
+{ The last statement of `stmts` after `i` that gives `place` one of `values`, as written. A record that is a
+  variant of a union goes back by its name alone. }
+function putBack(self: TC, stmts: List[Stmt], i: Integer, place: String, values: List[String]): Option[Assign]
+    var back: Option[Assign] := None
+    for j := i + 1 to stmts.length() - 1 do
+        if stmts[j] is Assign(a) and self.text(a.target.exprSpan()) = place and self.text(a.value.exprSpan()) in values then
+            back := Some(a)
+    return back
+
+{ Whether the statements at `copy` and `back` are each alone on their line, and nothing between them leaves, which
+  would keep the change from being put back. }
+function isStraight(self: TC, copy, back: Span): Boolean
+    if self.src.sub(copy.end, end: copy.end + 1) <> "\n" or self.src.sub(back.end, end: back.end + 1) <> "\n" then
+        return false
+    let between := self.src.sub(copy.end, end: back.start)
+    return not ["return", "try", "break", "continue", "halt"].any(word => between.holdsWord(word))
+
+{ W0824 in `r` for `o.value()` where a check before it could have given the value (SPEC §9.3, #477), once for each check. }
+procedure askedTwice(self: ref TC, r: Routine)
+    var asked: List[ref Asked] := []
+    self.askedInBlock([], r.body.stmts, var asked)
+    for a in asked do
+        if a.uses.length() > 0 then self.sayAsked(a, r)
+
+{ Notes the calls of `value()` in `stmts` on what is in `known`, and adds what the checks in them tell to `all`. }
+procedure askedInBlock(self: ref TC, known: List[ref Asked], stmts: List[Stmt], var all: List[ref Asked])
+    for i, st in stmts.indexed() do
+        let after := if i + 1 < stmts.length() then Some(stmts[i + 1]) else None
+        case st of
+            If(x):
+                var others := known
+                for b in x.branches do
+                    self.askedIn(others, b.cond, var all, names: true)
+                    let yes := self.told(b.cond, true, AskedHow.Branch, b.body.stmts.first())
+                    all.append(yes)
+                    self.askedInBlock(concat(others, yes), b.body.stmts, var all)
+                    let no := self.told(b.cond, false, AskedHow.Otherwise, None)
+                    all.append(no)
+                    others := concat(others, no)
+                if x.elseBody is Some(b) then
+                    self.askedInBlock(others, b.stmts, var all)
+                else if x.branches.length() = 1 and x.branches[0].body.stmts.endsAway() then
+                    let left := self.told(x.branches[0].cond, false, AskedHow.Guard, after)
+                    for a in left do
+                        a.guard := Some(x)
+                        a.from := x.span.end
+                    all.append(left)
+                    known := concat(known, left)
+            Case(x):
+                for e in st.ownExprs() do self.askedIn(known, e, var all)
+                for arm in x.arms do self.askedInBlock(known, arm.body.armStmts(), var all)
+            While(x):
+                let kept := self.unchangedIn(known, x.span)
+                self.askedIn(kept, x.cond, var all, names: true)
+                let yes := self.told(x.cond, true, AskedHow.Branch, x.body.stmts.first())
+                all.append(yes)
+                self.askedInBlock(concat(kept, yes), x.body.stmts, var all)
+            Repeat(x): self.askedInBlock(self.unchangedIn(known, x.span), x.body.stmts, var all)
+            ForRange(x):
+                for e in st.ownExprs() do self.askedIn(known, e, var all)
+                self.askedInBlock(self.unchangedIn(known, x.span), x.body.stmts, var all)
+            ForIn(x):
+                self.askedIn(known, x.iterable, var all)
+                self.askedInBlock(self.unchangedIn(known, x.span), x.body.stmts, var all)
+            else:
+                for e in st.ownExprs() do self.askedIn(known, e, var all)
+
+{ Notes the calls of `value()` in the expression `e`. A lambda runs at another time, so what is in one isn't looked at.
+  With `names`, `e` is a condition, in which a label can name the value (`E0809`). }
+procedure askedIn(self: ref TC, known: List[ref Asked], e: Expr, var all: List[ref Asked], names: Boolean := false)
+    case e of
+        Lambda(_): return
+        ForExpr(x): self.askedInBlock(known, [x.loop], var all)
+        BlockValue(x):
+            self.askedInBlock(known, x.body.stmts, var all)
+            self.askedIn(known, x.value, var all)
+        Binary(b):
+            self.askedIn(known, b.left, var all, names)
+            let yes := if names and b.op = "and" then self.told(b.left, true, AskedHow.Branch, None) else []
+            all.append(yes)
+            self.askedIn(concat(known, yes), b.right, var all, names)
+        IfExpr(x):
+            var others := known
+            for b in x.branches do
+                self.askedIn(others, b.cond, var all, names: true)
+                let yes := self.told(b.cond, true, AskedHow.Branch, None)
+                let no := self.told(b.cond, false, AskedHow.Otherwise, None)
+                all.append(yes)
+                all.append(no)
+                self.askedIn(concat(others, yes), b.value, var all)
+                others := concat(others, no)
+            if x.hasElse then self.askedIn(others, x.elseValue, var all)
+        else:
+            if self.valueOf(e) is Some(v) then self.askedAgain(known, v.first, v.second, e.exprSpan())
+            for k in e.exprKids() do self.askedIn(known, k, var all)
+
+{ Notes `span`, a call of `value()` on `place`, at the last check in `known` that told of it. }
+procedure askedAgain(self: TC, known: List[ref Asked], place, variant: String, span: Span)
+    for a in known.reversed() do
+        if a.place <> place or a.variant <> variant then continue
+        if not self.changes.any(c => c.first.id = a.root.id and c.second > a.from and c.second < span.end) then
+            a.uses.add(span)
+        return
+
+{ For `o.value()` of an `Option` or `Result`: `o` as written, and `Some` or `Ok`. }
+function valueOf(self: TC, e: Expr): Option[Pair[String, String]]
+    let c := (if e is Call(x) and x.args.length() = 0 then x else return None)
+    let f := (if c.callee is FieldAccess(x) and x.name.name = "value" then x else return None)
+    let t := self.types.getOr(f.target.exprId(), default: noType())
+    let variant := (
+        if self.env.isSysType(t, "Option") then "Some"
+        else if self.env.isSysType(t, "Result") then "Ok"
+        else return None
+    )
+    return Some(Pair(first: self.text(f.target.exprSpan()), second: variant))
+
+{ What the condition `e` tells of places that hold a value when it is `truth`. Several at once, `a is None or b is None`, aren't told
+  of when it is false: each would need an `if` of its own. }
+function told(self: TC, e: Expr, truth: Boolean, how: AskedHow, next: Option[Stmt]): List[ref Asked]
+    case e.unparen() of
+        Unary(u): return if u.op = "not" then self.told(u.operand, not truth, how, next) else []
+        Binary(b):
+            if not truth or b.op <> "and" then return []
+            return concat(self.told(b.left, true, how, next), self.told(b.right, true, how, next))
+        IsExpr(x):
+            let name := case x.label of
+                VariantLabel(v): v.variant.parts.last().getOr("")
+                ValueLabel(v): if v.value is Name(n) then n.name else ""
+                else: ""
+            let variant := case name of
+                "Some": if truth then "Some" else ""
+                "Ok": if truth then "Ok" else ""
+                "None": if truth then "" else "Some"
+                "Err": if truth then "" else "Ok"
+                else: ""
+            if variant = "" then return []
+            let root := (if self.ownPlace(x.subject) is Some(s) then s else return [])
+            let place := self.text(x.subject.exprSpan())
+            return [new(Asked(
+                place: place,
+                root: root,
+                variant: variant,
+                how: how,
+                check: x,
+                from: x.span.end,
+                next: next,
+            ))]
+        else: return []
+
+{ The variable that `e` is, or a field of it is, without a `ref` on the way, through which it could change unseen. }
+function ownPlace(self: TC, e: Expr): Option[ref Symbol]
+    let root := (if e.rootName() is Name(n) then n else return None)
+    if not (e.unparen() is Name(_)) and e.firstField() is None then return None
+    let path := (if self.placePath(e) is Some(p) and p.length() > 0 then p else return None)
+    if path[0].startsWith("ref ") then return None
+    let s := (if self.refAt(root.span) is Some(rf) and rf.targets.length() = 1 then rf.targets[0] else return None)
+    return if s.kind.isLocal() then Some(s) else None
+
+{ Those of `known` whose variable doesn't change in the loop at `span`. }
+function unchangedIn(self: TC, known: List[ref Asked], span: Span): List[ref Asked]
+    return for a in known do if not self.changes.any(
+        c => c.first.id = a.root.id and c.second >= span.start and c.second < span.end,
+    ) then a
+
+{ Whether `self`, the statements of a branch, ends with `return`, `break` or `continue`. }
+function endsAway(self: List[Stmt]): Boolean
+    return case self.last() of
+        Some(s): s is Return(_) or s is Break(_) or s is Continue(_)
+        None: false
+
+{ W0824 for `a`, with its fix where a name for the value is there already. }
+procedure sayAsked(self: TC, a: ref Asked, r: Routine)
+    let place := a.place
+    let line := a.check.span.line
+    let named := if a.check.label.bindingOf() is Some(b) and self.isWhole(a.check.label) then b.name else ""
+    let own := (
+        if a.next is Some(VarDecl(d)) and d.value.exprSpan() = a.uses[0] then d.name.name
+        else if place = "x" then "y"
+        else "x"
+    )
+    let form := case a.how of
+        Guard: self.guardForm(a, own, if own = "v" then "held" else "v")
+        Branch: (
+            if named <> "" then "'{named}' is that value already"
+            else "name it in the check, '{place} is {a.variant}(x)'"
+        )
+        Otherwise: "ask the other way round, 'if {place} is {a.variant}(x) then', with this in that branch"
+    self.warn(
+        a.uses[0],
+        "W0824",
+        "line {line} has asked whether '{place}' holds a value, and 'value()' asks it again: {form}",
+        fixes: if self.askedFix(a, named, r) is Some(f) then [f] else [],
+    )
+
+{ Whether the name in `label` is that of all that the variant holds, and not of a part, as in `Ok(Some(x))`. }
+function isWhole(self: TC, label: Label): Boolean
+    return if label is VariantLabel(v) then v.inner.length() = 0 else false
+
+{ How `a`, a check that leaves, is written so that it gives the value the name `x`; `v` is the name in the label. }
+function guardForm(self: TC, a: ref Asked, x, v: String): String
+    let body := a.guard.value().branches[0].body.stmts
+    let leave := (
+        if body.length() = 1 and body[0].stmtSpan().line = body[0].stmtSpan().endLine then self.text(body[0].stmtSpan())
+        else "..."
+    )
+    if a.variant = "Some" then
+        return "let the check give it, 'let {x} := if {a.place} is Some({v}) then {v} else {leave}'"
+    if a.check.label.bindingOf() is Some(e) and leave = "return Err({e.name})" then
+        return "'let {x} := try {a.place}' does both"
+    return "let the check give it, 'let {x} := case {a.place} of' with the arms 'Ok({v}): {v}' and 'Err(...): {leave}'"
+
+{ The fix of W0824: the name that the label has; or that of `let x := o.value()` where it comes right after the check, which then
+  gives it. }
+function askedFix(self: TC, a: ref Asked, named: String, r: Routine): Option[Fix]
+    if a.how = AskedHow.Branch and named <> "" then
+        return Some(Fix(description: "write '{named}'", edits: for u in a.uses do Edit(span: u, text: named)))
+    let v := (if a.next is Some(VarDecl(d)) and d.declType is None then d else return None)
+    if v.value.exprSpan() <> a.uses[0] or self.src.sub(v.span.end, end: v.span.end + 1) <> "\n" then return None
+    var edits := for u in a.uses.skip(1) do Edit(span: u, text: v.name.name)
+    edits.add(self.lineOf(v.span))
+    if a.how = AskedHow.Branch then
+        { The label can't name it for a `var`, and the branch needs another statement. }
+        let lb := (if a.check.label is VariantLabel(x) and x.inner.length() = 0 then x else return None)
+        if v.mutable or a.uses.length() = 1 and self.isOnly(r.body.stmts, v) then return None
+        edits.add(Edit(span: lb.binding.span, text: v.name.name))
+        return Some(Fix(description: "write '{a.place} is {a.variant}({v.name.name})'", edits: edits))
+    let g := (if a.how = AskedHow.Guard and a.guard is Some(x) then x else return None)
+    let body := g.branches[0].body.stmts
+    if a.variant <> "Some" or body.length() <> 1 or self.src.sub(g.span.end, end: v.span.start).trim() <> "" then
+        return None
+    let leave := self.text(body[0].stmtSpan())
+    let whole := self.text(r.span)
+    let inner := (
+        if ["v", "held", "found", "given"].find(w => not whole.holdsWord(w)) is Some(w) then w
+        else return None
+    )
+    let word := if v.mutable then "var" else "let"
+    let made := "{word} {v.name.name} := if {a.place} is Some({inner}) then {inner} else {leave}"
+    if leave.contains("\n") or self.src.sub(g.span.start, end: g.span.end).contains("\{") then return None
+    edits.add(Edit(span: g.span, text: made))
+    return Some(Fix(description: "write '{made}'", edits: edits))
+
+{ Whether `v` is the only statement of its block, somewhere in `stmts`. }
+function isOnly(self: TC, stmts: List[Stmt], v: VarDecl): Boolean
+    if stmts.length() = 1 and stmts[0].stmtSpan() = v.span then return true
+    for st in stmts do
+        let inside := case st of
+            If(x): concat(
+                for b in x.branches do self.isOnly(b.body.stmts, v),
+                if x.elseBody is Some(b) then [self.isOnly(b.stmts, v)] else [],
+            )
+            Case(x): for arm in x.arms do self.isOnly(arm.body.armStmts(), v)
+            While(x): [self.isOnly(x.body.stmts, v)]
+            Repeat(x): [self.isOnly(x.body.stmts, v)]
+            ForRange(x): [self.isOnly(x.body.stmts, v)]
+            ForIn(x): [self.isOnly(x.body.stmts, v)]
+            else: []
+        if inside.any(b => b) then return true
+    return false
+
+{ An edit that takes away the line of `span`, with its line end. }
+function lineOf(self: TC, span: Span): Edit
+    return Edit(
+        span: Span(
+            start: span.start - (span.col - 1),
+            end: span.end + 1,
+            line: span.line,
+            col: 1,
+            endLine: span.line + 1,
+            endCol: 1,
+        ),
+        text: "",
+    )
+
+{ Whether `word` stands in `self` as a word of its own. }
+function holdsWord(self: String, word: String): Boolean
+    var at := 0
+    while self.slice(at).find(word) is Some(i) do
+        let start := at + i
+        let stop := start + word.byteLength()
+        let before := if start = 0 then " " else self.slice(start - 1, stop: start)
+        let after := if stop >= self.byteLength() then " " else self.slice(stop, stop: stop + 1)
+        if not before.endsWithNameChar() and not after.endsWithNameChar() then return true
+        at := stop
+    return false
+
+{ Whether the last character of `self` can be in a name. }
+function endsWithNameChar(self: String): Boolean
+    return if self.last() is Some(c) then c.isLetterOrDigit() or c = '_' else false

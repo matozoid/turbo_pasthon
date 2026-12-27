@@ -1,0 +1,421 @@
+unit Resources
+
+{ Where a resource record may be, and what a destroy hook may do (SPEC §11): a walk over a file that is checked. }
+
+uses Source, Diagnostics, Ast, Symbols, Types, Typecheck
+
+type
+    { What a node is inside, for the resources walk. }
+    Parent = record
+        { other, RefType, Weak, Param, FieldTarget, Arg. }
+        kind: String
+        span: Span
+        id: Integer
+
+function isHook(self: ref Env, s: ref Symbol): Boolean
+    for _, h in self.hooks() do
+        if h = s then return true
+    return false
+
+function noParent(): Parent
+    return Parent(
+        kind: "other",
+        span: Span(start: 0, end: 0, line: 0, col: 0, endLine: 0, endCol: 0),
+        id: -1,
+    )
+
+function parentOf(kind: String): Parent
+    return Parent(kind: kind, span: noParent().span, id: -1)
+
+{ Resource records exist only behind `ref`, and their destroy hook runs by itself (SPEC
+  §11.1): E1103 for a value of one (other than `r.field`, and `R(...)` as the argument of
+  `new`), E1101 for naming the hook. }
+export procedure walkFile(self: ref TC, f: SourceFile)
+    for item in f.items do
+        case item of
+            Decl(d):
+                self.walkDecl(d)
+            Stmt(s):
+                self.walkStmt(s)
+
+procedure walkDecl(self: ref TC, d: Decl)
+    case d of
+        TypeSection(ts):
+            self.walkTypeSection(ts)
+        ConstSection(cs):
+            for cd in cs.decls do
+                self.walkExpr(cd.value, noParent())
+        Routine(r):
+            let outer := self.hookRecord
+            if self.symAt(r.sig.name.span) is Some(s) then
+                if self.env.isHook(s) then
+                    if self.env.sig(s).params[0].ty.namedSym() is Some(rs) then
+                        self.hookRecord := rs.id
+            self.walkSignature(r.sig)
+            for e in r.pre do
+                self.walkExpr(e, noParent())
+            self.walkStmts(r.body.stmts)
+            self.hookRecord := outer
+        ExternBlock(b):
+            for item in b.decls do
+                case item of
+                    TypeSection(ts):
+                        self.walkTypeSection(ts)
+                    ExternDecl(x):
+                        self.walkSignature(x.sig)
+        TestBlock(t):
+            self.walkStmts(t.body.stmts)
+        DirectiveDecl(_):
+            pass
+
+procedure walkTypeSection(self: ref TC, ts: TypeSection)
+    for td in ts.decls do
+        self.walkTypeParams(td.params)
+        case td.body of
+            TypeExpr(t):
+                self.walkType(t, noParent())
+            EnumType(et):
+                self.walkFields(et.fields)
+                for args in et.memberArgs do
+                    for a in args do
+                        self.walkExpr(a.value, noParent())
+            UnionType(ut):
+                for v in ut.variants do
+                    self.walkType(v, noParent())
+            RecordType(rt):
+                self.walkFields(rt.fields)
+            TraitType(tt):
+                self.walkFields(tt.fields)
+                for g in tt.routines do
+                    self.walkSignature(g)
+
+procedure walkFields(self: ref TC, fs: List[FieldDecl])
+    for f in fs do
+        self.walkType(f.declType, noParent())
+        self.walkOptExpr(f.default)
+
+procedure walkTypeParams(self: ref TC, ps: List[TypeParam])
+    for p in ps do
+        for b in p.bounds do
+            self.walkType(b, noParent())
+
+procedure walkSignature(self: ref TC, g: Signature)
+    self.walkTypeParams(g.typeParams)
+    for p in g.params do
+        let parent := Parent(kind: if p.isThis then "Self" else "Param", span: p.span, id: -1)
+        if p.declType is Some(t) then
+            self.walkType(t, parent)
+        if p.default is Some(x) then
+            self.walkExpr(x, parent)
+    if g.result is Some(t) then
+        self.walkType(t, noParent())
+
+procedure walkOptExpr(self: ref TC, e: Option[Expr])
+    if e is Some(x) then
+        self.walkExpr(x, noParent())
+
+procedure walkStmts(self: ref TC, ss: List[Stmt])
+    for s in ss do
+        self.walkStmt(s)
+
+procedure walkArm(self: ref TC, b: ArmBody)
+    case b of
+        Block(x):
+            self.walkStmts(x.stmts)
+        Stmt(s):
+            self.walkStmt(s)
+
+procedure walkLabels(self: ref TC, ls: List[Label])
+    for l in ls do
+        case l of
+            ValueLabel(v):
+                self.walkExpr(v.value, noParent())
+            RangeLabel(r):
+                self.walkExpr(r.low, noParent())
+                self.walkExpr(r.high, noParent())
+            VariantLabel(v):
+                self.walkTypeName(v.variant, noParent())
+                self.walkLabels(v.inner)
+
+procedure walkStmt(self: ref TC, s: Stmt)
+    case s of
+        VarDecl(v):
+            if v.declType is Some(t) then
+                self.walkType(t, noParent())
+            self.walkExpr(v.value, noParent())
+        Assign(a):
+            if not self.fixedField(a.target, how: "assigned") then
+                self.walkExpr(a.target, noParent())
+            self.walkExpr(a.value, noParent())
+        Discard(d):
+            self.walkExpr(d.value, noParent())
+        ExprStmt(x):
+            self.walkExpr(x.expr, noParent())
+        If(i):
+            for b in i.branches do
+                self.walkExpr(b.cond, noParent())
+                self.walkStmts(b.body.stmts)
+            if i.elseBody is Some(b) then
+                self.walkStmts(b.stmts)
+        While(w):
+            self.walkExpr(w.cond, noParent())
+            self.walkStmts(w.body.stmts)
+        Repeat(r):
+            self.walkStmts(r.body.stmts)
+            self.walkExpr(r.cond, noParent())
+        ForRange(f):
+            self.walkExpr(f.start, noParent())
+            self.walkExpr(f.stop, noParent())
+            self.walkStmts(f.body.stmts)
+        ForIn(f):
+            self.walkExpr(f.iterable, noParent())
+            self.walkStmts(f.body.stmts)
+        Case(c):
+            self.walkExpr(c.subject, noParent())
+            for arm in c.arms do
+                self.walkLabels(arm.labels)
+                self.walkArm(arm.body)
+        Defer(d):
+            self.walkArm(d.body)
+        Return(r):
+            self.walkOptExpr(r.value)
+        Assert(a):
+            self.walkExpr(a.cond, noParent())
+            self.walkOptExpr(a.message)
+        ForValue(v):
+            self.walkExpr(v.value, noParent())
+        else:
+            pass
+
+procedure walkType(self: ref TC, t: TypeExpr, parent: Parent)
+    case t of
+        TypeName(n):
+            self.walkTypeName(n, parent)
+        RefType(r):
+            self.walkType(r.target, parentOf("RefType"))
+        FuncType(f):
+            for p in f.params do
+                self.walkType(p.ty, noParent())
+            if f.result is Some(x) then
+                self.walkType(x, noParent())
+        NamelessUnion(u):
+            for v in u.variants do
+                self.walkType(v, noParent())
+
+procedure walkTypeOrExpr(self: ref TC, x: TypeOrExpr, parent: Parent)
+    case x of
+        TypeExpr(t):
+            self.walkType(t, parent)
+        Expr(e):
+            self.walkExpr(e, parent)
+
+{ Whether `t` is the type expression `Weak[...]`, whose argument is the type of what it
+  refers to, as with `ref`. }
+function isWeak(self: TC, t: TypeName): Boolean
+    case self.typeSym(t) of
+        Some(s):
+            return s.kind = Kind.BuiltinType and s.name = "Weak"
+        None:
+            return false
+
+{ Whether `parent` is the first parameter of destroy hook `hook`. }
+function isOwnParam(self: TC, parent: Parent, hook: ref Symbol): Boolean
+    if parent.kind <> "Param" or hook.file <> self.file then return false
+    case hook.node of
+        Routine(r):
+            return r.sig.params.length() > 0 and r.sig.params[0].span = parent.span
+        else:
+            return false
+
+procedure walkTypeName(self: ref TC, n: TypeName, parent: Parent)
+    { `self: R` stands for what the `ref` before the dot refers to, and is no copy (#328). }
+    if parent.kind <> "RefType" and parent.kind <> "Weak" and parent.kind <> "Self" then
+        if self.typeSym(n) is Some(s) then
+            let sym := s
+            if self.env.hooks().get(sym.id) is Some(hook) then
+                if not self.isOwnParam(parent, hook) then
+                    self.fail(
+                        n.span,
+                        "E1103",
+                        "'{sym.name}' is a resource record (it has a destroy hook), so its values exist only behind 'ref': write 'ref {sym.name}'",
+                        fixes: [Fix(
+                            description: "write 'ref {sym.name}'",
+                            edits: [Edit(span: n.span.point(), text: "ref ")],
+                        )],
+                    )
+    var inner := noParent()
+    if self.isWeak(n) then
+        inner := parentOf("Weak")
+    for a in n.args do
+        self.walkTypeOrExpr(a, inner)
+
+procedure walkExpr(self: ref TC, e: Expr, parent: Parent)
+    case e of
+        Call(c):
+            if self.calls.get(c.id) is Some(m) then
+                if m.sig.sym is Some(s) then
+                    if self.env.isHook(s) then
+                        self.fail(
+                            c.span,
+                            "E1101",
+                            "a destroy hook can't be called; it runs when the last reference goes away",
+                        )
+                        return
+                    if self.env.isSys(s, "new") and c.args.length() > 0 then
+                        self.newArgs.add(c.args[0].id)
+                for i := 0 to m.slots.length() - 1 do
+                    if i < m.params.length() and m.params[i].isConst then
+                        if m.slots[i] is Some(arg) then
+                            self.pointerOk.add(arg.expr.exprId())
+            for a in self.calls.passed(c) do
+                if a.isVar then
+                    if self.fixedField(a.value, how: "passed as 'var'") then
+                        self.pointerOk.add(a.value.exprId())
+        Lambda(l):
+            for s in self.capturing.getOr(l.id, default: []) do
+                let t := self.env.symTypes.getOr(s.id, default: noType())
+                if self.env.isResource(t) then
+                    self.fail(
+                        l.span,
+                        "E1103",
+                        "a lambda has its own copy of '{s.name}', and a resource record has no copies: take 'self: ref {t.namedSym().value().name}' in this routine",
+                    )
+        Name(n):
+            if self.refAt(n.span) is Some(r) then
+                var all := r.targets.length() > 0
+                for s in r.targets do
+                    if not self.env.isHook(s) then
+                        all := false
+                if all then
+                    self.fail(
+                        n.span,
+                        "E1101",
+                        "a destroy hook can't be used as a value; it runs by itself",
+                    )
+        else:
+            pass
+    let t := self.types.getOr(e.exprId(), default: noType())
+    if e is FieldAccess(fa) then
+        if t.isPointerType() and not (fa.id in self.pointerOk) then
+            let owner := self.types.getOr(fa.target.exprId(), default: noType())
+            if self.env.constRecord(owner) is Some(rs) then
+                if rs.id <> self.hookRecord then
+                    self.fail(
+                        e.exprSpan(),
+                        "E1106",
+                        "'{fa.name.name}' of 'const record' '{rs.name}' goes only to a 'const' parameter of an external routine, which leaves what it points to alone; pass it directly as one",
+                    )
+    if self.env.isResource(t) and not self.resourceOk(e, parent) then
+        let name := t.namedSym().value().name
+        var msg := "a value of resource record '{name}' would be copied here; only 'ref {name}' can be"
+        case e of
+            Deref(_):
+                msg := "'deref' of a 'ref {name}' would copy a resource record; use its fields"
+            Call(c):
+                msg := "a resource record can only be made inside 'new': 'new({self.text(c.span)})'"
+            else:
+                pass
+        self.fail(e.exprSpan(), "E1103", msg)
+        return
+    self.walkChildren(e)
+
+procedure walkChildren(self: ref TC, e: Expr)
+    let none := noParent()
+    case e of
+        InterpString(x):
+            for p in x.parts do
+                case p of
+                    TextPart(_):
+                        pass
+                    Expr(pe):
+                        self.walkExpr(pe, none)
+                    FormatPart(f):
+                        self.walkExpr(f.value, none)
+                        self.walkExpr(f.width, none)
+                        if f.decimals is Some(decimals) then
+                            self.walkExpr(decimals, none)
+        ListLit(x):
+            for i in x.items do
+                self.walkExpr(i, none)
+        MapLit(x):
+            for en in x.entries do
+                self.walkExpr(en.key, none)
+                self.walkExpr(en.value, none)
+        Paren(x):
+            self.walkExpr(x.inner, none)
+        Unary(x):
+            self.walkExpr(x.operand, none)
+        Binary(x):
+            self.walkExpr(x.left, none)
+            self.walkExpr(x.right, none)
+        Call(x):
+            self.walkExpr(x.callee, none)
+            for a in x.args do
+                self.walkExpr(a.value, Parent(kind: "Arg", span: a.span, id: a.id))
+        Index(x):
+            self.walkExpr(x.target, none)
+            for i in x.items do
+                self.walkTypeOrExpr(i, none)
+        FieldAccess(x):
+            self.walkExpr(x.target, parentOf("FieldTarget"))
+        Deref(x):
+            self.walkExpr(x.target, none)
+        IfExpr(x):
+            for b in x.branches do
+                self.walkExpr(b.cond, none)
+                self.walkExpr(b.value, none)
+            if x.hasElse then
+                self.walkExpr(x.elseValue, none)
+        IsExpr(x):
+            self.walkExpr(x.subject, none)
+            self.walkLabels([x.label])
+        CaseExpr(x):
+            self.walkExpr(x.subject, none)
+            for arm in x.arms do
+                self.walkLabels(arm.labels)
+                self.walkExpr(arm.value, none)
+        ForExpr(x):
+            self.walkStmt(x.loop)
+        Leave(x):
+            self.walkStmt(x.stmt)
+        BlockValue(x):
+            self.walkStmts(x.body.stmts)
+            self.walkExpr(x.value, none)
+        Lambda(x):
+            self.walkExpr(x.body, none)
+        else:
+            pass
+
+{ Whether `e`, which is assigned or passed as `var`, is a field of a `const record`
+  (SPEC §11.1), or part of one; E1105 if it is, unless in the record's destroy hook. }
+function fixedField(self: TC, e: Expr, how: String): Boolean
+    case e of
+        FieldAccess(x):
+            let owner := self.types.getOr(x.target.exprId(), default: noType())
+            if self.env.constRecord(owner) is Some(rs) then
+                if rs.id <> self.hookRecord then
+                    self.fail(
+                        e.exprSpan(),
+                        "E1105",
+                        "'{rs.name}' is a 'const record', an unchangeable resource record: its fields are set when it is made, and '{x.name.name}' can't be {how}",
+                    )
+                    return true
+            return self.fixedField(x.target, how)
+        Index(x):
+            return self.fixedField(x.target, how)
+        Paren(x):
+            return self.fixedField(x.inner, how)
+        else:
+            return false
+
+{ Whether a value of a resource record may appear as `e`: as `r.field`, or `R(...)`
+  directly inside `new`. }
+function resourceOk(self: TC, e: Expr, parent: Parent): Boolean
+    case e of
+        Deref(_):
+            return false
+        Call(_):
+            if parent.kind = "Arg" and parent.id in self.newArgs then return true
+        else:
+            pass
+    return parent.kind = "FieldTarget"

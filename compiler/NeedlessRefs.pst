@@ -1,0 +1,654 @@
+unit NeedlessRefs
+
+{ W0815: a routine of `self: ref T` that doesn't need the `ref`, only what it refers to. It looks at the whole program, after it
+  is checked. }
+
+uses Source, Diagnostics, Ast, Symbols, Resolve, Types, Typecheck
+
+type
+    { A routine still to look at for `changesBox`. }
+    RefStep = record
+        sym: ref Symbol
+        open: Boolean
+        wild: Boolean
+
+    { A routine of `self: ref T` that may not need the `ref` (W0815). }
+    NeedlessRef = record
+        sym: ref Symbol
+        param: Param
+        target: Type
+        facts: ref RefFacts
+        { As in `facts`, with those of the routines that it calls for its `self`. }
+        changes: Boolean
+        mixed: Boolean
+        ok: Boolean := true
+        called: Integer := 0
+
+{ W0815 for the routines of `units`, just checked, whose `self: ref T` could be `self: T` or
+  `var self: T` (SPEC §6.6): only where every call then does the same. Such a routine uses
+  `self` for its fields and before the dot of a routine that takes a `T`, or could; and while
+  it works, nothing changes or reads the same value through another reference (`alone`). What
+  can't be known, as a call in a program that isn't checked here, isn't asked. }
+export procedure needlessRefs(self: ref Env, units: List[ref Unit], shared: Boolean)
+    self.countUses()
+    for u in units do
+        for item in u.parsed.file.items do
+            if item is Decl(ExternBlock(b)) and not u.std then
+                for x in b.decls do
+                    if x is ExternDecl(xd) and self.defSym(u.path, xd.sig.name.span) is Some(s) then
+                        if self.sig(s).params.any(p => p.ty.isFuncT()) then
+                            self.refs.callbacks := true
+                            self.refs.writers := [:]
+    if shared then  { the checkers go, and later files may call these }
+        for u in units do
+            for item in u.parsed.file.items do
+                if item is Decl(Routine(r)) and self.defSym(u.path, r.sig.name.span) is Some(s) then
+                    _ := self.refFacts(s)
+    if self.c.diagnostics.any(d => d.severity = Severity.Error) then return  { not everything has a type }
+    var found: List[ref NeedlessRef] := []
+    var at: Map[Integer, Integer] := [:]
+    for u in units do
+        if not self.c.isAsked(u) then continue
+        for item in u.parsed.file.items do
+            if item is Decl(Routine(r)) and self.defSym(u.path, r.sig.name.span) is Some(s) then
+                if self.refRoutine(s, r) is Some(x) then
+                    at[s.id] := found.length()
+                    found.add(x)
+    if found.length() = 0 then return
+    self.refs.asked := [:]
+    for _, u in self.units do
+        for _, ts in u.top do
+            for t in ts do
+                if t.kind = Kind.TraitSym or t.kind = Kind.BuiltinTrait then
+                    for m in self.decl(t).routines do
+                        self.refs.asked.putIfAbsent(m.name, [])
+                        self.refs.asked[m.name].add(m)
+    { What a routine that is called for the same `self` does, its caller does. }
+    var going := true
+    while going do
+        going := false
+        for x in found do
+            for c in x.facts.calls do
+                if c.own and at.get(c.sym.id) is Some(i) then
+                    if found[i].changes and not x.changes or found[i].mixed and not x.mixed then
+                        x.changes := x.changes or found[i].changes
+                        x.mixed := x.mixed or found[i].mixed
+                        going := true
+    var changing: Set[Integer] := []
+    for x in found do
+        if x.changes then
+            changing.add(x.sym.id)
+    for x in found do
+        x.ok := self.standsAlone(x) and not self.alone(x)
+    for _, tc in self.checkers do
+        for _, m in tc.calls do
+            if m.sig.sym is Some(s) and at.get(s.id) is Some(i) then
+                found[i].ok := found[i].ok and tc.callsAsValue(found[i], m)
+                inc(var found[i].called)
+            tc.readsBefore(m, changing, found, at)
+    for x in found do
+        x.ok := x.ok and x.called >= self.refs.uses.getOr(x.sym.id, default: 0)
+    going := true
+    while going do
+        going := false
+        for x in found do
+            { One in another file has to change first: a fix is for one file. }
+            if x.ok and x.facts.calls.any(c => c.own and (
+                c.sym.file <> x.sym.file
+                or not isOk(found, at.get(c.sym.id))
+            )) then
+                x.ok := false
+                going := true
+    for x in found do
+        if x.ok then
+            self.needlessRef(x, found, at)
+
+{ Whether the routine at place `i` of `found` can do without its `ref`. }
+function isOk(found: List[ref NeedlessRef], i: Option[Integer]): Boolean
+    return if i is Some(k) then found[k].ok else false
+
+{ The warning for `x`. Its fix changes the routines that it calls for the same `self` with it:
+  after the fix it has no `ref` for them. }
+procedure needlessRef(self: ref Env, x: ref NeedlessRef, found: List[ref NeedlessRef], at: Map[Integer, Integer])
+    let tc := self.checker(self.byFile[x.sym.file])
+    var with := [x]
+    var taken := setOf([x.sym])
+    var i := 0
+    while i < with.length() do
+        for c in with[i].facts.calls do
+            if c.own and not (c.sym.id in taken) then
+                taken.add(c.sym.id)
+                with.add(found[at[c.sym.id]])
+        i := i + 1
+    var edits: List[Edit] := []
+    for w in with do
+        let p := w.param
+        if p.declType is Some(RefType(r)) then
+            if w.changes then
+                edits.add(Edit(span: p.span.point(), text: "var "))
+            edits.add(Edit(span: upTo(r.span, r.target.wholeSpan()), text: ""))
+    edits.sort(less: (a, b) => a.span.start < b.span.start)
+    if x.param.declType is Some(t) and t is RefType(r) then
+        let shown := "{if x.changes then "var " else ""}self: {tc.text(r.target.wholeSpan())}"
+        let also := if with.length() > 1 then ", also in the routines that it calls for it" else ""
+        tc.warn(
+            r.span,
+            "W0815",
+            "'{x.sym.name}' doesn't need the 'ref', only what it refers to: write '{shown}'; it is called on a 'ref' as before",
+            fixes: [Fix(description: "write '{shown}'{also}", edits: edits)],
+        )
+
+{ Counts, by symbol, the uses of routines and of each `self` in the files just checked. }
+procedure countUses(self: ref Env)
+    self.refs.uses := [:]
+    var seen: Set[String] := []
+    for i := self.index.fresh to self.index.refs.length() - 1 do
+        let r := self.index.refs[i]
+        if r.isDef then continue
+        for s in r.targets do
+            if s.kind.isRoutine() or (s.kind = Kind.ParamSym and s.name = "self") then
+                let k := "{r.file}:{r.span.start}:{s.id}"
+                if not (k in seen) then
+                    seen.add(k)
+                    self.refs.uses[s.id] := self.refs.uses.getOr(s.id, default: 0) + 1
+
+{ The routine `r`, if its first parameter is `self: ref T`, for a `T` that can be passed
+  without the `ref`. }
+function refRoutine(self: ref Env, s: ref Symbol, r: Routine): Option[ref NeedlessRef]
+    if r.sig.params.length() = 0 or not r.sig.params[0].isThis or r.sig.params[0].isVar then return None
+    let p := r.sig.params[0]
+    if p.declType is None or not (p.declType.value() is RefType(_)) then return None
+    let t := self.sig(s).params[0].ty
+    if t is RefT(held) and not held.hasError() and not self.isResource(held) then
+        if held is ParamT(_) or held is RefT(_) or held is FuncT(_) or held.isBuiltin("Weak") or held.isPointerType() then
+            return None
+        if held is NamedT(n) and (self.decl(n.sym).c or self.decl(n.sym).isConst) then return None
+        let facts := try self.refFacts(s)
+        return Some(new(NeedlessRef(
+            sym: s,
+            param: p,
+            target: held,
+            facts: facts,
+            changes: facts.changes,
+            mixed: facts.mixed,
+        )))
+    return None
+
+{ Whether `x` itself allows it: it uses `self` in no other way, and no trait, operator,
+  destroy hook or other routine of its name has to do with its type. }
+function standsAlone(self: ref Env, x: ref NeedlessRef): Boolean
+    let s := x.sym
+    if x.facts.pinned or x.facts.fields < self.refs.uses.getOr(x.facts.own, default: 0) then return false
+    if s.name.isLanguageName() then return false
+    let g := self.sig(s)
+    let tc := self.checker(self.byFile[s.file])
+    if tc.calledField(x.target, s.name) is Some(_) then return false
+    for _, u in self.units do
+        for o in u.top.getOr(s.name, default: []) do
+            if o = s or not o.kind.isRoutine() then continue
+            let h := self.sig(o)
+            if h.params.length() = 0 or not g.sameCount(g: h) then continue
+            let vars := setOf(concat(g.tparams, h.tparams))
+            var a: Subst := [:]
+            var b: Subst := [:]
+            if unify(h.params[0].ty, g.params[0].ty, var a, vars) or unify(h.params[0].ty, x.target, var b, vars) then
+                return false
+    for m in self.refs.asked.getOr(s.name, default: []) do
+        if self.sig(m).sameCount(g: g) then return false
+    return true
+
+{ Whether a call could have as many arguments for `self` as for `g`. }
+function sameCount(self: Sig, g: Sig): Boolean
+    let a := self.params.count(p => not p.hasDefault)
+    let b := g.params.count(p => not p.hasDefault)
+    return a <= g.params.length() and b <= self.params.length()
+
+{ Whether something `x` does may change what its `self` refers to by another way, or, if `x`
+  changes it, read it: then the change must stay where that reads. A routine that changes it
+  is also left alone where the code generator would copy the value for it, as its arguments
+  could reach it (SPEC §6.3). }
+function alone(self: ref Env, x: ref NeedlessRef): Boolean
+    let head := x.target.boxHead()
+    let g := self.sig(x.sym)
+    if x.changes and x.mixed then
+        for p in g.params do
+            let held := self.held(if p.name = "self" then x.target else p.ty)
+            if head in held or "*" in held then return true
+    return self.changesBox(x.facts, head, open: g.tparams.length() > 0)
+
+{ Whether the call `m` of `x`, in this file, does the same when `x` takes the value. }
+function callsAsValue(self: ref TC, x: ref NeedlessRef, m: Match): Boolean
+    if m.slots.length() = 0 or m.slots[0] is None then return false
+    let first := m.slots[0].value()
+    if not first.receiver or m.through then return false
+    let pointee := ["ref {first.ty.unref().key()}"]
+    let args := newRefFacts(None)
+    for i := 1 to m.slots.length() - 1 do
+        if m.slots[i] is Some(a) then
+            if a.isVar then
+                if self.placePath(a.expr) is Some(p) and overlap(p, pointee) then return false  { E0523 }
+            self.refsIn(args, a.expr)
+    if x.changes then
+        { E0524, and the place is found after the arguments. }
+        if first.expr.tryIn() is Some(_) then return false
+        return first.expr.unparen() is Name(_) or (args.calls.length() = 0 and not args.callsValue)
+    return not self.env.changesBox(args, x.target.boxHead(), open: true)
+
+{ E0525 would be given for the call `m` in this file, were the routines `changing` to take
+  `var self`: an earlier argument reads what a call in a later one changes. Those aren't ok. }
+procedure readsBefore(
+    self: ref TC,
+    m: Match,
+    changing: Set[Integer],
+    found: List[ref NeedlessRef],
+    at: Map[Integer, Integer],
+)
+    let args := for sl in m.slots do if sl is Some(a) and not a.isVar then a.expr
+    for j := 1 to args.length() - 1 do
+        var inside: List[Match] := []
+        self.callsOf(args[j], changing, var inside)
+        for c in inside do
+            let pointee := ["ref {c.slots[0].value().ty.unref().key()}"]
+            for i := 0 to j - 1 do
+                var reads: List[Expr] := []
+                self.placesRead(args[i], var reads)
+                for r in reads do
+                    if self.placePath(r) is Some(p) and overlap(p, pointee) then
+                        found[at[c.sig.sym.value().id]].ok := false
+
+{ The calls in `e`, outside lambdas, of the routines `which`. }
+procedure callsOf(self: TC, e: Expr, which: Set[Integer], var out: List[Match])
+    if e is Call(c) and self.calls.get(c.id) is Some(m) and m.sig.sym is Some(s) then
+        if s.id in which and m.slots[0] is Some(_) then
+            out.add(m)
+    for k in e.exprKids() do
+        self.callsOf(k, which, var out)
+
+function newRefFacts(own: Option[ref Symbol]): ref RefFacts
+    return new(RefFacts(own: if own is Some(s) then s.id else -1))
+
+{ What the routine `s` does with references, None if that can't be known any more. }
+function refFacts(self: ref Env, s: ref Symbol): Option[ref RefFacts]
+    if self.refs.facts.get(s.id) is Some(f) then return Some(f)
+    if not (s.node is Routine(_)) or not (s.file in self.checkers) then return None
+    var f := newRefFacts(None)
+    let tc := self.checkers[s.file]
+    if s.node is Routine(r) then
+        let g := self.sig(s)
+        if r.sig.params.length() > 0 and r.sig.params[0].isThis and g.params[0].ty is RefT(t) then
+            f := newRefFacts(tc.symAt(r.sig.params[0].names[0].span))
+            f.box := t.boxHead()
+        self.refs.facts[s.id] := f
+        for e in r.pre do
+            tc.refsIn(f, e)
+        for st in r.body.stmts do
+            tc.refsInStmt(f, st)
+    return Some(f)
+
+{ What tells the type of a value that a `ref` refers to, whatever its type arguments are; "?"
+  for a type parameter, which can be any. }
+function boxHead(self: Type): String
+    return case self of
+        ParamT(_): "?"
+        RefT(_): "ref"
+        FuncT(_): "function"
+        else: self.head()
+
+{ The `boxHead`s of what a value of type `t` can hold a `ref` or `Weak` to, also in what those
+  refer to; "*" if it can hold a function, which can hold anything, and "?" if it can hold a
+  value of a type parameter. }
+function held(self: ref Env, t: Type): Set[String]
+    let k := t.key()
+    if self.refs.held.get(k) is Some(known) then return known
+    var out: Set[String] := []
+    var seen: Set[String] := []
+    self.addHeld(t, var out, var seen)
+    self.refs.held[k] := out
+    return out
+
+procedure addHeld(self: ref Env, t: Type, var out, seen: Set[String])
+    if t is PrimT(_) or t.key() in seen then return
+    seen.add(t.key())
+    if seen.length() > 2000 then  { a generic type that holds ever larger ones of itself }
+        out := out + ["*", "?"]
+        return
+    case t of
+        RefT(r):
+            out.add(r.boxHead())
+            self.addHeld(r, var out, var seen)
+        FuncT(f):
+            out.add("*")
+            for p in f.params do
+                self.addHeld(p, var out, var seen)
+            self.addHeld(f.result, var out, var seen)
+        ParamT(_):
+            out.add("?")
+        BuiltinT(b):
+            if t.isBuiltin("Weak") then
+                out.add(b.args[0].boxHead())
+            if not t.isPointerType() then
+                for a in b.args do
+                    self.addHeld(a, var out, var seen)
+        NamedT(n):
+            let d := self.decl(n.sym)
+            let s := d.params.zipSubst(n.args)
+            if d.kind = "record" then
+                for f in d.fields do
+                    self.addHeld(f.ty.subst(s), var out, var seen)
+            for v in self.variants(t) do
+                self.addHeld(v, var out, var seen)
+        else:
+            pass
+
+{ Whether a value of type `t` can bring a `ref` to a `box`: `open` and `wild` say whether a
+  type parameter and a function can. }
+function brings(self: ref Env, t: Type, box: String, open, wild: Boolean): Boolean
+    let h := self.held(t)
+    return box in h or (open and "?" in h) or (wild and "*" in h)
+
+{ Whether what `start` describes may change the value in a `box` by another way than its own
+  `self`, with all that it calls. `open`: a type parameter can stand for anything. }
+function changesBox(self: ref Env, start: ref RefFacts, box: String, open: Boolean): Boolean
+    var todo: List[RefStep] := []
+    if self.changesHere(start, box, open, true, true, var todo) then return true
+    var seen: Set[String] := []
+    while todo.length() > 0 do
+        let x := todo[todo.length() - 1]
+        todo.removeLast()
+        let k := "{x.sym.id} {box} {x.open} {x.wild}"
+        if k in seen then continue
+        seen.add(k)
+        if self.refs.writers.get(k) is Some(known) then
+            if known then return true
+            continue
+        let f := self.refFacts(x.sym)
+        if f is None or self.changesHere(f.value(), box, x.open, x.wild, false, var todo) then
+            self.refs.writers[k] := true
+            return true
+    for k in seen do
+        self.refs.writers[k] := false
+    return false
+
+{ Whether what `f` describes does so itself; adds the calls that may to `todo`. `own`: the
+  changes of its `self`, and its calls for it, don't count. }
+function changesHere(
+    self: ref Env,
+    f: ref RefFacts,
+    box: String,
+    open,
+    wild,
+    own: Boolean,
+    var todo: List[RefStep],
+): Boolean
+    if box in f.writes or (open and "?" in f.writes) or (not own and f.changes and f.box = box) then
+        return true
+    if (f.callsValue and wild) or (f.foreign and self.refs.callbacks) then return true
+    for t in f.implied do
+        if self.brings(t, box, open, wild) then return true
+    for t in f.dropped do
+        if self.brings(t, box, open, wild) then return true
+    for c in f.calls do
+        if c.own and own then continue
+        let some := c.targs.any(t => self.brings(t, box, open, wild))
+        let w := wild and c.wild
+        let reaches := some or c.own or c.named or c.given.any(t => self.brings(t, box, open, w))
+        if c.sym.isSignatureNode() then
+            if reaches then return true
+        else if reaches or self.refs.callbacks then
+            todo.add(RefStep(sym: c.sym, open: some, wild: w or c.named))
+    return false
+
+{ Whether `e` is the `self` of the routine that `f` describes. }
+function isOwn(self: TC, f: ref RefFacts, e: Expr): Boolean
+    if f.own >= 0 and e.unparen() is Name(n) and self.refAt(n.span) is Some(r) then
+        return r.targets.length() = 1 and r.targets[0].id = f.own
+    return false
+
+{ The type of `e`, the error type if it has none. }
+function typeAt(self: TC, e: Expr): Type
+    return self.types.getOr(e.exprId(), default: errorT())
+
+{ Notes in `f` that a value of type `t` may go, of which a destroy hook may then run. }
+procedure dropping(self: TC, f: ref RefFacts, t: Type)
+    if t is PrimT(_) or not t.known() or f.dropped.containsType(t) then return
+    for _, h in self.env.hooks() do
+        if self.env.sig(h).params[0].ty.boxHead() in self.env.held(t) then
+            f.dropped.add(t)
+            return
+
+{ Notes in `f` that the language itself may call a routine for a value of type `t`: for `=`, in
+  a string, in a loop. }
+procedure implies(self: TC, f: ref RefFacts, t: Type)
+    if t is PrimT(_) or t is RefT(_) or not t.known() then return
+    if not f.implied.containsType(t) then
+        f.implied.add(t)
+
+{ Notes in `f` that the place `e` is changed. }
+procedure changesPlace(self: TC, f: ref RefFacts, e: Expr)
+    let target := case e.unparen() of
+        FieldAccess(x): x.target
+        Index(x): x.target
+        Deref(x): x.target
+        else: return
+    if self.isOwn(f, target) then
+        f.changes := true
+    else if self.typeAt(target) is RefT(t) then
+        f.writes.add(t.boxHead())
+    else
+        self.changesPlace(f, target)
+
+{ Whether the place `e` is in the `self` of `f`, not behind another `ref`. }
+function inOwn(self: TC, f: ref RefFacts, e: Expr): Boolean
+    let target := case e.unparen() of
+        FieldAccess(x): x.target
+        Index(x): x.target
+        else: return false
+    return self.isOwn(f, target) or (not self.typeAt(target).isRefT() and self.inOwn(f, target))
+
+{ Notes in `f` what computing `e` does. }
+procedure refsIn(self: TC, f: ref RefFacts, e: Expr)
+    case e of
+        Call(c):
+            self.refsInCall(f, c)
+            return
+        Name(n):
+            self.namedRoutine(f, n.span)
+            return
+        FieldAccess(x):
+            if self.staticOwner(x.target) is Some(_) or self.typeParamAt(x.target) is Some(_) then
+                self.namedRoutine(f, x.name.span)
+                return
+            if self.isOwn(f, x.target) then
+                inc(var f.fields)
+                return
+            if self.typeAt(x.target).isRefT() then
+                f.mixed := true
+        Deref(_), InterpString(_), CaseExpr(_), ForExpr(_), Lambda(_), MapLit(_):
+            f.mixed := true
+        Binary(x):
+            if not (e.exprId() in self.calls) and not (x.op in ["and", "or"]) then
+                self.implies(f, self.typeAt(x.left))
+                self.implies(f, self.typeAt(x.right))
+        else:
+            pass
+    if e is InterpString(s) then
+        for p in s.parts do
+            if p is Expr(x) then
+                let t := self.typeAt(x)
+                self.implies(f, if t is RefT(_) then builtin("List", [t]) else t)
+    if not (e is Lambda(_)) and self.calls.get(e.exprId()) is Some(m) and m.slots.length() > 0 then
+        f.mixed := true
+        self.refsOfMatch(f, m, ownFirst: false)
+    case e of
+        Lambda(x):
+            { A `self` in it is captured, which is no use that counts. }
+            let before := f.fields
+            self.refsIn(f, x.body)
+            f.fields := before
+        ForExpr(x): self.refsInStmt(f, x.loop)
+        Leave(x): self.refsInStmt(f, x.stmt)
+        BlockValue(x):
+            for s in x.body.stmts do
+                self.refsInStmt(f, s)
+            self.refsIn(f, x.value)
+        else:
+            for k in e.exprKids() do
+                self.refsIn(f, k)
+
+{ A routine named at `span` but not called there may be called later. }
+procedure namedRoutine(self: TC, f: ref RefFacts, span: Span)
+    if self.refAt(span) is Some(r) then
+        for s in r.targets do
+            if s.kind.isRoutine() then
+                f.mixed := true
+                f.calls.add(RefCall(sym: s, named: true))
+
+procedure refsInCall(self: TC, f: ref RefFacts, c: Call)
+    let dotted := if c.callee is FieldAccess(x) then (
+        if self.isStatic(x.target) then None
+        else Some(x.target)
+    ) else None
+    let m := self.calls.get(c.id)
+    if m is None or m.value().sig.kind = "value" then
+        if m is Some(called) then
+            f.callsValue := true
+            f.mixed := true
+            self.dropping(f, called.result)
+            self.refsIn(f, c.callee)
+        else if dotted is Some(d) then
+            self.refsIn(f, d)
+    else if m is Some(x) and x.sig.kind = "routine" then
+        var own := false
+        if dotted is Some(d) then
+            if self.isOwn(f, d) then
+                let p := x.sig.params[0]
+                let same := if p.ty is RefT(t) then not t.isParam() and not p.isVar else false
+                own := x.through or (same and x.sig.sym.value().isOwnRef())
+                if own then
+                    inc(var f.fields)
+            else
+                self.refsIn(f, d)
+            if x.slots[0] is Some(a) and a.receiver and x.sig.params[0].isVar then
+                if own then
+                    f.changes := true
+                else
+                    self.changesPlace(f, a.expr)
+        self.refsOfMatch(f, x, ownFirst: own and not x.through)
+    for a in c.args do
+        self.refsIn(f, a.value)
+        if a.isVar then
+            self.changesPlace(f, a.value)
+
+{ Whether `self` is a routine of `self: ref T` with a body. }
+function isOwnRef(self: Symbol): Boolean
+    return self.node is Routine(_) and self.takesThis()
+
+{ Notes in `f` the call of a routine that `m` is. `ownFirst`: for the `self` of `f`, which the
+  routine takes as a `ref` too. }
+procedure refsOfMatch(self: TC, f: ref RefFacts, m: Match, ownFirst: Boolean)
+    if m.sig.kind <> "routine" or m.sig.sym is None then return
+    let sym := m.sig.sym.value()
+    if self.env.shared.get(sym.id) is Some(ways) then
+        for w in ways do
+            var own := w.match
+            own.params := m.params
+            own.slots := m.slots
+            self.refsOfMatch(f, own, ownFirst: false)
+        return
+    let targs := for tp in m.sig.tparams do tp.param().subst(m.pre).subst(m.s)
+    var given: List[Type] := []
+    var wild := false
+    for i := 0 to m.slots.length() - 1 do
+        if m.slots[i] is Some(a) and not (ownFirst and i = 0) then
+            let t := if a.ty.known() then a.ty else m.params[i].ty.subst(m.s)
+            given.add(t)
+            let written := a.expr.unparen() is Lambda(_) or self.isRoutineName(a.expr)
+            wild := wild or (not written and "*" in self.env.held(t))
+            if a.isVar then
+                self.dropping(f, t)
+    self.dropping(f, m.result.subst(m.s))
+    if sym.isExtern then
+        if not sym.isCore then
+            f.mixed := true
+            if self.env.units.get(sym.unitName) is Some(u) and not u.std then
+                f.foreign := true
+        { A pointer to a place in `self` would outlive the copy. }
+        let points := m.result.isPointerType() or not sym.isCore
+        for sl in m.slots do
+            if sl is Some(a) and a.isVar and points and self.inOwn(f, a.expr) then
+                f.pinned := true
+        if wild then
+            f.callsValue := true
+        for i := 0 to targs.length() - 1 do
+            if self.env.bounds(m.sig.tparams[i]).length() > 0 then
+                self.implies(f, targs[i])
+        return
+    if not ownFirst then
+        f.mixed := true
+    f.calls.add(RefCall(sym: sym, given: given, targs: targs, own: ownFirst, wild: wild))
+
+{ Whether `e` is the name of a routine. }
+function isRoutineName(self: TC, e: Expr): Boolean
+    let span := case e.unparen() of
+        Name(n): n.span
+        FieldAccess(x): x.name.span
+        else: return false
+    return if self.refAt(span) is Some(r) then r.targets.any(s => s.kind.isRoutine()) else false
+
+{ Notes in `f` what the statement `s` does. }
+procedure refsInStmt(self: TC, f: ref RefFacts, s: Stmt)
+    case s of
+        VarDecl(x):
+            self.refsIn(f, x.value)
+            self.dropping(f, self.typeAt(x.value))
+        Assign(x):
+            self.refsIn(f, x.target)
+            self.refsIn(f, x.value)
+            self.changesPlace(f, x.target)
+            self.dropping(f, self.typeAt(x.target))
+        If(x):
+            for b in x.branches do
+                self.refsIn(f, b.cond)
+                self.refsInBlock(f, b.body)
+            if x.elseBody is Some(b) then
+                self.refsInBlock(f, b)
+        While(x):
+            self.refsIn(f, x.cond)
+            self.refsInBlock(f, x.body)
+        Repeat(x):
+            self.refsInBlock(f, x.body)
+            self.refsIn(f, x.cond)
+        ForRange(x):
+            self.refsIn(f, x.start)
+            self.refsIn(f, x.stop)
+            self.refsInBlock(f, x.body)
+        ForIn(x):
+            self.refsIn(f, x.iterable)
+            let t := self.typeAt(x.iterable)
+            let direct := t.isBuiltin("List") or t.isBuiltin("Array") or t = stringT()
+            f.mixed := f.mixed or not t.isBuiltin("List")
+            { System's own collections call nothing of their items. }
+            let known := if t is NamedT(n) then n.sym.isCore and not ("*" in self.env.held(t)) else false
+            if not direct and not known then
+                self.implies(f, t)
+            self.refsInBlock(f, x.body)
+        Case(x):
+            f.mixed := true
+            self.refsIn(f, x.subject)
+            for arm in x.arms do
+                self.refsInArm(f, arm.body)
+        Defer(x):
+            f.mixed := true
+            self.refsInArm(f, x.body)
+        else:
+            for e in Block(span: s.stmtSpan(), stmts: [s]).bodyExprs() do
+                self.refsIn(f, e)
+
+procedure refsInBlock(self: TC, f: ref RefFacts, b: Block)
+    for s in b.stmts do
+        self.refsInStmt(f, s)
+
+procedure refsInArm(self: TC, f: ref RefFacts, body: ArmBody)
+    case body of
+        Block(b): self.refsInBlock(f, b)
+        Stmt(s): self.refsInStmt(f, s)
