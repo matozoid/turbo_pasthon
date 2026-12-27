@@ -2252,7 +2252,7 @@ compiler · request · waits for the user's decision · filed 2026-12-27, from #
 Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`NeedlessRefs`, `Resources`, `Exposure`) and step 2 (`CheckTypes`), and then to look whether it helped before step 3, which cuts the circle of
 types and expressions in two.
 
-### #523 Gtk: `completingEntry`'s list for a `textArea`
+### #523 Gtk: a pop-up under any widget, and the cursor and selection of a text field (for a list of suggestions in did)
 
 lib · request · high priority · filed 2026-12-27, from did (its #122)
 
@@ -2265,6 +2265,31 @@ did offers the comments in a popover button under the field for now.
 Asked for: the list of `completingEntry` for a `textArea`, with the same routines and events (`setSuggestions` with
 `complete:` and `open:`, the selection of a completed part), the list under the area. Or a parameter of `completingEntry`
 that makes it several lines high and wraps. A test as that of `completingEntry`, with a text of more than one line.
+
+Changed 2026-12-27, by the user's rule that a wrapper has what the C library has (docs/spec.md §14.1.1, #524): `Gtk` doesn't get a completing `textArea`. It gets what a program
+needs to make one, and did makes iD's list in its own code:
+
+- a popover on any widget (`GtkPopover`), which the program opens and closes, and which can leave the focus where it is;
+- the cursor and the selection of an `entry` and a `textArea`, to read and to set;
+- `entryKeys` and `blockKeys` for a `textArea` too, if they don't work there yet.
+
+### #524 The wrappers of C libraries have what the C library has, and no more
+
+lib · cleanup · filed 2026-12-27, from #523
+
+The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it is in docs/spec.md §14.1. Proposed by Claude from it, not decided yet:
+
+- **`completingEntry` of `Gtk`** (#127, #187, #467) is a widget of our own, after iD's `combobox.js`. GTK's own is `GtkEntryCompletion`. With #523 did can have
+  it in its own code: it makes one in one place only, `src/ui/UiCombobox.pst`.
+- **The placeholder of a `textArea`** (#186): GTK 3 has none, so `Gtk` lays a label over the text and shows and hides it. That of an `entry` is GTK's and stays.
+- **`overlay` and `setHole`** (#130) are made of what GTK has (`GtkOverlay`, a canvas, an input shape), but tied into one thing for iD's walkthrough: always over the whole window, hidden at
+  first, with one hole. In place of them: `GtkOverlay` as a container for any widget, and the input shape of a widget. The modal window and `bounds`, of the same issue, are
+  GTK's and stay.
+
+The container also lets did make the placeholder, with an event for the focus that comes and goes. Taking these out breaks did, so the parts come first, and the old routines go when did has
+moved, with a migration note.
+
+To do besides: look through the rest of `Gtk` and the other wrappers (`Curl`, `Icu`, `LibXml2`, `Gumbo`, `Md4c`, `LibArchive`, `Cairo`, `Sqlite`, `Pcre2`, `Geos`, `Gexiv2`, `GeoClue`, `LibSecret`) for the same.
 
 ## Closed
 

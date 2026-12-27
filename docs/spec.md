@@ -6350,6 +6350,10 @@ writeln(v.field("user").field("name").string().getOr("nobody"))
   other libraries.
 - A library that wraps a C library is named after it, its directory and its units (`Pcre2`,
   `LibXml2`). One written in Pasthon is named after what it does (`QrCode`, `Csv`).
+- Such a library has what the C library has, in a form that is comfortable in Pasthon: its types, an `Err` for a failure, memory that is
+  freed by itself, and the calls that always go together as one. What the C library doesn't have, such as a widget or a behaviour of
+  one program, belongs in the program, or in a library of its own. If the program can't make it, the library gets the parts
+  of the C library that are missing.
 - A program that uses one of the first kind needs the C library installed: it becomes a
   `DT_NEEDED` entry of the executable (§10.1).
 - As in the standard units, the name of a file or directory is a `Path`, and one that can be
