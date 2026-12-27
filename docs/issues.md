@@ -2276,9 +2276,25 @@ Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#
 2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
 user has read it.
 
+### #521 `W0825` an error, once no program in use has the old form
+
+cleanup · filed 2026-12-27, from #504
+
+The parts of a `for` expression have a comma between them since v0.22 (#488); a `for` in its place is `W0825`, with a fix. It becomes an error when no program in use has it. On 2026-12-27 that is one place: `src/util/UtilArray.pst`, line 49,
+in did. The other four (lindeboom, widgetlink, tweedehands-zoeker, deflower) have none.
+
+### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
+
+compiler · request · waits for the user's decision · filed 2026-12-27, from #514
+
+Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`NeedlessRefs`, `Resources`, `Exposure`) and step 2 (`CheckTypes`), and then to look whether it helped before step 3, which cuts the circle of
+types and expressions in two.
+
+## Closed
+
 ### #514 Investigate: `Typecheck.pst` and `Lower.pst` in smaller units
 
-compiler · investigation · medium priority · filed 2026-12-26, proposed by Claude, agreed by the user
+compiler · investigation · medium priority · filed 2026-12-26, proposed by Claude, agreed by the user · closed 2026-12-27: investigated
 
 `compiler/Typecheck.pst` has 13,933 lines and `compiler/Lower.pst` 8,075; together they are 40% of the compiler. The user asked whether agents that each work on one part of the
 code could focus better. A language change goes through most parts of the compiler, so the work stays divided by issue; but smaller units, each with one task, help
@@ -2296,14 +2312,7 @@ To find out, before anything is moved:
 The result is a proposal: the units, the order to split them off in, and what stays together. Only routines move; what they do stays the same, so the compiler that is built has to give
 the same programs, byte for byte. Not at the same time as #493, which changes `Lower.pst` a lot.
 
-### #521 `W0825` an error, once no program in use has the old form
-
-cleanup · filed 2026-12-27, from #504
-
-The parts of a `for` expression have a comma between them since v0.22 (#488); a `for` in its place is `W0825`, with a fix. It becomes an error when no program in use has it. On 2026-12-27 that is one place: `src/util/UtilArray.pst`, line 49,
-in did. The other four (lindeboom, widgetlink, tweedehands-zoeker, deflower) have none.
-
-## Closed
+The proposal is in docs/compiler-units.md, 2026-12-27: `Typecheck.pst` in five units, by three steps of which the first two are plain moves; `Lower.pst` as it is. The user hasn't decided yet; the work is #522.
 
 ### #504 After the next release: the comma in the compiler's own `for` expressions, and `W0825` an error
 
