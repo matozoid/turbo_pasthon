@@ -2245,8 +2245,8 @@ The parts of a `for` expression have a comma between them since v0.22 (#488); a 
 in did, which wrote the comma on 2026-12-27 (its bd4f661), so did, lindeboom, widgetlink and deflower have none by `pst check`. tweedehands-zoeker is still on an older
 release and doesn't check with this compiler; a search of its source finds none on one line.
 
-Corrected 2026-12-27: three programs weren't looked at before. batchpad has the old form in 10 places, so this waits for it. telegram_downloader and
-dungeonvillage show none, but have other errors with this compiler, so that isn't sure.
+Corrected 2026-12-27: three programs weren't looked at before. batchpad had the old form in 10 places. It is on v0.22 since the same day (its c20426b)
+and has none now. telegram_downloader and dungeonvillage are on older releases; a search of their source finds none.
 
 ### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
 
@@ -2329,6 +2329,41 @@ Claude's advice: begin with 1, as it needs nothing new from the compiler, and do
 out syntax. To decide first: whether doing earlier lines again is acceptable.
 
 To be used by people, so it is tried by people: the user first. Line editing with history isn't in std; `Prompts` has the parts for a line of text.
+
+### #527 What the eight programs show: what Pasthon lacks, and what nobody finds
+
+language · library · docs · filed 2026-12-27, from the review `programs` (docs/reviews.md), done by an agent; the main counts were done again
+
+Some 185,000 lines in did, lindeboom, batchpad, deflower, dungeonvillage, telegram_downloader, widgetlink and tweedehands-zoeker. "Programs" says in how many of them. Nothing is decided.
+
+**It is there, and nobody finds it.** The guide doesn't name it:
+
+- **Reading JSON of which the form isn't known**: `j.field(k).string().getOr("")`, `integer`, `real`, `boolean`, `items`. Three programs made about 50 small routines for it, did about 40 of those. The guide names only `case` on the variants.
+- **Bytes to standard output**: `stdout().writeBytes(bytes)`. batchpad does it with C's `write`; it and lindeboom open `/dev/stdin` as a file for the input. The guide names only `stdin()`.
+- **`Binary`**, for whole numbers in bytes, in both orders: 13 routines in 2 programs.
+
+**It isn't there:**
+
+| What | Programs | Places | Proposed |
+|---|---|---|---|
+| The rest of a text or list, `s.slice(n, s.byteLength())` | 7 | 107 | `stop` gets a default |
+| Whether a text has another in it, `s.find(x) is Some(_)` | 6 | 210 | `s.contains(x)`. On 2026-12-23 the user agreed to only a message (#458), as `in` asks it already; but `in` doesn't work on a text |
+| A number kept between two bounds, `min(max(...))` or a routine for it | 5 | 65 | a routine, such as `x.clamp(low, high: h)` |
+| Characters to a text, `(for c in cs do "{c}").join()` | 4 | 9 | `join` of a `List[Char]`; `s.take(n).collect()` gives such a list |
+| Whether a program is on the `PATH` | 3 | 4 | `findProgram(name): Option[Path]`, mostly for a test that needs one |
+| An object of JSON from pairs | 3 | 12 routines | a shorter maker; its form is to be thought of |
+| Hexadecimal digits in small letters | 2 | 5 | #410 asks this |
+
+**The compiler could say it**, with a warning and a fix:
+
+- `for i := 0 to xs.length() - 1` where `i` only stands in `xs[i]`: 97 places in 5 programs. Not where the loop changes `xs`.
+- `if not (k in m) then m[k] := []`: 32 places or more in 4 programs, and `putIfAbsent`, which the guide names, isn't used at all.
+
+**To decide by the user:** a routine that takes a type of the program first is mostly written without `self`, so it is called as `f(x)`: some 4,900 against 490. The guide asks for `self` and the dot. dungeonvillage, the newest, does it nearly
+always (421 of 474), so new programs follow the guide; most others are older or ports. Leave it, or make a fix that rewrites it when asked.
+
+**Not used by any program**, without a sign that something is wrong: `JsonCodec` with `Reflect` (four programs use `Json`; perhaps as it needs a tool of the checkout, to ask them), `resource record`, `Weak`, `lend`, `frozen let`,
+`SortedMaps`, `Deques`, `PriorityQueues`, `Numbers`, `Csv`, `XmlCodec`, `LibArchive`. `calm` isn't in a release yet.
 
 ## Closed
 

@@ -112,7 +112,7 @@ A check has these lines:
 - **Report**: a table for each of the first three, with the number of programs and places, and what to do: a routine in std or a library, a change of the language, a line in the guide, or nothing. This repository is public: name the program and
   describe the pattern, but copy no code and no data from the programs
 - **When**: before planning a release, and after a program has moved to a new one
-- **Last**: never
+- **Last**: 2026-12-27, Pasthon 21ad3aa2, #527. did 22ac215, lindeboom 41795ae, batchpad c20426b, deflower 7e4a96e, telegram_downloader 1386900, widgetlink 07b21cc; dungeonvillage and tweedehands-zoeker have no git
 
 ## architecture
 
