@@ -78,6 +78,24 @@ A check has these lines:
 - **When**: a new reader or format
 - **Last**: never as a review; `tests/BadInput.pst` does a part
 
+## own-features
+
+- **Question**: where does our own code write out by hand what a feature of Pasthon does better? Look for code as it would be in C, Java, Python or Turbo Pascal where one of these fits:
+  - `try`, also of an `Option` and in a `for`; `is` with a name; `value()` that a check makes needless; `getOr`
+  - an `if`, a `case` or a `for` as an expression, with the comma for a `for` in a `for`, and `if` in it; `xs.indexed()`, `reversed()`
+  - a union with a `case` that must be complete, in place of a number, a text or a set of Booleans; an enum with fields in place of a `case` or a table beside it
+  - a distinct type for a number or text with a meaning of its own; operators as routines of a type
+  - a resource record, `destroy` and `defer` in place of cleaning up by hand; `calm` around a whole request or job
+  - traits and bounds in place of a function that is passed along each time; `requires` for what a caller has to keep
+  - `embed`, a constant that is computed when compiling, multi-line texts, `Reflect` in place of reading and writing a format by hand
+  - jobs, workers and messages in place of waiting by hand
+- **Read**: `std/`, `lib/`, `tools/`, `examples/`, `compiler/`, and `docs/writing-pasthon.md` for when each form fits
+- **Not**: a place where the guide says that the other form is right, or where the code gets longer, slower or harder to read. In `compiler/` and what it uses of `std/`: a form that the last release doesn't know yet;
+  name those apart, for an issue "After the next release". The programs of others (did, lindeboom, ...). For each finding the report shows the lines as they are and as they would be, checked with `pst check`
+  in the scratchpad. The same finding in many places is one, with the number of places and a pattern to find them; if the compiler could name it for sure, that is a proposal for a warning with a fix
+- **When**: after a release, as the compiler's own code can use the newer forms then
+- **Last**: never
+
 ## architecture
 
 - **Question**: is the design of the compiler right, and is each feature in the right place? In particular:
