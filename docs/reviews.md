@@ -129,7 +129,7 @@ A check has these lines:
 - **Not**: the size of `Typecheck.pst` and `Lower.pst` by itself (#514, #522). What `docs/compiler-notes.md` or `docs/ir-design.md` gives a reason for, unless the reason no longer holds. Double or
   dead code within one unit is for `simplify`. A finding names what goes wrong or costs more by the place where something is now; "elsewhere is neater" is none
 - **When**: before large work on the compiler, such as #522 or a new platform, and after a new step or a large feature
-- **Last**: never
+- **Last**: 2026-12-27, ad9849af, #528 to #531
 
 ## simplify
 

@@ -2244,7 +2244,7 @@ user has read it.
 compiler · request · waits for the user's decision · filed 2026-12-27, from #514
 
 Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`NeedlessRefs`, `Resources`, `Exposure`) and step 2 (`CheckTypes`), and then to look whether it helped before step 3, which cuts the circle of
-types and expressions in two.
+types and expressions in two. The review of the architecture, which the user wanted first, is done: the cuts are right, with two additions (#531).
 
 ### #524 The wrappers of C libraries have what the C library has, and no more
 
@@ -2361,6 +2361,50 @@ always (421 of 474), so new programs follow the guide; most others are older or 
 - Completion, `pst query` and the fixes know the new things without a change.
 
 **Open:** a maker for JSON objects, `self` in the older programs, and the trial with an AI that doesn't know the new routines (rule 4 of docs/language-changes.md).
+
+### #528 A crash: a `var` label and an index that reads the same subject, both passed with `var`
+
+compiler · bug · high priority · filed 2026-12-27, from the review `architecture` (#531); tried again by hand
+
+A valid program ends with a segmentation fault, in debug and release builds:
+
+    case a.opt of
+        Some(var n): join(var n.text, var a.xs[size(a)])   { size reads a.opt }
+
+`n.text` is moved out for the call (docs/spec.md §6.3), and then `size(a)` reads it. `movable` in `Layout.pst` has to refuse the move when another place reads the variable, but it counts the uses of `n`, and the index
+names `a`. That `n` is a place inside `a.opt` stands in `Env.inPlace`. The checker's `placePath` and `rootOf` in `Lower.pst` follow it; `movable`, `countUses` and `placePath` in `Layout.pst` don't. With the index in a `let`
+first, or with a plain field in place of the label, it is right.
+
+To do: let these three follow `inPlace`, with a case, and this form in the random programs.
+
+### #529 Completion offers local names of a block that has ended
+
+compiler · bug · filed 2026-12-27, from the review `architecture` (#531); tried again by hand
+
+`names` in `Lsp.pst` offers each local that is defined earlier in the routine, also a `let` inside an `if` that has ended. `Resolve` knows the scopes, but doesn't keep where each ends. To do: keep it, and use it here.
+
+### #530 `pst check` and the editor don't report a wrong name in `linkStatic`
+
+compiler · bug · filed 2026-12-27, from the review `architecture` (#531); tried again by hand
+
+`linkStatic(["nosuch"])` passes `pst check`, and `pst build` gives `E0818`: `Emit.pst` finds it, while the names in the `external` blocks are known once the units are read. The same holds for its `E0826`, a list that isn't
+written out. To do: both in the checker, with the other directives. `E0830`, `E0991` and `E0992` need the files of the libraries, and stay in the build.
+
+### #531 What the review of the compiler's architecture found
+
+compiler · cleanup · waits for the user's decision · filed 2026-12-27, from the review `architecture` (docs/reviews.md), done by an agent at ad9849af
+
+The design is sound: the steps go one way, and the tools share one front end. The three bugs are #528, #529 and #530. The rest:
+
+- **Which place an expression names, and what overlaps it**, is worked out in the checker and again in `Layout.pst`. #528 and #345 both come from the two that differ. Proposed: one home for these rules.
+- **What a `case` label names** is worked out in `labelHead` (`Typecheck.pst`) and `labelHeadOf` (`Layout.pst`). No program is known where they differ. Proposed: share it.
+- **Names of std in the compiler**: `Deques`, `PriorityQueues` and `SortedMaps` for the report of leaks and `Sender` of `Workers` in `Layout.pst`, and in `Emit.pst` the routines that mean that a program has threads. A new
+  one is missed without a word. A directive of `System` could say it, which is a question of language design.
+- **Documents**: the numbers of lines in docs/ir-design.md are old, docs/spec.md §15.2 names only the ELF file as output, and the comment of `Layout.pst` says that nothing there writes code, but `callFrom` does.
+- Doubtful: `pst check --target windows` says nothing of a call that has no library on Windows, as the spec says; and `Machine.pst` skips each routine whose name starts with `Worker` for the switch `PST_CALM=faults`.
+
+**On #522**: the cuts of docs/compiler-units.md are right. Two additions: step 1 can take a fourth unit with the advice on forms and needless copies, some 940 lines by a rough count, which would run after a routine is
+checked; and step 3 is worth the most, as the types' side is nearly all that the backend and the tools ask of the checker.
 
 ## Closed
 
