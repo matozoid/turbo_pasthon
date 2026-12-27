@@ -72,22 +72,6 @@ applied to one point or a list, with the axis order made explicit. Uses: maps an
 (did shows imagery in other projections than Web Mercator), surveying data, GPS
 tracks.
 
-### #52 `Postgres`: a PostgreSQL client, on libpq
-
-library · request · high priority · reported 2026-12-06
-
-A library on libpq (`libpq.so.5`), in `lib/postgres`: a connection as a resource
-record, queries with bound parameters, rows read as typed values, transactions,
-`LISTEN`/`NOTIFY`, and the connection as a source for #32's `wait` (libpq's
-non-blocking calls). Uses: web services and tools that work with a shared database.
-
-2026-12-26, from #56 (docs/backend.md): this is the one thing that stops a first backend service. To add to what is asked: rows into records by `Reflect`; `numeric` as `Decimal`,
-`timestamptz` as `Instant`, `uuid`, `jsonb`, arrays, null as `None`; the `SQLSTATE` of an error as a field; an error that tells a lost connection; a time
-limit for a statement, and a wait that ends when the worker is stopped. No pool: each worker has its own connection. Needed on this machine: libpq with
-its headers, and a PostgreSQL server for the tests.
-
-Decided with the user, 2026-12-26: high priority, and PostgreSQL with libpq's headers may be installed on this machine for it.
-
 ### #54 `Sdl3` and its companions: SDL3
 
 library · request · low priority · reported 2026-12-06
@@ -728,6 +712,8 @@ tokens and retries; WebSocket and server-sent events; and a server for tests tha
 are the same thing as what a server needs around each request (#489).
 
 Decided with the user, 2026-12-26: **blocked by #505.** `Http` isn't designed before that report is there and the user has read it.
+
+**The design is there, 2026-12-27**, for both (#309, #489): docs/http-design.md. It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
 
 ### #346 What could still make release builds faster
 
@@ -2062,6 +2048,8 @@ Decided with the user, 2026-12-26: designed together with `Http` (#309), in one 
 
 Decided with the user, 2026-12-26: **blocked by #505**, as `Http` (#309) is, with which it is designed.
 
+**The design is there, 2026-12-27**, for both (#309, #489): docs/http-design.md. It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
+
 ### #490 `JsonCodec`: an error names its field, and all errors come at once
 
 library · request · medium priority · filed 2026-12-26, from #56
@@ -2316,6 +2304,30 @@ values and `defer`s now. docs/verification.md says why this rule is the next one
 How hard it is isn't known: two loads can reach the same place by different ways, `m["a"]` and `m[k]`, and the checker has to know which can be the same.
 
 ## Closed
+
+### #52 `Postgres`: a PostgreSQL client, on libpq
+
+library · request · high priority · reported 2026-12-06
+
+A library on libpq (`libpq.so.5`), in `lib/postgres`: a connection as a resource
+record, queries with bound parameters, rows read as typed values, transactions,
+`LISTEN`/`NOTIFY`, and the connection as a source for #32's `wait` (libpq's
+non-blocking calls). Uses: web services and tools that work with a shared database.
+
+2026-12-26, from #56 (docs/backend.md): this is the one thing that stops a first backend service. To add to what is asked: rows into records by `Reflect`; `numeric` as `Decimal`,
+`timestamptz` as `Instant`, `uuid`, `jsonb`, arrays, null as `None`; the `SQLSTATE` of an error as a field; an error that tells a lost connection; a time
+limit for a statement, and a wait that ends when the worker is stopped. No pool: each worker has its own connection. Needed on this machine: libpq with
+its headers, and a PostgreSQL server for the tests.
+
+Decided with the user, 2026-12-26: high priority, and PostgreSQL with libpq's headers may be installed on this machine for it.
+
+**Done 2026-12-27**: `Postgres` and `PostgresCodec` in `lib/postgres`; docs/spec.md §14.1 describes them. The tests make a server of their own in a temporary directory, and pass without a word where PostgreSQL isn't installed; CI installs it.
+
+- All that was asked is there, but for two: `uuid` and `jsonb` are a `String`, as std has no type for the first and `Json` reads the second; and a time limit is the server's own `statement_timeout`.
+- A value is one of Pasthon's own types, `[42, "x", true]`, where `Sqlite` has `SqlInteger(42)`. Whether `Sqlite` is to follow is for the user.
+- A `commit` after a failed statement is an error: PostgreSQL rolls back then, and says so only in the name of its answer.
+- A record can't have an `Instant` or `Decimal` yet, as `tools/Reflect` knows no types of other units (#398).
+- Not there: `COPY`, an answer row by row, and a connection that is made without waiting.
 
 ### #503 Investigate: formal verification of Pasthon
 
