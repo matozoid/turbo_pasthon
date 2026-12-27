@@ -2241,14 +2241,16 @@ user has read it.
 
 ### #522 Split `Typecheck.pst`, as docs/compiler-units.md proposes
 
-compiler · request · waits for the user's decision · filed 2026-12-27, from #514
+compiler · request · filed 2026-12-27, from #514
+
+**Decided by the user, 2026-12-27: all three steps**, after the crash of #528 is repaired. Step 1 with the fourth unit that the review proposes (#531).
 
 Asked of the user: whether to do it, and how far. Claude's advice is step 1 (`NeedlessRefs`, `Resources`, `Exposure`) and step 2 (`CheckTypes`), and then to look whether it helped before step 3, which cuts the circle of
 types and expressions in two. The review of the architecture, which the user wanted first, is done: the cuts are right, with two additions (#531).
 
 ### #524 The wrappers of C libraries have what the C library has, and no more
 
-lib · cleanup · waits for the user's decision on the doubtful ones · filed 2026-12-27, from #523
+lib · cleanup · filed 2026-12-27, from #523
 
 The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it is in docs/spec.md §14.1. An agent read all wrappers in lib/ for what breaks it.
 
@@ -2263,7 +2265,16 @@ The rule is the user's, 2026-12-27, for all libraries that wrap a C library; it 
   files pass and its edit script gives what is expected. Real clicks weren't tried: the hole of the curtain, and a click in the list of a combobox.
 - docs/renames-v0.23.md says what goes and what there is in its place.
 
-Doubtful, to look at one by one:
+**Decided by the user, 2026-12-27**, of the doubtful ones below. Programs that lose something get the old code, as before:
+
+- `setTint` and `setBackground`: a routine that gives a widget any CSS style in their place.
+- `windowKeys` gives all keys, also while a text has the focus. `askText` goes.
+- The `simulate...` routines move to a unit `GtkTest`, and `Gtk` gets a `click`.
+- `overlaySurface`: a routine that sets any of cairo's operators in its place.
+
+The others in the list stay as they are.
+
+Doubtful, as they were found:
 
 - `Gtk`: `setTint` and `setBackground` (each one CSS rule of ours; GTK's part is a style for a widget), `windowKeys` (silent while a text has the focus), the fixed looks of `textArea`,
   `scrollEvents` (two things in one), `askText` (a dialog of our own, no uses), the answers that `confirm`, `ask` and `askText` give off screen, and the `simulate...` routines, which could be a unit `GtkTest`; did
@@ -2379,14 +2390,14 @@ written out. To do: both in the checker, with the other directives. `E0830`, `E0
 
 ### #531 What the review of the compiler's architecture found
 
-compiler · cleanup · waits for the user's decision · filed 2026-12-27, from the review `architecture` (docs/reviews.md), done by an agent at ad9849af
+compiler · cleanup · filed 2026-12-27, from the review `architecture` (docs/reviews.md), done by an agent at ad9849af
 
 The design is sound: the steps go one way, and the tools share one front end. The three bugs are #528, #529 and #530. The rest:
 
 - **Which place an expression names, and what overlaps it**, is worked out in the checker and again in `Layout.pst`. #528 and #345 both come from the two that differ. Proposed: one home for these rules.
 - **What a `case` label names** is worked out in `labelHead` (`Typecheck.pst`) and `labelHeadOf` (`Layout.pst`). No program is known where they differ. Proposed: share it.
 - **Names of std in the compiler**: `Deques`, `PriorityQueues` and `SortedMaps` for the report of leaks and `Sender` of `Workers` in `Layout.pst`, and in `Emit.pst` the routines that mean that a program has threads. A new
-  one is missed without a word. A directive of `System` could say it, which is a question of language design.
+  one is missed without a word. A directive of `System` could say it, which is a question of language design. The user wants to see a design first (2026-12-27): build nothing before that.
 - **Documents**: the numbers of lines in docs/ir-design.md are old, docs/spec.md §15.2 names only the ELF file as output, and the comment of `Layout.pst` says that nothing there writes code, but `callFrom` does.
 - Doubtful: `pst check --target windows` says nothing of a call that has no library on Windows, as the spec says; and `Machine.pst` skips each routine whose name starts with `Worker` for the switch `PST_CALM=faults`.
 
