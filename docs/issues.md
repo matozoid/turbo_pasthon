@@ -2303,6 +2303,33 @@ lib · bug · filed 2026-12-27, from the scan for #524
 `lookup(schema, key, value)` gives an `Option[String]`. When libsecret fails, as with a locked keyring or without a service, it frees the error and gives `None`, as if there is no such secret. `store` and `clear` give an `Err`.
 It should be a `Result[Option[String], String]`. That breaks its callers, so it needs a migration note.
 
+### #526 An interactive shell to try out Pasthon
+
+tooling · request · filed 2026-12-27, asked by the user
+
+A simple shell in which people write small programs and see at once what they do, to try out the syntax. Lisp implementations have one (a "REPL": read, evaluate, print, and again). There is none now: the
+smallest try is a file with `program` and `uses`, and `pst run`.
+
+Ideas by Claude, nothing is decided:
+
+- **What it does.** `pst` without a file, or `pst try`, gives a prompt. An expression shows its value and its type; a statement is done; `let`, `var`, `type` and routines stay for the lines after it. No `program` line is
+  needed, and a name of a standard unit adds its `uses` by itself, as the compiler knows already which unit has a name. An error shows as `pst check` shows it, with the repair, and what was there before stays.
+- **Blocks.** A line that opens a block goes on until an empty line, with the indentation filled in.
+- **Commands** for what isn't Pasthon: show the program so far, save it as a file, take back the last line, begin anew, look something up (`pst query`), stop.
+
+How it could work:
+
+1. **Compile the whole again for each line.** The shell keeps a program and runs it. That is simple, and fast enough: a program of a few lines is compiled and run in 0.08 s. But each line does all lines before it again: their
+   output has to be left out, and a file that was written is written again, the time and random numbers differ, and input is asked again.
+2. **Keep the process, and add code to it.** Each line is compiled to code that is loaded into a running process, which keeps the variables. Nothing is done twice, but the compiler has to write code that can be loaded, and
+   a type that is declared anew needs a rule. Near to what plugins need (#139).
+3. **An interpreter** of the IR or the tree. Nothing is done twice, but it is a second way to run a program, which can differ from the first; calls of C are hard.
+
+Claude's advice: begin with 1, as it needs nothing new from the compiler, and do only the new line where that can be seen to be enough: a line without `var`, files or input in what stands before it is the common case when trying
+out syntax. To decide first: the name of the command, and whether doing earlier lines again is acceptable.
+
+To be used by people, so it is tried by people: the user first. Line editing with history isn't in std; `Prompts` has the parts for a line of text.
+
 ## Closed
 
 ### #523 Gtk: a pop-up under any widget, and the cursor and selection of a text field (for a list of suggestions in did)
