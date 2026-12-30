@@ -2541,6 +2541,34 @@ Speed, release build, a million items: taking a record of three fields apart cos
 
 The user, 2026-12-30: there is very little Pasthon for an AI to learn from, "so the little that exists should use the features that make pasthon cool". So this repository uses the form where it does well: for a `Pair`, where it saves a `let` or the fields come back often, for `indexed()` in place of a counter, and for `zip` where both lists are sure to be as long. Not where it only adds text, not in a loop that must be fast, and not where the loop also reads the item before or after.
 
+### #547 A `for` that gives one value
+
+language · design · very low priority · filed 2026-12-30, asked by the user
+
+The user asked whether Pasthon can do a fold left or right. It can, as a loop that changes a variable, with `xs.reversed()` for a fold right. #267 found that this reads well, so there is no `fold`. What the loop can't do is make the result a `let`:
+
+    var number := 0
+    for digit in digits do number := number * 10 + digit
+
+Three forms were shown to the user, and none is chosen:
+
+1. The running value as the first part of the `for`. What stands after `do` is its next value, and the last one is the result. An `if` without `else` keeps the value. Without the `var` the same line makes a list, so one small word changes what it gives.
+
+       let number := for var sum := 0, digit in digits do sum * 10 + digit
+
+2. A word of its own: clear, but a new word for something rare.
+
+       let number := fold sum := 0 for digit in digits do sum * 10 + digit
+
+3. A block that gives a value. It is longer, but goes for any calculation, also with `break` or with two running values.
+
+       let number := do
+           var sum := 0
+           for digit in digits do sum := sum * 10 + digit
+           sum
+
+Before a choice: count in Pasthon and the programs how many loops only calculate one value, and write some of them in forms 1 and 3.
+
 ## Closed
 
 ### #541 Fixes that gave a wrong program without an error
