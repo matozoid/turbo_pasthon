@@ -2473,6 +2473,16 @@ procedure reset(p: ref P)
 of the whole value, for putting another value in the shared place, for comparing what is there, and for pointers of C. Storing a `ref P` where a `P` is kept, comparing a `ref P` with a `P`, and `ref ref P` stay errors. Against the trap: assigning to a `ref`
 parameter is an error, and the two errors above name `deref(i) := ...`.
 
+**A basic rule for the design, by the user, 2026-12-31:** "consider the basic rule that nothing (or as little as possible) should be implicit in this language". docs/spec.md §1 has it already as "Nothing hidden".
+
+What it does to this issue (Claude's reading, not decided):
+
+- The first proposal goes against it: `i + 1` would read through a `ref` without a word.
+- The rule of now goes against it too: `r.length()` and `p.n` look through the `ref`, and `p.n := 1` changes a value that others share, with nothing at that place that says so. The one rule without an exception is: a `ref` is only a reference, and `deref` or a shorter
+  mark stands wherever its value is read or changed, also before a dot.
+- So the question of the study is what that costs to write and read, in how many places of the programs in `~/dev`, and whether a short mark makes it bearable. If it doesn't, the exception must be one that can be said in one sentence.
+- Assigning to a parameter that is a `ref`, which does nothing for the caller, is hidden as well, and should be an error whatever is chosen.
+
 **To think about, from the start and not from that proposal:**
 
 - What is a `ref` for, and which programs need one? Look at how the programs in `~/dev` use it.
