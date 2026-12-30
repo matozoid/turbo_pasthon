@@ -81,3 +81,18 @@ what the libraries offer, in their folder `donated/`: did and dungeonvillage. Wh
 - **`Gtk` has the parts for a list of suggestions under any text** (#523): `popover` with `open` and `close`, `selection` and `setSelection`, `setFocusable`,
   and `entryKeys` and `blockKeys` for a `textArea`. A `textArea` now gives a `Change` for each change by the user and a `Click`, besides its `Commit`: a
   program that takes every `Change` or `Click` as one of another widget has to look at `widget`.
+
+## v0.23.1
+
+Repairs only, and one new library. Most programs change nothing.
+
+- **`r[1]` on a `ref List`, `ref Array` or `ref Map` is an error** (#539), `E0311`. It compiled, and read the wrong memory. Write `deref(r)[1]`.
+- **`maxBytes` of `Curl` counts what is unpacked** (#536), and no longer only what comes over the line. A program that sets it close to the size of a
+  compressed answer needs a larger one.
+- `decodeImage` and `loadImage` of `Gtk` give `None` and an `Err` for a picture wider or higher than 32767 pixels; they panicked. SQL with a NUL in it is an
+  error in `Sqlite`; the part after it was left out without a word.
+- `inc` and `dec` past the end of an enum go on at the other end in a release build, as the SPEC says. They gave a value that is no member.
+- A constant whose making panicked under `calm` no longer stays locked for the other threads.
+- **New: `Postgres` and `PostgresCodec`** (#52), for databases on a server of PostgreSQL.
+- Errors say how Pasthon writes what comes from other languages, such as `!=`, `elif`, `print` and `n++`. A test that compares the text of an error may have to
+  be recorded again.
