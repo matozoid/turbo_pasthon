@@ -2405,7 +2405,7 @@ lib · filed 2026-12-30, decided by the user
 
 language, docs · review · filed 2026-12-30, asked by the user: "check each rule in it. Is it simple? Is it logical? Is it consistent with other rules?"
 
-Read by an agent: §1 to §13 and §16 to §19 of the SPEC, at 2da98279. Each point was shown with a program on v0.23.1; those of 1 to 3, 5 to 7, 9 and 11 to 18 were run again by the main session, or its own ones. Nothing is decided. In the order of the report:
+Read by an agent: §1 to §13 and §16 to §19 of the SPEC, at 2da98279. Each point was shown with a program on v0.23.1, and all 18 were checked again by the main session, with those programs or its own. Nothing is decided. In the order of the report:
 
 1. **A name after `is` works only in listed places** (§9.1, §4.11): `s => s is Some(n) and n > 3` is right, `return s is Some(n) and n > 3` is `E0809`. Rule: it is known in the operands of `and` after it, wherever that stands, and in the branch or body.
 2. **An own `compare` gives `=` for a record and a distinct type, not for a union** (§4.4, §4.7): there `p = q` is false while `p <= q` and `p >= q` are true (#433, without a reason).
@@ -2430,6 +2430,42 @@ Doubtful: sets have `<=` and no `<`; `else continue` on the line of a `for` expr
 
 Where the SPEC is wrong or says two things: §7.6 asks an `else` for a `case` on a `Boolean`; §5.3 leaves out conversions; §4.5 and §4.10 differ on the order of a set's text; §4.12 names §5.2 for constants, which are §5.1; the examples `next` in §2.4 and `for ... do if`
 in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElementAt` where there is one.
+
+### #544 Rethink `ref`
+
+language · design · filed 2026-12-30, asked by the user
+
+Build nothing before the user has chosen. It began with `r[1]` on a `ref List`, which is `E0311` since v0.23.1 (#539).
+
+**What the user said** (2026-12-30): the rule has to change, and should say what is *not* allowed on a `ref` in place of what is. "I'm not sure what we should not allow, maybe nothing? Then what is deref for?" And on the first
+proposal: "I'm worried that your "assigning" example invites accidental mistakes".
+
+**What is wrong now** (§4.9, §6.6). Only what follows a dot looks through a `ref`: `r.length()`, `p.n` and `p.show()` work. `r[1]`, `for x in r`, `20 in r`, `i + 1`, `"{i}"`, `o is Some(n)`, `case o of` and `show(p)` are errors. All tried on v0.23.1.
+
+**The trap that is there already.** Assigning to a parameter that is a `ref` does nothing for the caller, without an error or warning:
+
+```pascal
+procedure reset(p: ref P)
+    p := new(P(n: 0))         { only the routine's own p }
+```
+
+`b := a` between two `var` refs also passes: `b` then refers to another place. Following links needs that (`while at.next is Some(x) do at := x`), so `:=` can't write to the shared value there. `i := i + 1` and `b := P(n: 3)` are errors, which don't name
+`deref(i) := ...`.
+
+**First proposal, by Claude, not accepted:** a `ref T` can be used wherever a `T` is asked for. It means the `ref` itself where it is stored or assigned, compared with `=`, or where the type is open (`[a]` is a `List[ref P]`). `deref` is then for a copy
+of the whole value, for putting another value in the shared place, for comparing what is there, and for pointers of C. Storing a `ref P` where a `P` is kept, comparing a `ref P` with a `P`, and `ref ref P` stay errors. Against the trap: assigning to a `ref`
+parameter is an error, and the two errors above name `deref(i) := ...`.
+
+**To think about, from the start and not from that proposal:**
+
+- What is a `ref` for, and which programs need one? Look at how the programs in `~/dev` use it.
+- Must a reader see at the place of use that a value is shared? With the proposal `i + 1` doesn't show it; `p.n` doesn't now.
+- Should "refer to something else" and "change the shared value" look different, so that neither can be written by accident?
+- Is one word right for both a `ref` and a raw pointer of C? By a rough count at least 230 of the 547 lines with `deref` in our code, did, lindeboom and batchpad are for pointers.
+- How do `ref`, `var` parameters, `Weak` and resource records fit together? Could one of them do the work of another?
+- What do other languages do, and what goes wrong there?
+
+Touches #543: its point 1 (`is`) and point 12 (the dot with type arguments).
 
 ## Closed
 
