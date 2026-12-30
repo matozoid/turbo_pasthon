@@ -2431,7 +2431,7 @@ Doubtful: sets have `<=` and no `<`; `else continue` on the line of a `for` expr
 Where the SPEC is wrong or says two things: §7.6 asks an `else` for a `case` on a `Boolean`; §5.3 leaves out conversions; §4.5 and §4.10 differ on the order of a set's text; §4.12 names §5.2 for constants, which are §5.1; the examples `next` in §2.4 and `for ... do if`
 in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElementAt` where there is one.
 
-**Decided by the user, 2026-12-30.** Built so far: 17.
+**Decided by the user, 2026-12-30.** Built so far: 11 and 17.
 
 - **Yes**: 2, 3, 5, 7, 9 (`pass` and `assert` on the line), 10, 13, 15, 18.
 - **6: yes, and also to change**: `shape.name := "x"` changes the field of the variant that is there.
@@ -2442,10 +2442,9 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
 - **4: `a, b: T` is the same as `a: T, b: T`**, so a call names the second. A directive says of parameters that they can be given in any order, as those of `max`, and then no names are needed. Decided 2026-12-30: `function max[T: Ordered](anyOrder a, b: T): T`.
   `between`, `concat`, `compare` and the like do not get the dot form: the user said no.
   Where the exception comes from: the second draft of the SPEC, dd9b805d of 2026-11-08, "interchangeable in role". No record says who proposed it. did reported on 2026-12-05 that signatures get grouped only to make calls bearable, and that a caller can't see it (#18).
-- **11: to be decided.** Proposal, by Claude: `iter` of `Map` and `SortedMap` gives the entries, and the special rule for `entries` goes. The user: "it sounds good, but wouldn't `for k in m` not get slower?" Measured in a release build, 100,000 entries, ns per item:
+- **11: done 2026-12-30, with the user's yes** (proposal by Claude): `iter` of `Map` and `SortedMap` gives the entries, and the special rule for `entries` goes. The user: "it sounds good, but wouldn't `for k in m` not get slower?" Measured in a release build, 100,000 entries, ns per item:
   with `Integer` keys `for k in m` 1.2, `for k, _ in m` 2.0, `m.keys()` 0.4; with `String` keys and a record as value 8.5, 9.0 and 6.7. After removing a tenth of the entries 9.6, 10.1 and 34, as `keys()` then makes a new list.
-- **Loops with several variables go by the names of the fields**, decided by the user, 2026-12-30: `for y, x in points` now swaps them without a word. Open: how a variable gets another name than its field. Of some 685 such loops in our code and the programs, 26 are `for key, value in`, and most
-  are like `for i, p in xs.indexed()`, whose fields are `index` and `value`.
+- **Loops with several variables keep going by the order of the fields.** The user first chose the names of the fields, and then dropped it: "too much effort for a feature that isn't used much". Of the 683 such loops 269 go over `indexed()`, and most others over a map; none has three variables.
 - **1 and 12** wait for #544.
 
 ### #544 Rethink `ref`
@@ -2483,6 +2482,34 @@ parameter is an error, and the two errors above name `deref(i) := ...`.
 - What do other languages do, and what goes wrong there?
 
 Touches #543: its point 1 (`is`) and point 12 (the dot with type arguments).
+
+### #545 The usual way to go over the keys of a map should be the fast one
+
+std, compiler · speed · filed 2026-12-30, asked by the user
+
+What one writes first to go over the keys isn't what is fastest, and which way is fastest depends on what happened to the map before. Nobody can see that in the code.
+
+Measured in a release build, 100,000 entries, ns per item:
+
+| Loop | `Integer` keys | `String` keys, a record as value | the same, after removing a tenth |
+|---|---|---|---|
+| `for k in m`, up to v0.23 | 1.2 | 8.5 | 9.6 |
+| `for k in m.keys()` | 0.4 | 6.7 | 34 |
+| `for k, _ in m` | 2.0 | 9.0 | 10 to 11 |
+
+Up to v0.23 `for k in m`, the usual way, took three times as long as `m.keys()` for `Integer` keys. Since #543 a loop over a map gives its entries, so `for k in m.keys()` is the usual way. It is the fastest, but after a removal the slowest by far: `keys()` gives the list of the map itself
+if nothing was removed since it last grew, and else makes a new one.
+
+To think about:
+
+- **`keys()` after a removal.** The map could close its gaps when `keys()` is asked, but a map that is only read can't be changed by that. Or it closes them sooner, at a cost for `remove`. Or `keys()` gives an iterator, as `keyIterator` in `Maps.pst` does for a `Set`: then `m.keys()[0]`, `m.keys().sort()`
+  and `m.keys() = [...]` need a list made first.
+- **`for k in m.keys()` as a form that the compiler knows**, as it does a list: go over the keys in place, skip the gaps, and make no list.
+- **`for k, _ in m`** still reads the value and makes an entry, though nobody uses it. The compiler could leave that out.
+- **Why an iterator costs 0.8 ns more than a list** for each item, for `Integer` keys: `next` gives an `Option`, and asks each time whether something was removed. That goes for every iterator, so a gain here helps more than maps.
+- The same for `values()`, and for `SortedMap`, which isn't measured.
+
+Measure first in a program that does something in its loop: the largest difference without removals is about 2 ns for each item.
 
 ## Closed
 

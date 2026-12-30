@@ -58,7 +58,7 @@ reference; `pst query explain CODE` explains an error code.
   is in your program: `Request`, not `Order`.
 - Your own routine goes first where an imported one fits the call as well: write `describe(x)` for
   yours and `Shapes::describe(x)` for the other. No new name or prefix for yours is needed.
-- Does the language call the routine by itself? These are `toString` (`"{p}"`), `iter`, `entries`
+- Does the language call the routine by itself? These are `toString` (`"{p}"`), `iter`
   and `next` (`for`), `destroy`, and the operators' `equals`, `compare`, `hash`, `plus`, `minus`, `times`,
   `divide`, `negate`, `contains`, `elementAt` and `setElementAt` (SPEC §4.10). Then it stands in the
   unit of its type, in the one form that is called, and works in each unit, also without

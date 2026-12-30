@@ -188,7 +188,7 @@ compiler doesn't check:
 | a question | `is` or `has` first | `p.isDirectory()`, `c.isLetter()` |
 | a changed copy, or a change in place | the change, a verb | `path.normalize()`, `s.trim()`; `xs.sort()`, `xs.add(x)` |
 | a copy with one part replaced | `with` and the part | `path.withExtension(".c")` |
-| more than one thing | a plural | `p.names()`, `m.entries()` |
+| more than one thing | a plural | `p.names()`, `m.keys()` |
 
 - **Whole words.** `byteLength`, `listDirectory` and `separator`, not `byteLen`, `listDir` and
   `sep`. Shortened are only:
@@ -250,7 +250,7 @@ compiler doesn't check:
   `path.normalize()`; as the result of a function can't be ignored (`E0502`), the assignment
   shows where it goes.
 - **Plurals** don't say what type they give, which is the one that is most efficient:
-  `p.names()` and `s.toLines()` give a `List`, `m.entries()` and `xs.take(3)` an iterator.
+  `p.names()` and `s.toLines()` give a `List`, `m.entriesFrom(k)` and `xs.take(3)` an iterator.
 - **Operators.** A value with an order, arithmetic, membership or indexing has operator
   routines (§4.4), not routines of other names: `a < b`, `i + d`, `x in c`, `m[k] := v`.
   `compare` is always the operator routine and gives an `Order`.
@@ -1432,8 +1432,8 @@ Maps:
 - `m[k]` for a key that isn't there panics (`P0008`). As a `var` argument, `inc(var m[k])`, it
   does so too.
 - `remove` of a key that isn't there does nothing.
-- A loop gives the keys, `for k in m`, or the entries, `for k, v in m`, in the order in which
-  the keys came. Replacing a value keeps the place of the key, removing and adding it again
+- A loop gives the entries, `for e in m` with `e.key` and `e.value`, or `for k, v in m`, in the order in which
+  the keys came. For the keys alone there is `for k in m.keys()`. Replacing a value keeps the place of the key, removing and adding it again
   moves it to the end.
 - `m.keys()` and `m.values()` are in that order too. They are the own lists of the map, without a
   copy, unless an entry that was removed is still in them; then they take O(n).
@@ -1992,7 +1992,6 @@ as `toString` for `"{x}"`. These are they:
 |---|---|
 | `"{x}"`, `writeln(x)` | `function toString(self: X): String` |
 | `for x in c` | `function iter(self: X): J`, with an iterator for `J` (§4.14) |
-| `for a, b in c` | `function entries(self: X): J`, with an iterator for `J` (§4.14) |
 | each turn of a loop over an iterator | `function next(var self: X): Option[T]`, or one that gives a `Result[Option[T], E]` for a `try for` (§4.14) |
 | an operator on a record or a union, and the hash of a key | `equals`, `compare`, `hash`, `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`, `setElementAt` (§4.4) |
 | the end of a resource record | `procedure destroy(var self: X)` (§11.1) |
@@ -2496,16 +2495,13 @@ Loop variables:
 - There are as many as the record has fields. Items that are no record, or have another number
   of fields, are `E0351`. A field that is private to another unit can only be skipped
   (`E0321`).
-- With two or more, the items are those of `e.entries()` if there is an `entries` for the type,
-  as for `Map` and `SortedMap`. Otherwise they are those that `e` gives, and so they are in generic
-  code for a `C: Iterable[J]`, also if `C` is a `Map`.
 
 Where `W0814` is given:
 
 - Only where the program stays the same without the `iter()`: the same routine is called, for
   items of the same type. There is none where the type has a routine or a field of that name
   that goes first, where the routine asks more of its argument than an `Iterable` or gives it
-  back, or for two or more loop variables over what has an `entries`, such as a `Map`.
+  back.
 - In generic code over a `Bag[T]` there is none either if there is an `iter` for some `Bag`
   beside that for any, as that one may be meant where `T` is known (§8.2).
 
@@ -5870,7 +5866,7 @@ var queue: PriorityQueue[Task] := priorityQueue((a, b) => a.due < b.due)
   works on one element takes O(1), but `in` and `indexOf` O(n).
 - `PriorityQueue`: `push`, `pop` and `peek` (`Option[T]`), and `length`. It has no `=`.
 - `SortedMap` has what `Map` has (`P0008` for `m[k]` without the key), and
-  - `firstKey` and `lastKey`, `first` and `last` (entries), all an `Option`, and `entries`;
+  - `firstKey` and `lastKey`, `first` and `last` (entries), all an `Option`;
   - parts, as iterators: `m.entriesFrom(lo)`, `m.entriesBelow(hi)`, `m.entriesUpTo(hi)` and
     `m.entriesBetween(lo, hi)`, from `lo` up to and not including `hi`;
   - `m.indexOf(key)`, how many keys are below `key`, an `Option[Integer]`.
