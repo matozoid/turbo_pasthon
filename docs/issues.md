@@ -2515,23 +2515,31 @@ Measure first in a program that does something in its loop: the largest differen
 
 compiler, std, lib, tools, examples · readability · filed 2026-12-30, asked by the user
 
-An agent read the loops of Pasthon and of the eight programs that use it, for places where `for a, b in xs` says more than `for x in xs`. The ten best places were checked in the source. The numbers are estimates from samples: of 60 loops picked by a rule, the agent would change 50.
+An agent read the loops of Pasthon and of the eight programs that use it, for places where `for a, b in xs` says more than `for x in xs`. It advised about 290 of them. That was far too many: the user saw that this one only adds text, as it saves `b.` twice and costs two names and a `_`:
 
-- About 290 loops over a record of 2 to 4 fields would read better, 136 of them in this repository (85 in the compiler). About 100 of the 290 have 3 or 4 fields.
-- From 5 fields on it almost never helps: the line gets long, and a new field breaks the loop.
-- Half of the loops over records of 2 to 4 fields use one field only. There `p.x` is best.
-- About 310 loops count with `i` where `for i, x in xs.indexed()` would do, 108 of them here. About 96 look up `m[k]` in a loop over the keys, 39 of them here.
+    for b in x.branches do
+        self.walkExpr(b.cond, none)
+        self.walkExpr(b.value, none)
 
-It gains most for a `Pair`, whose `first` and `second` say nothing:
+The agent's rule picked 348 loops over records of 2 to 4 fields that use all fields or all but one. Counted again by what the rewrite gains:
+
+| | Pasthon | the programs |
+|---|---|---|
+| a `Pair`, so better names than `first` and `second` | 15 | 12 |
+| saves a `let` for a field | 3 | 1 |
+| less text, as the fields are used often enough | 30 | 52 |
+| only more text: leave as it is | 117 | 118 |
+
+The rule leaves out loops of more than 12 lines and those where a name is taken, so a few good ones aren't counted, such as `Resolve.pst` 390. The clearest gain is a `Pair`:
 
     for s in p.saved do a.store(Rbp, disp: s.second, src: s.first)
     for register, at in p.saved do a.store(Rbp, disp: at, src: register)
 
-Good places to start: `Machine.pst` 91, `Resolve.pst` 390, `Registers.pst` 384, `Resources.pst` 371, `AstDump.pst` 135.
+Other loops found, estimated from samples: about 310 count with `i` where `for i, x in xs.indexed()` would do, 108 of them here. About 96 look up `m[k]` in a loop over the keys, 39 of them here.
 
 Speed, release build, a million items: taking a record of three fields apart costs nothing (3.9 ns per item both ways). `zip` takes 2.4 ns and an index 1.2 to 1.5, so loops that must be fast keep their index.
 
-To decide: whether to rewrite those in this repository, and whether `docs/writing-pasthon.md` should say when to use the form: for 2 to 4 fields, when the loop uses all or all but one. The programs decide for themselves.
+To decide: whether to rewrite the loops over a `Pair` and those that save a `let` in this repository. No rule for the guide: "less text" is no reason by itself, as `r.file` also says whose file it is.
 
 ## Closed
 
