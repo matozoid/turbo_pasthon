@@ -2401,6 +2401,36 @@ lib · filed 2026-12-30, decided by the user
 
 `[SqlInteger(42), SqlText("x")]` becomes `[42, "x"]`, for v0.24, with a line in the migration notes.
 
+### #543 Rules of the language that aren't simple, logical or consistent: the first review
+
+language, docs · review · filed 2026-12-30, asked by the user: "check each rule in it. Is it simple? Is it logical? Is it consistent with other rules?"
+
+Read by an agent: §1 to §13 and §16 to §19 of the SPEC, at 2da98279. Each point was shown with a program on v0.23.1; those of 1 to 3, 5 to 7, 9 and 11 to 18 were run again by the main session, or its own ones. Nothing is decided. In the order of the report:
+
+1. **A name after `is` works only in listed places** (§9.1, §4.11): `s => s is Some(n) and n > 3` is right, `return s is Some(n) and n > 3` is `E0809`. Rule: it is known in the operands of `and` after it, wherever that stands, and in the branch or body.
+2. **An own `compare` gives `=` for a record and a distinct type, not for a union** (§4.4, §4.7): there `p = q` is false while `p <= q` and `p >= q` are true (#433, without a reason).
+3. **"Known when compiled" has four meanings** (§4.3, §4.12, §5.3, §7.6): the label `A + 1:` is `E0605`, `const B = A + 1` and `B:` is right.
+4. **`a, b: T` means "interchangeable"** (§6.2), and the example `split(seconds, var minutes, rest: Integer)` beside it breaks that; so do `Calendars` and `SortedMaps`. Swapping them gives no error (#18).
+5. **`try` works in a test and not in the body of a program** (§7.5, §9.2), `E0508`.
+6. **A union shares the routines of its variants, not their fields** (§4.7): `u.name` is `E0320` though each variant has it.
+7. **Only a record can have most operators** (§4.4): `elementAt` for a union is `E0730`, so a `JsonValue` has no `j["a"]`.
+8. **The core units rank equal to those in `uses`** (§3.5): an exported `Entry` is `E0110` for who uses its unit, because of `Maps::Entry` (#414, #482).
+9. **What goes on one line differs** (§7.2, §7.6, §7.8): `defer if ...` and `1: if ...` are right, `do if ...`, `then pass` and `then assert ...` are `E0049` (#234, #427).
+10. **`c[k]` of a record isn't a place, `m[k]` is** (§4.4): `s["x"].add(2)` on a `SortedMap` is `E0341`.
+11. **Two loop variables call `entries`, one calls `iter`** (§4.14, #64).
+12. **A call with written type arguments loses its dot** (§6.6): `pick[Integer](xs, 1)`, not `xs.pick[Integer](1)`.
+13. **Reading before a change is an error in a call and not for an operator** (§6.3): `m + bump(var m)` is accepted (#19).
+14. **The lambda of a procedure** (§4.11): `(var n) => inc(var n)` is right, `(var n) => n := 0` is `E0040` (#387).
+15. **`BitSet[C] := [Red]` must be bare, `Set[C] := [Red]` can't be** (§4.3, #234).
+16. **`function next(x: Integer)` is `E0734`** though it has no `self` (§4.10), and §2.4 shows just that (#378).
+17. **`Boolean` is `Ordinal` and not `Ordered`** (§4.4).
+18. **The counter of `for i := a to b`** may be unused and can't be `_`; each other loop variable is the reverse (§5.2, §7.9).
+
+Doubtful: sets have `<=` and no `<`; `else continue` on the line of a `for` expression is `E0040` and `else break` isn't; `(1 + 2) * r` for a `Real` is an error; a constant that names an enum member can't be a label; `{x:06}` pads integers only.
+
+Where the SPEC is wrong or says two things: §7.6 asks an `else` for a `case` on a `Boolean`; §5.3 leaves out conversions; §4.5 and §4.10 differ on the order of a set's text; §4.12 names §5.2 for constants, which are §5.1; the examples `next` in §2.4 and `for ... do if`
+in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElementAt` where there is one.
+
 ## Closed
 
 ### #541 Fixes that gave a wrong program without an error
