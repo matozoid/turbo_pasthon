@@ -2318,15 +2318,17 @@ Left, the largest gain first:
 - **A text says which kind something is.** `Sig.kind`, `TypeInfo.kind`, `CaseInfo.kind`, `Fixed.kind` and `Lit.kind` in `CheckTypes.pst`, `SourceFile.kind` in `Ast.pst`, `OpStub.kind` in `Layout.pst`, `Parent.kind` in `Resources.pst` and
   `Fixup.kind` in `X86.pst`: some 160 comparisons with a text. With an enum a typing error doesn't compile, and a `case` has to be complete. One type at a time.
 - **A chain of `if x = A` where `case` fits**: some 30 of four or more, such as `Parser.pst` (the name of a token), `AsmDump.pst`, `Sqlite.pst`, `Xml.pst` and `Mvt.pst`.
-- **`Err(e): return Err(e)` where `try` does it**: some 25 places, nearly all in `Mcp.pst`, `Query.pst` and `Resolve.pst`.
 - **`calm` in `pst lsp` and in the example wiki**: a panic ends these too, but what answers a request changes a `var`, which `calm` refuses (`E0341`). It needs a small design.
 - **`free` on each way out, where one `defer` does**: `IO.readln`, `IO.read`, `Files.read`, `realPath`, `Net.readAll`, `Sources.wait`, `LibArchive.readData`. Only shorter, no fault: in `IO`, `Files` and `Net`,
   read again on 2026-12-27, nothing panics between the `malloc` and the `free`.
 
-For the user, as they are new or wider warnings:
+**The two warnings are built, 2026-12-30**, as the user decided, without fixes:
 
-- A warning with a fix for a `case` that has only `Ok(x): x` and `Err(e): return Err(e)`: write `try`.
-- `W0806` (a loop that only fills a list) says nothing of an `if` inside two loops, nor of a block whose last line is `if c then xs.add(e)`: some 16 places in our own code. The comma form reads well for the first.
+- `W0827`, for an `Err` that is only passed on, where `try` does it. The review named a `case` with only `Ok(x): x` and `Err(e): return Err(e)`, which stood once in our code. The same with more lines under `Ok` stood some 20 times, and
+  `if f() is Err(e) then return Err(e)` 5 times, so it covers all three. The 27 places are rewritten.
+- `W0806` also for an `if` in a loop in a loop (the message has the comma form), and for a block whose last line is `if c then xs.add(e)`. The 11 places are rewritten.
+
+The user, 2026-12-30: also for an `Option`, `None: return None`. That stood 15 times in our code; rewritten too. For an `if` over a variable, `if r is Err(e)`, it says nothing: `W0824` says more where the value is read next.
 
 Not a fault: `for i := 0 to xs.length() - 1`, some 190 times. `xs.indexed()` reads better, but the reviewer measured it as 2 to 3 times as slow over integers in a release build. That is worth a look by itself.
 
@@ -2570,6 +2572,15 @@ Three forms were shown to the user, and none is chosen:
 Before a choice: count in Pasthon and the programs how many loops only calculate one value, and write some of them in forms 1 and 3.
 
 ## Closed
+
+### #548 The compiler panicked on a generic routine that is compiled in place for two types, and on a `destroy` of an unknown type
+
+compiler · bug · found and fixed 2026-12-31, by the tests of #533
+
+1. `pst release` stopped with `panic P0005: value on None ... Layout.pst` for a program with two loops over the same generic iterator in one routine, first with a record as item and then with a plain value, if its `next` has a `let` that holds the item. The
+   compiler keeps such a `let` as the fields of its record, and noted that by the variable; the note of the first type was still there for the second. The same went for a `let` whose list is kept in the frame. Both notes are now taken off
+   before each decision. Also in v0.23.1. The random programs didn't find it: they have no generic iterator of their own that keeps its item in a `let`. The way round in a program of v0.23.1: one of the two loops in a routine of its own.
+2. `pst check` panicked on `unsafe procedure destroy(var h: Handle)` where `Handle` isn't declared. It gives the error `E0100` now.
 
 ### #541 Fixes that gave a wrong program without an error
 
