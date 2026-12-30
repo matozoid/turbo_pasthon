@@ -1624,12 +1624,10 @@ function openReader(path: Path, maxSize: Option[Integer]): Result[ref GzReader, 
 export function openGzip(path: Path): Result[ref GzReader, String]
     return openReader(path, maxSize: None)
 
-{ Up to `count` decompressed bytes from the file; none at its end. }
-export function read(
-    var self: GzReader,
-    count: Integer := ChunkSize,
-): Result[List[Byte], String]
-    assert count > 0 and count <= $7FFFFFFF, "read: count is {count}"
+{ Makes `into` the next decompressed bytes of the file, at most `max`, and gives their number: 0 at its end. So it is an
+  `InStream` of `Streams`. }
+export function read(self: ref GzReader, var into: List[Byte], max: Integer): Result[Integer, String]
+    requires max > 0
     while self.at = self.pending.length() and not self.drained do
         let n := self.file.read(into: var self.piece, max: ChunkSize)
         if n is Err(e) then
@@ -1645,20 +1643,18 @@ export function read(
             Err(e): return Err("{self.path}: {e}")
         self.at := 0
         self.drained := n = Ok(0)
-    let n := min(count, self.pending.length() - self.at)
-    let out := self.pending.slice(self.at, stop: self.at + n)
+    let n := min(max, self.pending.length() - self.at)
+    into := self.pending.slice(self.at, stop: self.at + n)
     inc(var self.at, n)
-    return Ok(out)
+    return Ok(n)
 
 { The decompressed contents of the gzip file `path` (a file that isn't gzip as it
   is). With `maxSize`, more than that many bytes is an error. }
 export function readGzip(path: Path, maxSize: Option[Integer] := None): Result[List[Byte], String]
     let r := try openReader(path, maxSize)
     var all: List[Byte] := []
-    while true do
-        let piece := try r.read(count: $7FFFFFFF)
-        if piece.length() = 0 then
-            break
+    var piece: List[Byte] := []
+    while (try r.read(var piece, max: $7FFFFFFF)) > 0 do
         all.append(piece)
         if maxSize is Some(most) and all.length() > most then
             return Err("{path}: {tooLarge(most)}")
@@ -1846,10 +1842,12 @@ test "gzip files are written and read"
     _ := w.write(textBytes("part one, ")).value()
     _ := w.write(textBytes("part two")).value()
     assert w.close() is Ok(_)
-    let r := try openGzip(dir.resolve("parts.gz"))
-    assert r.read(4) = Ok(textBytes("part"))
-    assert r.read() = Ok(textBytes(" one, part two"))
-    assert r.read() = Ok([])
+    var r := try openGzip(dir.resolve("parts.gz"))
+    var piece: List[Byte] := []
+    assert r.read(var piece, max: 4) = Ok(4) and piece = textBytes("part")
+    var rest := memoryStream()
+    assert copy(var r, var rest) = Ok(14) and rest.bytes() = textBytes(" one, part two")
+    assert r.read(var piece, max: 4) = Ok(0) and piece = []
     assert readGzip(dir.resolve("none.gz")) is Err(_)
     assert createGzip(dir.resolve("no/such.gz")) is Err(_)
     _ := path.removeFile()

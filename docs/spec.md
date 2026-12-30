@@ -5469,7 +5469,7 @@ for name in try path("photos").listDirectory() do
 | `p.makeSymlink(target)`, `p.linkTarget()` | makes a symbolic link that holds `target`, or gives the text a link holds |
 | `p.owner()`, `currentUser()` | the name of the user who owns it, and of the one the program runs as |
 | `p.removeFile()`, `p.removeDirectory()`, `p.removeTree()` | removes a file, an empty directory, or a directory with all that is in it |
-| `makeDirectory(p, mode := $1ED)`, `makeDirectories(p)` | makes it, or makes it with each parent that isn't there |
+| `p.makeDirectory(mode := $1ED)`, `p.makeDirectories()` | makes it, or makes it with each parent that isn't there |
 | `tempDirectory()` | makes a new private directory under `TMPDIR` or `/tmp`, and gives its path |
 | `currentDirectory()`, `changeDirectory(p)` | where the program is, and goes elsewhere |
 
@@ -6162,7 +6162,7 @@ writeln(try c.readAll())
 | `connect(host, port, timeout)` | makes a `ref Connection` to a name or an `Address` |
 | `listen(port)`, `listen(address, port)` | makes a `ref Listener` |
 | `l.accept(timeout)` | waits for the next connection |
-| `c.read(var into, max)`, `c.readText()`, `c.readAll()` | reads what comes |
+| `c.read(var into, max)`, `c.readPiece()`, `c.readAll()` | reads what comes; `readPiece` a piece as text, `readAll` all until the other end closes |
 | `c.write(data)`, `c.write(text)`, `c.closeWrite()` | sends bytes or text, and says that no more comes |
 | `openUdp(port)`, `openUdp(address, port)` | makes a `ref UdpSocket` |
 | `u.send(data, address, port)`, `u.receive(max, timeout)` | sends a message, and waits for one: a `Datagram` |
@@ -6176,7 +6176,7 @@ writeln(try c.readAll())
   closes when both are closed or gone, and only then does the other side see the end, unless one calls `closeWrite`. One thread can
   read while the other writes. Without room for one more socket the other thread gets a closed one, whose first use says why.
 - A `ref Connection` is a stream (`Streams`). `read` and `write` also have a form with a
-  `timeout: Integer`.
+  `timeout: Option[Integer]`.
 - `x.fd()` is for `Sources`. `c.local()` and `c.peer()` are the two ends, each an `Endpoint`,
   and `localPort()` is the port of a listener or UDP socket.
 - All three are resource records (§11.1), which close their socket when the last reference
@@ -6614,7 +6614,7 @@ if number.find(line) is Some(m) then
   `r.findAll(text)` all.
 - `m.group(1)` and `m.group("name")` give the byte range of a group, and `m.groupText(...)` its
   text.
-- `r.replace(text, replacement: t)` and `r.replaceAll(...)` put `t` in its place, in which `$1`
+- `r.replaceFirst(text, replacement: t)` and `r.replaceAll(...)` put `t` in its place, in which `$1`
   and `${name}` are groups and `$$` is a `$`. `r.split(text)` splits, and `s.escape()` makes a
   pattern that fits `s` itself.
 - A `Regex` never changes, so a constant can hold one (§5.1). It is a resource record, and is
@@ -6632,9 +6632,9 @@ BCP 47 tag: `formatNumber("nl", 1234.5)` is `1.234,5`.
   value, timeUnit, numeric, style)` gives `3 days ago` and `yesterday`.
 - `pluralCategory(locale, x)` is from `zero` to `other`, and `languageName(locale, code)` the
   name of a language.
-- `locale(tag)` takes a tag apart as `Intl.Locale` does: a `Locale` has `language`, `script`,
+- `Locale.parse(tag)` takes a tag apart as `Intl.Locale` does: a `Locale` has `language`, `script`,
   `region`, `variants` and `baseName`, with the old names replaced (`cnr` is `sr-ME`). It is
-  `None` for what isn't a tag. `l.maximize()` adds what is most likely, for a tag or a
+  an `Err` for what isn't a tag. `l.maximize()` adds what is most likely, for a tag or a
   `Locale`: `sr` is `sr-Cyrl-RS`.
 
 **`display`**: `Display` has tables, progress bars and log lines in a terminal.
@@ -6666,7 +6666,7 @@ for line in t.toText() do
   line looks.
 - If the stream isn't a terminal there are no bars, and no colours if not `colorEnabled`
   (`Terminal`).
-- `n.formatBytes()`, `n.formatRate()` and `n.formatDuration()` give `12.4 MB`, `1.2 MB/s` and
+- `n.formatBytes()`, `n.formatRate()` and `d.formatDuration()`, of a `Duration`, give `12.4 MB`, `1.2 MB/s` and
   `1:05`, and `formatCount(done, total)` both.
 - A `Progress` is a resource record (§11.1), which clears its bars and shows the cursor again.
 

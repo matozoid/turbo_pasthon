@@ -2353,7 +2353,9 @@ Doubtful, not looked into: `readWkt` of `Geos` overflows the stack at 200,000 ne
 
 std, lib · review · filed 2026-12-27, from the check `std-names` of docs/reviews.md
 
-Every point changes a name or a form that programs use, so it is for the user. **The proposal is on the branch `std-names-537`**, not in master, for the points marked with a star.
+Every point changes a name or a form that programs use, so it was for the user: **all points marked with a star are done, 2026-12-31, for v0.24** (docs/renames-v0.24.md).
+
+Left: `replace` of `Pcre2` for what is `replaceAll` now, a release after v0.24; and whether `parseQuery` and `buildQuery` of `Url` go.
 
 The same name does something else:
 

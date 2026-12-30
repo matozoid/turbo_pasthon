@@ -86,15 +86,15 @@ type
 
     export EntryKind = (RegularFile, Directory, SymbolicLink, Other)
 
-    { An entry of an archive. `path` uses `/`, as in the archive; `mtime` is in seconds
-      since 1970 (UTC); `mode` the permission bits (as `$1A4` for octal 644); `link`
+    { An entry of an archive. `path` uses `/`, as in the archive; `mtime` is when
+      it last changed, to the second; `mode` the permission bits (as `$1A4` for octal 644); `link`
       the target of a symbolic link ("" for others); `data` the contents of a file
       (empty for others). }
     export ArchiveEntry = record
         export path: String
         export kind: EntryKind
         export size: Integer
-        export mtime: Integer
+        export mtime: Instant
         export mode: Integer
         export link: String
         export data: List[Byte]
@@ -282,7 +282,7 @@ export unsafe function nextEntry(self: ref Reader): Result[Option[ArchiveEntry],
         path: path,
         kind: kind,
         size: size,
-        mtime: Integer(archiveEntryMtime(self.entry)),
+        mtime: instantOf(Integer(archiveEntryMtime(self.entry))),
         mode: Integer(archiveEntryPerm(self.entry)),
         link: nameOf(
             archiveEntrySymlinkUtf8(self.entry),
@@ -429,21 +429,23 @@ procedure writeHeader(
     if rc <> Ok0 and rc <> Warn then
         return Err("{path}: {failure(self.handle)}")
 
+{ `seconds` after 1970: the first or last instant for one outside what an `Instant` holds, as an archive can say anything. }
+function instantOf(seconds: Integer): Instant
+    return Instant.ofEpochSecond(max(Instant.min().epochSecond(), min(seconds, Instant.max().epochSecond())))
+
 { The time to give an entry: `mtime`, or now without one. }
-function timeOf(mtime: Option[Integer]): Integer
-    if mtime is Some(t) then
-        return t
-    return Instant.now().epochSecond()
+function timeOf(mtime: Option[Instant]): Integer
+    return mtime.getOr(Instant.now()).epochSecond()
 
 { Adds the file `path` (with `/` between directories) with the contents `data`.
-  `mode` is its permission bits (`$1A4` is octal 644); `mtime` its time in seconds
-  since 1970, now without one. }
+  `mode` is its permission bits (`$1A4` is octal 644); `mtime` when it last
+  changed, to the second, now without one. }
 export unsafe procedure addFile(
     self: ref Writer,
     path: String,
     data: List[Byte],
     mode: Integer := $1A4,
-    mtime: Option[Integer] := None,
+    mtime: Option[Instant] := None,
 ): Err[String]
     requires not self.closed
     try self.writeHeader(path, RegularFile, mode, mtime: timeOf(mtime), size: data.length())
@@ -459,7 +461,7 @@ export procedure addDirectory(
     self: ref Writer,
     path: String,
     mode: Integer := $1ED,
-    mtime: Option[Integer] := None,
+    mtime: Option[Instant] := None,
 ): Err[String]
     requires not self.closed
     try self.writeHeader(path, DirectoryType, mode, mtime: timeOf(mtime), size: 0)
@@ -469,7 +471,7 @@ export procedure addSymlink(
     self: ref Writer,
     path: String,
     target: String,
-    mtime: Option[Integer] := None,
+    mtime: Option[Instant] := None,
 ): Err[String]
     requires not self.closed
     self.startEntry(path, target)
@@ -527,9 +529,9 @@ function roundTrip(format: Format, dir: Path, name: String): Boolean
     let path := dir.resolve(name)
     let big := for i := 0 to 199999 do Byte(i mod 251)
     let w := createArchive(path, format).value()
-    _ := w.addDirectory("docs", mtime: Some(1700000000)).value()
-    _ := w.addFile("docs/readme.txt", textBytes("read me\n"), mtime: Some(1700000000)).value()
-    _ := w.addFile("data.bin", big, mode: $1ED, mtime: Some(1700000000)).value()
+    _ := w.addDirectory("docs", mtime: Some(Instant.ofEpochSecond(1700000000))).value()
+    _ := w.addFile("docs/readme.txt", textBytes("read me\n"), mtime: Some(Instant.ofEpochSecond(1700000000))).value()
+    _ := w.addFile("data.bin", big, mode: $1ED, mtime: Some(Instant.ofEpochSecond(1700000000))).value()
     _ := w.addFile("empty", []).value()
     if format <> Format.SevenZip then
         _ := w.addSymlink("link", target: "docs/readme.txt").value()
@@ -541,10 +543,10 @@ function roundTrip(format: Format, dir: Path, name: String): Boolean
         all[e.path] := e
     assert list[0].path = "docs/" or list[0].path = "docs" or format = Format.SevenZip
     let d := all.getOr("docs/", default: all.getOr("docs", default: list[0]))
-    assert d.kind = EntryKind.Directory and d.mtime = 1700000000
+    assert d.kind = EntryKind.Directory and d.mtime.epochSecond() = 1700000000
     let readme := all["docs/readme.txt"]
     assert readme.kind = EntryKind.RegularFile
-    assert readme.data = textBytes("read me\n") and readme.size = 8 and readme.mtime = 1700000000
+    assert readme.data = textBytes("read me\n") and readme.size = 8 and readme.mtime.epochSecond() = 1700000000
     assert all["data.bin"].data = big and all["data.bin"].size = 200000
     assert all["empty"].data = [] and all["empty"].kind = EntryKind.RegularFile
     if format <> Format.SevenZip then
