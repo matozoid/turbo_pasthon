@@ -1444,7 +1444,7 @@ Maps:
 
 Sets:
 
-- The elements of a `Set` are `Hashable`. Those of a `BitSet` are `Boolean`, `Byte`, `Int8` or
+- The elements of a `Set` are `Hashable`. Those of a `BitSet` are `Byte`, `Int8` or
   an enum with at most 256 members (`E0701`); for a `Char` or an `Integer` there is `Set`.
 - Adding what is there, and removing what isn't, does nothing.
 - The two sides of an operator have one set type. `<`, `>`, `/`, `div` and `mod` on sets are
@@ -1974,7 +1974,7 @@ These need no `uses`:
 | `Equatable` | it has `=` | `x in xs` |
 | `Ordered` | it has `<` | `xs.sort()`, `max(a, b)` |
 | `Hashable` | it can be a key | `Map`, `Set` |
-| `Ordinal` | it is an integer type, `Char`, `Boolean` or an enum | `inc(var x)` |
+| `Ordinal` | it is an integer type, `Char` or an enum | `inc(var x)` |
 | `Printable` | it has `toString(self): String` | `"{x}"`, `writeln(x)` |
 | `Iterable[J]` | it has `iter`, which gives an iterator `J` (§4.14) | `for`, `xs.sum()`, `xs.any(f)` |
 | `Iterator[T]`, `FallibleIterator[T, E]` | it has `next` (§4.14) | generic code over an `Iterable`; `try for` |
@@ -5216,7 +5216,7 @@ panic P0005: value on None
 |---|---|
 | `P0001` | index out of bounds |
 | `P0002` | integer overflow; arithmetic that is meant to wrap around is of a `Bits` type (§4.1) |
-| `P0003` | `inc`/`dec` past the ends of an enum or `Boolean`, or `Color(i)` with no member at `i` |
+| `P0003` | `inc`/`dec` past the ends of an enum, or `Color(i)` with no member at `i` |
 | `P0004` | division by zero |
 | `P0005` | `value` on `None`, or on an `Err`, whose error it says, by its `toString` or else as a failed `assert` shows a value (§7.10) |
 | `P0006` | string byte offset not on a `Char` boundary |

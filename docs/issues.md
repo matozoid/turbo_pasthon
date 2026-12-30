@@ -2431,15 +2431,18 @@ Doubtful: sets have `<=` and no `<`; `else continue` on the line of a `for` expr
 Where the SPEC is wrong or says two things: §7.6 asks an `else` for a `case` on a `Boolean`; §5.3 leaves out conversions; §4.5 and §4.10 differ on the order of a set's text; §4.12 names §5.2 for constants, which are §5.1; the examples `next` in §2.4 and `for ... do if`
 in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElementAt` where there is one.
 
-**Decided by the user, 2026-12-30.** Nothing is built yet.
+**Decided by the user, 2026-12-30.** Built so far: 17.
 
 - **Yes**: 2, 3, 5, 7, 9 (`pass` and `assert` on the line), 10, 13, 15, 18.
 - **6: yes, and also to change**: `shape.name := "x"` changes the field of the variant that is there.
 - **14: "anything that fits on one line"** may be the body of a lambda for a procedure.
-- **No**: 8 (the error stays, one qualifies the name), 16 (`next` stays reserved without `self` too), 17 (no `<` for `Boolean`).
-- **4: "this is no different from (a: T, b: T), so names have to be specified".** What happens with `max(3, 5)` and its like is open: some 900 calls of `max` and `min`, and 1,300 declarations with `a, b: T`. Where the exception comes from: the second
-  draft of the SPEC, dd9b805d of 2026-11-08, which says "interchangeable in role". No record says who proposed it. did reported on 2026-12-05 that signatures get grouped only to make calls bearable, and that a caller can't see it (#18).
-- **11: open**, the user asked for an example.
+- **No**: 8 (the error stays, one qualifies the name), 16 (`next` stays reserved without `self` too).
+- **17: the other way round.** The user asked why `inc` works on a `Boolean`: only as 2913e846 put it in the list of `Ordinal`, without a reason. **Done 2026-12-30**: a `Boolean` is no longer `Ordinal`, so `inc`, `dec` and a `BitSet` of it are errors, as `<` and
+  `for b := false to true` were. `Integer(b)`, `case`, and a `Boolean` in a `Map` or `Set` stay. No program in `~/dev` used it.
+- **4: `a, b: T` is the same as `a: T, b: T`**, so a call names the second. A directive says of parameters that they can be given in any order, as those of `max`, and then no names are needed. Its form is still to be shown to the user.
+  `between`, `concat`, `compare` and the like do not get the dot form: the user said no.
+  Where the exception comes from: the second draft of the SPEC, dd9b805d of 2026-11-08, "interchangeable in role". No record says who proposed it. did reported on 2026-12-05 that signatures get grouped only to make calls bearable, and that a caller can't see it (#18).
+- **11: open**, to be talked about: also what `for a, b, c in` means. The variables take the fields by their order, so `for y, x in points` swaps them without a word.
 - **1 and 12** wait for #544.
 
 ### #544 Rethink `ref`
