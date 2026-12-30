@@ -370,12 +370,9 @@ function filesOf(
         let p := Paths::path(path)
         if not (p.isFile() or p.isDirectory()) then
             return Err("can't read '{path}'")
-        case if units then unitFiles(path, recursive: recursive) else pstFiles(path) of
-            Ok(found):
-                for f in found do
-                    files.add(f)
-            Err(e):
-                return Err(e)
+        let found := try if units then unitFiles(path, recursive: recursive) else pstFiles(path)
+        for f in found do
+            files.add(f)
     return Ok(files)
 
 { The position the arguments name, as `pst query` takes it: `symbol`, or `file:line:col`. }
@@ -418,39 +415,28 @@ procedure save(path, text: String): Err[String]
 
 { Replaces the file at `path` with `text`. }
 procedure writeText(path: Path, text: String): Err[String]
-    case create(path) of
-        Ok(out):
-            let written := out.writeAll(text: text)
-            _ := out.close()
-            case written of
-                Ok(_):
-                    return
-                Err(e):
-                    return Err(e)
-        Err(e):
-            return Err(e)
+    let out := try create(path)
+    let written := out.writeAll(text: text)
+    _ := out.close()
+    try written
 
 { Formats `files`, and writes those that change unless `check`. }
 function fmt(files: List[String], check: Boolean): Result[String, String]
     var changed: List[String] := []
     var problems: List[String] := []
     for file in files do
-        case readFile(file) of
-            Ok(text):
-                if text.isGenerated(file: file) then  { left alone (#178) }
-                    continue
-                case format(text, file: file) of
-                    Ok(f):
-                        if f <> text then
-                            changed.add(file.quote())
-                            if not check then
-                                if save(file, text: f) is Err(e) then
-                                    return Err(e)
-                    Err(ds):
-                        for d in ds do
-                            problems.add(d.json())
-            Err(e):
-                return Err(e)
+        let text := try readFile(file)
+        if text.isGenerated(file: file) then  { left alone (#178) }
+            continue
+        case format(text, file: file) of
+            Ok(f):
+                if f <> text then
+                    changed.add(file.quote())
+                    if not check then
+                        try save(file, text: f)
+            Err(ds):
+                for d in ds do
+                    problems.add(d.json())
     let listed := "\"changed\":[{changed.join(separator: ",")}]"
     return Ok(
         "\{{listed},\"written\":{not check},\"diagnostics\":[{problems.join(separator: ",")}]}",
@@ -488,7 +474,7 @@ function applyFix(arguments: JsonValue, stdDir: Path): Result[String, String]
         for span, text in edits do
             out := "{out.slice(0, t.offsets[span.start])}{text}{out.slice(t.offsets[span.end])}"
             shown.insert(0, x: "\{{span.jsonSpan()}, \"text\": {jsonString(text)}}")
-        if save(path, text: out) is Err(e) then return Err(e)
+        try save(path, text: out)
         let result := check([path], stdDir: stdDir)
         let after := result.slice(1)
         return Ok("\{\"file\":{path.quote()},\"edits\":[{shown.join(separator: ",")}],{after}")
@@ -507,30 +493,23 @@ function renameSymbol(arguments: JsonValue, stdDir: Path): Result[String, String
     let at := try locate(position, stdDir: stdDir, recursive: true)
     let file := at.first
     let files := try neighbours(file, recursive: true)
-    case serverFor(stdDir, files) of
-        Ok(s):
-            let a := s.analyze(file)
-            let found := a.refAtLine(file, at.second[0], col: at.second[1])
-            case s.renamingOf(s.occurrencesOf(a, found: found), newName: newName) of
-                Ok(r):
-                    var edits: List[String] := []
-                    var changed: List[String] := []
-                    for path, refs in r.byFile do
-                        if not inside(path) then
-                            return Err("'{shown(path)}' is outside the project root")
-                        changed.add(shown(path).quote())
-                        for u in refs do
-                            edits.add(location(u.file, span: u.span))
-                    if not dryRun then
-                        for path, text in r.texts do
-                            if save(path, text: text) is Err(e) then
-                                return Err(e)
-                    let listed := "\"files\":[{changed.join(separator: ",")}],\"edits\":[{edits.join(separator: ",")}]"
-                    return Ok("\{{listed},\"written\":{not dryRun}}")
-                Err(e):
-                    return Err(e)
-        Err(e):
-            return Err(e)
+    let s := try serverFor(stdDir, files)
+    let a := s.analyze(file)
+    let found := a.refAtLine(file, at.second[0], col: at.second[1])
+    let r := try s.renamingOf(s.occurrencesOf(a, found: found), newName: newName)
+    var edits: List[String] := []
+    var changed: List[String] := []
+    for path, refs in r.byFile do
+        if not inside(path) then
+            return Err("'{shown(path)}' is outside the project root")
+        changed.add(shown(path).quote())
+        for u in refs do
+            edits.add(location(u.file, span: u.span))
+    if not dryRun then
+        for path, text in r.texts do
+            try save(path, text: text)
+    let listed := "\"files\":[{changed.join(separator: ",")}],\"edits\":[{edits.join(separator: ",")}]"
+    return Ok("\{{listed},\"written\":{not dryRun}}")
 
 { The strings in the array `self`. }
 function strings(self: JsonValue): List[String]
@@ -628,31 +607,28 @@ function runBuilt(
     var input := Paths::path("/dev/null")
     if arguments.field("stdin").string() is Some(text) then
         input := tmp.resolve("stdin")
-        if writeText(input, text: text) is Err(e) then return Err(e)
+        try writeText(input, text: text)
     let out := tmp.resolve("stdout")
     let err := tmp.resolve("stderr")
-    case run(
+    let code := try run(
         exe,
         arguments.field("args").strings(),
         timeout: if timeoutMs > 0 then Some(timeoutMs) else None,
         output: Some(out),
         errors: Some(err),
         input: Some(input),
-    ) of
-        Ok(code):
-            var status := "\"exitCode\":{code}"
-            if code = -14 then
-                status := "\"timedOut\":true"
-            else if code < 0 then
-                status := "\"signal\":{-code}"
-            let stderr := contents(err)
-            var members := "\"built\":true,{built},{status},\"stdout\":{contents(out).quote()},\"stderr\":{stderr.quote()}"
-            let panic := panicOf(stderr)
-            if panic <> "" then
-                members := "{members},\"panic\":\{{panic}}"
-            return Ok("\{{members}}")
-        Err(e):
-            return Err(e)
+    )
+    var status := "\"exitCode\":{code}"
+    if code = -14 then
+        status := "\"timedOut\":true"
+    else if code < 0 then
+        status := "\"signal\":{-code}"
+    let stderr := contents(err)
+    var members := "\"built\":true,{built},{status},\"stdout\":{contents(out).quote()},\"stderr\":{stderr.quote()}"
+    let panic := panicOf(stderr)
+    if panic <> "" then
+        members := "{members},\"panic\":\{{panic}}"
+    return Ok("\{{members}}")
 
 { Runs the tests of `paths` whose names contain `filter`. }
 function runTests(arguments: JsonValue): Result[String, String]
@@ -701,13 +677,10 @@ function runTests(arguments: JsonValue): Result[String, String]
 { The answer of tool `name`, or an error for the agent. }
 function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, String]
     if name = "pst_check" or name = "pst_index" then
-        case filesOf(arguments.pathsOf(), units: name = "pst_index") of
-            Ok(files):
-                if name = "pst_check" then
-                    return Ok(check(files, stdDir: stdDir))
-                return queryIndex(files, stdDir: stdDir)
-            Err(e):
-                return Err(e)
+        let files := try filesOf(arguments.pathsOf(), units: name = "pst_index")
+        if name = "pst_check" then
+            return Ok(check(files, stdDir: stdDir))
+        return queryIndex(files, stdDir: stdDir)
     if name = "pst_units" then return queryUnits(stdDir)
     if name = "pst_find" then
         let words := for w in arguments.field("words").string().getOr("").split(" ") do if w <> "" then w
@@ -721,26 +694,20 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
             if given.isFile() or given.isDirectory() then None
             else unitPath(given.toString(), stdDir: stdDir)
         )
-        case filesOf([unitFile.getOr(given.toString())], units: true, recursive: file is None) of
-            Ok(files):
-                return querySymbols(
-                    files,
-                    stdDir: stdDir,
-                    query: arguments.field("query").string().getOr(""),
-                    withDirective: arguments.field("directive").string().getOr(""),
-                    offered: unitFile is Some(_),
-                )
-            Err(e):
-                return Err(e)
+        let files := try filesOf([unitFile.getOr(given.toString())], units: true, recursive: file is None)
+        return querySymbols(
+            files,
+            stdDir: stdDir,
+            query: arguments.field("query").string().getOr(""),
+            withDirective: arguments.field("directive").string().getOr(""),
+            offered: unitFile is Some(_),
+        )
     if name = "pst_fmt" then
-        case filesOf(arguments.pathsOf()) of
-            Ok(files):
-                return fmt(
-                    files,
-                    check: arguments.field("check").boolean().getOr(false),
-                )
-            Err(e):
-                return Err(e)
+        let files := try filesOf(arguments.pathsOf())
+        return fmt(
+            files,
+            check: arguments.field("check").boolean().getOr(false),
+        )
     if name = "pst_explain" then
         return queryExplain(arguments.field("code").string().getOr(""))
     if name = "pst_guide" then
@@ -769,11 +736,8 @@ function call(name: String, arguments: JsonValue, stdDir: Path): Result[String, 
         key := "type"
     else
         return Err("unknown tool '{name}'")
-    case arguments.positionOf(key: key) of
-        Ok(position):
-            return queryAt(request, position: position, stdDir: stdDir, recursive: true)
-        Err(e):
-            return Err(e)
+    let position := try arguments.positionOf(key: key)
+    return queryAt(request, position: position, stdDir: stdDir, recursive: true)
 
 { The result of `tools/call`: the tool's JSON answer as text, or its error. }
 function callResult(params: JsonValue, stdDir: Path): String

@@ -1,7 +1,8 @@
 unit Advice
 
 { Warnings that a checked block or routine could be written shorter, with the fix: a statement that could be an expression
-  (W0801, W0806), a copy that nobody needs (W0803, W0821), `putIfAbsent` (W0826), and `value()` where a check has just asked (W0824). }
+  (W0801, W0806), a copy that nobody needs (W0803, W0821), `putIfAbsent` (W0826), `try` (W0827), and `value()` where a check has just
+  asked (W0824). }
 
 uses Strings, Source, Diagnostics, Ast, Symbols, Types, CheckTypes, TypeRules, Typecheck
 
@@ -50,7 +51,7 @@ export procedure routineAdvice(self: ref TC, r: Routine)
 
 { W0801 and W0806 for the statements `ss` of a block, checked just before: an `if` or
   `case` that only gives a variable its value, and a loop that only fills a list, could be
-  the expression (SPEC §9.3, §9.4). }
+  the expression (SPEC §9.3, §9.4). And W0827. }
 export procedure expressionForms(self: ref TC, ss: List[Stmt])
     for i := 0 to ss.length() - 1 do
         let before: Option[VarDecl] := if i > 0 then ss[i - 1].plainVar() else None
@@ -58,7 +59,16 @@ export procedure expressionForms(self: ref TC, ss: List[Stmt])
             If(x):
                 self.ifForm(x, before)
                 self.absentForm(x)
-            Case(x): self.caseForm(x, before)
+                self.passedOnByIf(x)
+            Case(x):
+                self.caseForm(x, before)
+                let bodies := for arm in x.arms do arm.body.armStmts()
+                self.passedOn(x.span, x.subject, for arm in x.arms do arm.labels, bodies: bodies)
+            VarDecl(v): self.passedOnIn(v.value)
+            Assign(a): self.passedOnIn(a.value)
+            Return(x):
+                if x.value is Some(e) then
+                    self.passedOnIn(e)
             ForRange(_), ForIn(_):
                 if before is Some(v) then
                     self.loopForm(ss[i], v)
@@ -304,6 +314,72 @@ procedure caseForm(self: ref TC, s: Case, before: Option[VarDecl])
             fixes: [Fix(description: "write it as a 'case' expression", edits: edits)],
         )
 
+{ W0827 for the value `e`, if it is a `case` that only passes an `Err` or `None` on. }
+procedure passedOnIn(self: TC, e: Expr)
+    if e.unparen() is CaseExpr(x) then
+        let bodies := for arm in x.arms do if arm.value is Leave(l) then [l.stmt] else []
+        self.passedOn(x.span, x.subject, for arm in x.arms do arm.labels, bodies: bodies)
+
+{ W0827 for a `case` over `subject` with these labels and bodies of its arms: one takes the value of an `Ok` or a
+  `Some`, and the other only returns the `Err` or `None`, as `try` does (SPEC §9.2). An arm that gives a value has no body here. }
+procedure passedOn(self: TC, span: Span, subject: Expr, labels: List[List[Label]], bodies: List[List[Stmt]])
+    if labels.length() <> 2 or not labels.all(ls => ls.length() = 1) then return
+    let failing := if self.returnsAsAsked(labels[0][0], bodies[0]) then 0 else 1
+    if not self.returnsAsAsked(labels[failing][0], bodies[failing]) or not self.triesAlike(subject) then return
+    if labels[1 - failing][0] is VariantLabel(good) then
+        { The `Ok` or `Some` whose value is changed in its place isn't what `try` gives, a copy. }
+        if good.isVar then return
+        let name := if good.inner.length() > 0 then "x" else good.binding.name
+        self.sayPassedOn(
+            span,
+            subject,
+            form: if name = "_" then self.discarding(subject) else "let {name} := {self.tryOf(subject)}",
+        )
+
+{ W0827 for `if f() is Err(e) then return Err(e)`, or the same with `None`. Not for a variable or field: its value is mostly read after it, and
+  then W0824 says more. }
+procedure passedOnByIf(self: TC, x: If)
+    if x.branches.length() > 1 or x.elseBody is Some(_) then return
+    if x.branches[0].cond.unparen() is IsExpr(asked) then
+        if asked.subject.isPath() then return
+        if self.returnsAsAsked(asked.label, x.branches[0].body.stmts) and self.triesAlike(asked.subject) then
+            self.sayPassedOn(x.span, asked.subject, form: self.discarding(asked.subject))
+
+procedure sayPassedOn(self: TC, span: Span, subject: Expr, form: String)
+    let what := if self.gives(subject, "Option") then "'None'" else "error"
+    self.warn(span, "W0827", "this only passes the {what} on, which 'try' does: write '{form}'")
+
+{ Whether the type of `e` is an `Option` or a `Result`, as `name` says. }
+function gives(self: TC, e: Expr, name: String): Boolean
+    return if self.types.get(e.exprId()) is Some(t) then self.env.isSysType(t, name) else false
+
+{ A `try e` as a statement: what it gives is dropped with `_ := `, if it gives something. }
+function discarding(self: TC, e: Expr): String
+    let nothing := if self.types.get(e.exprId()) is Some(t) then t.failure() is Some(_) else false
+    return "{if nothing then "" else "_ := "}{self.tryOf(e)}"
+
+{ `try` before `e` as written, if that is on one line. }
+function tryOf(self: TC, e: Expr): String
+    return "try {if e.exprSpan().severalLines() then "..." else self.text(e.exprSpan())}"
+
+{ Whether `label` is `Err(e)` or `None`, and `body` only returns that same one. }
+function returnsAsAsked(self: TC, label: Label, body: List[Stmt]): Boolean
+    let wanted := case label of
+        VariantLabel(l): if l.inner.length() = 0 and l.binding.name <> "_" then "Err({l.binding.name})" else ""
+        else: if self.text(label.labelSpanOf()) = "None" then "None" else ""
+    if wanted <> "" and body.length() = 1 and body[0] is Return(r) and r.value is Some(e) then
+        return self.text(e.exprSpan()) = wanted
+    return false
+
+{ Whether `try e` may stand where a `return` does, with a `None` or an error that the function gives. }
+function triesAlike(self: TC, e: Expr): Boolean
+    if self.isCalming() then return false
+    if self.env.isSysType(self.result, "Option") then return self.gives(e, "Option")
+    if not self.env.isSysType(self.result, "Result") then return false
+    return case self.types.get(e.exprId()) of
+        Some(t): self.env.isSysType(t, "Result") and self.assignable(t.argsOf()[1], self.result.argsOf()[1])
+        None: false
+
 { W0806 for the loop `s`, if it only adds to the list that `before`, the `var` just above
   it, makes empty. }
 procedure loopForm(self: ref TC, s: Stmt, before: VarDecl)
@@ -345,7 +421,7 @@ procedure loopForm(self: ref TC, s: Stmt, before: VarDecl)
         s := body[0]
     var values: List[Expr] := []
     if s is If(c) then
-        if c.branches.length() > 1 or clauses > 1 then return
+        if c.branches.length() > 1 then return
         skips := c.elseBody is None
         let cond := c.branches[0].cond.exprSpan()
         if cond.severalLines() or c.branches[0].body.stmts.length() <> 1 then
@@ -375,6 +451,13 @@ procedure loopForm(self: ref TC, s: Stmt, before: VarDecl)
             shown := ": {self.text(t.wholeSpan())}"
     line := "{word} {x.name}{shown} := {line}"
     if before.span.col - 1 + line.charCount() > FormWidth then return
+    if clauses > 1 and s is If(_) then
+        self.warn(
+            whole,
+            "W0806",
+            "this loop only fills '{x.name}'{if skips then ", leaving items out" else ""}: write '{line}'",
+        )
+        return
     self.warn(
         whole,
         "W0806",
@@ -405,7 +488,8 @@ function blockForm(self: ref TC, s: Stmt, before: VarDecl, x: ref Symbol, whole:
     if last.endLine <> whole.line then return true
     let item := body[body.length() - 1]
     if item.stmtSpan().endLine - body[0].stmtSpan().line + 1 > LongBranch then return true
-    let e := self.addedTo(x, item)
+    let kept := self.addedIf(x, item)
+    let e := if kept is Some(_) then kept else self.addedTo(x, item)
     if e is None or self.timesNamed(x, whole) > 1 or self.changesOutside(x, whole) then return true
     let value := e.value()
     let word := if self.changedAfter(x, whole.end) then "var" else "let"
@@ -413,6 +497,13 @@ function blockForm(self: ref TC, s: Stmt, before: VarDecl, x: ref Symbol, whole:
     if not self.typedAlone([value], x, item: true) then
         if before.declType is Some(t) then
             shown := ": {self.text(t.wholeSpan())}"
+    if kept is Some(_) then
+        self.warn(
+            whole,
+            "W0806",
+            "this loop only fills '{x.name}', leaving items out: write '{word} {x.name}{shown} := for ... do', with the lines below it and 'if ... then' with the item on the last",
+        )
+        return true
     self.warn(
         whole,
         "W0806",
@@ -426,6 +517,15 @@ function blockForm(self: ref TC, s: Stmt, before: VarDecl, x: ref Symbol, whole:
         )],
     )
     return true
+
+{ `e` of the statement `if c then xs.add(e)`, with a condition and an item on one line each. }
+function addedIf(self: TC, x: ref Symbol, s: Stmt): Option[Expr]
+    if s is If(c) and c.branches.length() = 1 and c.elseBody is None and c.branches[0].body.stmts.length() = 1 then
+        if not c.branches[0].cond.exprSpan().severalLines() then
+            return case self.addedTo(x, c.branches[0].body.stmts[0]) of
+                Some(e): if e.exprSpan().severalLines() then None else Some(e)
+                None: None
+    return None
 
 { Whether a `var` or parameter declared before `whole`, other than `x`, is changed in it: then a
   loop does more than fill `x`. }

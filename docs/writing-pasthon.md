@@ -677,6 +677,9 @@ Not a `let` for each step only to make lines short.
   argument. With more than one such union, or only `None`s, give the type (`E0316`). One value
   alone stays what it is: a variable that gets another variant later, or goes into a list of
   `Option[Shape]`, is declared `var best: Option[Integer] := Some(3)`.
+- Is the error only passed on? Then `let text := try load(n)`, and `try save(n)` for what gives nothing: not a `case` with
+  `Err(e): return Err(e)` or `None: return None`, nor `if save(n) is Err(e) then return Err(e)` (`W0827`). Is something added to it, or is it handled here? Then the
+  `case`.
 - Where `try` doesn't fit, because the function gives no `Result` or a different error, an
   arm or a branch may leave: `let r := case load(s) of`, then `Ok(x): x` and
   `Err(e): return failure(e)`. So what the caller knows is added to an error:

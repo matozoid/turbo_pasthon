@@ -4192,6 +4192,18 @@ let y := try case kind of
 
 A branch `Ok(x)` or `Some(x)` gives `x`; `Err(e)` and `None` leave the function.
 
+**Prefer `try`.** An `Err` that is only passed on, as in these two, gets warning `W0827` from `pst check`:
+
+```pascal
+case load(n) of
+    Ok(text): show(text)
+    Err(e): return Err(e)
+if save(n) is Err(e) then return Err(e)
+```
+
+`show(try load(n))` and `try save(n)` do the same. So too for an `Option`, with `None: return None`. There is no warning where the `Err` is changed or used
+on its way, where the function can't give that error as it is, for an `if` over a variable, `if r is Err(e)` (`W0824` where its value is read next), or where the `Ok` is changed in its place (`Ok(var x)`).
+
 **In a lambda.** `try` leaves the lambda, not the function around it, so it is the lambda's
 value that is the `Option` or the `Result`. Here `half` gives an `Option[Integer]`:
 
@@ -4540,8 +4552,10 @@ Bodies as blocks:
   expression, the item on its last line; not one of more than 10 lines (`W0820`), nor that of a
   `try for`.
 - A list whose type its values don't show keeps it: `let xs: List[Byte] := ...`.
-- There is no warning where the rewrite would lose a comment, where the loop reads the list,
-  for an `if` in a loop in a loop, or where it would read worse in the ways of `W0801` (§9.3).
+- The last line of such a block may be an `if` without `else` that adds, and an `if` may stand in a loop in a
+  loop: the item gets its `if`, `for row in rows, x in row do if x > 1 then x`. These have no fix, only the message.
+- There is no warning where the rewrite would lose a comment, where the loop reads the list, or where it would
+  read worse in the ways of `W0801` (§9.3).
 
 ### 9.5 calm
 
@@ -8136,6 +8150,7 @@ run` or `pst test`.
 | `W0822` | a routine that calls itself on every way through it, so that it never ends (§6.7), often as its name hides one of a unit in `uses` that was meant: another name for it, or the unit before the call |
 | `W0824` | `value()` of an `Option` or `Result` after a check that has asked whether it holds a value (§9.3): the check can give the value, `let x := if o is Some(v) then v else return 0`; fix where a name for it is there already |
 | `W0826` | `if not (k in m) then m[k] := v` of a `Map`, with a `v` that is there already or is a literal (§4.5): `putIfAbsent` does it; fix: `m.putIfAbsent(k, v)` |
+| `W0827` | an `Err` or `None` that is only passed on: `case f() of` with `Ok(x)` and `Err(e): return Err(e)`, or `if f() is Err(e) then return Err(e)`; so too for `Some(x)` and `None` (§9.2): write `let x := try f()` |
 
 ---
 

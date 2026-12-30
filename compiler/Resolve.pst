@@ -485,12 +485,10 @@ function unitFile(self: Checker, dir: Path, name: String): Result[String, String
         let file := base.resolve(candidate)
         if absolute(file) in self.overlay or file.isFile() then
             return Ok(file.toString())
-    var others: List[String] := []
-    for t in Targets do
+    let others := for t in Targets do
         let other := "{name}.{t}.pst"
         let file := base.resolve(other)
-        if t <> self.target and (absolute(file) in self.overlay or file.isFile()) then
-            others.add(other)
+        if t <> self.target and (absolute(file) in self.overlay or file.isFile()) then other
     if others.length() > 0 then return Err(others.join(separator: ", "))
     return Ok("")
 
@@ -946,20 +944,17 @@ function findUnit(
             message: "unit '{name}' not found: no '{name}.pst' in {path(user.path).parent()}, the standard units or the libraries",
         )
         return None
-    case self.load(at.path, std: at.std, expected: name, libPath: at.libPath) of
-        Some(u):
-            if u.parsed.file.kind <> "unit" then
-                self.programs.add(name)
-                self.report(
-                    user,
-                    span,
-                    code: "E0116",
-                    message: "'{name}' is a program, not a unit",
-                )
-                return None
-            return Some(u)
-        None:
-            return None
+    let u := try self.load(at.path, std: at.std, expected: name, libPath: at.libPath)
+    if u.parsed.file.kind <> "unit" then
+        self.programs.add(name)
+        self.report(
+            user,
+            span,
+            code: "E0116",
+            message: "'{name}' is a program, not a unit",
+        )
+        return None
+    return Some(u)
 
 { The core unit that exports `name`, if one does. }
 function coreWith(self: Checker, name: String): Option[ref Unit]
@@ -1054,38 +1049,35 @@ function sourceOf(self: ref Checker, source: UnitSource, user: ref Unit): Option
     if source.separator is Some(sep) then
         self.dotAfterUnit(user, sep, unitName: u.name, name: source.constName.name)
     let what := "'{u.name}::{source.constName.name}'"
-    case self.findUnit(u.name, user: user, span: None) of
-        Some(found):
-            for item in found.parsed.file.items do
-                if item is Decl(ConstSection(cs)) then
-                    for k in cs.decls do
-                        if k.name.name = source.constName.name then
-                            if not k.exported then
-                                self.error(
-                                    user.path,
-                                    "E0112",
-                                    source.span,
-                                    message: "{what} isn't exported",
-                                )
-                                return None
-                            case k.value of
-                                StringLit(l):
-                                    return Some(placed(
-                                        l.value,
-                                        file: found.path,
-                                    ))
-                                else:
-                                    self.error(
-                                        user.path,
-                                        "E0112",
-                                        source.span,
-                                        message: "{what} must be a string literal",
-                                    )
-                                    return None
-            self.error(user.path, "E0112", source.span, message: "{what} is not a constant")
-            return None
-        None:
-            return None
+    let found := try self.findUnit(u.name, user: user, span: None)
+    for item in found.parsed.file.items do
+        if item is Decl(ConstSection(cs)) then
+            for k in cs.decls do
+                if k.name.name = source.constName.name then
+                    if not k.exported then
+                        self.error(
+                            user.path,
+                            "E0112",
+                            source.span,
+                            message: "{what} isn't exported",
+                        )
+                        return None
+                    case k.value of
+                        StringLit(l):
+                            return Some(placed(
+                                l.value,
+                                file: found.path,
+                            ))
+                        else:
+                            self.error(
+                                user.path,
+                                "E0112",
+                                source.span,
+                                message: "{what} must be a string literal",
+                            )
+                            return None
+    self.error(user.path, "E0112", source.span, message: "{what} is not a constant")
+    return None
 
 { `url` taken apart: `[scheme://]repository@tag`. }
 function remoteOf(url: String): Result[Remote, String]
@@ -1120,20 +1112,17 @@ function cacheDir(): Path
 
 { Runs `git` with `args`; its error output, if it fails. }
 procedure git(args: List[String], log: Path): Err[String]
-    case run(
+    let code := try run(
         path("git"),
         args,
         output: Some(log),
         errors: Some(log),
         input: Some(path("/dev/null")),
-    ) of
-        Ok(code):
-            if code = 0 then return
-            let lines := readSource(log.toString()).getOr("").trim().split("\n")
-            if lines[0] = "" then return Err("git failed")
-            return Err(lines[0])
-        Err(e):
-            return Err(e)
+    )
+    if code = 0 then return
+    let lines := readSource(log.toString()).getOr("").trim().split("\n")
+    if lines[0] = "" then return Err("git failed")
+    return Err(lines[0])
 
 { The directory holding repository `self` at its tag or commit, fetched with git into the
   cache the first time. Once there, it is never fetched again. }
@@ -1142,22 +1131,16 @@ function fetch(self: Remote): Result[Path, String]
     if dir.isDirectory() then return Ok(dir)
     let part := "{dir}.part"
     let log := path("{dir}.log")
-    case run(path("mkdir"), ["-p", dir.parent().toString()]) of
-        Ok(code):
-            if code <> 0 then return Err("can't create {dir.parent()}")
-        Err(e):
-            return Err(e)
-    if run(path("rm"), ["-rf", part]) is Err(e) then return Err(e)
+    let code := try run(path("mkdir"), ["-p", dir.parent().toString()])
+    if code <> 0 then return Err("can't create {dir.parent()}")
+    _ := try run(path("rm"), ["-rf", part])
     let done := self.download(into: part, log: log)
     _ := log.removeFile()
     if done is Err(e) then
         _ := run(path("rm"), ["-rf", part])
         return Err(e)
-    case run(path("mv"), [part, dir.toString()]) of
-        Ok(_):
-            return Ok(dir)
-        Err(e):
-            return Err(e)
+    _ := try run(path("mv"), [part, dir.toString()])
+    return Ok(dir)
 
 { Fetches repository `self` into the new directory `into`. }
 procedure download(self: Remote, into: String, log: Path): Err[String]
@@ -1188,11 +1171,8 @@ function remoteUnit(
         None:
             if user.parsed.file.kind = "program" then
                 return None  { its source was reported }
-            case self.sourceOf(source, user: user) of
-                Some(u):
-                    url := u
-                None:
-                    return None
+            let u := try self.sourceOf(source, user: user)
+            url := u
     if not url.isUrl() then
         return self.dirUnit(name, dir: url, source: source, user: user)
     let r := case remoteOf(url) of
@@ -1247,19 +1227,16 @@ function loadFrom(
     std: Boolean,
     user: ref Unit,
 ): Option[ref Unit]
-    case self.load(path, std: std, expected: name.name) of
-        Some(u):
-            if u.parsed.file.kind <> "unit" then
-                self.error(
-                    user.path,
-                    "E0116",
-                    name.span,
-                    message: "'{name.name}' is a program, not a unit",
-                )
-                return None
-            return Some(u)
-        None:
-            return None
+    let u := try self.load(path, std: std, expected: name.name)
+    if u.parsed.file.kind <> "unit" then
+        self.error(
+            user.path,
+            "E0116",
+            name.span,
+            message: "'{name.name}' is a program, not a unit",
+        )
+        return None
+    return Some(u)
 
 { Whether the paths `a` and `b` name one file, after resolving symlinks. }
 function sameFile(a, b: Path): Boolean

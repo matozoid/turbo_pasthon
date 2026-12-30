@@ -37,11 +37,8 @@ export function pstFiles(path: String, recursive: Boolean := false): Result[List
     if not dir.isDirectory() then return Ok([path])
     var files: List[String] := []
     var seen: Set[Path] := []
-    case walk(dir, recursive: recursive, files: var files, seen: var seen) of
-        Ok(_):
-            return Ok(files)
-        Err(e):
-            return Err(e)
+    try walk(dir, recursive: recursive, files: var files, seen: var seen)
+    return Ok(files)
 
 { Adds the `.pst` files of the directory `dir` to `files`, then with `recursive` those of
   its subdirectories. }
@@ -69,22 +66,16 @@ procedure walk(
   §15.5): without the platform files of other targets than the host's. A file named itself
   is kept. }
 export function unitFiles(path: String, recursive: Boolean := false): Result[List[String], String]
-    case pstFiles(path, recursive: recursive) of
-        Ok(found):
-            if not Paths::path(path).isDirectory() then return Ok(found)
-            return Ok(for f in found do if not f.isForeign() then f)
-        Err(e):
-            return Err(e)
+    let found := try pstFiles(path, recursive: recursive)
+    if not Paths::path(path).isDirectory() then return Ok(found)
+    return Ok(for f in found do if not f.isForeign() then f)
 
 { A server with the files as its open documents, read from disk. }
 export function serverFor(stdDir: Path, files: List[String]): Result[Server, String]
     var s := newServer(stdDir)
     for file in files do
-        case readFile(file) of
-            Ok(text):
-                s.texts[file] := text
-            Err(e):
-                return Err(e)
+        let text := try readFile(file)
+        s.texts[file] := text
     return Ok(s)
 
 export function readFile(path: String): Result[String, String]
@@ -236,11 +227,9 @@ function librariesInfo(self: Analysis, file: String, e: ExternDecl): String
             if item is Decl(ExternBlock(b)) then
                 for x in b.decls do
                     if x is ExternDecl(xd) and xd.id = e.id then
-                        var out: List[String] := []
-                        for t in Targets do
+                        let out := for t in Targets do
                             let lib := b.libraryFor(target: t, own: own)
-                            if lib <> "" then
-                                out.add("{t.quote()}:{lib.quote()}")
+                            if lib <> "" then "{t.quote()}:{lib.quote()}"
                         return "\{{out.join(separator: ",")}}"
     return "\{}"
 
@@ -373,11 +362,8 @@ export function findName(
     stdDir: Path,
     recursive: Boolean := false,
 ): Result[String, String]
-    case findNames(name, stdDir: stdDir, overloads: false, recursive: recursive) of
-        Ok(found):
-            return Ok(found[0])
-        Err(e):
-            return Err(e)
+    let found := try findNames(name, stdDir: stdDir, overloads: false, recursive: recursive)
+    return Ok(found[0])
 
 { The definitions `findName` finds, or with `overloads` the overloads of one routine. }
 function findNames(
@@ -395,12 +381,9 @@ function findNames(
     if parts.length() = 2 then
         qualifier := parts[0]
     var paths: List[String] := []
-    case unitFiles(".", recursive: recursive) of
-        Ok(f):
-            for x in f do
-                paths.add(absolute(x))
-        Err(e):
-            return Err(e)
+    let f := try unitFiles(".", recursive: recursive)
+    for x in f do
+        paths.add(absolute(x))
     var s := try serverFor(stdDir, paths)
     var found: List[String] := []
     var shownAs: List[String] := []
@@ -458,11 +441,8 @@ export function locate(
     recursive: Boolean := false,
 ): Result[Pair[String, List[Integer]], String]
     if position.isName() then
-        case findName(position, stdDir: stdDir, recursive: recursive) of
-            Ok(at):
-                return parsePosition(at)
-            Err(e):
-                return Err(e)
+        let at := try findName(position, stdDir: stdDir, recursive: recursive)
+        return parsePosition(at)
     return parsePosition(position)
 
 { Where the references to what is at a position in `file` are searched: `file` and the
@@ -471,14 +451,11 @@ export function locate(
   alone, for its own target (SPEC §3.5). }
 export function neighbours(file: String, recursive: Boolean := false): Result[List[String], String]
     if file.isForeign() then return Ok([file])
-    case unitFiles(if recursive then "." else path(file).parent().toString(), recursive: recursive) of
-        Ok(f):
-            var files := for x in f do absolute(x)
-            if not (file in files) then
-                files.add(file)
-            return Ok(files)
-        Err(e):
-            return Err(e)
+    let f := try unitFiles(if recursive then "." else path(file).parent().toString(), recursive: recursive)
+    var files := for x in f do absolute(x)
+    if not (file in files) then
+        files.add(file)
+    return Ok(files)
 
 { The answer to `def`, `refs`, `type`, `hover`, `complete`, `impls`, `callers` or
   `callees` at a position, or an error. }
@@ -497,15 +474,12 @@ export function queryAt(
     var items: List[String] := []
     var seen: Set[String] := []
     for at in positions do
-        case queryItems(request, position: at, stdDir: stdDir, recursive: recursive) of
-            Ok(r):
-                key := r.first
-                for item in r.second do
-                    if not (item in seen) then
-                        seen.add(item)
-                        items.add(item)
-            Err(e):
-                return Err(e)
+        let r := try queryItems(request, position: at, stdDir: stdDir, recursive: recursive)
+        key := r.first
+        for item in r.second do
+            if not (item in seen) then
+                seen.add(item)
+                items.add(item)
     return Ok(answer(key, items))
 
 { The key and items of `queryAt`'s answer at one position. }
@@ -521,13 +495,10 @@ function queryItems(
     var at: Result[Pair[String, List[Integer]], String] := parsePosition(position)
     if request <> "complete" then
         at := locate(position, stdDir: stdDir, recursive: recursive)
-    case at of
-        Ok(p):
-            file := p.first
-            line := p.second[0]
-            col := p.second[1]
-        Err(e):
-            return Err(e)
+    let p := try at
+    file := p.first
+    line := p.second[0]
+    col := p.second[1]
     { References, implementations and callers are searched in every file of the directory
       (with `recursive`, of the current directory and below), and the units they use. }
     let wide := request in ["refs", "impls", "callers", "instances"]
