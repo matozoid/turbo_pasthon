@@ -2455,8 +2455,7 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
   What others do, looked up 2026-12-31: in C++20 an own `<=>` gives no `==`, "to be efficient" (P1185); in Rust `Ord` and `PartialEq` are written apart, and the documentation asks that they agree. So there an order never gives an equality silently.
   **Proposal by Claude, not decided: the other way round, `compare` gives the order alone, for a record too**, and an own `=` is always an `equals`. Then records and unions have one rule, without a directive and without the cost for `Option`. Of the some 25 records with a `compare` in std, the examples and the
   programs, nearly all compare all their fields, so their `=` stays the same; `Decimal` (`1.5 = 1.50`) needs an `equals`. To check for each before it is built.
-- **"Do this three times"**, asked by the user, 2026-12-31: `for 1 to 3 do` in place of `for _ := 1 to 3 do`? Counted in our code and the programs: of some 2,750 counting loops about 430 don't use their counter, 256 of them statements and 176 in a list. Of the lists 80 repeat one value, for which `[0].repeated(n)` is there.
-  Kotlin has `repeat(3)`, Ruby `3.times`, Swift only `for _ in 1...3`. Proposal by Claude, not decided: `repeat 3 times`, with the word that Pascal has.
+- **"Do this three times"** is #549.
 
 ### #544 Rethink `ref`
 
@@ -2589,6 +2588,30 @@ Three forms were shown to the user, and none is chosen:
            sum
 
 Before a choice: count in Pasthon and the programs how many loops only calculate one value, and write some of them in forms 1 and 3.
+
+### #549 `repeat 3 times`: a loop that only repeats
+
+language · design · filed 2026-12-31, asked by the user: "do we want to write "do this 3 times" in a nice way?"
+
+Build nothing yet: the user said no to building it now.
+
+It began with `for _ := 1 to 3 do` (#543, point 18), for which the user asked whether `for 1 to 3 do` isn't better. Counted in our code and the programs in `~/dev`: of some 2,750 counting loops about 430 don't use their counter, 256 of them statements and 176 in a list. Some
+write `1 to n`, others `0 to n - 1`. Of the lists 80 repeat one value, for which `[0].repeated(n)` is there.
+
+Kotlin has `repeat(3) { ... }`, a routine of its library, Ruby `3.times`, and Swift only `for _ in 1...3`, where people have asked for a form of its own.
+
+**Proposal by Claude, not decided:**
+
+```pascal
+repeat 3 times
+    writeln("hello")
+```
+
+- It has no counter and no bounds, so nothing is left out that a reader has to know. A count of 0 or less does nothing.
+- `repeat` with a block and `until` stays as it is. `times` is a word only after `repeat` and a count.
+- As a statement it takes the place of `for _ := 1 to 3 do`, so that there is one way to write it. `for _ := ...` stays for a list: `for _ := 1 to 3 do readLine()`.
+
+To decide: whether it is worth a form, and whether the body may stand on the line.
 
 ## Closed
 
