@@ -2511,6 +2511,28 @@ To think about:
 
 Measure first in a program that does something in its loop: the largest difference without removals is about 2 ns for each item.
 
+### #546 Loops that would read better with several variables
+
+compiler, std, lib, tools, examples · readability · filed 2026-12-30, asked by the user
+
+An agent read the loops of Pasthon and of the eight programs that use it, for places where `for a, b in xs` says more than `for x in xs`. The ten best places were checked in the source. The numbers are estimates from samples: of 60 loops picked by a rule, the agent would change 50.
+
+- About 290 loops over a record of 2 to 4 fields would read better, 136 of them in this repository (85 in the compiler). About 100 of the 290 have 3 or 4 fields.
+- From 5 fields on it almost never helps: the line gets long, and a new field breaks the loop.
+- Half of the loops over records of 2 to 4 fields use one field only. There `p.x` is best.
+- About 310 loops count with `i` where `for i, x in xs.indexed()` would do, 108 of them here. About 96 look up `m[k]` in a loop over the keys, 39 of them here.
+
+It gains most for a `Pair`, whose `first` and `second` say nothing:
+
+    for s in p.saved do a.store(Rbp, disp: s.second, src: s.first)
+    for register, at in p.saved do a.store(Rbp, disp: at, src: register)
+
+Good places to start: `Machine.pst` 91, `Resolve.pst` 390, `Registers.pst` 384, `Resources.pst` 371, `AstDump.pst` 135.
+
+Speed, release build, a million items: taking a record of three fields apart costs nothing (3.9 ns per item both ways). `zip` takes 2.4 ns and an index 1.2 to 1.5, so loops that must be fast keep their index.
+
+To decide: whether to rewrite those in this repository, and whether `docs/writing-pasthon.md` should say when to use the form: for 2 to 4 fields, when the loop uses all or all but one. The programs decide for themselves.
+
 ## Closed
 
 ### #541 Fixes that gave a wrong program without an error
