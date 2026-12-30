@@ -35,6 +35,8 @@ The compiler names every place, as no old form means something else now.
 | `Pcre2` | `re.replace(text, replacement: t)`: the first match | `re.replaceFirst(...)` |
 | `Pcre2` | `matches`, `find`, `findAll` and `split` give their value, and panic where PCRE2 gives up | a `Result` (#535): `try re.matches(s)`, `if (try re.find(s)) is Some(m) then` |
 | `Icu` | `locale(tag)`: an `Option` | `Locale.parse(tag)`: a `Result` |
+| `Sqlite` | `[SqlInteger(42), SqlText("x")]`; also `SqlReal` and `SqlBlob` | `[42, "x"]` (#542): the value itself |
+| `Sqlite` | `row[0] is SqlText(t)`, `SqlInteger(n)`, `SqlReal(x)`, `SqlBlob(b)` | `row[0] is String(t)`, `Integer(n)`, `Real(x)`, `List(b)`. `SqlNull` stays |
 | `Zlib` | `r.read(count)` of a `GzReader`: a list | `r.read(var into, max: count)`: the number of bytes, 0 at the end. So `copy` takes one |
 | `LibArchive` | `mtime` in seconds, as an `Integer` | an `Instant` |
 | `Display` | `n.formatDuration()` of seconds, negative for unknown | `d.formatDuration()` of a `Duration`. For an unknown time the program writes its own text |

@@ -2402,12 +2402,6 @@ The fixes that made a wrong program are #541. Left, by value:
 
 No more work on automatic fixes before 1.0 (the user, 2026-12-30): there are no users outside. A fix that is wrong goes out, and isn't made better.
 
-### #542 `Sqlite` takes plain values, as `Postgres` does
-
-lib · filed 2026-12-30, decided by the user
-
-`[SqlInteger(42), SqlText("x")]` becomes `[42, "x"]`, for v0.24, with a line in the migration notes.
-
 ### #543 Rules of the language that aren't simple, logical or consistent: the first review
 
 language, docs · review · filed 2026-12-30, asked by the user: "check each rule in it. Is it simple? Is it logical? Is it consistent with other rules?"
@@ -2577,6 +2571,12 @@ Three forms were shown to the user, and none is chosen:
 Before a choice: count in Pasthon and the programs how many loops only calculate one value, and write some of them in forms 1 and 3.
 
 ## Closed
+
+### #542 `Sqlite` takes plain values, as `Postgres` does
+
+lib · filed 2026-12-30, decided by the user · done 2026-12-31, for v0.24
+
+`[SqlInteger(42), SqlText("x")]` is `[42, "x"]`, and `row[0] is SqlText(t)` is `row[0] is String(t)`. docs/renames-v0.24.md says what changes.
 
 ### #548 The compiler panicked on a generic routine that is compiled in place for two types, and on a `destroy` of an unknown type
 

@@ -6549,9 +6549,9 @@ its own `winsqlite3.dll`).
 ```pascal
 let db := try openDatabase(path("music.db"))
 try db.executeScript("CREATE TABLE IF NOT EXISTS song (name TEXT, year INTEGER)")
-_ := try db.execute("INSERT INTO song VALUES (?, ?)", [SqlText("Roxanne"), SqlInteger(1978)])
-for row in try db.query("SELECT name FROM song WHERE year < ?", [SqlInteger(1980)]) do
-    if row["name"] is SqlText(name) then
+_ := try db.execute("INSERT INTO song VALUES (?, ?)", ["Roxanne", 1978])
+for row in try db.query("SELECT name FROM song WHERE year < ?", [1980]) do
+    if row["name"] is String(name) then
         writeln(name)
 ```
 
@@ -6562,8 +6562,8 @@ for row in try db.query("SELECT name FROM song WHERE year < ?", [SqlInteger(1980
 - `db.executeScript(script)` runs several statements without parameters,
   `db.execute(sql, parameters)` one, and gives how many rows it changed,
   `db.query(sql, parameters)` gives the rows, and `db.queryRow(sql, parameters)` the first.
-- Parameters take the place of the `?`s in order, as a `SqlValue`: `SqlNull`, `SqlInteger`,
-  `SqlReal`, `SqlText` or `SqlBlob`. They are never put in the text of the SQL.
+- Parameters take the place of the `?`s in order, as a `SqlValue`: an `Integer`, a `Real`,
+  a `String`, a `List[Byte]` or `SqlNull`. They are never put in the text of the SQL.
 - `db.prepare(sql)` gives a `Statement` to run more than once, with `execute`, `query`, or
   `bind` and then `step`.
 - A `Row` has `columns` and `values`, read as `row[i]` or `row["name"]`. `v.isNull()` is there

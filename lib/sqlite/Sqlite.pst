@@ -6,7 +6,7 @@ unit Sqlite
   schema, `PRAGMA`s); `execute` runs one statement and `query` reads its rows, each with
   parameters bound to the statement's `?`s in order, as `SqlValue`s: values never become
   SQL text. A `Row` holds a value per column, read by number or name (`row[0]`,
-  `row["name"]`) and `is` tells its type: `if row["name"] is SqlText(name) then`.
+  `row["name"]`) and `is` tells its type: `if row["name"] is String(name) then`.
   `prepare` keeps a statement to run again. `begin` starts a transaction that `commit`
   ends; one that isn't committed is rolled back. What fails gives SQLite's message.
   `Database`, `Statement` and `Transaction` are resource records (SPEC §11.1): the
@@ -91,18 +91,12 @@ type
       in WAL mode. }
     export TransactionMode = (Deferred, Immediate, Exclusive)
 
-    { A value of SQLite, as a parameter or in a column. }
+    { SQL's `NULL`. }
     export SqlNull = record
 
-    export SqlInteger = distinct Integer
-
-    export SqlReal = distinct Real
-
-    export SqlText = distinct String
-
-    export SqlBlob = distinct List[Byte]
-
-    export SqlValue = SqlNull | SqlInteger | SqlReal | SqlText | SqlBlob
+    { A value of SQLite, as a parameter or in a column. The number is an `Integer` or a `Real` as
+      SQLite keeps it, and a `List[Byte]` is a blob. }
+    export SqlValue = SqlNull | Integer | Real | String | List[Byte]
 
     { An open database. }
     export Database = resource record
@@ -279,11 +273,11 @@ unsafe function bindOne(self: ref Statement, index: Integer, value: SqlValue): C
     case value of
         SqlNull(_):
             return sqliteBindNull(self.handle, i)
-        SqlInteger(n):
+        Integer(n):
             return sqliteBindInt64(self.handle, i, Int64(n))
-        SqlReal(x):
+        Real(x):
             return sqliteBindDouble(self.handle, i, x)
-        SqlText(t):
+        String(t):
             return sqliteBindText64(
                 self.handle,
                 i,
@@ -292,7 +286,7 @@ unsafe function bindOne(self: ref Statement, index: Integer, value: SqlValue): C
                 destructor: cast[Pointer](Transient),
                 encoding: Utf8,
             )
-        SqlBlob(data):
+        List(data):
             { At least one byte, so that an empty blob isn't null. }
             let n := data.length()
             let p := cast[Ptr[Byte]](malloc(CSize(max(n, 1))))
@@ -326,18 +320,18 @@ unsafe function column(self: ref Statement, c: Integer): SqlValue
     let i := CInt(c)
     let kind := sqliteColumnType(self.handle, i)
     if kind = TypeInteger then
-        return SqlInteger(Integer(sqliteColumnInt64(self.handle, i)))
+        return Integer(sqliteColumnInt64(self.handle, i))
     if kind = TypeFloat then
-        return SqlReal(sqliteColumnDouble(self.handle, i))
+        return sqliteColumnDouble(self.handle, i)
     if kind = TypeText then
         let p := sqliteColumnText(self.handle, i)
         let n := Integer(sqliteColumnBytes(self.handle, i))
-        return SqlText(if isNull(p) then "" else ofCBytes(p, n))
+        return if isNull(p) then "" else ofCBytes(p, n)
     if kind = TypeBlob then
         let p := cast[Ptr[Byte]](sqliteColumnBlob(self.handle, i))
         let n := Integer(sqliteColumnBytes(self.handle, i))
         let data := for k := 0 to n - 1 do deref(p + k)
-        return SqlBlob(data)
+        return data
     return SqlNull
 
 { The next row of the run `bind` started, or `None` when there are no more (or the
@@ -482,10 +476,10 @@ test "a script makes the schema, and every type goes in and comes out"
     let insert := "INSERT INTO media (sha256, size, score, thumbnail) VALUES (?, ?, ?, ?)"
     let bytes: List[Byte] := [0, 1, 255, 0]
     let added := db.execute(insert, [
-        SqlText("ab'; DROP TABLE media; --"),
-        SqlInteger(-5),
-        SqlReal(2.5),
-        SqlBlob(bytes),
+        "ab'; DROP TABLE media; --",
+        -5,
+        2.5,
+        bytes,
     ])
     assert added = Ok(1)
     assert db.lastInsertRowid() = 1 and db.changes() = 1
@@ -493,34 +487,34 @@ test "a script makes the schema, and every type goes in and comes out"
     assert rows.length() = 1
     let row := rows[0]
     assert row.columns = ["id", "sha256", "size", "score", "thumbnail"]
-    assert row["id"] = SqlInteger(1) and row[0] = SqlInteger(1)
-    assert row["sha256"] = SqlText("ab'; DROP TABLE media; --")
-    assert row["size"] = SqlInteger(-5)
-    assert row["score"] = SqlReal(2.5) and not (row["score"] is SqlInteger(_))
-    assert row["thumbnail"] = SqlBlob(bytes) and not (row["thumbnail"] is SqlText(_))
-    assert row["score"] = SqlReal(2.5)
+    assert row["id"] = 1 and row[0] = 1
+    assert row["sha256"] = "ab'; DROP TABLE media; --"
+    assert row["size"] = -5
+    assert row["score"] = 2.5 and not (row["score"] is Integer(_))
+    assert row["thumbnail"] = bytes and not (row["thumbnail"] is String(_))
+    assert row["score"] = 2.5
 
 test "text keeps its characters, and an empty blob isn't null"
     let db := testDatabase()
     let text := "naïve ☃ 𝄞 \"quoted\""
     let empty: List[Byte] := []
-    _ := db.execute("INSERT INTO media (sha256, thumbnail) VALUES (?, ?)", [SqlText(text), SqlBlob(empty)]).value()
+    _ := db.execute("INSERT INTO media (sha256, thumbnail) VALUES (?, ?)", [text, empty]).value()
     let row := try db.queryRow("SELECT sha256, thumbnail, length(sha256) FROM media").value()
-    assert row[0] = SqlText(text) and row[1] = SqlBlob(empty)
-    assert row[2] = SqlInteger(text.charCount())
+    assert row[0] = text and row[1] = empty
+    assert row[2] = text.charCount()
 
 test "null goes in as a parameter and comes out as a column"
     let db := testDatabase()
     _ := db.execute(
         "INSERT INTO media (sha256, size, score) VALUES (?, ?, ?)",
-        [SqlText("a"), SqlNull, SqlNull],
+        ["a", SqlNull, SqlNull],
     ).value()
-    let row := db.queryRow("SELECT size, score, thumbnail FROM media WHERE sha256 = ?", [SqlText("a")]).value().value()
+    let row := db.queryRow("SELECT size, score, thumbnail FROM media WHERE sha256 = ?", ["a"]).value().value()
     assert row["size"].isNull() and row["score"].isNull() and row["thumbnail"].isNull()
-    assert not (row["size"] is SqlInteger(_)) and not (row["score"] is SqlReal(_))
-    assert not (row["thumbnail"] is SqlText(_)) and not (row["thumbnail"] is SqlBlob(_))
-    assert not SqlInteger(0).isNull()
-    let none := db.queryRow("SELECT size FROM media WHERE sha256 = ?", [SqlText("b")])
+    assert not (row["size"] is Integer(_)) and not (row["score"] is Real(_))
+    assert not (row["thumbnail"] is String(_)) and not (row["thumbnail"] is List(_))
+    assert not 0.isNull()
+    let none := db.queryRow("SELECT size FROM media WHERE sha256 = ?", ["b"])
     assert none = Ok(None)
 
 test "a NUL in the SQL is an error, as C would stop there"
@@ -532,29 +526,29 @@ test "a prepared statement runs again with other parameters"
     let db := testDatabase()
     let insert := try db.prepare("INSERT INTO downloads (day, bytes) VALUES (?, ?)")
     for d := 1 to 3 do
-        assert insert.execute([SqlText("2026-12-{d:02}"), SqlInteger(d * 1000)]) = Ok(1)
+        assert insert.execute(["2026-12-{d:02}", d * 1000]) = Ok(1)
     let total := try db.prepare("SELECT sum(bytes) AS total, count(*) FROM downloads WHERE day >= ?")
-    assert total.query([SqlText("2026-12-02")]).value()[0]["total"] = SqlInteger(5000)
-    assert total.query([SqlText("2026-12-01")]).value()[0][1] = SqlInteger(3)
+    assert total.query(["2026-12-02"]).value()[0]["total"] = 5000
+    assert total.query(["2026-12-01"]).value()[0][1] = 3
     let each := try db.prepare("SELECT day FROM downloads ORDER BY day")
     assert each.bind([]) = Ok(Done)
     var days: List[String] := []
     while true do
         case each.step().value() of
             Some(row):
-                if row[0] is SqlText(day) then
+                if row[0] is String(day) then
                     days.add(day)
             None:
                 break
     assert days = ["2026-12-01", "2026-12-02", "2026-12-03"]
     assert db.execute("UPDATE downloads SET bytes = bytes + 1") = Ok(3)
     assert db.changes() = 3
-    assert db.execute("DELETE FROM downloads WHERE day = ?", [SqlText("none")]) = Ok(0)
+    assert db.execute("DELETE FROM downloads WHERE day = ?", ["none"]) = Ok(0)
     assert db.execute("SELECT * FROM downloads") = Ok(0)
 
 test "parameters are counted, and SQL is one statement"
     let db := testDatabase()
-    let wrong := db.execute("INSERT INTO downloads (day) VALUES (?)", [SqlText("a"), SqlInteger(1)])
+    let wrong := db.execute("INSERT INTO downloads (day) VALUES (?)", ["a", 1])
     assert wrong = Err("2 parameters for a statement that has 1: INSERT INTO downloads (day) VALUES (?)")
     assert db.execute("INSERT INTO downloads (day) VALUES (?)") is Err(_)
     let two := db.execute("DELETE FROM downloads; DELETE FROM media")
@@ -564,8 +558,8 @@ test "parameters are counted, and SQL is one statement"
 
 test "errors give SQLite's message"
     let db := testDatabase()
-    _ := db.execute("INSERT INTO media (sha256) VALUES (?)", [SqlText("x")]).value()
-    let again := db.execute("INSERT INTO media (sha256) VALUES (?)", [SqlText("x")])
+    _ := db.execute("INSERT INTO media (sha256) VALUES (?)", ["x"]).value()
+    let again := db.execute("INSERT INTO media (sha256) VALUES (?)", ["x"])
     assert again = Err("UNIQUE constraint failed: media.sha256")
     assert db.execute("INSERT INTO media (size) VALUES (1)") = Err("NOT NULL constraint failed: media.sha256")
     assert db.query("SELEC 1") = Err("near \"SELEC\": syntax error")
@@ -596,7 +590,7 @@ test "a committed transaction stays, a rolled back one and one let go don't"
     assert not db.inTransaction()
     assert db.insertThenFail() = Err("UNIQUE constraint failed: downloads.day")
     assert not db.inTransaction()
-    let days := for row in db.query("SELECT day FROM downloads").value() do if row[0] is SqlText(day) then day
+    let days := for row in db.query("SELECT day FROM downloads").value() do if row[0] is String(day) then day
     assert days = ["a"]
     let v := try db.begin()
     assert db.begin() = Err("cannot start a transaction within a transaction")
@@ -605,12 +599,12 @@ test "a committed transaction stays, a rolled back one and one let go don't"
 test "PRAGMA table_info is read as rows"
     let db := testDatabase()
     let columns := try db.query("PRAGMA table_info(media)")
-    let names := for c in columns do if c["name"] is SqlText(name) then name
+    let names := for c in columns do if c["name"] is String(name) then name
     assert names = ["id", "sha256", "size", "score", "thumbnail"]
-    assert columns[1]["type"] = SqlText("TEXT") and columns[1]["notnull"] = SqlInteger(1)
-    assert columns[0]["pk"] = SqlInteger(1) and columns[2]["dflt_value"].isNull()
-    let downloads := try db.query("SELECT name, dflt_value FROM pragma_table_info(?)", [SqlText("downloads")])
-    assert downloads[1]["dflt_value"] = SqlText("0")
+    assert columns[1]["type"] = "TEXT" and columns[1]["notnull"] = 1
+    assert columns[0]["pk"] = 1 and columns[2]["dflt_value"].isNull()
+    let downloads := try db.query("SELECT name, dflt_value FROM pragma_table_info(?)", ["downloads"])
+    assert downloads[1]["dflt_value"] = "0"
 
 { Writes to and reads from a database file in `dir` in WAL mode with a busy timeout,
   through two connections. }
@@ -619,15 +613,15 @@ function walDatabase(dir: Path): Boolean
     let db := openDatabase(path).value()
     assert db.path = Some(path)
     let mode := db.queryRow("PRAGMA journal_mode = WAL").value().value()
-    assert mode[0] = SqlText("wal")
+    assert mode[0] = "wal"
     assert db.executeScript("PRAGMA busy_timeout = 2500; CREATE TABLE tiles (z INTEGER, data BLOB)") = Ok(Done)
-    assert db.queryRow("PRAGMA busy_timeout").value().value()[0] = SqlInteger(2500)
+    assert db.queryRow("PRAGMA busy_timeout").value().value()[0] = 2500
     let tile: List[Byte] := [1, 2, 3]
-    _ := db.execute("INSERT INTO tiles VALUES (?, ?)", [SqlInteger(7), SqlBlob(tile)]).value()
+    _ := db.execute("INSERT INTO tiles VALUES (?, ?)", [7, tile]).value()
     let reader := openDatabase(path, mode: OpenMode.ReadOnly).value()
-    assert reader.queryRow("PRAGMA journal_mode").value().value()[0] = SqlText("wal")
+    assert reader.queryRow("PRAGMA journal_mode").value().value()[0] = "wal"
     let row := reader.queryRow("SELECT z, data FROM tiles").value().value()
-    assert row["z"] = SqlInteger(7) and row["data"] = SqlBlob(tile)
+    assert row["z"] = 7 and row["data"] = tile
     assert reader.execute("DELETE FROM tiles") = Err("attempt to write a readonly database")
     assert path.withName("cache.db-wal").isFile()
     return true

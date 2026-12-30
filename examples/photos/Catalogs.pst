@@ -114,7 +114,7 @@ function stored[T](r: Result[T, String]): Result[T, CatalogError]
 { The catalogue in `database`, with its schema made if it is new. }
 function catalogOf(database: ref Database): Result[Catalog, String]
     let version := case try database.queryRow("PRAGMA user_version") of
-        Some(row): if row[0] is SqlInteger(v) then v else 0
+        Some(row): if row[0] is Integer(v) then v else 0
         None: 0
     if version = 0 then try database.executeScript(Schema)
     else if version <> Version then return Err("a catalogue of version {version}, not {Version}")
@@ -133,17 +133,17 @@ export function memoryCatalog(): Catalog
 { ------------------------------------------------------------------ reading }
 
 function text(self: Row, column: String): String
-    return if self[column] is SqlText(t) then t else ""
+    return if self[column] is String(t) then t else ""
 
 function integer(self: Row, column: String): Integer
-    return if self[column] is SqlInteger(n) then n else 0
+    return if self[column] is Integer(n) then n else 0
 
 function real(self: Row, column: String): Option[Real]
-    return if self[column] is SqlReal(x) then x
+    return if self[column] is Real(x) then x
 
 { The photo of a row that selects `Columns`. }
 function photoOf(row: Row): Photo
-    let taken := if row["taken"] is SqlText(t) and LocalDateTime.parse(t) is Ok(time) then time
+    let taken := if row["taken"] is String(t) and LocalDateTime.parse(t) is Ok(time) then time
     let place := if row.real("latitude") is Some(latitude) and row.real("longitude") is Some(longitude) then Place(
         latitude: latitude,
         longitude: longitude,
@@ -167,7 +167,7 @@ function photoOf(row: Row): Photo
 { `word` for `LIKE`, found anywhere: `%` and `_` in it stand for themselves (`ESCAPE '\'`). }
 function anywhere(word: String): SqlValue
     let escaped := word.replace("\\", replacement: "\\\\").replace("%", replacement: "\\%").replace("_", replacement: "\\_")
-    return SqlText("%{escaped}%")
+    return "%{escaped}%"
 
 { The `WHERE` of `query`, and its parameters. }
 function whereOf(query: Query): Pair[String, List[SqlValue]]
@@ -181,10 +181,10 @@ function whereOf(query: Query): Pair[String, List[SqlValue]]
         parameters.append([anywhere(camera), anywhere(camera)])
     if query.from is Some(day) then
         conditions.add("taken >= ?")
-        parameters.add(SqlText("{day}"))
+        parameters.add("{day}")
     if query.to is Some(day) then
         conditions.add("taken < ?")
-        parameters.add(SqlText("{day.plusDays(1)}"))
+        parameters.add("{day.plusDays(1)}")
     let sql := if conditions.length() = 0 then "" else "WHERE {conditions.join(separator: " AND ")}"
     return Pair(first: sql, second: parameters)
 
@@ -198,7 +198,7 @@ export function find(self: Catalog, query: Query): Result[List[Photo], String]
 
 { The photo `id`, if there is one. }
 export function photo(self: Catalog, id: Integer): Result[Option[Photo], String]
-    let row := try self.database.queryRow("SELECT {Columns} FROM photos WHERE id = ?", parameters: [SqlInteger(id)])
+    let row := try self.database.queryRow("SELECT {Columns} FROM photos WHERE id = ?", parameters: [id])
     return Ok(if row is Some(r) then photoOf(r))
 
 { The photos that have the same bytes as another, in groups, each by path. }
@@ -220,7 +220,7 @@ export function duplicates(self: Catalog): Result[List[List[Photo]], String]
 { How many photos the catalogue has. }
 export function count(self: Catalog): Result[Integer, String]
     let row := try self.database.queryRow("SELECT count(*) FROM photos")
-    return Ok(if row is Some(r) and r[0] is SqlInteger(n) then n else 0)
+    return Ok(if row is Some(r) and r[0] is Integer(n) then n else 0)
 
 { ------------------------------------------------------------------ importing }
 
@@ -247,21 +247,21 @@ function hashAndFacts(file: Path): Result[Pair[String, Facts], FileError]
 { The parameters of a row for `found` with `hash` and `facts`, in the order of `insert`'s
   columns. }
 function values(found: Found, hash: String, facts: Facts): List[SqlValue]
-    let taken: SqlValue := if facts.taken is Some(t) then SqlText("{t}") else SqlNull
-    let latitude: SqlValue := if facts.place is Some(p) then SqlReal(p.latitude) else SqlNull
-    let longitude: SqlValue := if facts.place is Some(p) then SqlReal(p.longitude) else SqlNull
+    let taken: SqlValue := if facts.taken is Some(t) then "{t}" else SqlNull
+    let latitude: SqlValue := if facts.place is Some(p) then p.latitude else SqlNull
+    let longitude: SqlValue := if facts.place is Some(p) then p.longitude else SqlNull
     return [
-        SqlText("{found.path}"),
-        SqlText(found.path.name()),
-        SqlText(hash),
-        SqlInteger(found.bytes),
-        SqlInteger(found.modified),
+        "{found.path}",
+        found.path.name(),
+        hash,
+        found.bytes,
+        found.modified,
         taken,
-        SqlText(facts.make),
-        SqlText(facts.model),
-        SqlInteger(facts.width),
-        SqlInteger(facts.height),
-        SqlInteger(facts.orientation.code),
+        facts.make,
+        facts.model,
+        facts.width,
+        facts.height,
+        facts.orientation.code,
         latitude,
         longitude,
     ]
@@ -274,7 +274,7 @@ procedure store(self: Catalog, s: Scan, root: Path, var report: ImportReport): E
     let columns := "path, name, hash, bytes, modified, taken, make, model, width, height, orientation, latitude, longitude"
     let marks := "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
     let row := values(f, hash: read.first, facts: read.second)
-    let atPath := try stored(db.queryRow("SELECT id FROM photos WHERE path = ?", parameters: [SqlText("{f.path}")]))
+    let atPath := try stored(db.queryRow("SELECT id FROM photos WHERE path = ?", parameters: ["{f.path}"]))
     if atPath is Some(r) then
         _ := try stored(db.execute(
             "UPDATE photos SET ({columns}) = ({marks}) WHERE id = ?",
@@ -284,7 +284,7 @@ procedure store(self: Catalog, s: Scan, root: Path, var report: ImportReport): E
         return
     let same := try stored(db.query(
         "SELECT id, path FROM photos WHERE hash = ? ORDER BY path",
-        parameters: [SqlText(read.first)],
+        parameters: [read.first],
     ))
     for other in same do
         let was := path(other.text("path"))
@@ -312,7 +312,7 @@ procedure store(self: Catalog, s: Scan, root: Path, var report: ImportReport): E
 function isKnown(self: Catalog, found: Found): Result[Boolean, CatalogError]
     let row := try stored(self.database.queryRow(
         "SELECT 1 FROM photos WHERE path = ? AND bytes = ? AND modified = ?",
-        parameters: [SqlText("{found.path}"), SqlInteger(found.bytes), SqlInteger(found.modified)],
+        parameters: ["{found.path}", found.bytes, found.modified],
     ))
     return Ok(row is Some(_))
 
