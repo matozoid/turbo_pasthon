@@ -19,9 +19,9 @@ meant to replace a way of writing. The change isn't done before all six are.
    an issue "After the next release".
 
 3. **The compiler points the way where it is sure.** An error for the old form, or for a form
-   from another language, names the new one, with a fix if there is one right repair. Where
-   the compiler would have to guess what is meant, it says nothing: a wrong hint is worse than
-   none.
+   from another language, names the new one. Where the compiler would have to guess what is
+   meant, it says nothing: a wrong hint is worse than none. The message is enough: new automatic
+   fixes wait until 1.0, as nobody outside uses the language yet (the user, 2026-12-30).
 
 4. **It is tried on an AI that doesn't know it.** A new session gets only `writing-pasthon.md`,
    the compiler, and tasks that don't name the new form: at least one where it is right, and
@@ -48,7 +48,7 @@ meant to replace a way of writing. The change isn't done before all six are.
    (compiler/Lsp.pst) and `pst mcp` (compiler/Mcp.pst) say of it, with `pst query` and
    `pst index` beside them: completion offers the new form where it can be written and no
    longer what is gone, hover and signature help show it, go to definition and rename find
-   it, a new error has its fix, and the descriptions of the MCP tools still tell the truth.
+   it, and the descriptions of the MCP tools still tell the truth.
    This goes for every change, also one that is no language change: a renamed routine of std,
    another message, a new command. What had to change gets a case; if nothing had to, the
    issue says that it was checked.

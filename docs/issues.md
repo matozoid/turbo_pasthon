@@ -2389,9 +2389,9 @@ The fixes that made a wrong program are #541. Left, by value:
 
 - `s += "b"` and `xs += [3]` are told to write `s := s + ...`, which doesn't exist for texts and lists. The lexer, which says it, knows no types: the message could name `add` and `"{s}b"` beside it.
 - `xs.append(3)` gives "expected List[Integer]" without a word on `add`. `push`, `map`, `filter` and `size` of a list have no hint.
-- `E0020` gives no fix now if the new name is in the file already, also where that is another scope.
-- Doubtful: a fix beside an error of the lexer on the same line. #541 was one; the operators are read as what is meant now, so no other is known.
-- Not looked at: the fixes for units and `uses` (`E0110`, `E0127`), directives, `external`, resource records and `calm`.
+- Not looked at: the messages for units and `uses` (`E0110`, `E0127`), directives, `external`, resource records and `calm`.
+
+No more work on automatic fixes before 1.0 (the user, 2026-12-30): there are no users outside. A fix that is wrong goes out, and isn't made better.
 
 ## Closed
 

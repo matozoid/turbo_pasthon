@@ -50,7 +50,7 @@ A check has these lines:
 
 - **Question**: does each error and warning say what is wrong and how to repair it, in words that the user of the language knows? Does its fix give a program that is right?
 - **Read**: `compiler/Explain.pst`, `compiler/Typecheck.pst`, `compiler/TypeRules.pst`, `compiler/CheckTypes.pst`, `compiler/Check.pst`, `compiler/Advice.pst`, `compiler/Resources.pst`, `compiler/Exposure.pst`, `compiler/NeedlessRefs.pst`, `compiler/Parser.pst`, `compiler/Resolve.pst`, `tests/cases/`
-- **Not**: a message that says nothing about a repair because the compiler would have to guess (docs/language-changes.md, rule 3)
+- **Not**: a message that says nothing about a repair because the compiler would have to guess (docs/language-changes.md, rule 3); a message without a fix, as new fixes wait until 1.0
 - **When**: after new error codes
 - **Last**: 2026-12-27, d0eee766, #540 and #541
 
