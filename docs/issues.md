@@ -2405,7 +2405,7 @@ lib · filed 2026-12-30, decided by the user
 
 language, docs · review · filed 2026-12-30, asked by the user: "check each rule in it. Is it simple? Is it logical? Is it consistent with other rules?"
 
-Read by an agent: §1 to §13 and §16 to §19 of the SPEC, at 2da98279. Each point was shown with a program on v0.23.1, and all 18 were checked again by the main session, with those programs or its own. Nothing is decided. In the order of the report:
+Read by an agent: §1 to §13 and §16 to §19 of the SPEC, at 2da98279. Each point was shown with a program on v0.23.1, and all 18 were checked again by the main session, with those programs or its own. In the order of the report:
 
 1. **A name after `is` works only in listed places** (§9.1, §4.11): `s => s is Some(n) and n > 3` is right, `return s is Some(n) and n > 3` is `E0809`. Rule: it is known in the operands of `and` after it, wherever that stands, and in the branch or body.
 2. **An own `compare` gives `=` for a record and a distinct type, not for a union** (§4.4, §4.7): there `p = q` is false while `p <= q` and `p >= q` are true (#433, without a reason).
@@ -2430,6 +2430,17 @@ Doubtful: sets have `<=` and no `<`; `else continue` on the line of a `for` expr
 
 Where the SPEC is wrong or says two things: §7.6 asks an `else` for a `case` on a `Boolean`; §5.3 leaves out conversions; §4.5 and §4.10 differ on the order of a set's text; §4.12 names §5.2 for constants, which are §5.1; the examples `next` in §2.4 and `for ... do if`
 in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElementAt` where there is one.
+
+**Decided by the user, 2026-12-30.** Nothing is built yet.
+
+- **Yes**: 2, 3, 5, 7, 9 (`pass` and `assert` on the line), 10, 13, 15, 18.
+- **6: yes, and also to change**: `shape.name := "x"` changes the field of the variant that is there.
+- **14: "anything that fits on one line"** may be the body of a lambda for a procedure.
+- **No**: 8 (the error stays, one qualifies the name), 16 (`next` stays reserved without `self` too), 17 (no `<` for `Boolean`).
+- **4: "this is no different from (a: T, b: T), so names have to be specified".** What happens with `max(3, 5)` and its like is open: some 900 calls of `max` and `min`, and 1,300 declarations with `a, b: T`. Where the exception comes from: the second
+  draft of the SPEC, dd9b805d of 2026-11-08, which says "interchangeable in role". No record says who proposed it. did reported on 2026-12-05 that signatures get grouped only to make calls bearable, and that a caller can't see it (#18).
+- **11: open**, the user asked for an example.
+- **1 and 12** wait for #544.
 
 ### #544 Rethink `ref`
 
