@@ -760,10 +760,16 @@ Not a `let` for each step only to make lines short.
   `String`.
 - From the last to the first: `for x in xs.reversed() do`, of a `List`, `Array` or `Deque`; `xs.reversed().collect()` is the list turned
   round. `for i := xs.length() - 1 downto 0 do` is for a loop that uses `i` for more than `xs[i]`, or that changes `xs`.
-- With the position: `for i, x in xs.indexed() do`; two lists side by side:
-  `for a, b in zip(xs, b: ys) do`; a map: `for k, v in m do`. Two or more
-  loop variables are the fields of the item record, in order and all of them (`_` skips
-  one).
+- With the position: `for i, x in xs.indexed() do`, not `for i := 0 to xs.length() - 1 do` with `xs[i]`. Keep the counter for a loop
+  that also reads `xs[i - 1]`, or that changes `xs`.
+- Two lists side by side: `for a, b in zip(xs, b: ys) do`. It stops at the end of the shortest, so use it where both are as long,
+  or where that is what you want.
+- A map: `for k, v in m do`. Only the keys: `for k in m.keys() do`.
+- Two or more loop variables are the fields of the item record, in order and all of them (`_` skips one). Use this for a `Pair`,
+  as `first` and `second` say nothing: `for register, at in saved do`. And for a record of 2 to 4 fields where the loop uses all or all but
+  one, several times: `let sizes := for lo, hi in ranges do if x >= lo and x <= hi then hi - lo`. Does it only save `p.` once or twice? Then keep
+  `for p in ps do`, which also stays right when the record gets a field.
+- In a loop that must be as fast as it can, an index is faster than `indexed()` and `zip`: about 1 ns per item.
 - `xs.first()` and `xs.last()` give an `Option`, of a `String` its first or last `Char`, and so does
   `xs.indexOf(x)`:
   `if names.indexOf("fig") is Some(i) then`; `m.keys()`, `m.values()`

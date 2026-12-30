@@ -2535,11 +2535,11 @@ The rule leaves out loops of more than 12 lines and those where a name is taken,
     for s in p.saved do a.store(Rbp, disp: s.second, src: s.first)
     for register, at in p.saved do a.store(Rbp, disp: at, src: register)
 
-Other loops found, estimated from samples: about 310 count with `i` where `for i, x in xs.indexed()` would do, 108 of them here. About 96 look up `m[k]` in a loop over the keys, 39 of them here.
+Other loops found, estimated from samples: about 310 count with `i` where `for i, x in xs.indexed()` would do, 108 of them here. About 96 go through two lists with one index, where `for a, b in zip(xs, b: ys)` would do, 39 of them here.
 
 Speed, release build, a million items: taking a record of three fields apart costs nothing (3.9 ns per item both ways). `zip` takes 2.4 ns and an index 1.2 to 1.5, so loops that must be fast keep their index.
 
-To decide: whether to rewrite the loops over a `Pair` and those that save a `let` in this repository. No rule for the guide: "less text" is no reason by itself, as `r.file` also says whose file it is.
+The user, 2026-12-30: there is very little Pasthon for an AI to learn from, "so the little that exists should use the features that make pasthon cool". So this repository uses the form where it does well: for a `Pair`, where it saves a `let` or the fields come back often, for `indexed()` in place of a counter, and for `zip` where both lists are sure to be as long. Not where it only adds text, not in a loop that must be fast, and not where the loop also reads the item before or after.
 
 ## Closed
 

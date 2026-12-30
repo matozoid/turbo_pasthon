@@ -565,9 +565,9 @@ function distance(known, wanted: String): Integer
     let b := runs(wanted)
     if a.length() <> b.length() then return 1_000
     var d := 0
-    for i := 0 to a.length() - 1 do
-        if a[i].text <> b[i].text or a[i].text in ["M", "Q"] and (a[i].value > 2) <> (b[i].value > 2) then return 1_000
-        d := d + abs(a[i].value - b[i].value)
+    for p, q in zip(a, b: b) do
+        if p.text <> q.text or p.text in ["M", "Q"] and (p.value > 2) <> (q.value > 2) then return 1_000
+        d := d + abs(p.value - q.value)
     return d
 
 { `pattern` for `known`, with the letters as long as in `wanted`. }
@@ -576,16 +576,16 @@ function withLengths(pattern, known, wanted: String): String
     let b := runs(wanted)
     var r := ""
     var isQuoted := false
-    for run in runs(pattern) do
-        var count := run.value
-        if run.text = "'" and count mod 2 = 1 then
+    for value, text in runs(pattern) do
+        var count := value
+        if text = "'" and count mod 2 = 1 then
             isQuoted := not isQuoted
         if not isQuoted then
             for i := 0 to a.length() - 1 do
-                let isSame := run.text = a[i].text or run.text = "L" and a[i].text = "M" or run.text = "c" and a[i].text = "E"
+                let isSame := text = a[i].text or text = "L" and a[i].text = "M" or text = "c" and a[i].text = "E"
                 if isSame and a[i].value <> b[i].value then
                     count := b[i].value
-        r := "{r}{run.text.repeated(count)}"
+        r := "{r}{text.repeated(count)}"
     return r
 
 { Whether `template` has only letters that a template can have, in their order. }
@@ -593,12 +593,12 @@ function isTemplate(template: String): Boolean
     let letters := ["G", "y", "Q", "M", "w", "E", "d", "B", "h", "H", "j", "m", "s", "v", "z"]
     let most := [5, 100, 5, 5, 100, 5, 2, 5, 2, 2, 2, 2, 2, 4, 4]
     var at := 0
-    for run in runs(template) do
-        while at < letters.length() and letters[at] <> run.text do inc(var at)
-        if at >= letters.length() or run.value > most[at] then return false
-        if run.text = "h" or run.text = "H" then
+    for value, text in runs(template) do
+        while at < letters.length() and letters[at] <> text do inc(var at)
+        if at >= letters.length() or value > most[at] then return false
+        if text = "h" or text = "H" then
             at := 10
-        if run.text = "v" then
+        if text = "v" then
             at := 14
         inc(var at)
     return true
@@ -3021,17 +3021,16 @@ procedure resolveTime(var self: ParsedFields, style: ResolverStyle): Err[String]
         try self.merge(ChronoField.HourOfAmPm, field: ChronoField.HourOfDay, value: if isLater then hour + 12 else hour)
         self.period := None
     { the time of the day in one number, from fine to coarse }
-    for s in [
+    for day, part, count in [
         Split(from: ChronoField.NanosecondOfDay, to: ChronoField.NanosecondOfSecond, count: 1_000_000_000),
         Split(from: ChronoField.MicrosecondOfDay, to: ChronoField.MicrosecondOfSecond, count: 1_000_000),
         Split(from: ChronoField.MillisecondOfDay, to: ChronoField.MillisecondOfSecond, count: 1_000),
     ] do
-        let day := s.from
         if self.take(day) is Some(n) then
             if not isLenient then _ := try day.checkValidValue(n)
-            let seconds := floor(n, by: s.count)
+            let seconds := floor(n, by: count)
             try self.merge(day, field: ChronoField.SecondOfDay, value: seconds)
-            try self.merge(day, field: s.to, value: rest(n, by: s.count))
+            try self.merge(day, field: part, value: rest(n, by: count))
     if self.take(ChronoField.SecondOfDay) is Some(n) then
         if not isLenient then _ := try ChronoField.SecondOfDay.checkValidValue(n)
         let minutes := floor(n, by: 60)
@@ -3047,17 +3046,17 @@ procedure resolveTime(var self: ParsedFields, style: ResolverStyle): Err[String]
         try self.merge(ChronoField.MinuteOfDay, field: ChronoField.HourOfDay, value: floor(n, by: 60))
         try self.merge(ChronoField.MinuteOfDay, field: ChronoField.MinuteOfHour, value: rest(n, by: 60))
     { milliseconds and microseconds are the first digits of the nanosecond }
-    for s in [
+    for whole, part, count in [
         Split(from: ChronoField.MillisecondOfSecond, to: ChronoField.MicrosecondOfSecond, count: 1_000),
         Split(from: ChronoField.MillisecondOfSecond, to: ChronoField.NanosecondOfSecond, count: 1_000_000),
         Split(from: ChronoField.MicrosecondOfSecond, to: ChronoField.NanosecondOfSecond, count: 1_000),
     ] do
-        let isLast := s.to = ChronoField.NanosecondOfSecond
-        if self.hasAll([s.from]) and (isLast or self.hasAll([s.to])) then
-            let n := self.take(s.from).getOr(0)
+        let isLast := part = ChronoField.NanosecondOfSecond
+        if self.hasAll([whole]) and (isLast or self.hasAll([part])) then
+            let n := self.take(whole).getOr(0)
             if n > 1_000_000_000_000 or n < -1_000_000_000_000 then return Err("long overflow")
-            let rest := self.fields.valueOf(s.to).getOr(0) mod s.count
-            try self.merge(s.from, field: s.to, value: n * s.count + rest)
+            let rest := self.fields.valueOf(part).getOr(0) mod count
+            try self.merge(whole, field: part, value: n * count + rest)
 
 { Makes a time of an hour with what is known of the rest. }
 procedure makeTime(var self: ParsedFields, style: ResolverStyle): Err[String]
