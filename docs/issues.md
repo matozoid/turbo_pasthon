@@ -2447,6 +2447,16 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
   with `Integer` keys `for k in m` 1.2, `for k, _ in m` 2.0, `m.keys()` 0.4; with `String` keys and a record as value 8.5, 9.0 and 6.7. After removing a tenth of the entries 9.6, 10.1 and 34, as `keys()` then makes a new list.
 - **Loops with several variables keep going by the order of the fields.** The user first chose the names of the fields, and then dropped it: "too much effort for a feature that isn't used much". Of the 683 such loops 269 go over `indexed()`, and most others over a map; none has three variables.
 - **1 and 12** wait for #544.
+- **9: done 2026-12-31.** `assert` and `pass` go on the line of `then`, `else` and `do`.
+- **18: the form is done 2026-12-31**, `for _ := 1 to 3 do`. **Left: the error for a counter that isn't used**, once v0.24 builds the compiler: some 40 loops of compiler/ and of the std and `Json` it uses have such a counter, and v0.23.1 doesn't know `_` there. It is one argument in
+  `Resolve.pst` (`unusedFix` for `ForRange`). The other 68 loops of our code have `_` already.
+- **2: not built, a question for the user.** `Options` has a `compare`, so `=` of every `Option` would go by it. A union with its own `=` keeps each value in a block of its own (`isBoxed` in `Layout.pst`), so that an `Option[String]`, which costs nothing now, would need memory for each `Some`. It would
+  also need its own `hash` to be a key, and `Some(NaN) = Some(NaN)` would be true.
+  What others do, looked up 2026-12-31: in C++20 an own `<=>` gives no `==`, "to be efficient" (P1185); in Rust `Ord` and `PartialEq` are written apart, and the documentation asks that they agree. So there an order never gives an equality silently.
+  **Proposal by Claude, not decided: the other way round, `compare` gives the order alone, for a record too**, and an own `=` is always an `equals`. Then records and unions have one rule, without a directive and without the cost for `Option`. Of the some 25 records with a `compare` in std, the examples and the
+  programs, nearly all compare all their fields, so their `=` stays the same; `Decimal` (`1.5 = 1.50`) needs an `equals`. To check for each before it is built.
+- **"Do this three times"**, asked by the user, 2026-12-31: `for 1 to 3 do` in place of `for _ := 1 to 3 do`? Counted in our code and the programs: of some 2,750 counting loops about 430 don't use their counter, 256 of them statements and 176 in a list. Of the lists 80 repeat one value, for which `[0].repeated(n)` is there.
+  Kotlin has `repeat(3)`, Ruby `3.times`, Swift only `for _ in 1...3`. Proposal by Claude, not decided: `repeat 3 times`, with the word that Pascal has.
 
 ### #544 Rethink `ref`
 

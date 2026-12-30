@@ -102,7 +102,7 @@ reference; `pst query explain CODE` explains an error code.
 - What a unit declares is private to it. `export` goes before each type, field, constant and routine
   that others may use, not before `type` or `const` (`E0054`). Tests stand in the unit or program itself, and
   `pst test FILE` runs them, but not those of the units it uses: `pst test DIRECTORY` runs those of every file in it. A relative
-  path in a test starts at the file's directory, and under `pst run` at the current one. `assert` is a statement, and never on the line of a `do` or `then`:
+  path in a test starts at the file's directory, and under `pst run` at the current one. `assert` is a statement:
 
   ```pascal
   unit Rooms
@@ -285,8 +285,7 @@ Not a `let` for each step only to make lines short.
   it and is put back, which copies the whole list at each change while both hold it (`W0821`). The same goes for what an
   `Option` holds: `if self.store is Some(var l) then l.add(x)`, not a copy that goes back with `self.store := Some(copy)`.
 - An unused `let`, `var` or loop variable is an error (`E0206`): name it `_`, as in
-  `for _ in xs do`. A counting loop is the exception: it always names its variable, used or
-  not (`for i := 1 to 3 do`). An ignored function result is an error too (`E0502`):
+  `for _ in xs do` and `for _ := 1 to 3 do`. An ignored function result is an error too (`E0502`):
   `_ := f()`.
 - A `function` has a result type and returns on every path (`E0501`); a routine without a
   result is a `procedure`. A `case` used as a value covers every case, or has an `else`

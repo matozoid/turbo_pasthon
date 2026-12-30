@@ -2643,7 +2643,7 @@ let name := "bob"            { can't change }
   - Reading a variable uses it, and so does passing it as `var`. Assigning to it doesn't, but
     for the name of a `var` label, which is a place in another value (§7.6).
   - The variables of `for ... in` and the names in `case` labels count too (the fix writes
-    `_`), but not the counter of `for i := a to b`.
+    `_`), but not yet the counter of `for i := a to b`, which can be `_` too: `for _ := 1 to 3 do`.
   - Under `pst run` and `pst test` and in the language server it is warning `W0206` instead,
     so that a program that is being written can run. `pst check` and `pst build` make it an
     error.
@@ -3372,7 +3372,7 @@ another union: `if found is Some(e) then` (§9.1).
 **Details**
 
 - The simple statements are a call, an assignment (also `_ := e`), `try e` (§9.2), `return`,
-  `break` and `continue`. Any other there is `E0049`, and so is one that goes on in an
+  `break`, `continue`, `assert` and `pass`. Any other there is `E0049`, and so is one that goes on in an
   indented block, as with a `case` expression.
 - `repeat`, `test` and routines always have their bodies on the lines below.
 - `else` starts a line, or follows a body on the line of its `then`, also as `else if`. After a
