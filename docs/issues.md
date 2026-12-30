@@ -2439,10 +2439,13 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
 - **No**: 8 (the error stays, one qualifies the name), 16 (`next` stays reserved without `self` too).
 - **17: the other way round.** The user asked why `inc` works on a `Boolean`: only as 2913e846 put it in the list of `Ordinal`, without a reason. **Done 2026-12-30**: a `Boolean` is no longer `Ordinal`, so `inc`, `dec` and a `BitSet` of it are errors, as `<` and
   `for b := false to true` were. `Integer(b)`, `case`, and a `Boolean` in a `Map` or `Set` stay. No program in `~/dev` used it.
-- **4: `a, b: T` is the same as `a: T, b: T`**, so a call names the second. A directive says of parameters that they can be given in any order, as those of `max`, and then no names are needed. Its form is still to be shown to the user.
+- **4: `a, b: T` is the same as `a: T, b: T`**, so a call names the second. A directive says of parameters that they can be given in any order, as those of `max`, and then no names are needed. Decided 2026-12-30: `function max[T: Ordered](anyOrder a, b: T): T`.
   `between`, `concat`, `compare` and the like do not get the dot form: the user said no.
   Where the exception comes from: the second draft of the SPEC, dd9b805d of 2026-11-08, "interchangeable in role". No record says who proposed it. did reported on 2026-12-05 that signatures get grouped only to make calls bearable, and that a caller can't see it (#18).
-- **11: open**, to be talked about: also what `for a, b, c in` means. The variables take the fields by their order, so `for y, x in points` swaps them without a word.
+- **11: to be decided.** Proposal, by Claude: `iter` of `Map` and `SortedMap` gives the entries, and the special rule for `entries` goes. The user: "it sounds good, but wouldn't `for k in m` not get slower?" Measured in a release build, 100,000 entries, ns per item:
+  with `Integer` keys `for k in m` 1.2, `for k, _ in m` 2.0, `m.keys()` 0.4; with `String` keys and a record as value 8.5, 9.0 and 6.7. After removing a tenth of the entries 9.6, 10.1 and 34, as `keys()` then makes a new list.
+- **Loops with several variables go by the names of the fields**, decided by the user, 2026-12-30: `for y, x in points` now swaps them without a word. Open: how a variable gets another name than its field. Of some 685 such loops in our code and the programs, 26 are `for key, value in`, and most
+  are like `for i, p in xs.indexed()`, whose fields are `index` and `value`.
 - **1 and 12** wait for #544.
 
 ### #544 Rethink `ref`
