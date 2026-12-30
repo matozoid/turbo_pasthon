@@ -35,6 +35,7 @@ reference; `pst query explain CODE` explains an error code.
   environment variable, a config file) becomes a `Path` where it comes in: `path(args()[0])`.
   Is the whole file wanted at once? Then `p.readText()` or `p.readBytes()`, and `p.writeText(text)`
   or `p.writeBytes(data)` for a whole new one, not `open` and `readAll` in a routine of your own.
+  Does it come from others, as an upload or an answer over the network? Then give a limit: `p.readText(maxBytes: Some(10_000_000))`.
   `open` and `create` give a `File` for reading or writing in pieces, `seek`, a lock or appending.
   `listDirectory` gives names, not paths, of one directory. Every file below a directory, however
   deep? Then `try for entry in dir.walk() do`, with `entry.path` and `entry.info.kind`, not a

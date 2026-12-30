@@ -553,8 +553,13 @@ export unsafe function readPiece(
     return Ok(text)
 
 { Everything `self` sends limit the other end closes the connection, as text (invalid
-  UTF-8 becomes U+FFFD), all within `timeout` milliseconds. }
-export unsafe function readAll(self: ref Connection, timeout: Option[Integer] := None): Result[String, String]
+  UTF-8 becomes U+FFFD), all within `timeout` milliseconds. It is an error if that is more
+  than `maxBytes` bytes, and then no more is read. }
+export unsafe function readAll(
+    self: ref Connection,
+    timeout: Option[Integer] := None,
+    maxBytes: Option[Integer] := None,
+): Result[String, String]
     let limit := deadline(timeout)
     var size := 4096
     var buf := cast[Ptr[Byte]](malloc(CSize(size)))
@@ -576,6 +581,10 @@ export unsafe function readAll(self: ref Connection, timeout: Option[Integer] :=
         if got = 0 then
             free(cast[Pointer](chunk))
             break
+        if maxBytes is Some(most) and n + got > most then
+            free(cast[Pointer](buf))
+            free(cast[Pointer](chunk))
+            return Err("more than {most} bytes")
         if n + got > size then
             size := max(size * 2, n + got)
             let more := realloc(cast[Pointer](buf), CSize(size))
@@ -1003,6 +1012,17 @@ test "text and bytes"
     assert s.write(big, timeout: Some(5000)) = Ok(Done)
     assert s.close() is Ok(_)
     assert c.readAll(timeout: Some(5000)).value() = big
+
+test "readAll reads no more than maxBytes"
+    let l := try listen(localhost(), 0)
+    let c := try connect(localhost(), l.localPort(), timeout: Some(2000))
+    let s := try l.accept(timeout: Some(2000))
+    try s.write("12345")
+    { The other side is still open. }
+    assert c.readAll(timeout: Some(2000), maxBytes: Some(4)) = Err("more than 4 bytes")
+    try c.write("12345")
+    try c.closeWrite()
+    assert s.readAll(timeout: Some(2000), maxBytes: Some(5)) = Ok("12345")
 
 test "UDP edge cases"
     let a := try openUdp(localhost())

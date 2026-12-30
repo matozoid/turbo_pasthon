@@ -5446,7 +5446,7 @@ for name in try path("photos").listDirectory() do
 
 | With an open file | Does |
 |---|---|
-| `f.readAll()`, `f.readAllBytes()` | reads all that is left |
+| `f.readAll(maxBytes)`, `f.readAllBytes(maxBytes)` | reads all that is left |
 | `f.writeAll(text)`, `f.writeBytes(data)` | writes it |
 | `f.read(var into, max)`, `f.write(data)` | reads or writes a piece; they make a `ref File` a stream (`Streams`) |
 | `f.writeRaw(data, count)`, `f.readRaw(data, count)` | the same with a `Pointer` that C gave |
@@ -5457,7 +5457,7 @@ for name in try path("photos").listDirectory() do
 
 | With a path | Does |
 |---|---|
-| `p.readText()`, `p.readBytes()` | the whole file, without a `File` to open and close; the error names the file |
+| `p.readText(maxBytes)`, `p.readBytes(maxBytes)` | the whole file, without a `File` to open and close; the error names the file |
 | `p.writeText(text)`, `p.writeBytes(data)` | makes the file hold that, as `create` makes it |
 | `p.isFile()`, `p.isDirectory()` | whether it is there and is one, after following symbolic links |
 | `p.fileInfo()` | a `FileInfo`: `kind`, `size` in bytes, `modified` (an `Instant`), `permissions` |
@@ -5488,6 +5488,10 @@ for name in try path("photos").listDirectory() do
   link itself and not of what it points to.
 - `tryLock` gives false if another process has the lock. It is a `flock`, which other programs
   only notice if they ask for one too.
+- `maxBytes: Option[Integer] := None` is for a file that comes from others, or one without an end, as `/dev/zero`. If there
+  is more, the result is an `Err`, and the rest isn't read.
+- A path with a NUL character is an `Err` everywhere, and `isFile` and `isDirectory` give `false`. For C the path would end
+  there, so that `ok.txt\0.png` was `ok.txt`.
 - `rename` replaces the target in one step. It can't go from one file system to another, and
   says so.
 - `linkTarget`, `setModified` and `owner` of a symbolic link are of the link itself, not of what it
@@ -6162,7 +6166,7 @@ writeln(try c.readAll())
 | `connect(host, port, timeout)` | makes a `ref Connection` to a name or an `Address` |
 | `listen(port)`, `listen(address, port)` | makes a `ref Listener` |
 | `l.accept(timeout)` | waits for the next connection |
-| `c.read(var into, max)`, `c.readPiece()`, `c.readAll()` | reads what comes; `readPiece` a piece as text, `readAll` all until the other end closes |
+| `c.read(var into, max)`, `c.readPiece()`, `c.readAll(timeout, maxBytes)` | reads what comes; `readPiece` a piece as text, `readAll` all until the other end closes |
 | `c.write(data)`, `c.write(text)`, `c.closeWrite()` | sends bytes or text, and says that no more comes |
 | `openUdp(port)`, `openUdp(address, port)` | makes a `ref UdpSocket` |
 | `u.send(data, address, port)`, `u.receive(max, timeout)` | sends a message, and waits for one: a `Datagram` |
@@ -6172,6 +6176,8 @@ writeln(try c.readAll())
 
 - A `timeout` is in milliseconds, an `Option[Integer]`, and `None` waits as long as it takes.
   When it is over the error is `"timed out"`.
+- `readAll` with a `maxBytes` gives an `Err` as soon as more than that has come. Without one, a sender that never stops fills the
+  memory.
 - A `Connection`, a `Listener` and a `UdpSocket` can go to a worker or a job (§11.2): both threads then have the same socket. It
   closes when both are closed or gone, and only then does the other side see the end, unless one calls `closeWrite`. One thread can
   read while the other writes. Without room for one more socket the other thread gets a closed one, whose first use says why.
@@ -6507,6 +6513,8 @@ if r.error = "" then
   file.
 - `net.cancel(id)`, `net.pause(id, paused: true)` (an `Err` if there is no such request),
   `net.progress(id)` and `net.activeCount()` are about the requests that are under way.
+- `maxFileSize` of a `Request` limits what comes back. A larger response ends with curl's code 63, also for `fetch`, which has no
+  limit without it.
 - `startTransfers` takes the name of the program (`agent`), `maxBytes`, `maxHostConnections`,
   `maxTotalConnections`, `multiplex` and `cookies`. With `cookies` the requests share their
   cookies, which `net.cookieList()` and `net.setCookieList(line)` read and change.
@@ -6605,13 +6613,14 @@ for row in try db.query("select name, year from song where year < $1", [1970]) d
 
 ```pascal
 let number := try compile("(\\d+)-(\\d+)")
-if number.find(line) is Some(m) then
+if (try number.find(line)) is Some(m) then
     writeln(m.groupText(1))
 ```
 
 - `compile(pattern, flags)` gives a `ref Regex`, or an error with its place in the pattern.
   `r.matches(text)` is about the whole text, `r.find(text, start)` gives the first `Match` and
-  `r.findAll(text)` all.
+  `r.findAll(text)` all. Each gives a `Result`: PCRE2 gives up on a match that takes too many steps, as `(a+)+$` can for a text
+  that was made for it, and that is an `Err`.
 - `m.group(1)` and `m.group("name")` give the byte range of a group, and `m.groupText(...)` its
   text.
 - `r.replaceFirst(text, replacement: t)` and `r.replaceAll(...)` put `t` in its place, in which `$1`

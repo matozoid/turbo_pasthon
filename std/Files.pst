@@ -85,7 +85,14 @@ procedure destroy(var self: File)
 unsafe function lastError(): String
     return ofCString(strerror(deref(errnoLocation())))
 
+{ An error if `self` has a NUL character: C ends a path there, and so would read or change another file. }
+procedure noNul(self: Path): Err[String]
+    let text := self.toString()
+    if text.contains("\0") then
+        return Err("{text.replace("\0", replacement: "\\0")}: a path can't have a NUL character")
+
 unsafe function openWith(path: Path, flags: Integer, mode: Integer): Result[ref File, String]
+    try path.noNul()
     let fd := cOpen(path.toString().toCString(), CInt(flags + CloseOnExec), CInt(mode))
     if fd < 0 then return Err("{path}: {lastError()}")
     return Ok(new(File(fd: Integer(fd), standard: false)))
@@ -167,9 +174,13 @@ export unsafe procedure close(self: ref File): Err[String]
     self.fd := -1
     if r < 0 then return Err(lastError())
 
+{ The error for more than `maxBytes` bytes. }
+function tooLong(maxBytes: Integer): String
+    return "more than {maxBytes} bytes"
+
 { Reads the rest of file descriptor `fd` into a buffer from `malloc`, to be freed by the
   caller, and sets `n` to the number of bytes read. }
-unsafe function readFd(fd: Integer, var n: Integer): Result[Ptr[Byte], String]
+unsafe function readFd(fd: Integer, maxBytes: Option[Integer], var n: Integer): Result[Ptr[Byte], String]
     var size := 4096
     var buf: Ptr[Byte] := cast[Ptr[Byte]](malloc(CSize(size)))
     n := 0
@@ -188,6 +199,9 @@ unsafe function readFd(fd: Integer, var n: Integer): Result[Ptr[Byte], String]
             return Err(message)
         if got = 0 then return Ok(buf)
         n := n + Integer(got)
+        if maxBytes is Some(most) and n > most then
+            free(cast[Pointer](buf))
+            return Err(tooLong(most))
 
 { Writes the `n` bytes at `p` to file descriptor `fd`. }
 unsafe procedure writeFd(fd: Integer, p: Ptr[Byte], n: Integer): Err[String]
@@ -197,18 +211,19 @@ unsafe procedure writeFd(fd: Integer, p: Ptr[Byte], n: Integer): Err[String]
         if w < 0 then return Err(lastError())
         done := done + Integer(w)
 
-{ The rest of the file as text. Invalid UTF-8 is replaced with U+FFFD. }
-export unsafe function readAll(self: ref File): Result[String, String]
+{ The rest of the file as text. Invalid UTF-8 is replaced with U+FFFD. It is an error if there are more than `maxBytes`
+  bytes, and then no more is read: for a file of others, or one without an end, as `/dev/zero`. }
+export unsafe function readAll(self: ref File, maxBytes: Option[Integer] := None): Result[String, String]
     var n := 0
-    let buf := try readFd(self.fd, n: var n)
+    let buf := try readFd(self.fd, maxBytes: maxBytes, n: var n)
     let text := ofCBytes(cast[Pointer](buf), n)
     free(cast[Pointer](buf))
     return Ok(text)
 
-{ The rest of the file as bytes. }
-export unsafe function readAllBytes(self: ref File): Result[List[Byte], String]
+{ The rest of the file as bytes, at most `maxBytes`, as for `readAll`. }
+export unsafe function readAllBytes(self: ref File, maxBytes: Option[Integer] := None): Result[List[Byte], String]
     var n := 0
-    let buf := try readFd(self.fd, n: var n)
+    let buf := try readFd(self.fd, maxBytes: maxBytes, n: var n)
     var bytes: List[Byte] := []
     var i := 0
     while i < n do
@@ -269,16 +284,16 @@ export procedure write(self: ref File, data: List[Byte]): Err[String]
     try self.writeBytes(data)
 
 { The whole text of the file at `self`, as `readAll` gives it; the error names the file. }
-export function readText(self: Path): Result[String, String]
+export function readText(self: Path, maxBytes: Option[Integer] := None): Result[String, String]
     let f := try open(self)
-    return case f.readAll() of
+    return case f.readAll(maxBytes: maxBytes) of
         Ok(text): Ok(text)
         Err(e): Err("{self}: {e}")
 
 { The whole file at `self` as bytes; the error names the file. }
-export function readBytes(self: Path): Result[List[Byte], String]
+export function readBytes(self: Path, maxBytes: Option[Integer] := None): Result[List[Byte], String]
     let f := try open(self)
-    return case f.readAllBytes() of
+    return case f.readAllBytes(maxBytes: maxBytes) of
         Ok(bytes): Ok(bytes)
         Err(e): Err("{self}: {e}")
 
@@ -305,6 +320,7 @@ export unsafe function currentDirectory(): Path
 
 { The absolute path of `self`, with symbolic links, `.` and `..` resolved. }
 export unsafe function realPath(self: Path): Result[Path, String]
+    try self.noNul()
     { A buffer of PATH_MAX bytes: the unversioned symbol is glibc's first `realpath`,
       which doesn't allocate one. }
     let buf := malloc(CSize(4096))
@@ -341,6 +357,7 @@ function emptyStat(): Stat
 
 { The file type bits of `path` (following symbolic links), or -1 if it doesn't exist. }
 unsafe function fileType(path: Path): Integer
+    if path.noNul() is Err(_) then return -1
     var st := emptyStat()
     if cStat(path.toString().toCString(), addr(var st)) <> 0 then return -1
     return Integer(st.w3 and $F000)
@@ -355,6 +372,7 @@ function timeOf(seconds, nanoseconds: Integer): Instant
 { What `fileInfo` gives: what the entry is, its size in bytes, and when its contents last
   changed. }
 export unsafe function fileInfo(self: Path): Result[FileInfo, String]
+    try self.noNul()
     var st := emptyStat()
     if cLstat(self.toString().toCString(), addr(var st)) <> 0 then
         return Err("{self}: {lastError()}")
@@ -381,6 +399,7 @@ export function isDirectory(self: Path): Boolean
 { The names of the entries of directory `self`, without `.` and `..`, in no particular
   order. }
 export unsafe function listDirectory(self: Path): Result[List[String], String]
+    try self.noNul()
     let dir := opendir(self.toString().toCString())
     if isNull(dir) then return Err("{self}: {lastError()}")
     var names: List[String] := []
@@ -411,22 +430,26 @@ export unsafe function tempDirectory(): Result[Path, String]
 
 { Makes `path` the current directory. }
 export unsafe procedure changeDirectory(path: Path): Err[String]
+    try path.noNul()
     if chdir(path.toString().toCString()) <> 0 then
         return Err("{path}: {lastError()}")
 
 { Deletes the file at `self`. }
 export unsafe procedure removeFile(self: Path): Err[String]
+    try self.noNul()
     if unlink(self.toString().toCString()) <> 0 then
         return Err("{self}: {lastError()}")
 
 { Creates the directory `path`, with permissions `mode` less the umask. }
 export unsafe procedure makeDirectory(self: Path, mode: Integer := $1ED): Err[String]
+    try self.noNul()
     if mkdir(self.toString().toCString(), CInt(mode)) <> 0 then
         return Err("{self}: {lastError()}")
 
 { Creates the directory `path` and every missing directory above it, each with
   permissions `mode` less the umask. One that exists already is fine. }
 export unsafe procedure makeDirectories(self: Path, mode: Integer := $1ED): Err[String]
+    try self.noNul()
     var at := Paths::path(self.root())
     for name in self.names() do
         at := at.resolve(name)
@@ -438,6 +461,8 @@ export unsafe procedure makeDirectories(self: Path, mode: Integer := $1ED): Err[
   change is atomic: another process sees either name, never neither. Both must be on one
   file system. }
 export unsafe procedure rename(self: Path, newPath: Path): Err[String]
+    try self.noNul()
+    try newPath.noNul()
     if cRename(self.toString().toCString(), new: newPath.toString().toCString()) <> 0 then
         if Integer(deref(errnoLocation())) = EXDev then
             return Err("{self}: not on the same file system as {newPath}")
@@ -446,6 +471,7 @@ export unsafe procedure rename(self: Path, newPath: Path): Err[String]
 { Sets the permission bits of `self` (`chmod`): `$180` (octal 600) for a file only its
   owner may read and write, `$1C0` (octal 700) for such a directory. }
 export unsafe procedure setPermissions(self: Path, mode: Integer): Err[String]
+    try self.noNul()
     if chmod(self.toString().toCString(), CUInt(mode)) <> 0 then
         return Err("{self}: {lastError()}")
 
@@ -471,6 +497,7 @@ export unsafe procedure copyFile(self: Path, newPath: Path): Err[String]
 { The text that the symbolic link `self` holds: the path it points to, as it was written
   (`readlink`). An `Err` if `self` isn't a link. }
 export unsafe function linkTarget(self: Path): Result[String, String]
+    try self.noNul()
     let buffer := malloc(CSize(PathMax))
     defer free(buffer)
     let n := readlink(self.toString().toCString(), buffer, size: CSize(PathMax))
@@ -483,12 +510,15 @@ export unsafe function linkTarget(self: Path): Result[String, String]
   link or an absolute one (`symlink`). Nothing need be at `target`; something at `self` is
   an `Err`. }
 export unsafe procedure makeSymlink(self: Path, target: String): Err[String]
+    try self.noNul()
+    try path(target).noNul()
     if symlink(target.toCString(), linkPath: self.toString().toCString()) <> 0 then
         return Err("{self}: {lastError()}")
 
 { Sets the time at which the contents of `self` last changed, the `modified` of its
   `FileInfo` (`utimensat`). Of a symbolic link it is the time of the link itself. }
 export unsafe procedure setModified(self: Path, time: Instant): Err[String]
+    try self.noNul()
     var times := FileTimes(
         accessed: Timespec(sec: 0, nsec: UtimeOmit),
         modified: Timespec(sec: time.epochSecond(), nsec: time.nanosecond()),
@@ -526,6 +556,7 @@ unsafe function userName(uid: CUInt): String
 { The name of the user who owns `self`; of a symbolic link, of the link itself. A user that
   the system doesn't know, as for a file from another machine, is their number. }
 export unsafe function owner(self: Path): Result[String, String]
+    try self.noNul()
     var st := emptyStat()
     if cLstat(self.toString().toCString(), addr(var st)) <> 0 then
         return Err("{self}: {lastError()}")
@@ -548,6 +579,7 @@ export unsafe procedure removeTree(self: Path): Err[String]
 
 { Deletes the empty directory at `self`. }
 export unsafe procedure removeDirectory(self: Path): Err[String]
+    try self.noNul()
     if rmdir(self.toString().toCString()) <> 0 then
         return Err("{self}: {lastError()}")
 
@@ -736,6 +768,32 @@ function sampleTree(): Result[Path, String]
 { What a walk gives, as the depth and the relative path of each entry. }
 function walked(self: TreeWalk): Result[List[String], String]
     return for entry in self do "{entry.depth} {entry.relative}"
+
+test "no more than maxBytes is read"
+    let dir := try tempDirectory()
+    defer _ := dir.removeTree()
+    let file := dir.resolve("f.txt")
+    try file.writeText("12345")
+    assert file.readText(maxBytes: Some(5)) = Ok("12345") and file.readBytes(maxBytes: Some(5)) is Ok(_)
+    assert file.readText(maxBytes: Some(4)) = Err("{file}: more than 4 bytes")
+    assert file.readBytes(maxBytes: Some(0)) = Err("{file}: more than 0 bytes")
+    assert path("/dev/zero").readBytes(maxBytes: Some(100_000)) = Err("/dev/zero: more than 100000 bytes")
+
+test "a path with a NUL character is an error, and not the path before it"
+    let dir := try tempDirectory()
+    defer _ := dir.removeTree()
+    let file := dir.resolve("ok.txt")
+    try file.writeText("secret")
+    let cut := path("{file}\0.png")
+    assert cut.readText() = Err("{file}\\0.png: a path can't have a NUL character")
+    assert not cut.isFile() and not path("{dir}\0x").isDirectory()
+    assert cut.writeText("x") is Err(_) and cut.removeFile() is Err(_) and cut.fileInfo() is Err(_)
+    assert cut.copyFile(dir.resolve("b")) is Err(_) and file.copyFile(cut) is Err(_)
+    assert cut.rename(dir.resolve("b")) is Err(_) and file.rename(cut) is Err(_)
+    assert cut.realPath() is Err(_) and cut.owner() is Err(_) and cut.setPermissions(mode: $180) is Err(_)
+    assert cut.makeDirectory() is Err(_) and cut.makeDirectories() is Err(_) and cut.linkTarget() is Err(_)
+    assert dir.resolve("l").makeSymlink("a\0b") is Err(_) and path("{dir}\0x").listDirectory() is Err(_)
+    assert file.readText() = Ok("secret")
 
 test "a walk gives a directory before what is in it, and names in order"
     let root := try sampleTree()

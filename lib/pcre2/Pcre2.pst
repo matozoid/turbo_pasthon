@@ -179,8 +179,8 @@ export unsafe function compile(
     )))
 
 { Runs the regex over `text` from byte `start` with PCRE2's `options`. The match, if
-  there is one. }
-unsafe function run(self: ref Regex, text: String, start: Integer, options: Integer): Option[Match]
+  there is one; an error if PCRE2 gives up. }
+unsafe function run(self: ref Regex, text: String, start: Integer, options: Integer): Result[Option[Match], String]
     assert start >= 0 and start <= text.byteLength(), "find: start is {start}, in {text.byteLength()} bytes"
     let subject := text.toCString()
     let bytes := cast[Ptr[Byte]](subject)
@@ -203,8 +203,9 @@ unsafe function run(self: ref Regex, text: String, start: Integer, options: Inte
         )
         if rc <> JitStackLimit then break
     if rc = NoMatch then
-        return None
-    assert rc > 0, "PCRE2 couldn't finish the match (a limit on backtracking was reached)"
+        return Ok(None)
+    if rc < 0 then
+        return Err(errorMessage(rc))
     let ovector := pcre2GetOvectorPointer(data)
     var groups: List[Option[Group]] := []
     for i := 0 to self.groupCount do
@@ -215,39 +216,40 @@ unsafe function run(self: ref Regex, text: String, start: Integer, options: Inte
         else
             groups.add(Some(Group(start: a, stop: b, text: text.slice(a, b))))
     let whole := groups[0].value()
-    return Some(Match(
+    return Ok(Some(Match(
         start: whole.start,
         stop: whole.stop,
         text: whole.text,
         groups: groups,
         names: self.names,
-    ))
+    )))
 
 { Whether the regex matches all of `text`. A pattern that repeats a repetition, as `(a+)+`, can need more steps for some
-  texts than PCRE2 takes, and then this panics, as `find` and the others do. }
-export function matches(self: ref Regex, text: String): Boolean
-    return self.run(text, 0, options: AnchoredOption or EndAnchored) is Some(_)
+  texts than PCRE2 takes. Then this is an error, "match limit exceeded", as it is for `find` and the others. }
+export function matches(self: ref Regex, text: String): Result[Boolean, String]
+    let found := try self.run(text, 0, options: AnchoredOption or EndAnchored)
+    return Ok(found is Some(_))
 
 { The first match in `text` that starts at byte `start` or after it. `start` must be
   at the start of a character. }
-export function find(self: ref Regex, text: String, start: Integer := 0): Option[Match]
+export function find(self: ref Regex, text: String, start: Integer := 0): Result[Option[Match], String]
     return self.run(text, start, options: 0)
 
 { The matches in `text`, from left to right, none overlapping. An empty match
   doesn't come right where another one, empty, was found. }
-export function findAll(self: ref Regex, text: String): List[Match]
+export function findAll(self: ref Regex, text: String): Result[List[Match], String]
     var all: List[Match] := []
     var at := 0
     var options := 0
     while at <= text.byteLength() do
-        let found := self.run(text, at, options)
+        let found := try self.run(text, at, options)
         if found is Some(m) then
             all.add(m)
             at := m.stop
             options := if m.stop = m.start then NotEmptyAtStart else 0
         else
             break
-    return all
+    return Ok(all)
 
 { Group `n` of the match (0 is the whole match). `None` if it took no part in it, or
   if there is no such group. }
@@ -343,11 +345,11 @@ function replaced(text: String, ms: List[Match], ps: List[Piece]): String
 
 { `text` with its first match replaced by `replacement`, in which `$1` or `${1}` is
   group 1 (`$0` the whole match), `${name}` the group named `name` and `$$` a `$`; a
-  group that took no part in the match is empty. The error is about the replacement: a
-  group the regex doesn't have, or a `$` that is none of those. }
+  group that took no part in the match is empty. It is also an error if the replacement names
+  a group that the regex doesn't have, or has a `$` that is none of those. }
 export function replaceFirst(self: ref Regex, text: String, replacement: String): Result[String, String]
     let ps := try self.pieces(replacement)
-    if self.find(text) is Some(m) then
+    if (try self.find(text)) is Some(m) then
         return Ok(replaced(text, [m], ps))
     return Ok(text)
 
@@ -355,19 +357,19 @@ export function replaceFirst(self: ref Regex, text: String, replacement: String)
   `replaceFirst`. }
 export function replaceAll(self: ref Regex, text: String, replacement: String): Result[String, String]
     let ps := try self.pieces(replacement)
-    return Ok(replaced(text, self.findAll(text), ps))
+    return Ok(replaced(text, try self.findAll(text), ps))
 
 { The parts of `text` between the matches. An empty match splits nothing; a match at
   the start or end gives an empty part there. }
-export function split(self: ref Regex, text: String): List[String]
+export function split(self: ref Regex, text: String): Result[List[String], String]
     var parts: List[String] := []
     var at := 0
-    for m in self.findAll(text) do
+    for m in try self.findAll(text) do
         if m.stop > m.start then
             parts.add(text.slice(at, m.start))
             at := m.stop
     parts.add(text.slice(at))
-    return parts
+    return Ok(parts)
 
 { `self` with each character that has a meaning in a pattern preceded by a `\`, so
   that a pattern made of it matches `self` itself. }
@@ -388,59 +390,65 @@ test "a pattern compiles, or says where it is wrong"
 
 test "matches takes the whole text"
     let re := try compile("[a-z]+[0-9]*")
-    assert re.matches("abc123") and re.matches("x")
-    assert not re.matches("abc123!") and not re.matches("1abc") and not re.matches("")
+    assert (try re.matches("abc123")) and (try re.matches("x"))
+    assert not (try re.matches("abc123!")) and not (try re.matches("1abc")) and not (try re.matches(""))
     let either := try compile("ab|abc")
-    assert either.matches("abc")
+    assert try either.matches("abc")
 
 test "a group that repeats over a long text"
     let re := try compile("^(a|b)*$")
     let long := "ab".repeated(50000)
-    assert re.matches(long) and re.find(long) is Some(_) and not re.matches("{long}c")
+    assert (try re.matches(long)) and (try re.find(long)) is Some(_) and not (try re.matches("{long}c"))
+
+test "a match that takes too many steps is an error"
+    let re := try compile("(a+)+$")
+    let text := "{"a".repeated(40)}!"
+    assert re.find(text) is Err(_) and re.matches(text) is Err(_) and re.findAll(text) is Err(_)
+    assert re.split(text) is Err(_) and re.replaceAll(text, replacement: "") is Err(_)
 
 test "find gives the match and its groups as byte ranges"
     let re := try compile("(\\w+)@(\\w+)(\\.org)?")
-    let m := try re.find("mail: bob@example now")
+    let m := try (try re.find("mail: bob@example now"))
     assert m.start = 6 and m.stop = 17 and m.text = "bob@example"
     assert m.group(1) = Some(Group(start: 6, stop: 9, text: "bob"))
     assert m.groupText(2) = "example"
     assert m.group(3) is None and m.groupText(3) = "" and m.group(4) is None
     assert m.group(0) = Some(Group(start: 6, stop: 17, text: "bob@example"))
-    assert re.find("nothing here") is None
-    assert re.find("a@b c@d", start: 1).value().text = "c@d"
+    assert (try re.find("nothing here")) is None
+    assert (try re.find("a@b c@d", start: 1)).value().text = "c@d"
 
 test "groups are found by name"
     let re := try compile("(?<year>\\d\{4})-(?<month>\\d\\d)(?:-(?<day>\\d\\d))?")
-    let m := try re.find("on 2026-12 we")
+    let m := try (try re.find("on 2026-12 we"))
     assert m.groupText("year") = "2026" and m.groupText("month") = "12"
     assert m.group("day") is None and m.group("nope") is None
     assert m.group("month").value().start = 8
 
 test "UTF-8 is always on: offsets are bytes, a dot is a character"
     let re := try compile("é(.)")
-    let m := try re.find("café€ ok")
+    let m := try (try re.find("café€ ok"))
     assert m.start = 3 and m.stop = 8 and m.groupText(1) = "€"
-    assert compile("^.\{4}$").value().matches("ñañá")
-    assert not compile("\\w+").value().matches("ñu")
-    assert compile("\\w+", [Unicode]).value().matches("ñu")
+    assert try compile("^.\{4}$").value().matches("ñañá")
+    assert not (try compile("\\w+").value().matches("ñu"))
+    assert try compile("\\w+", [Unicode]).value().matches("ñu")
 
 test "flags change how a pattern matches"
-    assert compile("abc", [IgnoreCase]).value().matches("AbC")
-    assert not compile("abc").value().matches("AbC")
-    assert compile("^\\w", [Multiline]).value().findAll("a\nb\nc").length() = 3
-    assert compile("^\\w").value().findAll("a\nb\nc").length() = 1
-    assert compile("a.b", [DotAll]).value().matches("a\nb")
-    assert compile("a b # comment", [Extended]).value().matches("ab")
-    assert compile("a+", [Ungreedy]).value().find("aaa").value().text = "a"
-    assert compile("b", [Anchored]).value().find("ab") is None
+    assert try compile("abc", [IgnoreCase]).value().matches("AbC")
+    assert not (try compile("abc").value().matches("AbC"))
+    assert (try compile("^\\w", [Multiline]).value().findAll("a\nb\nc")).length() = 3
+    assert (try compile("^\\w").value().findAll("a\nb\nc")).length() = 1
+    assert try compile("a.b", [DotAll]).value().matches("a\nb")
+    assert try compile("a b # comment", [Extended]).value().matches("ab")
+    assert (try compile("a+", [Ungreedy]).value().find("aaa")).value().text = "a"
+    assert (try compile("b", [Anchored]).value().find("ab")) is None
 
 test "findAll finds every match, empty ones too"
-    let words := for m in compile("\\w+").value().findAll("one, two three") do m.text
+    let words := for m in (try compile("\\w+").value().findAll("one, two three")) do m.text
     assert words = ["one", "two", "three"]
-    let stars := for m in compile("a*").value().findAll("baaa") do m.text
+    let stars := for m in (try compile("a*").value().findAll("baaa")) do m.text
     assert stars = ["", "aaa", ""]
-    assert compile("x").value().findAll("").length() = 0
-    assert compile("").value().findAll("ab").length() = 3
+    assert (try compile("x").value().findAll("")).length() = 0
+    assert (try compile("").value().findAll("ab")).length() = 3
 
 test "replace and replaceAll use group references"
     let re := try compile("(?<k>\\w+)=(\\w+)")
@@ -456,12 +464,12 @@ test "replace and replaceAll use group references"
 
 test "split cuts at the matches"
     let re := try compile("\\s*,\\s*")
-    assert re.split("a , b,c") = ["a", "b", "c"]
-    assert re.split(",a,") = ["", "a", ""]
-    assert re.split("") = [""]
-    assert compile("x*").value().split("abc") = ["abc"]
+    assert re.split("a , b,c") = Ok(["a", "b", "c"])
+    assert re.split(",a,") = Ok(["", "a", ""])
+    assert re.split("") = Ok([""])
+    assert compile("x*").value().split("abc") = Ok(["abc"])
 
 test "escape makes a pattern that matches the text itself"
     let text := "1+1=2? (yes) [a-z] $5.00 \\ \{x}"
     let re := try compile(text.escape())
-    assert re.matches(text) and not re.matches("1+1=2")
+    assert (try re.matches(text)) and not (try re.matches("1+1=2"))

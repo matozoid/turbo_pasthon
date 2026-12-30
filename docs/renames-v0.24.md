@@ -33,8 +33,15 @@ The compiler names every place, as no old form means something else now.
 | `Net` | `c.readText()` of a connection: one piece of what comes | `c.readPiece()`. For all that comes: `c.readAll()` |
 | `Net` | `c.read(var into, max: n, timeout: 50)`, `c.write(bytes, timeout: 50)` | `timeout: Some(50)`, as the others have it |
 | `Pcre2` | `re.replace(text, replacement: t)`: the first match | `re.replaceFirst(...)` |
+| `Pcre2` | `matches`, `find`, `findAll` and `split` give their value, and panic where PCRE2 gives up | a `Result` (#535): `try re.matches(s)`, `if (try re.find(s)) is Some(m) then` |
 | `Icu` | `locale(tag)`: an `Option` | `Locale.parse(tag)`: a `Result` |
 | `Zlib` | `r.read(count)` of a `GzReader`: a list | `r.read(var into, max: count)`: the number of bytes, 0 at the end. So `copy` takes one |
 | `LibArchive` | `mtime` in seconds, as an `Integer` | an `Instant` |
 | `Display` | `n.formatDuration()` of seconds, negative for unknown | `d.formatDuration()` of a `Duration`. For an unknown time the program writes its own text |
 | `Gtk` | -1 for none in `selected`, `selectedRow`, `selectRow` and `ask` | `None`, and `Some(i)` |
+
+## What does something else (#535)
+
+- **A path with a NUL character** is an `Err` in every routine of `Files`. It was the path up to the NUL.
+- New: `maxBytes` for `readText`, `readBytes`, `readAll` and `readAllBytes` of `Files`, and for `readAll` of `Net`. Use it for what
+  comes from others.

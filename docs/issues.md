@@ -2338,14 +2338,17 @@ std, lib · review · filed 2026-12-27, from the check `wrong-input` of docs/rev
 
 The faults that it found are #536, repaired. What is left asks for a new argument or another promise, so it is for the user:
 
-- **`readAll` of `Net` and `Files`, and `readText`, have no limit.** A server that never stops sending, or `/dev/zero`, fills the memory before the error comes. A `maxBytes: Option[Integer] := None` would do, as `Curl` has. `fetch` of `Curl`
-  has none either; its comment says so.
 - **`readArchive` limits each entry and not all together** (`maxSize`): 400 entries of 1 MB pass a limit of 2 MB. A `maxTotal`, or another meaning for `maxSize`.
 - **A picture has no limit on its pixels**: a PNG of 140 KB of 12000 by 12000 pixels took 1.5 GB in `decodeImage`.
-- **A NUL in a path ends it**: `path("ok.txt\0.png").readText()` reads `ok.txt`, so that a check of the extension can be fooled. The spec says that C stops there; `Files` could give an `Err`.
-- **`Pcre2` panics at PCRE2's own limit on backtracking**, for a pattern like `(a+)+` and a text made for it. Its comment says so. For a pattern of the program's own with text of others an `Err` is better, but then each
-  `find` gives a `Result`.
-  **Decided by the user, 2026-12-30: an `Err`**, for v0.24.
+
+**Done, 2026-12-31, for v0.24, as the user decided on 2026-12-30:**
+
+- `maxBytes` for `readText`, `readBytes`, `readAll` and `readAllBytes` of `Files`, and `readAll` of `Net`. **`fetch` of `Curl` had a limit already**, which this issue overlooked: `maxFileSize` of the `Request`. A server that never stopped was
+  cut off at it. So `fetch` has no second one, and its comment names it.
+- A NUL in a path is an `Err` in all of `Files`. The libraries that give a path to C themselves (`Cairo`, `Gexiv2`, `Gtk`, `LibArchive`, `Sqlite`, `Curl`) don't look for one yet.
+- `matches`, `find`, `findAll` and `split` of `Pcre2` give a `Result`, and `replaceFirst` and `replaceAll` the same `Err`.
+
+The limits for an archive and a picture wait until a program needs them (the user, 2026-12-30).
 
 Doubtful, not looked into: `readWkt` of `Geos` overflows the stack at 200,000 nested collections, probably inside libgeos; a hard link in a tar comes back from `LibArchive` as `Other`, without its target.
 
