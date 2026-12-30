@@ -294,7 +294,7 @@ for the main code. What isn't such a sleep (`wait`, `pause`, a C library) counts
 ended by this, but one with a thread that just waits outside isn't found.
 
 - **When a `Sender` may have gone elsewhere.** A worker's own thread has it first. It gives it away at the earliest when it starts
-  a job or worker, or sends something to another line. If its messages can have a `Sender` in them (`mayHoldSender`, which
+  a job or worker, or sends something to another line. If its messages can have a `Sender` in them (`mayHold`, which
   the compiler answers from the type), it counts as given away from the start.
 - Who sleeps while that changes is woken, and sleeps again with more that could wake it.
 
@@ -549,7 +549,7 @@ a `Receiver`.
 | `sleeps(waker, reason)`, `rouse(thread)` | who sleeps, and who could wake it; the panic `P0015` (built) |
 | `thisThread()`, `doesJob(place)` | this thread, and the job that it does, for a panic (built) |
 | `isMainThread()` | whether this is the main thread, for `Gtk`; in a unit of its own, `MainThread`, as a program that uses `WorkerRuntime` counts as one with threads (built) |
-| `mayHoldSender(example)` | whether a type can have a `Sender` in it (built) |
+| `mayHold(example, part)` | whether a type can have another in it, such as a `Sender` (built) |
 
 What starts and ends a thread (the signal stack, the constants, the leaks, the pool) is in `Emit`, inside
 `startThread`. The lock, the semaphore and the eventfd are plain calls of C in `WorkerSystem.pst` and

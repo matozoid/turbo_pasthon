@@ -14,8 +14,6 @@ unit Layout
 uses Strings, Source, Diagnostics, Ast, Symbols, Resolve, Types, CheckTypes, TypeRules, Typecheck, Paths, X86, Elf
 
 const
-    { The standard units whose types are collections, beside the core units. }
-    CollectionUnits = ["Deques", "PriorityQueues", "SortedMaps"]
     { The most statements and expressions in a routine compiled in place (`small`). }
     export InPlaceMax = 80
     { $9E3779B97F4A7C15, 2^64 divided by the golden ratio, as a 64-bit word. }
@@ -768,10 +766,10 @@ export function descriptorOf(
 
 { The names of the fields of record `t` for a leak report that shows what refers to what: `OneRef`
   or `ManyRefs`, then the text. "" for what it doesn't show: a field without a reference, and the
-  inside of a collection of std. }
+  inside of a record of std, which the program can't change. }
 function slotNames(self: Lay, t: Type): List[String]
     let sym := t.namedSym().value()
-    let inside := sym.isCore or sym.unitName in CollectionUnits
+    let inside := sym.isCore or self.isStd(sym.file)
     return (
         for f in self.fields(t)
         do if inside
@@ -779,11 +777,13 @@ function slotNames(self: Lay, t: Type): List[String]
         or f.ty = stringT() then "" else "{self.refMark(f.ty)}'{sym.name}.{f.name}'"
     )
 
-{ `ManyRefs` if a value of type `t` is or may be a collection, else `OneRef`. }
+{ `ManyRefs` if a value of type `t` is or may be a collection, else `OneRef`. A record of std is one if it keeps one in it,
+  as a `Deque` does. }
 function refMark(self: Lay, t: Type): Char
     if t.isList() or self.env.isMap(t) or self.env.isAnySet(t) then return ManyRefs
     if t is NamedT(n) then
-        if n.sym.unitName in CollectionUnits then return ManyRefs
+        if self.isStd(n.sym.file) and self.kind(t) = "record" then
+            if self.fieldTypes(t).any(u => self.refMark(u) = ManyRefs) then return ManyRefs
         if n.sym.isCore and t.argsOf().any(u => self.refMark(u) = ManyRefs) then return ManyRefs
     return OneRef
 
@@ -2195,20 +2195,20 @@ function findHook(self: Lay, t: Type, var seen: Set[String]): Boolean
         if self.findHook(u, var seen) then return true
     return false
 
-{ Whether a value of type `t`, which is `Sendable`, can have a `Sender` of `Workers` in it. }
-export function holdsSender(self: Lay, t: Type): Boolean
+{ Whether a value of type `t`, which is `Sendable`, can have a value of the type `part` in it, with any type arguments. }
+export function mayHold(self: Lay, t: Type, part: ref Symbol): Boolean
     var seen: Set[String] := []
-    return self.findSender(t, var seen)
+    return self.findPart(t, part, var seen)
 
-function findSender(self: Lay, t: Type, var seen: Set[String]): Boolean
+function findPart(self: Lay, t: Type, part: ref Symbol, var seen: Set[String]): Boolean
     if t.key() in seen then return false
     seen.add(t.key())
-    if t is NamedT(n) and n.sym.name = "Sender" and n.sym.unitName = "Workers" then return true
+    if t is NamedT(n) and n.sym = part then return true
     let inside := case t of
         BuiltinT(b): b.args
         else: if self.kind(t) = "record" then self.fieldTypes(t) else self.env.variants(t)
     for u in inside do
-        if self.findSender(u, var seen) then return true
+        if self.findPart(u, part, var seen) then return true
     return false
 
 { What the names and types in `callee` mean. }

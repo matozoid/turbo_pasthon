@@ -2287,9 +2287,9 @@ The design is sound: the steps go one way, and the tools share one front end. Th
 - **What a `case` label names** is worked out in `labelHead` (`Typecheck.pst`) and `labelHeadOf` (`Layout.pst`). **Done 2026-12-27:** `labelHead` in `TypeRules.pst`.
 - **Names of std in the compiler**: `Deques`, `PriorityQueues` and `SortedMaps` for the report of leaks and `Sender` of `Workers` in `Layout.pst`, and in `Emit.pst` the routines that mean that a program has threads. A new
   one is missed without a word. A directive of `System` could say it, which is a question of language design. The user wants to see a design first (2026-12-27): build nothing before that.
-  **The proposal is on the branch `std-names-531`**, 2026-12-27, not in master: two directives on a record type, `collection` for the leak report and `sender` for the deadlock report. `std` marks its own with them, a program can mark a
-  collection of its own, and the names are gone from `Layout.pst`. Some 20 lines. The routines in `Emit.pst` can stay: they are the runtime's own, which the compiler writes, so it has to know them.
-  The user, 2026-12-30: "these sound like specific solutions for more general problems/features?" So the branch waits.
+  **Done 2026-12-30, without a directive**, as the user asked whether these weren't special cases of something general. The leak report leaves out the fields of every record of std (`isStd`), as the program can't
+  change those, and such a record is a collection if it keeps one in it. And `mayHold(example, part)` of `WorkerRuntime` tells whether one type can be inside another; `Workers` asks it about its own `Sender`.
+  No name of a unit of std is left in `Layout.pst`. The routines in `Emit.pst` stay: they are the runtime's own, which the compiler writes, so it has to know them. Case `build.leak-in-std`.
 - **Documents**: the numbers of lines in docs/ir-design.md are old, docs/spec.md §15.2 names only the ELF file as output, and the comment of `Layout.pst` says that nothing there writes code, but `callFrom` does. **Done 2026-12-27**; the numbers of lines are out.
 - Doubtful: `pst check --target windows` says nothing of a call that has no library on Windows, as the spec says; and `Machine.pst` skips each routine whose name starts with `Worker` for the switch `PST_CALM=faults`.
 
