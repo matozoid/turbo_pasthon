@@ -2870,7 +2870,8 @@ function withVertex(self: Graph, way: Way): Graph
 
 **Details**
 
-- Only the last parameters can have defaults.
+- A parameter with a default can stand before one without. Its default is then only used in a call that names
+  the arguments after it: with `procedure q(a: Integer := 3, b: Integer)`, `q(b: 2)` does, and `q(2)` lacks `b` (`E0512`).
 - Names before one type, `a, b: T`, say that they are *interchangeable*, as in
   `function max[T: Ordered](a, b: T): T`. A call then needs no names for them (§6.4). `var`
   goes for all of them: `procedure swap[T](var a, b: T)`.

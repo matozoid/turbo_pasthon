@@ -2289,6 +2289,7 @@ The design is sound: the steps go one way, and the tools share one front end. Th
   one is missed without a word. A directive of `System` could say it, which is a question of language design. The user wants to see a design first (2026-12-27): build nothing before that.
   **The proposal is on the branch `std-names-531`**, 2026-12-27, not in master: two directives on a record type, `collection` for the leak report and `sender` for the deadlock report. `std` marks its own with them, a program can mark a
   collection of its own, and the names are gone from `Layout.pst`. Some 20 lines. The routines in `Emit.pst` can stay: they are the runtime's own, which the compiler writes, so it has to know them.
+  The user, 2026-12-30: "these sound like specific solutions for more general problems/features?" So the branch waits.
 - **Documents**: the numbers of lines in docs/ir-design.md are old, docs/spec.md §15.2 names only the ELF file as output, and the comment of `Layout.pst` says that nothing there writes code, but `callFrom` does. **Done 2026-12-27**; the numbers of lines are out.
 - Doubtful: `pst check --target windows` says nothing of a call that has no library on Windows, as the spec says; and `Machine.pst` skips each routine whose name starts with `Worker` for the switch `PST_CALM=faults`.
 
@@ -2342,6 +2343,7 @@ The faults that it found are #536, repaired. What is left asks for a new argumen
 - **A NUL in a path ends it**: `path("ok.txt\0.png").readText()` reads `ok.txt`, so that a check of the extension can be fooled. The spec says that C stops there; `Files` could give an `Err`.
 - **`Pcre2` panics at PCRE2's own limit on backtracking**, for a pattern like `(a+)+` and a text made for it. Its comment says so. For a pattern of the program's own with text of others an `Err` is better, but then each
   `find` gives a `Result`.
+  **Decided by the user, 2026-12-30: an `Err`**, for v0.24.
 
 Doubtful, not looked into: `readWkt` of `Geos` overflows the stack at 200,000 nested collections, probably inside libgeos; a hard link in a tar comes back from `LibArchive` as `Other`, without its target.
 
@@ -2376,7 +2378,7 @@ compiler, docs · review · filed 2026-12-27, from the check `spec` of docs/revi
 
 Read: §5.1, §5.2, §6.1 to §6.3, §6.5, §7.8, §9.2, §9.5, §11.1 and §12, with some 165 programs. The five faults of the compiler are #539, repaired but for one, which is below. Five sentences of the SPEC are corrected or added. Left:
 
-- **For the user: "only the last parameters can have defaults" (§6.2) isn't checked.** `procedure q(a: Integer := 3, b: Integer)` compiles, and `q(b: 2)` works. As arguments can have names, I advise to drop the sentence and not to forbid it.
+- **"Only the last parameters can have defaults" (§6.2) is dropped**, by the user, 2026-12-30. It stood in the first draft without a reason, and was never checked. The SPEC says now when such a default is used.
 - **A constant that needs itself through a routine** runs out of stack, `P0013` without its name. `E0312` finds only one that names itself. A state "being made" could give its name, at the cost of a word and a check at the first use.
 - **An outer `defer` runs before an inner destroy hook** when a panic or `halt` ends a routine, and after it on `return`. The SPEC says so now. The other order would need a place in the table for each block.
 - Doubtful: §7.1 doesn't say that in `ar[i] := bump(var i)` the right side is first. And a destroy hook that guards itself with `calm` still ends the program if it runs because of a panic, which follows from §9.5 but can surprise.
@@ -2392,6 +2394,12 @@ The fixes that made a wrong program are #541. Left, by value:
 - Not looked at: the messages for units and `uses` (`E0110`, `E0127`), directives, `external`, resource records and `calm`.
 
 No more work on automatic fixes before 1.0 (the user, 2026-12-30): there are no users outside. A fix that is wrong goes out, and isn't made better.
+
+### #542 `Sqlite` takes plain values, as `Postgres` does
+
+lib · filed 2026-12-30, decided by the user
+
+`[SqlInteger(42), SqlText("x")]` becomes `[42, "x"]`, for v0.24, with a line in the migration notes.
 
 ## Closed
 
