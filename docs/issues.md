@@ -2495,11 +2495,50 @@ What it does to this issue (Claude's reading, not decided):
 - So the question of the study is what that costs to write and read, in how many places of the programs in `~/dev`, and whether a short mark makes it bearable. If it doesn't, the exception must be one that can be said in one sentence.
 - Assigning to a parameter that is a `ref`, which does nothing for the caller, is hidden as well, and should be an error whatever is chosen.
 
-**Under discussion, nothing decided** (the user, 2026-12-31: "i didn't decide, i asked for discussion"). Where the user leans, from answers to questions by Claude:
+**Under discussion, nothing decided** (the user, 2026-12-31: "i didn't decide, i asked for discussion"). What the user said that day:
 
-- The code shows everywhere that it reaches through a `ref`, also before a dot, with the word `deref` and not a sign such as `p^`: "because we do not want our code to look like `*(*#@^%@^#%(*^!(*%#`".
-- Assigning to a parameter that is a `ref` could be an error.
+- They look for "a balance between being explicit, avoiding line noise characters, and being readable", and "it has to be somewhat obvious for AI". No sign such as `p^`.
+- **Not every step has to be visible**: "Nothing hidden" is a rule of Claude's for a language in which an AI makes few mistakes, and no goal in itself. So the reading above, `deref` before a dot too, is off.
 - Whether a pointer of C gets another word: later.
+
+**Second proposal, by Claude, 2026-12-31, written down at the user's request, not decided.** The measure is where a hidden step leads to a mistake that nobody sees.
+
+1. **What looks inside goes through the `ref`; what needs the whole value gets `deref`.** Looking inside is: a dot, an index, `for`, `in`, `is` and `case`. Oberon has this for the dot and the index.
+2. **For the whole value `deref` stays**: to compute, compare, write, pass, store and replace it.
+3. **Assigning to a parameter that is a `ref` is an error**, unless it is a `var` parameter. The message names `deref(p) := ...`, for the shared value, and `var at := p`, for a variable of one's own.
+4. **Each error for a `ref` where a value has to be names the line with `deref`.**
+
+**Every place where a `ref` can stand**, each tried on 2026-12-31 with a program of its own (v0.24-1). `p: ref P`, `r: ref List`, `m: ref Map`, `i: ref Integer`, `b: ref Boolean`, `o: ref Option`:
+
+| Place | Now | Proposal |
+|---|---|---|
+| `p.n`, `p.n := 1`, `p.shown()`, `p.up()`, `r.add(4)`, `u.name` of a union, `d.value` | goes through | the same |
+| `r[1]`, `r[1] := 5`, `inc(var r[1])`, `m["a"]`, `rows[0].n := 4`, also of a type with `elementAt` | `E0311`, `E0300` | goes through |
+| `for x in r`, `for k, v in m`, `for c in text`, the `for` expression | `E0350` | goes through. The loop goes over what is there at its start, as always (§4.14), also if the body changes `r` |
+| `2 in r`, `"a" in m` | `E0305` | goes through |
+| `o is Some(n)`, `case o of`, `case k of` of an enum, `case i of` of a number | `E0603`, `E0602`, `E0300` | goes through. `n` is a copy |
+| `o is Some(var n)` | `E0603` | `E0609`, as now for a union behind a `ref`: other code may put something else there while `n` is known |
+| `i + 1`, `-i`, `i < 6`, `not b`, `p + q`, `if b`, `while b`, `assert b`, `0 to i`, `xs[i]` | `E0305`, `E0300` | `deref` |
+| `"{i}"`, `writeln(i)` | `E0421`, `E0700` | `deref` |
+| `takes(p)`, `change(var p)`, `inc(var i)`, `xs.append(r)`, `join(separator: t)` | `E0300`, `E0511`, `E0700` | `deref`. `p.takes()` is right already |
+| `let q: P := p`, `Q(child: p)`, `return p` for a `P`, `[p]` for a `List[P]`, `Some(p)` for an `Option[P]` | `E0300` | `deref`, which makes the copy visible |
+| `if c then p else P(n: 1)`, `[p, P(n: 1)]` | `E0802`, `E0300` | `deref` |
+| `try e`, `f()`, `Real(i)`, `Integer(k)` | `E0505`, `E0307`, `E0300` | `deref` |
+| `i := 6`, `i := i + 1`, `p := P(n: 9)` | `E0300`, `E0305` | the error names `deref(i) := ...` |
+| `p := p2`, `p := new(...)` of a `var` of one's own, or of a `var` parameter | refers to another | the same |
+| **`p := new(...)` of a parameter without `var`** | **right, and does nothing for the caller** | **an error** |
+| `H(child: p)`, `[p, p2]`, `Some(p)`, `same(p)`, `for x in ps` of a list of refs, `ps.any(x => x.n > 1)` | the `ref` itself | the same |
+| `p = p2` | whether both refer to one value | the same; see below |
+| `rr.n` of a `ref ref P` | `E0320` | the same: one step at a time |
+
+**Bad messages now**, whatever is chosen: `case o of` says that an `else` is missing, `o is Some(n)` that it isn't a union, `"{i}"` that `System` has no `toString`, `sm["x"].add(1)` to write `sm.elementAt("x")`, which can't be changed.
+
+**What stays to be thought about:**
+
+- **`p = p2` compares the references, without a word**, where `=` of two records compares their fields. It is right for links (`while at <> last`), and as in Java, but it is the one place left where an AI can mean the other without an error.
+- `if b` and `i + 1` get a `deref`, `case i of` doesn't. The rule "looks inside" is thin for a `case` over a number. It hardly comes up: a search of our code and six programs in `~/dev` found two parameters that are a `ref` to a single number (`examples/vault/Backup.pst`), and none to a `Boolean`, `Real` or `Char`.
+- `iter(self: ref T)` or `contains(self: ref T, ...)` of one's own comes before going through.
+- Not tried: what goes to another thread, `Weak`, `calm`, and a type parameter that is a `ref` where its bound asks for what the value has.
 
 **To think about, from the start and not from that proposal:**
 
