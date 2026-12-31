@@ -2495,7 +2495,7 @@ What it does to this issue (Claude's reading, not decided):
 - So the question of the study is what that costs to write and read, in how many places of the programs in `~/dev`, and whether a short mark makes it bearable. If it doesn't, the exception must be one that can be said in one sentence.
 - Assigning to a parameter that is a `ref`, which does nothing for the caller, is hidden as well, and should be an error whatever is chosen.
 
-**Under discussion, nothing decided** (the user, 2026-12-31: "i didn't decide, i asked for discussion"). What the user said that day:
+**Decided by the user, 2026-12-31: the five points are built for v0.24** ("yes, build all five after the try work"): the four of the second proposal below, and `sameRef`. What they said before that:
 
 - They look for "a balance between being explicit, avoiding line noise characters, and being readable", and "it has to be somewhat obvious for AI". No sign such as `p^`.
 - **Not every step has to be visible**: "Nothing hidden" is a rule of Claude's for a language in which an AI makes few mistakes, and no goal in itself. So the reading above, `deref` before a dot too, is off.
