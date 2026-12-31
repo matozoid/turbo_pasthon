@@ -836,7 +836,9 @@ Not a `let` for each step only to make lines short.
   `pst run tools/Reflect.pst -- --pst PST Orders.pst`, with `PST` the path of `pst` and the `tools` of the Pasthon checkout, writes
   `OrdersReflect.pst` beside it; run it again after a change of the types. The program has
   `uses JsonCodec, Orders, OrdersReflect`, and then `try decode[List[Purchase]](text)` and
-  `encode(purchase)`. A field that may be missing is an `Option`. Each record in it needs its own `reflect[T]()` too.
+  `encode(purchase)`. Its error is a `DecodeError`, with all wrong values and their places; in a function whose errors
+  are texts write `try decode[List[Purchase]](text).message()`, with `uses Reflect`. Do you read the answer of a service?
+  Then add `skipUnknown: true`, or a field that it gets later breaks your program. A field that may be missing is an `Option`. Each record in it needs its own `reflect[T]()` too.
 - Is the form not known, or are only some keys of interest? Then `uses Json`: `try JsonValue.parse(text)`
   gives a `JsonValue`. To take values out, write no helpers of your own; what isn't there gives `None` or nothing:
 

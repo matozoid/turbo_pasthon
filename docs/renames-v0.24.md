@@ -71,6 +71,17 @@ The compiler names every place, as no old form means something else now.
 | `Rsvg` | `s.drawDrawing(d, ..., rgb: Some(c), alpha: a)` | `s.beginGroup()`, `s.drawDrawing(d, ...)`, `s.endGroupAsMask(c, alpha: a)` (#551). Without `rgb`, `alpha` did nothing. New: `d.setStylesheet(css)`, for more than one colour |
 | `Gtk` | -1 for none in `selected`, `selectedRow`, `selectRow` and `ask` | `None`, and `Some(i)` |
 
+## Reading into records (#490)
+
+`JsonCodec::decode`, `XmlCodec::decode`, `PostgresCodec::decode` and `ofValue` give a `DecodeError`, with all wrong values, where they gave a `String`. The compiler names every place but the last two of these.
+
+- Run `tools/Reflect` again for each unit with a `reflection()`.
+- `try decode[T](text)` in a function whose errors are texts: `try decode[T](text).message()`, with `uses Reflect`. Where `e` was used as a text: `"{e}"`.
+- A `decode` of your own: `Result[T, DecodeError]` in place of `Result[T, String]`. `Err(from.failure("..."))` stays. `from.required(x, name: "n")` is gone: see the `Collector` in `std/Reflect.pst`, or let `tools/Reflect` write it.
+- A `Decoder` of your own: its reads give a `DecodeError`, `failure` too (`wrongValue(message)`), and it needs `level` and `goPast`. A text that is broken is `Unreadable(message: "...")`.
+- A field that is given twice is wrong. The last one counted before, silently. In XML that goes for an element that comes twice where the record has no list.
+- The texts are others: `items[2].price: expected a number, found a text`. Look for a program or a test that compares them.
+
 ## What does something else (#535)
 
 - **A path with a NUL character** is an `Err` in every routine of `Files`. It was the path up to the NUL.

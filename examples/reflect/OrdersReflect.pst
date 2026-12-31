@@ -6,7 +6,7 @@ unit OrdersReflect
 uses Reflect, Orders
 
 { The decoder of `Purchase`. }
-export function decode[D: Decoder](from: D): Result[Orders::Purchase, String]
+export function decode[D: Decoder](from: D): Result[Orders::Purchase, DecodeError]
     let keys := [
         from.fieldKey("id", [Reflect::Tag(format: "xml", kind: "attribute", value: "")]),
         from.fieldKey("maxZoom", [Reflect::Tag(format: "json", kind: "key", value: "max_zoom")]),
@@ -26,42 +26,61 @@ export function decode[D: Decoder](from: D): Result[Orders::Purchase, String]
     var fieldDelivery: Option[Orders::Delivery] := None
     var fieldPaid: Option[Boolean] := None
     try from.beginRecord("Purchase")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldId := Some(try Integer.decode(from))
+                    fieldId := try wrong.field(from, key: k, before: fieldId, value: Integer.decode(from))
                 else if k = keys[1] then
-                    fieldMaxZoom := Some(try Integer.decode(from))
+                    fieldMaxZoom := try wrong.field(from, key: k, before: fieldMaxZoom, value: Integer.decode(from))
                 else if k = keys[2] then
                     if from.repeatsLists() then
-                        var items := fieldItems.getOr([])
-                        items.add(try Orders::Item.decode(from))
-                        fieldItems := Some(items)
+                        try wrong.item(from, key: k, items: var fieldItems, value: Orders::Item.decode(from))
                     else
-                        fieldItems := Some(try List[Orders::Item].decode(from))
+                        fieldItems := try wrong.field(
+                            from,
+                            key: k,
+                            before: fieldItems,
+                            value: List[Orders::Item].decode(from),
+                        )
                 else if k = keys[3] then
-                    fieldNote := Some(try Option[String].decode(from))
+                    fieldNote := try wrong.field(from, key: k, before: fieldNote, value: Option[String].decode(from))
                 else if k = keys[4] then
-                    fieldColor := Some(try Orders::Color.decode(from))
+                    fieldColor := try wrong.field(from, key: k, before: fieldColor, value: Orders::Color.decode(from))
                 else if k = keys[5] then
-                    fieldPrices := Some(try Map[String, Real].decode(from))
+                    fieldPrices := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldPrices,
+                        value: Map[String, Real].decode(from),
+                    )
                 else if k = keys[6] then
-                    fieldDelivery := Some(try Orders::Delivery.decode(from))
+                    fieldDelivery := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldDelivery,
+                        value: Orders::Delivery.decode(from),
+                    )
                 else if k = keys[7] then
-                    fieldPaid := Some(try Boolean.decode(from))
+                    fieldPaid := try wrong.field(from, key: k, before: fieldPaid, value: Boolean.decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldId, key: keys[0])
+    wrong.needs(fieldColor, key: keys[4])
+    wrong.needs(fieldPrices, key: keys[5])
+    wrong.needs(fieldDelivery, key: keys[6])
+    try wrong.done()
     return Ok(Orders::Purchase(
-        id: try from.required(fieldId, name: "id"),
+        id: fieldId.value(),
         maxZoom: fieldMaxZoom.getOr(3),
         items: fieldItems.getOr([]),
         note: fieldNote.getOr(None),
-        color: try from.required(fieldColor, name: "color"),
-        prices: try from.required(fieldPrices, name: "prices"),
-        delivery: try from.required(fieldDelivery, name: "delivery"),
+        color: fieldColor.value(),
+        prices: fieldPrices.value(),
+        delivery: fieldDelivery.value(),
         paid: fieldPaid.getOr(false),
     ))
 
@@ -88,24 +107,27 @@ export procedure encode[E: Encoder](self: Orders::Purchase, into: E)
     into.endRecord()
 
 { The decoder of `Item`. }
-export function decode[D: Decoder](from: D): Result[Orders::Item, String]
+export function decode[D: Decoder](from: D): Result[Orders::Item, DecodeError]
     let keys := [from.fieldKey("name", []), from.fieldKey("count", [Reflect::Tag(format: "xml", kind: "attribute", value: "")])]
     var fieldName: Option[String] := None
     var fieldCount: Option[Integer] := None
     try from.beginRecord("Item")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldName := Some(try String.decode(from))
+                    fieldName := try wrong.field(from, key: k, before: fieldName, value: String.decode(from))
                 else if k = keys[1] then
-                    fieldCount := Some(try Integer.decode(from))
+                    fieldCount := try wrong.field(from, key: k, before: fieldCount, value: Integer.decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldName, key: keys[0])
+    try wrong.done()
     return Ok(Orders::Item(
-        name: try from.required(fieldName, name: "name"),
+        name: fieldName.value(),
         count: fieldCount.getOr(1),
     ))
 
@@ -119,7 +141,7 @@ export procedure encode[E: Encoder](self: Orders::Item, into: E)
     into.endRecord()
 
 { The decoder of `Color`: its member's name. }
-export function decode[D: Decoder](from: D): Result[Orders::Color, String]
+export function decode[D: Decoder](from: D): Result[Orders::Color, DecodeError]
     let s := try from.readString()
     case s of
         "Red":
@@ -139,23 +161,25 @@ export procedure encode[E: Encoder](self: Orders::Color, into: E)
     into.writeString(name)
 
 { The decoder of `Delivery`: a record with one field, its variant's name. }
-export function decode[D: Decoder](from: D): Result[Orders::Delivery, String]
+export function decode[D: Decoder](from: D): Result[Orders::Delivery, DecodeError]
     try from.beginRecord("Delivery")
+    var wrong := collector(from)
     let name := try from.nextField()
     var x: Option[Orders::Delivery] := None
     if name = Some("Pickup") then
-        let y: Orders::Delivery := try Orders::Pickup.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Pickup", before: None, value: Orders::Pickup.decode(from))
+        if read is Some(y) then x := Some(y)
     else if name = Some("Post") then
-        let y: Orders::Delivery := try Orders::Post.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Post", before: None, value: Orders::Post.decode(from))
+        if read is Some(y) then x := Some(y)
     else if name = Some("Undecided") then
-        let y: Orders::Delivery := try Orders::Undecided.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Undecided", before: None, value: Orders::Undecided.decode(from))
+        if read is Some(y) then x := Some(y)
     else
         return Err(from.failure("expected a variant of Delivery"))
     if (try from.nextField()) is Some(_) then
         return Err(from.failure("more than one variant of Delivery"))
+    try wrong.done()
     return Ok(x.value())
 
 export procedure encode[E: Encoder](self: Orders::Delivery, into: E)
@@ -173,27 +197,27 @@ export procedure encode[E: Encoder](self: Orders::Delivery, into: E)
     into.endRecord()
 
 { The decoder of `Page`. }
-export function decode[D: Decoder, T: Decodable](from: D): Result[Orders::Page[T], String]
+export function decode[D: Decoder, T: Decodable](from: D): Result[Orders::Page[T], DecodeError]
     let keys := [from.fieldKey("items", []), from.fieldKey("next", [])]
     var fieldItems: Option[List[T]] := None
     var fieldNext: Option[Option[String]] := None
     try from.beginRecord("Page")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
                     if from.repeatsLists() then
-                        var items := fieldItems.getOr([])
-                        items.add(try T.decode(from))
-                        fieldItems := Some(items)
+                        try wrong.item(from, key: k, items: var fieldItems, value: T.decode(from))
                     else
-                        fieldItems := Some(try List[T].decode(from))
+                        fieldItems := try wrong.field(from, key: k, before: fieldItems, value: List[T].decode(from))
                 else if k = keys[1] then
-                    fieldNext := Some(try Option[String].decode(from))
+                    fieldNext := try wrong.field(from, key: k, before: fieldNext, value: Option[String].decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    try wrong.done()
     return Ok(Orders::Page[T](
         items: fieldItems.getOr([]),
         next: fieldNext.getOr(None),
@@ -210,21 +234,24 @@ export procedure encode[E: Encoder, T: Encodable](self: Orders::Page[T], into: E
     into.endRecord()
 
 { The decoder of `Pickup`. }
-export function decode[D: Decoder](from: D): Result[Orders::Pickup, String]
+export function decode[D: Decoder](from: D): Result[Orders::Pickup, DecodeError]
     let keys := [from.fieldKey("store", [])]
     var fieldStore: Option[String] := None
     try from.beginRecord("Pickup")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldStore := Some(try String.decode(from))
+                    fieldStore := try wrong.field(from, key: k, before: fieldStore, value: String.decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldStore, key: keys[0])
+    try wrong.done()
     return Ok(Orders::Pickup(
-        store: try from.required(fieldStore, name: "store"),
+        store: fieldStore.value(),
     ))
 
 { The encoder of `Pickup`; a field that is `None` is left out. }
@@ -235,21 +262,23 @@ export procedure encode[E: Encoder](self: Orders::Pickup, into: E)
     into.endRecord()
 
 { The decoder of `Post`: what it holds. }
-export function decode[D: Decoder](from: D): Result[Orders::Post, String]
+export function decode[D: Decoder](from: D): Result[Orders::Post, DecodeError]
     return Ok(Orders::Post(try String.decode(from)))
 
 export procedure encode[E: Encoder](self: Orders::Post, into: E)
     self.value.encode(into)
 
 { The decoder of `Undecided`. }
-export function decode[D: Decoder](from: D): Result[Orders::Undecided, String]
+export function decode[D: Decoder](from: D): Result[Orders::Undecided, DecodeError]
     try from.beginRecord("Undecided")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
-                try from.unknownField(k)
+                try wrong.unknown(from, key: k)
             None:
                 break
+    try wrong.done()
     return Ok(Orders::Undecided)
 
 { The encoder of `Undecided`; a field that is `None` is left out. }
@@ -398,19 +427,19 @@ export function invoke(name: String, args: List[ReflectValue]): Result[ReflectVa
         "restock":
             if args.length() <> 3 then
                 return Err("'restock' takes 3 arguments, not {args.length()}")
-            let a0 := try ofValue[Orders::Purchase](args[0])
-            let a1 := try ofValue[String](args[1])
-            let a2 := try ofValue[Integer](args[2])
+            let a0 := try ofValue[Orders::Purchase](args[0]).message()
+            let a1 := try ofValue[String](args[1]).message()
+            let a2 := try ofValue[Integer](args[2]).message()
             return Ok(a0.restock(name: a1, count: a2).toValue())
         "total":
             if args.length() <> 1 then
                 return Err("'total' takes 1 arguments, not {args.length()}")
-            let a0 := try ofValue[Orders::Purchase](args[0])
+            let a0 := try ofValue[Orders::Purchase](args[0]).message()
             return Ok(a0.total().toValue())
         "check":
             if args.length() <> 1 then
                 return Err("'check' takes 1 arguments, not {args.length()}")
-            let a0 := try ofValue[Orders::Purchase](args[0])
+            let a0 := try ofValue[Orders::Purchase](args[0]).message()
             try a0.check()
             return Ok(ReflectNone)
         else:

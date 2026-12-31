@@ -1866,23 +1866,6 @@ code is for. Beside it, in constants of their own, the former keywords (`this`, 
 keywords only where a declaration starts. For tools that aren't Pasthon programs (an editor's highlighting, a tree-sitter
 grammar), the same list from `pst query`, such as `pst query keywords`.
 
-### #490 `JsonCodec`: an error names its field, and all errors come at once
-
-library · request · medium priority · filed 2026-12-26, from #56
-
-`decode[NewPurchase]` of `{"item":1,"count":"x"}` gives `expected '"' at offset 8`. A missing field is named (`the field 'count' is
-missing at offset 14`), a wrong type isn't, and only the first error is given. The client of an API needs to know which field is wrong,
-and a form shows an error beside each field.
-
-Asked:
-
-- The path of the field in each error of a type or a codec of one's own: `items[2].price: 'x' is no amount`.
-- A way to get all errors of a text as a list of path and message, so that a service can answer 400 with them. An error of the syntax
-  still ends the reading.
-- No cost for a text that is right: the path is only made when something is wrong. (Not the places of values, which #412 declined.)
-- Codecs for `Decimal`, `Instant` and `LocalDate`, so that not each program has its own `Amount` and `Day`, as Ledger and the trial
-  have. To decide with it: a `Decimal` as a JSON text or a number.
-
 ### #496 A program with a window on Windows: no console, a manifest, an icon
 
 tooling · request · medium priority · filed 2026-12-26, from #57; needed by widgetlink's display server for Windows (its issue 099)
@@ -2486,7 +2469,39 @@ function long(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbb, ccccccccccccccccccc
 
 The condition has to be so long that it is broken over lines. In a file with a doc comment that has a `\{` in it, the message also blames that comment, which has nothing to do with it.
 
+### #556 Codecs for `Decimal`, `Instant` and `LocalDate`
+
+library · request · medium priority · filed 2026-12-31, from #490
+
+`tools/Reflect` writes a codec for a record only if its fields have one, and these three don't. So each program has its own `Amount` and `Day`, as Ledger and the trial service. To decide with it: a `Decimal` as a JSON text or a number.
+
 ## Closed
+
+### #490 `JsonCodec`: an error names its field, and all errors come at once
+
+library · request · medium priority · filed 2026-12-26, from #56, built 2026-12-31
+
+`decode[NewPurchase]` of `{"item":1,"count":"x"}` gives `expected '"' at offset 8`. A missing field is named (`the field 'count' is
+missing at offset 14`), a wrong type isn't, and only the first error is given. The client of an API needs to know which field is wrong,
+and a form shows an error beside each field.
+
+Asked:
+
+- The path of the field in each error of a type or a codec of one's own: `items[2].price: 'x' is no amount`.
+- A way to get all errors of a text as a list of path and message, so that a service can answer 400 with them. An error of the syntax
+  still ends the reading.
+- No cost for a text that is right: the path is only made when something is wrong. (Not the places of values, which #412 declined.)
+- Codecs for `Decimal`, `Instant` and `LocalDate`, so that not each program has its own `Amount` and `Day`, as Ledger and the trial
+  have. To decide with it: a `Decimal` as a JSON text or a number.
+
+**Built 2026-12-31**, for v0.24, asked again by pasthon_petstore for its web library. Decided by the user: one `decode`, with a `DecodeError` in place of the `String` (proposed by Claude), and a field that the record doesn't have stays wrong unless the caller says `skipUnknown`.
+
+- `DecodeError = Unreadable | WrongValues`: a broken text (400 for a service) or a list of wrong values (422), each with its path as data. It goes for every `Decoder`: JSON, XML, rows of Postgres, `ReflectValue`.
+- The reader goes on after a wrong value: `goPast` moves past it. If that fails the text is broken, which so goes before wrong values. An object that was read to its end isn't read again, so a deep text costs no more. At most 100 wrong values.
+- A field that is given twice is wrong too; the last one counted before, silently.
+- A right text is read about 12% slower (20,000 records, ten times: 1.90 s, was 1.69 s), for the place of each value and the check for a second one. The paths are only made for wrong values.
+- `-01`, `01` and `+1` are no JSON; `JsonCodec` read them as numbers. 300,000 damaged texts of JSON and XML gave no panic, and `Unreadable` where `Json` can't read the text either, but for a lone surrogate, which no `String` can hold.
+- The codecs for `Decimal`, `Instant` and `LocalDate` are #556.
 
 ### #554 The memory of a program with a worker grows with each message, though a debug build reports no leak
 

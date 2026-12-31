@@ -6350,12 +6350,23 @@ let purchase := try JsonCodec::decode[Purchase](text)
 let all := try JsonCodec::decode[List[Purchase]](answer)
 ```
 
+What goes wrong is a `DecodeError`, which has **all** the wrong values:
+
+```pascal
+case JsonCodec::decode[Purchase](text) of
+    Ok(purchase): save(purchase)
+    Err(Unreadable(message)): refuse(400, message)        { no JSON: `expected ',' at offset 22` }
+    Err(WrongValues(wrong)):                              { JSON, but not a purchase }
+        for w in wrong do writeln("{w}")                  { `items[2].price: expected a number, found a text` }
+```
+
 - What is reflected is marked in a procedure `reflection()` that nothing calls: `reflect[T]()`
   for a type (a generic one with any argument, `reflect[Page[String]]()`), `reflect(routine)`
   for a routine, and what a format says of a field, such as `jsonKey`. The field is read in a
   lambda, so that the compiler checks it. The fields of the types have to be exported.
 - A type that can be read is `Decodable`: it has a maker (§8.2)
-  `decode[D: Decoder](from: D): Result[T, String]`. One that can be written is `Encodable`, with
+  `decode[D: Decoder](from: D): Result[T, DecodeError]`. One of your own says that a value is wrong with
+  `Err(from.failure("'{text}' is no date"))`. One that can be written is `Encodable`, with
   `encode[E: Encoder](self: T, into: E)`. `Reflect` has both for `String`, `Integer`, `Real` and
   `Boolean`, and for `List[T]`, `Option[T]` and `Map[String, T]` if `T` has them. `tools/Reflect`
   writes both for each record, distinct type, enum and union that is marked; a generic one has
@@ -6363,11 +6374,20 @@ let all := try JsonCodec::decode[List[Purchase]](answer)
   writes neither for it, and the unit has its `encode` too.
 - The tool also writes `types()`, `routines()` and `invoke(name, args)`. With `--check` it only says
   whether the file is out of date.
-- A field that is missing in the data gets its default, `None` or `[]`, or else it is an error
-  with its name. A field that is `None` is left out.
+- These are wrong: a value of another type, a field that is missing, a field that is given twice, and
+  one that the record doesn't have. A field may be missing if it has a default, or is an `Option` (`None`) or
+  a `List` (`[]`). With `skipUnknown: true` a field that the record doesn't have is passed over: use that for the
+  answers of a service, which may get more fields later. A field that is `None` is left out when it is written.
+- A `WrongValue` has a `message` and a `path`, a list of the keys of fields and the places of items from 0:
+  `["items", 2, "price"]`. `path.pathText()` is `items[2].price`. After 100 wrong values the reading stops.
+  A text that is broken anywhere is `Unreadable`, also if a value before that is wrong.
+- `"{e}"` has a line for each wrong value, and `.message()` makes the error a text for `try`, where errors are
+  texts: `try decode[Purchase](text).message()`.
 - `Decoder` and `Encoder` are the traits for a format, which its reader and its writer have.
-  `required` gives the value of a field that has to be there, and `Tag`, `keyFor` and `hasTag` read
-  what is said of a field.
+  `Tag`, `keyFor` and `hasTag` read what is said of a field. A `Decoder` gives an error by `failure` if the value is
+  wrong, and `Unreadable` if the text is broken. After a wrong value `goPast(level)` is called: it leaves the records and
+  lists that were entered since the reader was at `level`, and moves past the value. The generated codecs gather what
+  is wrong in a `Collector`, and a `decode` of a record that you write yourself can do that too.
 - A value whose type is only known when the program runs is a `ReflectValue`: `ReflectNone`,
   `ReflectBoolean`, `ReflectInteger`, `ReflectReal`, `ReflectString`, `ReflectList`,
   `ReflectRecord` or `ReflectVariant`. It is one more format: `x.toValue()` and
@@ -6505,8 +6525,8 @@ writeln(v.field("user").field("name").string().getOr("nobody"))
   - A record is an object, `None` is `null` or left out, an enum member its name, and a union
     an object with the name of the variant as its one key. `jsonKey[R, F](field, key)` gives a
     field another key.
-  - A key that the record doesn't have is an error, unless `skipUnknown` is true, as the
-    answers of a web service need.
+  - What is wrong is a `DecodeError` (`Reflect`, §14), with all wrong values. A key that the record doesn't have is
+    one of them, unless `skipUnknown` is true, as the answers of a web service need.
 
 **`xml`**: `Xml` has XML 1.0 with namespaces, as a tree or one thing at a time, and `XmlCodec`
 reads it into your own types.
@@ -6709,7 +6729,7 @@ for row in try db.query("select name, year from song where year < $1", [1970]) d
   worker that is asked to stop stops its statement on the server too, and gets an error.
 - There is no `COPY`, and no pool: each worker opens its own connection.
 - `decode[Song](rows)` of `PostgresCodec` makes records of rows, by the codecs of `tools/Reflect`
-  (§14). `sqlName(field, name)` names the column of a field that is called otherwise.
+  (§14). The path of a wrong value begins with the place of its row, from 0: `[2].name`. `sqlName(field, name)` names the column of a field that is called otherwise.
 
 **`pcre2`**: `Pcre2` has regular expressions, on PCRE2 (`libpcre2-8.so.0`), always in UTF-8.
 

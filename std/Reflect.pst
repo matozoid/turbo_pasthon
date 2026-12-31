@@ -10,6 +10,7 @@ unit Reflect
 
   A format implements `Decoder` on its reader and `Encoder` on its writer, both held as a
   `ref`; values go from the reader straight into records, without a tree in between.
+  Reading goes on after a wrong value, so a `DecodeError` has all of them, each with its place.
   `ReflectValue` is one more format (`toValue`, `ofValue`), for what is only known when the
   program runs: a call by name, a property editor. }
 
@@ -23,35 +24,60 @@ type
         export kind: String
         export value: String := ""
 
+    { Why something can't be read: the text itself is broken, or it holds wrong values. As a text it
+      has a line for each. }
+    export DecodeError = Unreadable | WrongValues
+    { The text doesn't follow the rules of its format, as one with a missing brace. Nothing in it is read. }
+    export Unreadable = record
+        export message: String
+    { The text is right, but these values aren't what the type asks for: at most 100, in the order in which they were found. }
+    export WrongValues = distinct List[WrongValue]
+    export WrongValue = record
+        { The way to the value: the key of a field or an entry, the place of an item from 0. Empty for the whole. }
+        export path: List[PathStep]
+        export message: String
+    export PathStep = String | Integer
+
+    { What was wrong so far in the record, map or list that is being read. The generated codecs use it. }
+    export Collector = record
+        level: Integer
+        found: List[WrongValue]
+
     { What a format's reader does for the generated codecs. Each read takes the value at
-      the reader's place and moves past it. }
+      the reader's place and moves past it. A value of another kind, or an unknown field, is an error by
+      `failure`, after which `goPast` is called; a text that is broken is an `Unreadable`, which ends the reading. }
     export Decoder = trait
-        function readString(self): Result[String, String]
-        function readInteger(self): Result[Integer, String]
-        function readReal(self): Result[Real, String]
-        function readBoolean(self): Result[Boolean, String]
+        function readString(self): Result[String, DecodeError]
+        function readInteger(self): Result[Integer, DecodeError]
+        function readReal(self): Result[Real, DecodeError]
+        function readBoolean(self): Result[Boolean, DecodeError]
         { Whether the value here is a null (JSON's `null`). }
         function isNull(self): Boolean
-        procedure readNull(self): Err[String]
+        procedure readNull(self): Err[DecodeError]
         { Enters the record (or map) here, of type `name`. }
-        procedure beginRecord(self, name: String): Err[String]
+        procedure beginRecord(self, name: String): Err[DecodeError]
         { The key of the record's next field, whose value is then here; `None` after the
           last, leaving the record. }
-        function nextField(self): Result[Option[String], String]
-        procedure beginList(self): Err[String]
+        function nextField(self): Result[Option[String], DecodeError]
+        procedure beginList(self): Err[DecodeError]
         { Whether there is one more item, which is then here; `false` leaves the list. }
-        function nextItem(self): Result[Boolean, String]
+        function nextItem(self): Result[Boolean, DecodeError]
         { Moves past the value here, whatever it is. }
-        procedure skip(self): Err[String]
+        procedure skip(self): Err[DecodeError]
         { What to do with a field no record field has: skip it, or fail. }
-        procedure unknownField(self, key: String): Err[String]
+        procedure unknownField(self, key: String): Err[DecodeError]
         { The key the format has for field `name` with tags `tags`. }
         function fieldKey(self, name: String, tags: List[Tag]): String
         { Whether a list field comes as one field per item (XML's repeated elements)
           instead of one field holding a list. }
         function repeatsLists(self): Boolean
-        { `message` with where the reader is. }
-        function failure(self, message: String): String
+        { The error that the value here is wrong. }
+        function failure(self, message: String): DecodeError
+        { In how many records and lists the reader is. }
+        function level(self): Integer
+        { After an error by `failure`: leaves the records and lists that were entered since the reader was at
+          `level`, and moves past the value that `nextField` or `nextItem` gave there last. }
+        procedure goPast(self, level: Integer): Err[DecodeError]
 
     { What a format's writer does for the generated codecs. }
     export Encoder = trait
@@ -71,7 +97,7 @@ type
     { A type that is read from any format: `Purchase.decode(from)`. Here for `String`, `Integer`,
       `Real`, `Boolean`, and for `List[T]`, `Option[T]` and `Map[String, T]` of such a type. }
     export Decodable = trait
-        function decode[D: Decoder](from: D): Result[Self, String]
+        function decode[D: Decoder](from: D): Result[Self, DecodeError]
 
     { A type that is written in any format: `order.encode(into)`. Here for the same types. }
     export Encodable = trait
@@ -163,38 +189,46 @@ export procedure reflect[F](routine: F)
 
 { ------------------------------------------------------------ codecs for System's types }
 
-export function decode[D: Decoder](from: D): Result[String, String]
+export function decode[D: Decoder](from: D): Result[String, DecodeError]
     return from.readString()
 
-export function decode[D: Decoder](from: D): Result[Integer, String]
+export function decode[D: Decoder](from: D): Result[Integer, DecodeError]
     return from.readInteger()
 
-export function decode[D: Decoder](from: D): Result[Real, String]
+export function decode[D: Decoder](from: D): Result[Real, DecodeError]
     return from.readReal()
 
-export function decode[D: Decoder](from: D): Result[Boolean, String]
+export function decode[D: Decoder](from: D): Result[Boolean, DecodeError]
     return from.readBoolean()
 
-export function decode[D: Decoder, T: Decodable](from: D): Result[List[T], String]
+export function decode[D: Decoder, T: Decodable](from: D): Result[List[T], DecodeError]
     try from.beginList()
+    var wrong := collector(from)
     var out: List[T] := []
+    var place := 0
     while try from.nextItem() do
-        out.add(try T.decode(from))
+        case T.decode(from) of
+            Ok(x): out.add(x)
+            Err(e): try wrong.wrongAt(from, place: place, error: e)
+        inc(var place)
+    try wrong.done()
     return Ok(out)
 
 { `None` for a null. }
-export function decode[D: Decoder, T: Decodable](from: D): Result[Option[T], String]
+export function decode[D: Decoder, T: Decodable](from: D): Result[Option[T], DecodeError]
     if from.isNull() then
         try from.readNull()
         return Ok(None)
     return Ok(Some(try T.decode(from)))
 
 { A map with text keys comes as a record without a type. }
-export function decode[D: Decoder, V: Decodable](from: D): Result[Map[String, V], String]
+export function decode[D: Decoder, V: Decodable](from: D): Result[Map[String, V], DecodeError]
     try from.beginRecord("")
+    var wrong := collector(from)
     var out: Map[String, V] := [:]
-    while (try from.nextField()) is Some(key) do
-        out[key] := try V.decode(from)
+    while try wrong.nextKey(from) is Some(key) do
+        if try wrong.field(from, key: key, before: out.get(key), value: V.decode(from)) is Some(x) then out[key] := x
+    try wrong.done()
     return Ok(out)
 
 export procedure encode[E: Encoder](self: String, into: E)
@@ -233,13 +267,121 @@ export procedure encode[E: Encoder, V: Encodable](self: Map[String, V], into: E)
         self[k].encode(into)
     into.endRecord()
 
-{ The value of a field that must be there. }
-export function required[D: Decoder, T](self: D, x: Option[T], name: String): Result[T, String]
-    case x of
-        Some(v):
-            return Ok(v)
-        None:
-            return Err(self.failure("the field '{name}' is missing"))
+{ ------------------------------------------------------------------- wrong values }
+
+export function toString(self: Unreadable): String
+    return self.message
+
+{ A line for each: `items[2].price: expected a number, found a text`. }
+export function toString(self: WrongValues): String
+    return (for w in self.value do "{w}").join(separator: "\n")
+
+export function toString(self: WrongValue): String
+    return if self.path.length() = 0 then self.message else "{self.path.pathText()}: {self.message}"
+
+{ `items[2].price` for `["items", 2, "price"]`. }
+export function pathText(self: List[PathStep]): String
+    let parts := for i, step in self.indexed() do case step of
+        Integer(place): "[{place}]"
+        String(key): if i = 0 then key else ".{key}"
+    return parts.join()
+
+{ The error as a text, for `try` where errors are texts: `try decode[Order](text).message()`. }
+export function message[T](self: Result[T, DecodeError]): Result[T, String]
+    return case self of
+        Ok(x): Ok(x)
+        Err(e): Err("{e}")
+
+const
+    { After this many wrong values the reading stops: who sent a million has no use for them all. }
+    MostWrong = 100
+
+{ For the record, map or list that `from` has just entered. }
+export function collector[D: Decoder](from: D): Collector
+    return Collector(level: from.level(), found: [])
+
+{ For values that each have a reader of their own, as the rows of a table. }
+export function collector(): Collector
+    return Collector(level: 0, found: [])
+
+{ Notes `error`, that of the item at `place` of a list, and goes past the item. }
+export procedure wrongAt[D: Decoder](var self: Collector, from: D, place: Integer, error: DecodeError): Err[DecodeError]
+    try self.note(from, path: [place], error: error)
+
+{ Notes `error`, found at `path`, and goes past that. }
+procedure note[D: Decoder](var self: Collector, from: D, path: List[PathStep], error: DecodeError): Err[DecodeError]
+    case error of
+        Unreadable(_): return Err(error)
+        WrongValues(list):
+            for w in list do
+                if self.found.length() < MostWrong then
+                    self.found.add(WrongValue(path: path.concat(w.path), message: w.message))
+            if self.found.length() >= MostWrong then return Err(WrongValues(self.found))
+            try from.goPast(self.level)
+
+{ The key of the next field, as `nextField`. What is wrong between the fields is noted. }
+export function nextKey[D: Decoder](var self: Collector, from: D): Result[Option[String], DecodeError]
+    while true do
+        let key := from.nextField()
+        if key is Err(e) then
+            try self.note(from, path: [], error: e)
+        else
+            return key
+    return Ok(None)
+
+{ The value of field `key`, that was `before` until now: a second one is wrong. If `value` is wrong, that is noted, and the
+  reader goes past it. }
+export function field[D: Decoder, T](
+    var self: Collector,
+    from: D,
+    key: String,
+    before: Option[T],
+    value: Result[T, DecodeError],
+): Result[Option[T], DecodeError]
+    if value is Ok(x) then
+        if before is None then return Ok(Some(x))
+        self.add(key, message: "this field is given twice")
+    if value is Err(e) then try self.note(from, path: [key], error: e)
+    return Ok(before)
+
+{ `items` with one more, for a format that repeats the field of a list (`repeatsLists`). }
+export procedure item[D: Decoder, T](
+    var self: Collector,
+    from: D,
+    key: String,
+    var items: Option[List[T]],
+    value: Result[T, DecodeError],
+): Err[DecodeError]
+    { taken out of `items`, so that adding to it copies nothing }
+    var list := items.getOr([])
+    items := None
+    case value of
+        Ok(x): list.add(x)
+        Err(e): try self.note(from, path: [key, list.length() + self.wrongItems(key)], error: e)
+    items := Some(list)
+
+{ How many items of the list `key` were wrong. }
+function wrongItems(self: Collector, key: String): Integer
+    var places: Set[Integer] := []
+    for w in self.found do
+        if w.path.length() > 1 and w.path[0] = key and w.path[1] is Integer(place) then places.add(place)
+    return places.length()
+
+{ A field with a key that the record doesn't have: wrong, or passed over, as the reader wants. }
+export procedure unknown[D: Decoder](var self: Collector, from: D, key: String): Err[DecodeError]
+    if from.unknownField(key) is Err(e) then try self.note(from, path: [key], error: e)
+
+{ That field `key` has to be there. One that is there but wrong isn't missing. }
+export procedure needs[T](var self: Collector, x: Option[T], key: String)
+    if x is None and not self.found.any(w => w.path.length() > 0 and w.path[0] = key) then
+        self.add(key, message: "this field is missing")
+
+procedure add(var self: Collector, key: String, message: String)
+    self.found.add(WrongValue(path: [key], message: message))
+
+{ At the end of the record, map or list: the error, if anything in it was wrong. }
+export procedure done(self: Collector): Err[DecodeError]
+    if self.found.length() > 0 then return Err(WrongValues(self.found))
 
 { The key of a field for `format`: its `key` tag's, else its name. }
 export function keyFor(format: String, name: String, tags: List[Tag]): String
@@ -263,7 +405,7 @@ export function toValue[T: Encodable](self: T): ReflectValue
     return e.result
 
 { The `T` that `v` holds, through its decoder: `ofValue[Purchase](v)`. }
-export function ofValue[T: Decodable](v: ReflectValue, skipUnknown: Boolean := false): Result[T, String]
+export function ofValue[T: Decodable](v: ReflectValue, skipUnknown: Boolean := false): Result[T, DecodeError]
     return T.decode(new(ValueDecoder(here: Some(v), frames: [], skipUnknown: skipUnknown)))
 
 { The field `name` of a record (or the entry of a map). }
@@ -307,13 +449,17 @@ export function toString(self: ReflectValue): String
 
 { ------------------------------------------------------------------ the reader }
 
-function take(var self: ValueDecoder): Result[ReflectValue, String]
+{ That the value here is wrong, whichever reader finds it. }
+export function wrongValue(message: String): DecodeError
+    return WrongValues([WrongValue(path: [], message: message)])
+
+function take(var self: ValueDecoder): Result[ReflectValue, DecodeError]
     case self.here of
         Some(v):
             self.here := None
             return Ok(v)
         None:
-            return Err("no value here")
+            return Err(wrongValue("no value here"))
 
 function kindOf(self: ReflectValue): String
     case self of
@@ -334,36 +480,36 @@ function kindOf(self: ReflectValue): String
         ReflectVariant(_):
             return "a variant"
 
-export function readString(self: ref ValueDecoder): Result[String, String]
+export function readString(self: ref ValueDecoder): Result[String, DecodeError]
     let v := try self.take()
     if v is ReflectString(s) then return Ok(s)
-    return Err("expected a string, found {v.kindOf()}")
+    return Err(wrongValue("expected a string, found {v.kindOf()}"))
 
-export function readInteger(self: ref ValueDecoder): Result[Integer, String]
+export function readInteger(self: ref ValueDecoder): Result[Integer, DecodeError]
     let v := try self.take()
     if v is ReflectInteger(i) then return Ok(i)
-    return Err("expected an integer, found {v.kindOf()}")
+    return Err(wrongValue("expected a whole number, found {v.kindOf()}"))
 
-export function readReal(self: ref ValueDecoder): Result[Real, String]
+export function readReal(self: ref ValueDecoder): Result[Real, DecodeError]
     let v := try self.take()
     if v is ReflectReal(r) then return Ok(r)
     if v is ReflectInteger(i) then return Ok(Real(i))
-    return Err("expected a real, found {v.kindOf()}")
+    return Err(wrongValue("expected a real, found {v.kindOf()}"))
 
-export function readBoolean(self: ref ValueDecoder): Result[Boolean, String]
+export function readBoolean(self: ref ValueDecoder): Result[Boolean, DecodeError]
     let v := try self.take()
     if v is ReflectBoolean(b) then return Ok(b)
-    return Err("expected a boolean, found {v.kindOf()}")
+    return Err(wrongValue("expected a boolean, found {v.kindOf()}"))
 
 export function isNull(self: ref ValueDecoder): Boolean
     return self.here is Some(ReflectNone)
 
-export procedure readNull(self: ref ValueDecoder): Err[String]
+export procedure readNull(self: ref ValueDecoder): Err[DecodeError]
     let v := try self.take()
-    if not (v is ReflectNone) then return Err("expected none, found {v.kindOf()}")
+    if not (v is ReflectNone) then return Err(wrongValue("expected none, found {v.kindOf()}"))
 
 { A variant is entered as a record with one field, its name. }
-export procedure beginRecord(self: ref ValueDecoder, name: String): Err[String]
+export procedure beginRecord(self: ref ValueDecoder, name: String): Err[DecodeError]
     let v := try self.take()
     case v of
         ReflectRecord(r):
@@ -376,11 +522,13 @@ export procedure beginRecord(self: ref ValueDecoder, name: String): Err[String]
         ReflectVariant(x):
             self.frames.add(Frame(keys: [x.name], values: [x.value], at: 0))
         else:
-            return Err("expected {if name = "" then "a map" else "a record of type {name}"}, found {v.kindOf()}")
+            return Err(wrongValue(
+                "expected {if name = "" then "a map" else "a record of type {name}"}, found {v.kindOf()}",
+            ))
 
-export function nextField(self: ref ValueDecoder): Result[Option[String], String]
+export function nextField(self: ref ValueDecoder): Result[Option[String], DecodeError]
     let n := self.frames.length() - 1
-    if n < 0 then return Err("not in a record")
+    if n < 0 then return Err(wrongValue("not in a record"))
     let f := self.frames[n]
     if f.at >= f.keys.length() then
         self.frames.removeLast()
@@ -389,16 +537,16 @@ export function nextField(self: ref ValueDecoder): Result[Option[String], String
     self.frames[n].at := f.at + 1
     return Ok(Some(f.keys[f.at]))
 
-export procedure beginList(self: ref ValueDecoder): Err[String]
+export procedure beginList(self: ref ValueDecoder): Err[DecodeError]
     let v := try self.take()
     if v is ReflectList(items) then
         self.frames.add(Frame(keys: [], values: items, at: 0))
         return
-    return Err("expected a list, found {v.kindOf()}")
+    return Err(wrongValue("expected a list, found {v.kindOf()}"))
 
-export function nextItem(self: ref ValueDecoder): Result[Boolean, String]
+export function nextItem(self: ref ValueDecoder): Result[Boolean, DecodeError]
     let n := self.frames.length() - 1
-    if n < 0 then return Err("not in a list")
+    if n < 0 then return Err(wrongValue("not in a list"))
     let f := self.frames[n]
     if f.at >= f.values.length() then
         self.frames.removeLast()
@@ -407,14 +555,14 @@ export function nextItem(self: ref ValueDecoder): Result[Boolean, String]
     self.frames[n].at := f.at + 1
     return Ok(true)
 
-export procedure skip(self: ref ValueDecoder): Err[String]
+export procedure skip(self: ref ValueDecoder): Err[DecodeError]
     _ := try self.take()
 
-export procedure unknownField(self: ref ValueDecoder, key: String): Err[String]
+export procedure unknownField(self: ref ValueDecoder, key: String): Err[DecodeError]
     if self.skipUnknown then
         try self.skip()
     else
-        return Err("no field '{key}' in this record")
+        return Err(wrongValue("there is no field with this name"))
 
 export function fieldKey(self: ref ValueDecoder, name: String, tags: List[Tag]): String
     return name
@@ -422,8 +570,15 @@ export function fieldKey(self: ref ValueDecoder, name: String, tags: List[Tag]):
 export function repeatsLists(self: ref ValueDecoder): Boolean
     return false
 
-export function failure(self: ref ValueDecoder, message: String): String
-    return message
+export function failure(self: ref ValueDecoder, message: String): DecodeError
+    return wrongValue(message)
+
+export function level(self: ref ValueDecoder): Integer
+    return self.frames.length()
+
+export procedure goPast(self: ref ValueDecoder, level: Integer): Err[DecodeError]
+    while self.frames.length() > level do self.frames.removeLast()
+    self.here := None
 
 { ------------------------------------------------------------------ the writer }
 
@@ -479,7 +634,7 @@ test "values through codecs"
     let m := opts.toValue()
     assert m.toString() = "(x: 1, y: none)"
     assert ofValue[Map[String, Option[Integer]]](m) = Ok(opts)
-    assert ofValue[Integer](ReflectString("s")) = Err("expected an integer, found a string")
+    assert ofValue[Integer](ReflectString("s")) = Err(wrongValue("expected a whole number, found a string"))
     var fields: List[Entry[String, ReflectValue]] := []
     let one: ReflectValue := ReflectInteger(1)
     fields.add(Entry(key: "a", value: one))

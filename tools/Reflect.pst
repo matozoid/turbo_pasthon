@@ -231,7 +231,7 @@ procedure recordCodecs(var self: Source, t: TypeDeclaration, var out: List[Strin
     out.add("")
     out.add("\{ The decoder of `{t.name}`. }")
     out.add(
-        "export function decode[D: Decoder{t.generics(trait_: "Decodable")}](from: D): Result[{own}, String]",
+        "export function decode[D: Decoder{t.generics(trait_: "Decodable")}](from: D): Result[{own}, DecodeError]",
     )
     let keys := for f in t.fields do "from.fieldKey(\"{f.name}\", {self.tagsOf(typeName: t.name, fieldName: f.name)})"
     if t.fields.length() > 0 then
@@ -241,8 +241,9 @@ procedure recordCodecs(var self: Source, t: TypeDeclaration, var out: List[Strin
             "    var field{capitalized(f.name)}: Option[{self.qualified(f.typeText)}] := None",
         )
     out.add("    try from.beginRecord(\"{t.name}\")")
+    out.add("    var wrong := collector(from)")
     out.add("    while true do")
-    out.add("        case try from.nextField() of")
+    out.add("        case try wrong.nextKey(from) of")
     out.add("            Some(k):")
     var first := true
     for i, f in t.fields.indexed() do
@@ -250,25 +251,25 @@ procedure recordCodecs(var self: Source, t: TypeDeclaration, var out: List[Strin
         let var_ := "field{capitalized(f.name)}"
         out.add("                {if first then "if" else "else if"} k = keys[{i}] then")
         first := false
-        let readAll := "{var_} := Some(try {self.showQ(ft)}.decode(from))"
+        let readAll := "{var_} := try wrong.field(from, key: k, before: {var_}, value: {self.showQ(ft)}.decode(from))"
         if ft.name = "List" then
             out.add("                    if from.repeatsLists() then")
-            out.add("                        var items := {var_}.getOr([])")
-            out.add("                        items.add(try {self.showQ(ft.args[0])}.decode(from))")
-            out.add("                        {var_} := Some(items)")
+            out.add(
+                "                        try wrong.item(from, key: k, items: var {var_}, value: {self.showQ(ft.args[0])}.decode(from))",
+            )
             out.add("                    else")
             out.add("                        {readAll}")
         else
             out.add("                    {readAll}")
     if first then
-        out.add("                try from.unknownField(k)")
+        out.add("                try wrong.unknown(from, key: k)")
     else
         out.add("                else")
-        out.add("                    try from.unknownField(k)")
+        out.add("                    try wrong.unknown(from, key: k)")
     out.add("            None:")
     out.add("                break")
     var built: List[String] := []
-    for f in t.fields do
+    for i, f in t.fields.indexed() do
         let ft := TypeName.parse(f.typeText)
         let var_ := "field{capitalized(f.name)}"
         if f.default <> "" then
@@ -278,7 +279,9 @@ procedure recordCodecs(var self: Source, t: TypeDeclaration, var out: List[Strin
         else if ft.name = "List" then
             built.add("{f.name}: {var_}.getOr([])")
         else
-            built.add("{f.name}: try from.required({var_}, name: \"{f.name}\")")
+            out.add("    wrong.needs({var_}, key: keys[{i}])")
+            built.add("{f.name}: {var_}.value()")
+    out.add("    try wrong.done()")
     if t.fields.length() = 0 then
         out.add("    return Ok({self.q(t.name)})")
     else
@@ -314,7 +317,7 @@ procedure distinctCodecs(var self: Source, t: TypeDeclaration, var out: List[Str
     self.checkCodecs(ft, params: [])
     out.add("")
     out.add("\{ The decoder of `{t.name}`: what it holds. }")
-    out.add("export function decode[D: Decoder](from: D): Result[{self.q(t.name)}, String]")
+    out.add("export function decode[D: Decoder](from: D): Result[{self.q(t.name)}, DecodeError]")
     out.add("    return Ok({self.q(t.name)}(try {self.showQ(ft)}.decode(from)))")
     out.add("")
     out.add("export procedure encode[E: Encoder](self: {self.q(t.name)}, into: E)")
@@ -324,7 +327,7 @@ procedure enumCodecs(self: Source, t: TypeDeclaration, var out: List[String])
     out.add("")
     out.add("\{ The decoder of `{t.name}`: its member's name. }")
     out.add(
-        "export function decode[D: Decoder](from: D): Result[{self.q(t.name)}, String]",
+        "export function decode[D: Decoder](from: D): Result[{self.q(t.name)}, DecodeError]",
     )
     out.add("    let s := try from.readString()")
     out.add("    case s of")
@@ -345,21 +348,25 @@ procedure unionCodecs(self: Source, t: TypeDeclaration, var out: List[String])
     out.add("")
     out.add("\{ The decoder of `{t.name}`: a record with one field, its variant's name. }")
     out.add(
-        "export function decode[D: Decoder](from: D): Result[{self.q(t.name)}, String]",
+        "export function decode[D: Decoder](from: D): Result[{self.q(t.name)}, DecodeError]",
     )
     out.add("    try from.beginRecord(\"{t.name}\")")
+    out.add("    var wrong := collector(from)")
     out.add("    let name := try from.nextField()")
     out.add("    var x: Option[{self.q(t.name)}] := None")
     var first := true
     for v in t.variants do
         out.add("    {if first then "if" else "else if"} name = Some(\"{v}\") then")
-        out.add("        let y: {self.q(t.name)} := try {self.q(v)}.decode(from)")
-        out.add("        x := Some(y)")
+        out.add(
+            "        let read := try wrong.field(from, key: \"{v}\", before: None, value: {self.q(v)}.decode(from))",
+        )
+        out.add("        if read is Some(y) then x := Some(y)")
         first := false
     out.add("    else")
     out.add("        return Err(from.failure(\"expected a variant of {t.name}\"))")
     out.add("    if (try from.nextField()) is Some(_) then")
     out.add("        return Err(from.failure(\"more than one variant of {t.name}\"))")
+    out.add("    try wrong.done()")
     out.add("    return Ok(x.value())")
     out.add("")
     out.add("export procedure encode[E: Encoder](self: {self.q(t.name)}, into: E)")
@@ -468,7 +475,7 @@ procedure invoker(var self: Source, var out: List[String])
                     )
                 let pt := TypeName.parse(p.typeText)
                 self.checkCodecs(pt, params: [])
-                out.add("            let a{k} := try ofValue[{self.showQ(pt)}](args[{k}])")
+                out.add("            let a{k} := try ofValue[{self.showQ(pt)}](args[{k}]).message()")
                 call.add(if k = 0 then "a0" else "{p.name}: a{k}")
             let withDot := n > 0 and r.parameters[0].isThis
             if withDot then

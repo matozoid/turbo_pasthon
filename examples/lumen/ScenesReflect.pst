@@ -6,7 +6,7 @@ unit ScenesReflect
 uses Reflect, Scenes
 
 { The decoder of `Scene`. }
-export function decode[D: Decoder](from: D): Result[Scenes::Scene, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Scene, DecodeError]
     let keys := [
         from.fieldKey("camera", []),
         from.fieldKey("sky", []),
@@ -20,33 +20,60 @@ export function decode[D: Decoder](from: D): Result[Scenes::Scene, String]
     var fieldMaterials: Option[Map[String, Scenes::Material]] := None
     var fieldShapes: Option[List[Scenes::Shape]] := None
     try from.beginRecord("Scene")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldCamera := Some(try Scenes::Camera.decode(from))
+                    fieldCamera := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldCamera,
+                        value: Scenes::Camera.decode(from),
+                    )
                 else if k = keys[1] then
-                    fieldSky := Some(try Option[Scenes::Triple].decode(from))
+                    fieldSky := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldSky,
+                        value: Option[Scenes::Triple].decode(from),
+                    )
                 else if k = keys[2] then
-                    fieldMaxBounces := Some(try Integer.decode(from))
+                    fieldMaxBounces := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldMaxBounces,
+                        value: Integer.decode(from),
+                    )
                 else if k = keys[3] then
-                    fieldMaterials := Some(try Map[String, Scenes::Material].decode(from))
+                    fieldMaterials := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldMaterials,
+                        value: Map[String, Scenes::Material].decode(from),
+                    )
                 else if k = keys[4] then
                     if from.repeatsLists() then
-                        var items := fieldShapes.getOr([])
-                        items.add(try Scenes::Shape.decode(from))
-                        fieldShapes := Some(items)
+                        try wrong.item(from, key: k, items: var fieldShapes, value: Scenes::Shape.decode(from))
                     else
-                        fieldShapes := Some(try List[Scenes::Shape].decode(from))
+                        fieldShapes := try wrong.field(
+                            from,
+                            key: k,
+                            before: fieldShapes,
+                            value: List[Scenes::Shape].decode(from),
+                        )
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldCamera, key: keys[0])
+    wrong.needs(fieldMaterials, key: keys[3])
+    try wrong.done()
     return Ok(Scenes::Scene(
-        camera: try from.required(fieldCamera, name: "camera"),
+        camera: fieldCamera.value(),
         sky: fieldSky.getOr(None),
         maxBounces: fieldMaxBounces.getOr(8),
-        materials: try from.required(fieldMaterials, name: "materials"),
+        materials: fieldMaterials.value(),
         shapes: fieldShapes.getOr([]),
     ))
 
@@ -67,7 +94,7 @@ export procedure encode[E: Encoder](self: Scenes::Scene, into: E)
     into.endRecord()
 
 { The decoder of `Camera`. }
-export function decode[D: Decoder](from: D): Result[Scenes::Camera, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Camera, DecodeError]
     let keys := [
         from.fieldKey("position", []),
         from.fieldKey("target", []),
@@ -79,24 +106,48 @@ export function decode[D: Decoder](from: D): Result[Scenes::Camera, String]
     var fieldUp: Option[Option[Scenes::Triple]] := None
     var fieldFieldOfView: Option[Real] := None
     try from.beginRecord("Camera")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldPosition := Some(try Scenes::Triple.decode(from))
+                    fieldPosition := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldPosition,
+                        value: Scenes::Triple.decode(from),
+                    )
                 else if k = keys[1] then
-                    fieldTarget := Some(try Scenes::Triple.decode(from))
+                    fieldTarget := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldTarget,
+                        value: Scenes::Triple.decode(from),
+                    )
                 else if k = keys[2] then
-                    fieldUp := Some(try Option[Scenes::Triple].decode(from))
+                    fieldUp := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldUp,
+                        value: Option[Scenes::Triple].decode(from),
+                    )
                 else if k = keys[3] then
-                    fieldFieldOfView := Some(try Real.decode(from))
+                    fieldFieldOfView := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldFieldOfView,
+                        value: Real.decode(from),
+                    )
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldPosition, key: keys[0])
+    wrong.needs(fieldTarget, key: keys[1])
+    try wrong.done()
     return Ok(Scenes::Camera(
-        position: try from.required(fieldPosition, name: "position"),
-        target: try from.required(fieldTarget, name: "target"),
+        position: fieldPosition.value(),
+        target: fieldTarget.value(),
         up: fieldUp.getOr(None),
         fieldOfView: fieldFieldOfView.getOr(40.0),
     ))
@@ -116,26 +167,28 @@ export procedure encode[E: Encoder](self: Scenes::Camera, into: E)
     into.endRecord()
 
 { The decoder of `Material`: a record with one field, its variant's name. }
-export function decode[D: Decoder](from: D): Result[Scenes::Material, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Material, DecodeError]
     try from.beginRecord("Material")
+    var wrong := collector(from)
     let name := try from.nextField()
     var x: Option[Scenes::Material] := None
     if name = Some("Diffuse") then
-        let y: Scenes::Material := try Scenes::Diffuse.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Diffuse", before: None, value: Scenes::Diffuse.decode(from))
+        if read is Some(y) then x := Some(y)
     else if name = Some("Metal") then
-        let y: Scenes::Material := try Scenes::Metal.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Metal", before: None, value: Scenes::Metal.decode(from))
+        if read is Some(y) then x := Some(y)
     else if name = Some("Glass") then
-        let y: Scenes::Material := try Scenes::Glass.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Glass", before: None, value: Scenes::Glass.decode(from))
+        if read is Some(y) then x := Some(y)
     else if name = Some("Light") then
-        let y: Scenes::Material := try Scenes::Light.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Light", before: None, value: Scenes::Light.decode(from))
+        if read is Some(y) then x := Some(y)
     else
         return Err(from.failure("expected a variant of Material"))
     if (try from.nextField()) is Some(_) then
         return Err(from.failure("more than one variant of Material"))
+    try wrong.done()
     return Ok(x.value())
 
 export procedure encode[E: Encoder](self: Scenes::Material, into: E)
@@ -156,23 +209,25 @@ export procedure encode[E: Encoder](self: Scenes::Material, into: E)
     into.endRecord()
 
 { The decoder of `Shape`: a record with one field, its variant's name. }
-export function decode[D: Decoder](from: D): Result[Scenes::Shape, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Shape, DecodeError]
     try from.beginRecord("Shape")
+    var wrong := collector(from)
     let name := try from.nextField()
     var x: Option[Scenes::Shape] := None
     if name = Some("Sphere") then
-        let y: Scenes::Shape := try Scenes::Sphere.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Sphere", before: None, value: Scenes::Sphere.decode(from))
+        if read is Some(y) then x := Some(y)
     else if name = Some("Triangle") then
-        let y: Scenes::Shape := try Scenes::Triangle.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Triangle", before: None, value: Scenes::Triangle.decode(from))
+        if read is Some(y) then x := Some(y)
     else if name = Some("Box") then
-        let y: Scenes::Shape := try Scenes::Box.decode(from)
-        x := Some(y)
+        let read := try wrong.field(from, key: "Box", before: None, value: Scenes::Box.decode(from))
+        if read is Some(y) then x := Some(y)
     else
         return Err(from.failure("expected a variant of Shape"))
     if (try from.nextField()) is Some(_) then
         return Err(from.failure("more than one variant of Shape"))
+    try wrong.done()
     return Ok(x.value())
 
 export procedure encode[E: Encoder](self: Scenes::Shape, into: E)
@@ -190,21 +245,24 @@ export procedure encode[E: Encoder](self: Scenes::Shape, into: E)
     into.endRecord()
 
 { The decoder of `Diffuse`. }
-export function decode[D: Decoder](from: D): Result[Scenes::Diffuse, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Diffuse, DecodeError]
     let keys := [from.fieldKey("color", [])]
     var fieldColor: Option[Scenes::Triple] := None
     try from.beginRecord("Diffuse")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldColor := Some(try Scenes::Triple.decode(from))
+                    fieldColor := try wrong.field(from, key: k, before: fieldColor, value: Scenes::Triple.decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldColor, key: keys[0])
+    try wrong.done()
     return Ok(Scenes::Diffuse(
-        color: try from.required(fieldColor, name: "color"),
+        color: fieldColor.value(),
     ))
 
 { The encoder of `Diffuse`; a field that is `None` is left out. }
@@ -215,24 +273,27 @@ export procedure encode[E: Encoder](self: Scenes::Diffuse, into: E)
     into.endRecord()
 
 { The decoder of `Metal`. }
-export function decode[D: Decoder](from: D): Result[Scenes::Metal, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Metal, DecodeError]
     let keys := [from.fieldKey("color", []), from.fieldKey("roughness", [])]
     var fieldColor: Option[Scenes::Triple] := None
     var fieldRoughness: Option[Real] := None
     try from.beginRecord("Metal")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldColor := Some(try Scenes::Triple.decode(from))
+                    fieldColor := try wrong.field(from, key: k, before: fieldColor, value: Scenes::Triple.decode(from))
                 else if k = keys[1] then
-                    fieldRoughness := Some(try Real.decode(from))
+                    fieldRoughness := try wrong.field(from, key: k, before: fieldRoughness, value: Real.decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldColor, key: keys[0])
+    try wrong.done()
     return Ok(Scenes::Metal(
-        color: try from.required(fieldColor, name: "color"),
+        color: fieldColor.value(),
         roughness: fieldRoughness.getOr(0.0),
     ))
 
@@ -246,19 +307,21 @@ export procedure encode[E: Encoder](self: Scenes::Metal, into: E)
     into.endRecord()
 
 { The decoder of `Glass`. }
-export function decode[D: Decoder](from: D): Result[Scenes::Glass, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Glass, DecodeError]
     let keys := [from.fieldKey("index", [])]
     var fieldIndex: Option[Real] := None
     try from.beginRecord("Glass")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldIndex := Some(try Real.decode(from))
+                    fieldIndex := try wrong.field(from, key: k, before: fieldIndex, value: Real.decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    try wrong.done()
     return Ok(Scenes::Glass(
         index: fieldIndex.getOr(1.5),
     ))
@@ -271,21 +334,29 @@ export procedure encode[E: Encoder](self: Scenes::Glass, into: E)
     into.endRecord()
 
 { The decoder of `Light`. }
-export function decode[D: Decoder](from: D): Result[Scenes::Light, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Light, DecodeError]
     let keys := [from.fieldKey("emission", [])]
     var fieldEmission: Option[Scenes::Triple] := None
     try from.beginRecord("Light")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldEmission := Some(try Scenes::Triple.decode(from))
+                    fieldEmission := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldEmission,
+                        value: Scenes::Triple.decode(from),
+                    )
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldEmission, key: keys[0])
+    try wrong.done()
     return Ok(Scenes::Light(
-        emission: try from.required(fieldEmission, name: "emission"),
+        emission: fieldEmission.value(),
     ))
 
 { The encoder of `Light`; a field that is `None` is left out. }
@@ -296,29 +367,39 @@ export procedure encode[E: Encoder](self: Scenes::Light, into: E)
     into.endRecord()
 
 { The decoder of `Sphere`. }
-export function decode[D: Decoder](from: D): Result[Scenes::Sphere, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Sphere, DecodeError]
     let keys := [from.fieldKey("center", []), from.fieldKey("radius", []), from.fieldKey("material", [])]
     var fieldCenter: Option[Scenes::Triple] := None
     var fieldRadius: Option[Real] := None
     var fieldMaterial: Option[String] := None
     try from.beginRecord("Sphere")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldCenter := Some(try Scenes::Triple.decode(from))
+                    fieldCenter := try wrong.field(
+                        from,
+                        key: k,
+                        before: fieldCenter,
+                        value: Scenes::Triple.decode(from),
+                    )
                 else if k = keys[1] then
-                    fieldRadius := Some(try Real.decode(from))
+                    fieldRadius := try wrong.field(from, key: k, before: fieldRadius, value: Real.decode(from))
                 else if k = keys[2] then
-                    fieldMaterial := Some(try String.decode(from))
+                    fieldMaterial := try wrong.field(from, key: k, before: fieldMaterial, value: String.decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldCenter, key: keys[0])
+    wrong.needs(fieldRadius, key: keys[1])
+    wrong.needs(fieldMaterial, key: keys[2])
+    try wrong.done()
     return Ok(Scenes::Sphere(
-        center: try from.required(fieldCenter, name: "center"),
-        radius: try from.required(fieldRadius, name: "radius"),
-        material: try from.required(fieldMaterial, name: "material"),
+        center: fieldCenter.value(),
+        radius: fieldRadius.value(),
+        material: fieldMaterial.value(),
     ))
 
 { The encoder of `Sphere`; a field that is `None` is left out. }
@@ -333,33 +414,39 @@ export procedure encode[E: Encoder](self: Scenes::Sphere, into: E)
     into.endRecord()
 
 { The decoder of `Triangle`. }
-export function decode[D: Decoder](from: D): Result[Scenes::Triangle, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Triangle, DecodeError]
     let keys := [from.fieldKey("a", []), from.fieldKey("b", []), from.fieldKey("c", []), from.fieldKey("material", [])]
     var fieldA: Option[Scenes::Triple] := None
     var fieldB: Option[Scenes::Triple] := None
     var fieldC: Option[Scenes::Triple] := None
     var fieldMaterial: Option[String] := None
     try from.beginRecord("Triangle")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldA := Some(try Scenes::Triple.decode(from))
+                    fieldA := try wrong.field(from, key: k, before: fieldA, value: Scenes::Triple.decode(from))
                 else if k = keys[1] then
-                    fieldB := Some(try Scenes::Triple.decode(from))
+                    fieldB := try wrong.field(from, key: k, before: fieldB, value: Scenes::Triple.decode(from))
                 else if k = keys[2] then
-                    fieldC := Some(try Scenes::Triple.decode(from))
+                    fieldC := try wrong.field(from, key: k, before: fieldC, value: Scenes::Triple.decode(from))
                 else if k = keys[3] then
-                    fieldMaterial := Some(try String.decode(from))
+                    fieldMaterial := try wrong.field(from, key: k, before: fieldMaterial, value: String.decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldA, key: keys[0])
+    wrong.needs(fieldB, key: keys[1])
+    wrong.needs(fieldC, key: keys[2])
+    wrong.needs(fieldMaterial, key: keys[3])
+    try wrong.done()
     return Ok(Scenes::Triangle(
-        a: try from.required(fieldA, name: "a"),
-        b: try from.required(fieldB, name: "b"),
-        c: try from.required(fieldC, name: "c"),
-        material: try from.required(fieldMaterial, name: "material"),
+        a: fieldA.value(),
+        b: fieldB.value(),
+        c: fieldC.value(),
+        material: fieldMaterial.value(),
     ))
 
 { The encoder of `Triangle`; a field that is `None` is left out. }
@@ -376,29 +463,34 @@ export procedure encode[E: Encoder](self: Scenes::Triangle, into: E)
     into.endRecord()
 
 { The decoder of `Box`. }
-export function decode[D: Decoder](from: D): Result[Scenes::Box, String]
+export function decode[D: Decoder](from: D): Result[Scenes::Box, DecodeError]
     let keys := [from.fieldKey("low", []), from.fieldKey("high", []), from.fieldKey("material", [])]
     var fieldLow: Option[Scenes::Triple] := None
     var fieldHigh: Option[Scenes::Triple] := None
     var fieldMaterial: Option[String] := None
     try from.beginRecord("Box")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    fieldLow := Some(try Scenes::Triple.decode(from))
+                    fieldLow := try wrong.field(from, key: k, before: fieldLow, value: Scenes::Triple.decode(from))
                 else if k = keys[1] then
-                    fieldHigh := Some(try Scenes::Triple.decode(from))
+                    fieldHigh := try wrong.field(from, key: k, before: fieldHigh, value: Scenes::Triple.decode(from))
                 else if k = keys[2] then
-                    fieldMaterial := Some(try String.decode(from))
+                    fieldMaterial := try wrong.field(from, key: k, before: fieldMaterial, value: String.decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
+    wrong.needs(fieldLow, key: keys[0])
+    wrong.needs(fieldHigh, key: keys[1])
+    wrong.needs(fieldMaterial, key: keys[2])
+    try wrong.done()
     return Ok(Scenes::Box(
-        low: try from.required(fieldLow, name: "low"),
-        high: try from.required(fieldHigh, name: "high"),
-        material: try from.required(fieldMaterial, name: "material"),
+        low: fieldLow.value(),
+        high: fieldHigh.value(),
+        material: fieldMaterial.value(),
     ))
 
 { The encoder of `Box`; a field that is `None` is left out. }

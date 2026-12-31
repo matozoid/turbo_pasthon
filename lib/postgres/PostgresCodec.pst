@@ -14,7 +14,7 @@ unit PostgresCodec
           sqlName[Song, Option[Integer]](s => s.releasedIn, "released_in")
 
       let rows := try db.query("select id, name, released_in from song").message()
-      let songs := try decode[Song](rows)
+      let songs := try decode[Song](rows).message()
 
   Null is `None`, an array a list, and an enum is read from the text of its member. A type of the
   program's own with a `decode` that reads a string gets the text that PostgreSQL writes, whatever the
@@ -35,9 +35,8 @@ type
         levels: List[Level]
         { The value that is read next. }
         value: SqlValue
-        { The column that it is of, for an error. }
+        { The column that it is of. }
         column: String
-        row: Integer
         skipUnknown: Boolean
 
 { Gives field `field` (a lambda that reads it) the column `name`, in `reflection()`. Does nothing when
@@ -47,55 +46,64 @@ export procedure sqlName[R, F](field: function(R): F, name: String)
 
 { Each of `rows` as a `T`, a record. A column that the record hasn't is an error, as it is a mistake in the SQL
   or the record; with `skipUnknown`, for `select *`, it is skipped. }
-export function decode[T: Decodable](rows: List[Row], skipUnknown: Boolean := false): Result[List[T], String]
-    let out := for i, row in rows.indexed() do
+export function decode[T: Decodable](rows: List[Row], skipUnknown: Boolean := false): Result[List[T], DecodeError]
+    var wrong := collector()
+    var out: List[T] := []
+    for i, row in rows.indexed() do
         let d := new(Decoder(
             columns: row.columns,
             levels: [Level(values: row.values, next: 0)],
             value: SqlNull,
             column: "",
-            row: i + 1,
             skipUnknown: skipUnknown,
         ))
-        try T.decode(d)
+        case T.decode(d) of
+            Ok(x): out.add(x)
+            Err(e): try wrong.wrongAt(d, place: i, error: e)
+    try wrong.done()
     return Ok(out)
 
-export function failure(self: ref Decoder, message: String): String
-    let place := if self.column = "" then "" else ", column '{self.column}'"
-    return "{message} in row {self.row}{place}"
+export function failure(self: ref Decoder, message: String): DecodeError
+    return wrongValue(message)
+
+export function level(self: ref Decoder): Integer
+    return self.levels.length()
+
+export procedure goPast(self: ref Decoder, level: Integer): Err[DecodeError]
+    while self.levels.length() > level do self.levels.removeLast()
 
 { That `what` was expected, and not the value that is there. }
-function other(self: ref Decoder, what: String): String
+function other(self: ref Decoder, what: String): DecodeError
     return self.failure("expected {what}, found {self.value}")
 
-export function readString(self: ref Decoder): Result[String, String]
+export function readString(self: ref Decoder): Result[String, DecodeError]
     return if self.value.sqlText() is Some(t) then Ok(t) else Err(self.other("a text"))
 
-export function readInteger(self: ref Decoder): Result[Integer, String]
-    return if self.value is Integer(i) then Ok(i) else Err(self.other("an integer"))
+export function readInteger(self: ref Decoder): Result[Integer, DecodeError]
+    return if self.value is Integer(i) then Ok(i) else Err(self.other("a whole number"))
 
 { A `numeric` or whole number too, as near as a `Real` can be. }
-export function readReal(self: ref Decoder): Result[Real, String]
+export function readReal(self: ref Decoder): Result[Real, DecodeError]
     return case self.value of
         Real(r): Ok(r)
         Integer(i): Ok(Real(i))
-        Decimal(d): Real.parse("{d}")
+        Decimal(d): if Real.parse("{d}") is Ok(r) then Ok(r) else Err(self.other("a number"))
         else: Err(self.other("a number"))
 
-export function readBoolean(self: ref Decoder): Result[Boolean, String]
+export function readBoolean(self: ref Decoder): Result[Boolean, DecodeError]
     return if self.value is Boolean(b) then Ok(b) else Err(self.other("a boolean"))
 
 export function isNull(self: ref Decoder): Boolean
     return self.value.isNull()
 
-export procedure readNull(self: ref Decoder): Err[String]
+export procedure readNull(self: ref Decoder): Err[DecodeError]
     if not self.value.isNull() then return Err(self.other("null"))
 
 { A row is a record; PostgreSQL's composite types come as a text. }
-export procedure beginRecord(self: ref Decoder, name: String): Err[String]
+export procedure beginRecord(self: ref Decoder, name: String): Err[DecodeError]
     if self.column <> "" then return Err(self.failure("a {name} can't be read from one column"))
 
-export function nextField(self: ref Decoder): Result[Option[String], String]
+export function nextField(self: ref Decoder): Result[Option[String], DecodeError]
     let i := self.levels[0].next
     if i >= self.columns.length() then
         self.column := ""
@@ -105,13 +113,13 @@ export function nextField(self: ref Decoder): Result[Option[String], String]
     self.column := self.columns[i]
     return Ok(Some(self.column))
 
-export procedure beginList(self: ref Decoder): Err[String]
+export procedure beginList(self: ref Decoder): Err[DecodeError]
     if self.value is SqlArray(a) then
         self.levels.add(Level(values: a.items, next: 0))
     else
         return Err(self.other("an array"))
 
-export function nextItem(self: ref Decoder): Result[Boolean, String]
+export function nextItem(self: ref Decoder): Result[Boolean, DecodeError]
     let level := self.levels.length() - 1
     let i := self.levels[level].next
     if i >= self.levels[level].values.length() then
@@ -121,11 +129,11 @@ export function nextItem(self: ref Decoder): Result[Boolean, String]
     self.value := self.levels[level].values[i]
     return Ok(true)
 
-export procedure skip(self: ref Decoder): Err[String]
+export procedure skip(self: ref Decoder): Err[DecodeError]
     pass
 
-export procedure unknownField(self: ref Decoder, key: String): Err[String]
-    if not self.skipUnknown then return Err(self.failure("no field for this column"))
+export procedure unknownField(self: ref Decoder, key: String): Err[DecodeError]
+    if not self.skipUnknown then return Err(self.failure("there is no field with this name"))
 
 export function fieldKey(self: ref Decoder, name: String, tags: List[Tag]): String
     return keyFor("sql", name: name, tags: tags)

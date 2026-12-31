@@ -12,7 +12,7 @@ unit JsonCodec
 
   The program also uses the generated unit (`OrdersReflect`), where the two are found.
 
-  Errors give the byte offset.
+  An error in the text itself gives the byte offset, and wrong values the way to each of them.
 
   Threads: plain Pasthon without a state of its own, so any job or worker can use it. }
 
@@ -22,10 +22,19 @@ type
     export Decoder = record
         bs: List[Byte]
         pos: Integer
-        { per object or array entered: whether its first member is still to come }
-        firsts: List[Boolean]
+        { the objects and arrays entered }
+        levels: List[Level] := []
+        { where the object or array began that ended last }
+        ended: Integer := -1
         skipUnknown: Boolean
-        depth: Integer
+
+    { An object or array that is being read. }
+    Level = record
+        start: Integer
+        { where its member that is read now has its value }
+        member: Integer
+        { whether its first member is still to come }
+        isFirst: Boolean := true
 
     export Encoder = record
         parts: List[String]
@@ -43,21 +52,23 @@ export procedure jsonKey[R, F](field: function(R): F, key: String)
 { Reads a `T` from the JSON `text`: `decode[List[Purchase]](text)`. A key the record hasn't is an
   error, as a typo in a configuration should be; with `skipUnknown`, as a web API's answers
   need, it is skipped. }
-export function decode[T: Decodable](text: String, skipUnknown: Boolean := false): Result[T, String]
+export function decode[T: Decodable](text: String, skipUnknown: Boolean := false): Result[T, DecodeError]
     let d := decoder(text, skipUnknown: skipUnknown)
-    let x := try T.decode(d)
+    let x := T.decode(d)
+    if x is Err(e) then
+        if e is Unreadable(_) then return x
+        { a text that is broken further on is that in the first place }
+        try d.goPast(0)
     d.space()
     if d.pos < d.bs.length() then
-        return Err(d.failure("text after the value"))
-    return Ok(x)
+        return Err(d.broken("text after the value"))
+    return x
 
 function decoder(text: String, skipUnknown: Boolean): ref Decoder
     return new(Decoder(
         bs: text.toBytes(),
         pos: 0,
-        firsts: [],
         skipUnknown: skipUnknown,
-        depth: 0,
     ))
 
 { `x` as JSON text on one line. }
@@ -80,9 +91,9 @@ function peek(var self: Decoder): Integer
     self.space()
     return if self.pos < self.bs.length() then Integer(self.bs[self.pos]) else -1
 
-procedure expect(self: ref Decoder, c: Char): Err[String]
+procedure expect(var self: Decoder, c: Char): Err[DecodeError]
     if self.peek() <> Integer(c) then
-        return Err(self.failure("expected '{c}'"))
+        return Err(self.broken("expected '{c}'"))
     self.pos := self.pos + 1
 
 { Reads `word` (`true`, `false`, `null`). }
@@ -96,8 +107,39 @@ function literal(var self: Decoder, word: String): Boolean
     self.pos := self.pos + w.length()
     return true
 
-export function failure(self: ref Decoder, message: String): String
-    return "{message} at offset {self.pos}"
+{ That the text is no JSON, from here on. }
+function broken(self: Decoder, message: String): DecodeError
+    return Unreadable(message: "{message} at offset {self.pos}")
+
+export function failure(self: ref Decoder, message: String): DecodeError
+    return wrongValue(message)
+
+{ That the value here isn't the `wanted` one; or that there is none. }
+function other(var self: Decoder, wanted: String): DecodeError
+    let found := case self.peek() of
+        34: "a text"
+        123: "an object"
+        91: "an array"
+        116, 102: "true or false"
+        110: "null"
+        45, 48..57: "a number"
+        else: return self.broken("expected {wanted}")
+    return wrongValue("expected {wanted}, found {found}")
+
+{ Where the value starts that is read now. }
+function valueStart(self: Decoder): Integer
+    return if self.levels.length() = 0 then 0 else self.levels[self.levels.length() - 1].member
+
+export function level(self: ref Decoder): Integer
+    return self.levels.length()
+
+export procedure goPast(self: ref Decoder, level: Integer): Err[DecodeError]
+    while self.levels.length() > level do self.levels.removeLast()
+    let start := self.valueStart()
+    { An object or array that was read to its end isn't read again, or a deep text would take ages. }
+    if self.ended <> start then
+        self.pos := start
+        try self.skip()
 
 function hexValue(b: Integer): Integer
     if b >= 48 and b <= 57 then
@@ -109,33 +151,38 @@ function hexValue(b: Integer): Integer
     return -1
 
 { Four hex digits after `\u`. }
-function hex4(self: ref Decoder): Result[Integer, String]
+function hex4(var self: Decoder): Result[Integer, DecodeError]
     var n := 0
     for k := 0 to 3 do
         let v := if self.pos < self.bs.length() then hexValue(Integer(self.bs[self.pos])) else -1
         if v < 0 then
-            return Err(self.failure("expected four hex digits"))
+            return Err(self.broken("expected four hex digits"))
         n := n * 16 + v
         self.pos := self.pos + 1
     return Ok(n)
 
-export function readString(self: ref Decoder): Result[String, String]
-    try self.expect(c: '"')
+export function readString(self: ref Decoder): Result[String, DecodeError]
+    if self.peek() <> 34 then return Err(self.other("a text"))
+    self.pos := self.pos + 1
+    return self.quoted()
+
+{ The text up to the closing quote, once the opening one is read. }
+function quoted(var self: Decoder): Result[String, DecodeError]
     var out: List[Byte] := []
     while true do
         if self.pos >= self.bs.length() then
-            return Err(self.failure("the string isn't closed"))
+            return Err(self.broken("the string isn't closed"))
         let b := Integer(self.bs[self.pos])
         self.pos := self.pos + 1
         if b = 34 then
             break
         if b < 32 then
-            return Err(self.failure("a control character in a string"))
+            return Err(self.broken("a control character in a string"))
         if b <> 92 then
             out.add(Byte(b))
             continue
         if self.pos >= self.bs.length() then
-            return Err(self.failure("the string isn't closed"))
+            return Err(self.broken("the string isn't closed"))
         let e := Char(Integer(self.bs[self.pos]))
         self.pos := self.pos + 1
         case e of
@@ -155,21 +202,21 @@ export function readString(self: ref Decoder): Result[String, String]
                 var c := try self.hex4()
                 if c >= $D800 and c < $DC00 then
                     if not self.literal("\\u") then
-                        return Err(self.failure("a lone surrogate"))
+                        return Err(self.broken("a lone surrogate"))
                     let low := try self.hex4()
                     if low < $DC00 or low >= $E000 then
-                        return Err(self.failure("a lone surrogate"))
+                        return Err(self.broken("a lone surrogate"))
                     c := $10000 + (c - $D800) * $400 + (low - $DC00)
                 else if c >= $DC00 and c < $E000 then
-                    return Err(self.failure("a lone surrogate"))
+                    return Err(self.broken("a lone surrogate"))
                 for x in Char(c).toString().toBytes() do
                     out.add(x)
             else:
-                return Err(self.failure("an unknown escape '\\{e}'"))
+                return Err(self.broken("an unknown escape '\\{e}'"))
     return Ok(ofBytes(out))
 
-{ The text of the number here. }
-function number(self: ref Decoder): Result[String, String]
+{ The text of the number here, as `wanted`. }
+function number(var self: Decoder, wanted: String): Result[String, DecodeError]
     self.space()
     let start := self.pos
     while self.pos < self.bs.length() do
@@ -178,88 +225,121 @@ function number(self: ref Decoder): Result[String, String]
             break
         self.pos := self.pos + 1
     if self.pos = start then
-        return Err(self.failure("expected a number"))
+        return Err(self.other(wanted))
     let text := for k := start to self.pos - 1 do self.bs[k]
-    return Ok(ofBytes(text))
+    let whole := ofBytes(text)
+    { `01`, `-01` and `+1`, which `parse` would take }
+    let first := Integer(text[0])
+    if (first < 49 or first = 101 or first = 69) and not whole.isNumber() then
+        self.pos := start
+        return Err(self.broken("'{whole}' is no number"))
+    return Ok(whole)
 
-export function readInteger(self: ref Decoder): Result[Integer, String]
+{ Whether `self` is a number as JSON writes one: `-1.5e+3`, not `01`, `+1` or `1.`. }
+function isNumber(self: String): Boolean
+    let bs := self.toBytes()
+    let first := if bs.at(0) = 45 then 1 else 0
+    var at := bs.afterDigits(first)
+    if at = first or (bs.at(first) = 48 and at > first + 1) then return false
+    if bs.at(at) = 46 then
+        let fraction := at + 1
+        at := bs.afterDigits(fraction)
+        if at = fraction then return false
+    if bs.at(at) = 69 or bs.at(at) = 101 then
+        let sign := bs.at(at + 1)
+        let exponent := if sign = 43 or sign = 45 then at + 2 else at + 1
+        at := bs.afterDigits(exponent)
+        if at = exponent then return false
+    return at = bs.length()
+
+{ The byte at `i`, or 0 after the last. }
+function at(self: List[Byte], i: Integer): Integer
+    return if i < self.length() then Integer(self[i]) else 0
+
+{ The place after the digits that begin at `start`. }
+function afterDigits(self: List[Byte], start: Integer): Integer
+    while self.at(start) >= 48 and self.at(start) <= 57 do inc(var start)
+    return start
+
+export function readInteger(self: ref Decoder): Result[Integer, DecodeError]
     let at := self.pos
-    let text := try self.number()
-    case Integer.parse(text) of
-        Ok(i):
-            return Ok(i)
-        Err(_):
-            self.pos := at
-            return Err(self.failure("expected an integer, found '{text}'"))
+    let text := try self.number("a whole number")
+    if Integer.parse(text) is Ok(i) then return Ok(i)
+    if text.isNumber() then return Err(wrongValue("expected a whole number, found {text}"))
+    self.pos := at
+    return Err(self.broken("'{text}' is no number"))
 
-export function readReal(self: ref Decoder): Result[Real, String]
+export function readReal(self: ref Decoder): Result[Real, DecodeError]
     let at := self.pos
-    let text := try self.number()
-    case Real.parse(text) of
-        Ok(r):
-            return Ok(r)
-        Err(_):
-            self.pos := at
-            return Err(self.failure("expected a number, found '{text}'"))
+    let text := try self.number("a number")
+    if Real.parse(text) is Ok(r) then return Ok(r)
+    if text.isNumber() then return Err(wrongValue("{text} is too large"))
+    self.pos := at
+    return Err(self.broken("'{text}' is no number"))
 
-export function readBoolean(self: ref Decoder): Result[Boolean, String]
+export function readBoolean(self: ref Decoder): Result[Boolean, DecodeError]
     self.space()
     if self.literal("true") then
         return Ok(true)
     if self.literal("false") then
         return Ok(false)
-    return Err(self.failure("expected true or false"))
+    return Err(self.other("true or false"))
 
 export function isNull(self: ref Decoder): Boolean
     return self.peek() = Integer('n')
 
-export procedure readNull(self: ref Decoder): Err[String]
+export procedure readNull(self: ref Decoder): Err[DecodeError]
     self.space()
     if self.literal("null") then
         return
-    return Err(self.failure("expected null"))
+    return Err(self.other("null"))
 
-procedure enter(self: ref Decoder, open: Char): Err[String]
-    if self.depth >= MaxDepth then
-        return Err(self.failure("nested more than {MaxDepth} deep"))
-    try self.expect(c: open)
-    self.firsts.add(true)
-    self.depth := self.depth + 1
+procedure enter(var self: Decoder, open: Char): Err[DecodeError]
+    if self.levels.length() >= MaxDepth then
+        return Err(self.broken("nested more than {MaxDepth} deep"))
+    if self.peek() <> Integer(open) then return Err(self.other(if open = '{' then "an object" else "an array"))
+    self.pos := self.pos + 1
+    let start := self.valueStart()
+    self.levels.add(Level(start: start, member: start))
 
 { Whether the container ends here (`close`); if not, reads the `,` before a member
   that isn't the first. }
-function more(self: ref Decoder, close: Char): Result[Boolean, String]
-    let n := self.firsts.length() - 1
+function more(var self: Decoder, close: Char): Result[Boolean, DecodeError]
+    let n := self.levels.length() - 1
     if self.peek() = Integer(close) then
         self.pos := self.pos + 1
-        self.firsts.removeLast()
-        self.depth := self.depth - 1
+        self.ended := self.levels[n].start
+        self.levels.removeLast()
         return Ok(false)
-    if not self.firsts[n] then
+    if not self.levels[n].isFirst then
         try self.expect(c: ',')
-    self.firsts[n] := false
+    self.levels[n].isFirst := false
+    self.levels[n].member := self.pos
     return Ok(true)
 
-export procedure beginRecord(self: ref Decoder, name: String): Err[String]
+export procedure beginRecord(self: ref Decoder, name: String): Err[DecodeError]
     try self.enter(open: '{')
 
-export function nextField(self: ref Decoder): Result[Option[String], String]
+export function nextField(self: ref Decoder): Result[Option[String], DecodeError]
     if not (try self.more(close: '}')) then
         return Ok(None)
-    let key := try self.readString()
+    try self.expect(c: '"')
+    let key := try self.quoted()
     try self.expect(c: ':')
+    self.levels[self.levels.length() - 1].member := self.pos
     return Ok(Some(key))
 
-export procedure beginList(self: ref Decoder): Err[String]
+export procedure beginList(self: ref Decoder): Err[DecodeError]
     try self.enter(open: '[')
 
-export function nextItem(self: ref Decoder): Result[Boolean, String]
+export function nextItem(self: ref Decoder): Result[Boolean, DecodeError]
     return self.more(close: ']')
 
-export procedure skip(self: ref Decoder): Err[String]
+export procedure skip(self: ref Decoder): Err[DecodeError]
     case self.peek() of
         34:
-            _ := try self.readString()
+            self.pos := self.pos + 1
+            _ := try self.quoted()
         123:
             try self.beginRecord("")
             while (try self.nextField()) is Some(_) do
@@ -269,17 +349,22 @@ export procedure skip(self: ref Decoder): Err[String]
             while try self.nextItem() do
                 try self.skip()
         116, 102:
-            _ := try self.readBoolean()
+            if not (self.literal("true") or self.literal("false")) then
+                return Err(self.broken("expected true or false"))
         110:
-            try self.readNull()
+            if not self.literal("null") then return Err(self.broken("expected null"))
         else:
-            _ := try self.number()
+            let at := self.pos
+            let text := try self.number("a value")
+            if not text.isNumber() then
+                self.pos := at
+                return Err(self.broken("'{text}' is no number"))
 
-export procedure unknownField(self: ref Decoder, key: String): Err[String]
+export procedure unknownField(self: ref Decoder, key: String): Err[DecodeError]
     if self.skipUnknown then
         try self.skip()
     else
-        return Err(self.failure("no field '{key}' in this record"))
+        return Err(self.failure("there is no field with this name"))
 
 export function fieldKey(self: ref Decoder, name: String, tags: List[Tag]): String
     return keyFor("json", name: name, tags: tags)
@@ -351,10 +436,39 @@ test "reading JSON into values"
     assert lists = Ok(wanted)
     let s := decode[Map[String, String]]("\{\"x\": \"\\u00e9\\ud83d\\ude00\\n\"}")
     assert s.value()["x"] = "é😀\n"
-    assert decode[List[Integer]]("[1, 2,]") = Err("expected a number at offset 6")
-    assert decode[List[Integer]]("[1] x") = Err("text after the value at offset 4")
-    assert decode[Integer]("1.5") = Err("expected an integer, found '1.5' at offset 0")
+    assert decode[List[Integer]]("[1, 2,]") = Err(Unreadable(message: "expected a whole number at offset 6"))
+    assert decode[List[Integer]]("[1] x") = Err(Unreadable(message: "text after the value at offset 4"))
+    assert decode[Integer]("1.5") = Err(wrongValue("expected a whole number, found 1.5"))
     assert decode[String]("\"\\ud800\"") is Err(_)
+
+test "all wrong values at once"
+    let text := "\{\"a\": [1, \"x\", [2, \{}], 3], \"b\": \{\"q\": 1}, \"c\": [4, 1.5], \"d\": [], \"d\": [5]}"
+    if decode[Map[String, List[Integer]]](text) is Err(e) then
+        assert "{e}".split("\n") = [
+            "a[1]: expected a whole number, found a text",
+            "a[2]: expected a whole number, found an array",
+            "b: expected an array, found an object",
+            "c[1]: expected a whole number, found 1.5",
+            "d: this field is given twice",
+        ]
+    else
+        assert false, "wrong values were read"
+    { A text that is broken further on is no JSON with wrong values. }
+    assert decode[List[Integer]]("[\"x\", 1") = Err(Unreadable(message: "expected ',' at offset 7"))
+    assert decode[Integer]("\"x\" 1") = Err(Unreadable(message: "text after the value at offset 4"))
+    assert decode[List[Integer]]("[\"x\", tru]") is Err(Unreadable(_))
+    assert decode[List[Real]]("[1e999]") = Err(WrongValues([WrongValue(path: [0], message: "1e999 is too large")]))
+    assert "-0.5E+3".isNumber() and not ("01".isNumber() or "1.".isNumber() or "-".isNumber() or "1e".isNumber())
+    assert decode[List[Integer]]("[-01]") = Err(Unreadable(message: "'-01' is no number at offset 1"))
+    assert decode[List[Integer]]("[0, -1, -0]") = Ok([0, -1, 0])
+    assert decode[List[Integer]]("[1-2]") = Err(Unreadable(message: "'1-2' is no number at offset 1"))
+
+test "only so many wrong values"
+    let many := decode[List[Integer]]("[{(for _ := 1 to 1000 do "true").join(separator: ",")}]")
+    if many is Err(WrongValues(list)) then
+        assert list.length() = 100
+    else
+        assert false, "wrong values were read"
 
 test "passing over a value"
     let d := decoder("\{\"a\": [1, 2, 3], \"b\": null, \"c\": \{\"x\": true}}", skipUnknown: false)

@@ -35,17 +35,26 @@ type
         hasText: Boolean := false
         { the value here if it is an attribute's }
         attributeValue: Option[String]
+        { whether the field that was given last is an attribute, or the text of its element }
+        isAttribute: Boolean := false
+        { how many elements are open in what is read so far }
+        open: Integer := 0
         { whether the root element is still to come }
         atRoot: Boolean
         skipUnknown: Boolean
 
     { A record being read. }
     Level = record
+        { how many elements were open in it, with its own }
+        open: Integer
         { whether a field is the text of its element, and whether that is read }
         hasText: Boolean
         isTextRead: Boolean := false
         { whether an element was read in it }
         hasElements: Boolean := false
+        { its text so far, and whether an element after that is reported }
+        text: String := ""
+        isReported: Boolean := false
         { whether its end is read already }
         isEnded: Boolean := false
 
@@ -81,14 +90,24 @@ export procedure xmlText[R, F](field: function(R): F)
     pass
 
 { Reads a `T` from the XML `text`: `decode[Purchase](text)`. }
-export function decode[T: Decodable](text: String, skipUnknown: Boolean := false): Result[T, String]
-    return T.decode(new(Decoder(
+export function decode[T: Decodable](text: String, skipUnknown: Boolean := false): Result[T, DecodeError]
+    let d := new(Decoder(
         r: reader(text),
         attributes: [],
         attributeValue: None,
         atRoot: true,
         skipUnknown: skipUnknown,
-    )))
+    ))
+    let x := T.decode(d)
+    if x is Err(WrongValues(wrong)) then
+        { A text that is broken further on is that in the first place. }
+        try d.goPast(0)
+        { The text of an element is at the element. }
+        return Err(WrongValues(for w in wrong do WrongValue(
+            path: for s in w.path do if s <> TextKey then s,
+            message: w.message,
+        )))
+    return x
 
 { `x` as XML text. }
 export function encode[T: Encodable](x: T): String
@@ -98,8 +117,29 @@ export function encode[T: Encodable](x: T): String
 
 { ------------------------------------------------------------------ the reader }
 
-export function failure(self: ref Decoder, message: String): String
-    return message
+export function failure(self: ref Decoder, message: String): DecodeError
+    return wrongValue(message)
+
+{ The next event, whatever it is. }
+function nextOf(var self: Decoder): Result[Event, DecodeError]
+    case self.r.nextEvent() of
+        Ok(e):
+            if e is StartTag(_) then inc(var self.open)
+            if e is EndTag(_) then dec(var self.open)
+            return Ok(e)
+        Err(e): return Err(Unreadable(message: e))
+
+export function level(self: ref Decoder): Integer
+    return self.levels.length()
+
+export procedure goPast(self: ref Decoder, level: Integer): Err[DecodeError]
+    { Attributes that are still to come belong to the record, unless the value is an element. }
+    if not self.isAttribute or self.levels.length() > level then self.attributes := []
+    self.attributeValue := None
+    self.hasText := false
+    while self.levels.length() > level do self.levels.removeLast()
+    let open := if level = 0 then 0 else self.levels[level - 1].open
+    while self.open > open do _ := try self.nextOf()
 
 { Notes that `t` was just read. }
 procedure started(var self: Decoder, t: StartTag)
@@ -108,9 +148,9 @@ procedure started(var self: Decoder, t: StartTag)
 
 { The next event that matters: text that is only spaces, comments, instructions and
   the doctype are passed over. }
-function event(var self: Decoder): Result[Event, String]
+function event(var self: Decoder): Result[Event, DecodeError]
     while true do
-        let e := try self.r.nextEvent()
+        let e := try self.nextOf()
         case e of
             Text(t):
                 if t.value.trim() <> "" then
@@ -119,10 +159,10 @@ function event(var self: Decoder): Result[Event, String]
                 pass
             else:
                 return Ok(e)
-    return Err("unreachable")
+    return Err(wrongValue("unreachable"))
 
 { Moves to the root element, if the reader hasn't yet. }
-procedure root(var self: Decoder): Err[String]
+procedure root(var self: Decoder): Err[DecodeError]
     if not self.atRoot then
         return
     self.atRoot := false
@@ -131,7 +171,7 @@ procedure root(var self: Decoder): Err[String]
             self.started(t)
             return
         else:
-            return Err("expected an element")
+            return Err(wrongValue("expected an element"))
 
 { The attributes that are fields: not namespace declarations. }
 function plain(self: List[Attribute]): List[Attribute]
@@ -140,101 +180,108 @@ function plain(self: List[Attribute]): List[Attribute]
 
 { The text here: an attribute's value, the text of a record's element, or an element's text up to its end. That element may have
   no attributes, which nobody would read, unless unknown fields are skipped. }
-export function readString(self: ref Decoder): Result[String, String]
+export function readString(self: ref Decoder): Result[String, DecodeError]
     try self.root()
     if self.attributeValue is Some(v) then
         self.attributeValue := None
         return Ok(v)
     if self.attributes.length() > 0 and not self.skipUnknown then
-        return Err(
+        return Err(wrongValue(
             "the element '{self.element}' is read as a text, but has the attribute '{self.attributes[0].name.local}'",
-        )
+        ))
     self.attributes := []
     var parts: List[String] := []
     while true do
-        let e := try self.r.nextEvent()
+        let e := try self.nextOf()
         case e of
             Text(t):
                 parts.add(t.value)
             EndTag(_):
                 break
             StartTag(t):
-                return Err("expected text, found the element '{t.name.local}'")
+                return Err(wrongValue("expected text, found the element '{t.name.local}'"))
             EndOfDocument:
-                return Err("the document ends in an element")
+                return Err(Unreadable(message: "the document ends in an element"))
             else:
                 pass
     return Ok(parts.join())
 
-export function readInteger(self: ref Decoder): Result[Integer, String]
+export function readInteger(self: ref Decoder): Result[Integer, DecodeError]
     let s := (try self.readString()).trim()
     case Integer.parse(s) of
         Ok(i):
             return Ok(i)
         Err(_):
-            return Err("expected an integer, found '{s}'")
+            return Err(wrongValue("expected a whole number, found '{s}'"))
 
-export function readReal(self: ref Decoder): Result[Real, String]
+export function readReal(self: ref Decoder): Result[Real, DecodeError]
     let s := (try self.readString()).trim()
     case Real.parse(s) of
         Ok(r):
             return Ok(r)
         Err(_):
-            return Err("expected a number, found '{s}'")
+            return Err(wrongValue("expected a number, found '{s}'"))
 
-export function readBoolean(self: ref Decoder): Result[Boolean, String]
+export function readBoolean(self: ref Decoder): Result[Boolean, DecodeError]
     let s := (try self.readString()).trim()
     if s = "true" then
         return Ok(true)
     if s = "false" then
         return Ok(false)
-    return Err("expected true or false, found '{s}'")
+    return Err(wrongValue("expected true or false, found '{s}'"))
 
 { A field that is there is never a null: `None` is a field left out. }
 export function isNull(self: ref Decoder): Boolean
     return false
 
-export procedure readNull(self: ref Decoder): Err[String]
-    return Err("XML has no null")
+export procedure readNull(self: ref Decoder): Err[DecodeError]
+    return Err(wrongValue("XML has no null"))
 
 { Enters the element here: its attributes are its first fields. }
-export procedure beginRecord(self: ref Decoder, name: String): Err[String]
+export procedure beginRecord(self: ref Decoder, name: String): Err[DecodeError]
     try self.root()
     if self.attributeValue is Some(_) then
-        return Err("expected an element, found an attribute")
-    self.levels.add(Level(hasText: self.hasText))
+        return Err(wrongValue("expected an element, found an attribute"))
+    self.levels.add(Level(open: self.open, hasText: self.hasText))
     self.hasText := false
 
 { The next field of a record whose element has text as a field, once its attributes are read. }
-function nextWithText(var self: Decoder): Result[Option[String], String]
+function nextWithText(var self: Decoder): Result[Option[String], DecodeError]
     let n := self.levels.length() - 1
-    var before := ""
     while not self.levels[n].isEnded do
-        case try self.r.nextEvent() of
+        case try self.nextOf() of
             StartTag(t):
-                if before.trim() <> "" then
-                    return Err("text '{before.trim()}' before the element '{t.name.local}', among the fields")
+                let before := self.levels[n].text.trim()
+                if before <> "" and not self.levels[n].isReported then
+                    self.levels[n].isReported := true
+                    return Err(wrongValue(
+                        "text '{before}' before the element '{t.name.local}', among the fields",
+                    ))
                 self.levels[n].hasElements := true
                 self.started(t)
                 return Ok(Some(t.name.local))
-            Text(t): before := "{before}{t.value}"
+            Text(t): self.levels[n].text := "{self.levels[n].text}{t.value}"
             EndTag(_): self.levels[n].isEnded := true
-            EndOfDocument: return Err("the document ends in an element")
+            EndOfDocument: return Err(Unreadable(message: "the document ends in an element"))
             else: pass
     if self.levels[n].isTextRead then
         self.levels.removeLast()
         return Ok(None)
     self.levels[n].isTextRead := true
+    self.isAttribute := true
     { The space around elements is no text. }
-    self.attributeValue := Some(if self.levels[n].hasElements and before.trim() = "" then "" else before)
+    let text := self.levels[n].text
+    self.attributeValue := Some(if self.levels[n].hasElements and text.trim() = "" then "" else text)
     return Ok(Some(TextKey))
 
-export function nextField(self: ref Decoder): Result[Option[String], String]
+export function nextField(self: ref Decoder): Result[Option[String], DecodeError]
     if self.attributes.length() > 0 then
         let a := self.attributes[0]
         self.attributes.remove(0)
+        self.isAttribute := true
         self.attributeValue := Some(a.value)
         return Ok(Some(a.name.local))
+    self.isAttribute := false
     let n := self.levels.length() - 1
     if n >= 0 and self.levels[n].hasText then return self.nextWithText()
     case try self.event() of
@@ -245,18 +292,18 @@ export function nextField(self: ref Decoder): Result[Option[String], String]
             if n >= 0 then self.levels.removeLast()
             return Ok(None)
         Text(t):
-            return Err("text '{t.value.trim()}' among the fields")
+            return Err(wrongValue("text '{t.value.trim()}' among the fields"))
         else:
-            return Err("the document ends in an element")
+            return Err(Unreadable(message: "the document ends in an element"))
 
-export procedure beginList(self: ref Decoder): Err[String]
-    return Err("XML has lists only as repeated fields")
+export procedure beginList(self: ref Decoder): Err[DecodeError]
+    return Err(wrongValue("XML has lists only as repeated fields"))
 
-export function nextItem(self: ref Decoder): Result[Boolean, String]
-    return Err("XML has lists only as repeated fields")
+export function nextItem(self: ref Decoder): Result[Boolean, DecodeError]
+    return Err(wrongValue("XML has lists only as repeated fields"))
 
 { Passes over the value here: an attribute, or the element and all it holds. }
-export procedure skip(self: ref Decoder): Err[String]
+export procedure skip(self: ref Decoder): Err[DecodeError]
     try self.root()
     if self.attributeValue is Some(_) then
         self.attributeValue := None
@@ -264,21 +311,21 @@ export procedure skip(self: ref Decoder): Err[String]
     self.attributes := []
     var depth := 1
     while depth > 0 do
-        case try self.r.nextEvent() of
+        case try self.nextOf() of
             StartTag(_):
                 depth := depth + 1
             EndTag(_):
                 depth := depth - 1
             EndOfDocument:
-                return Err("the document ends in an element")
+                return Err(Unreadable(message: "the document ends in an element"))
             else:
                 pass
 
-export procedure unknownField(self: ref Decoder, key: String): Err[String]
+export procedure unknownField(self: ref Decoder, key: String): Err[DecodeError]
     if self.skipUnknown then
         try self.skip()
     else
-        return Err("no field '{key}' in this record")
+        return Err(wrongValue("there is no field with this name"))
 
 export function fieldKey(self: ref Decoder, name: String, tags: List[Tag]): String
     if tags.hasTag(format: "xml", kind: "text") then
@@ -382,26 +429,29 @@ type
         x: Integer
         tags: List[String]
 
-function decode[D: Reflect::Decoder](from: D): Result[Point, String]
+function decode[D: Reflect::Decoder](from: D): Result[Point, DecodeError]
     let keys := [from.fieldKey("x", [Tag(format: "xml", kind: "attribute")]), from.fieldKey("tags", [])]
     var x: Option[Integer] := None
-    var tags: List[String] := []
+    var tags: Option[List[String]] := None
     try from.beginRecord("Point")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    x := Some(try from.readInteger())
+                    x := try wrong.field(from, key: k, before: x, value: from.readInteger())
                 else if k = keys[1] then
                     if from.repeatsLists() then
-                        tags.add(try from.readString())
+                        try wrong.item(from, key: k, items: var tags, value: from.readString())
                     else
-                        tags := try List[String].decode(from)
+                        tags := try wrong.field(from, key: k, before: tags, value: List[String].decode(from))
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
-    return Ok(Point(x: try from.required(x: x, name: "x"), tags: tags))
+    wrong.needs(x, key: keys[0])
+    try wrong.done()
+    return Ok(Point(x: x.value(), tags: tags.getOr([])))
 
 procedure encode[E: Reflect::Encoder](self: Point, into: E)
     into.beginRecord("Point")
@@ -411,6 +461,23 @@ procedure encode[E: Reflect::Encoder](self: Point, into: E)
     self.tags.encode(into)
     into.endRecord()
 
+{ The error of `x` as a text, "" if there is none. }
+function said[T](x: Result[T, DecodeError]): String
+    return if x is Err(e) then "{e}" else ""
+
+test "all that is wrong in XML"
+    let shop := "<shop><a x=\"1\"><tags>t</tags><tags><b/>u</tags></a><b x=\"q\" x2=\"3\"><tags k=\"v\">t</tags></b><c><d><e/></d></c></shop>"
+    assert said(decode[Map[String, Point]](shop)).split("\n") = [
+        "a.tags[1]: expected text, found the element 'b'",
+        "b.x: expected a whole number, found 'q'",
+        "b.x2: there is no field with this name",
+        "b.tags[0]: the element 'tags' is read as a text, but has the attribute 'k'",
+        "c.d: there is no field with this name",
+        "c.x: this field is missing",
+    ]
+    { A text that is broken further on is no text with wrong values. }
+    assert decode[Point]("<Point x=\"q\"><tags>") is Err(Unreadable(_))
+
 test "a record in XML"
     let p := Point(x: 3, tags: ["a", "b & c"])
     let text := encode(p)
@@ -418,8 +485,8 @@ test "a record in XML"
     assert decode[Point](text) = Ok(p)
     let spaced := "<?xml version=\"1.0\"?>\n<Point x=\" 3 \">\n  <!-- c -->\n  <tags>a</tags>\n</Point>"
     assert decode[Point](spaced) = Ok(Point(x: 3, tags: ["a"]))
-    assert decode[Point]("<Point><tags/></Point>") = Err("the field 'x' is missing")
-    assert decode[Point]("<Point x=\"1\"><y>2</y></Point>") = Err("no field 'y' in this record")
+    assert said(decode[Point]("<Point><tags/></Point>")) = "x: this field is missing"
+    assert said(decode[Point]("<Point x=\"1\"><y>2</y></Point>")) = "y: there is no field with this name"
     let lenient := decode[Point]("<Point x=\"1\"><y><z/>2</y></Point>", skipUnknown: true)
     assert lenient = Ok(Point(x: 1, tags: []))
 
@@ -430,30 +497,33 @@ type
         note: String
         amount: Real
 
-function decode[D: Reflect::Decoder](from: D): Result[Price, String]
+function decode[D: Reflect::Decoder](from: D): Result[Price, DecodeError]
     let keys := [
         from.fieldKey("currency", [Tag(format: "xml", kind: "attribute")]),
         from.fieldKey("note", []),
         from.fieldKey("amount", [Tag(format: "xml", kind: "text")]),
     ]
     var currency: Option[String] := None
-    var note := ""
+    var note: Option[String] := None
     var amount: Option[Real] := None
     try from.beginRecord("Price")
+    var wrong := collector(from)
     while true do
-        case try from.nextField() of
+        case try wrong.nextKey(from) of
             Some(k):
                 if k = keys[0] then
-                    currency := Some(try from.readString())
+                    currency := try wrong.field(from, key: k, before: currency, value: from.readString())
                 else if k = keys[1] then
-                    note := try from.readString()
+                    note := try wrong.field(from, key: k, before: note, value: from.readString())
                 else if k = keys[2] then
-                    amount := Some(try from.readReal())
+                    amount := try wrong.field(from, key: k, before: amount, value: from.readReal())
                 else
-                    try from.unknownField(k)
+                    try wrong.unknown(from, key: k)
             None:
                 break
-    return Ok(Price(currency: currency, note: note, amount: try from.required(x: amount, name: "amount")))
+    wrong.needs(amount, key: keys[2])
+    try wrong.done()
+    return Ok(Price(currency: currency, note: note.getOr(""), amount: amount.value()))
 
 procedure encode[E: Reflect::Encoder](self: Price, into: E)
     into.beginRecord("Price")
@@ -470,9 +540,9 @@ test "a record with a text"
     assert decode[Price](encode(p)) = Ok(p)
     assert decode[Price]("<Price>\n 2<!-- c --><![CDATA[.5]]>\n</Price>") = Ok(Price(currency: None, note: "", amount: 2.5))
     assert decode[Price]("<Price><note>n</note> 7 </Price>") = Ok(Price(currency: None, note: "n", amount: 7.0))
-    assert decode[Price]("<Price> 7 <note>n</note></Price>") = Err("text '7' before the element 'note', among the fields")
-    assert decode[Price]("<Price/>") = Err("expected a number, found ''")
-    assert decode[Price]("<Price currency=\"EUR\" per=\"kg\">1</Price>") = Err("no field 'per' in this record")
+    assert said(decode[Price]("<Price> 7 <note>n</note></Price>")) = "text '7' before the element 'note', among the fields"
+    assert said(decode[Price]("<Price/>")) = "expected a number, found ''"
+    assert said(decode[Price]("<Price currency=\"EUR\" per=\"kg\">1</Price>")) = "per: there is no field with this name"
     assert decode[Price](
         "<Price per=\"kg\"><x>5</x>1</Price>",
         skipUnknown: true,
@@ -482,10 +552,10 @@ test "a record with a text"
     assert shop.value()["a"].currency = Some("USD") and shop.value()["b"].amount = 2.0
 
 test "an attribute of an element that is read as a text"
-    assert decode[Point]("<Point x=\"1\"><tags lang=\"en\">a</tags></Point>") = Err("the element 'tags' is read as a text, but has the attribute 'lang'")
+    assert decode[Point]("<Point x=\"1\"><tags lang=\"en\">a</tags></Point>") = Err(WrongValues([WrongValue(path: ["tags", 0], message: "the element 'tags' is read as a text, but has the attribute 'lang'")]))
     { It isn't taken for a field of the record around it. }
     assert decode[Point](
         "<Point x=\"1\"><tags x=\"2\">a</tags></Point>",
         skipUnknown: true,
     ) = Ok(Point(x: 1, tags: ["a"]))
-    assert decode[Point]("<Point x=\"1\">text</Point>") = Err("text 'text' among the fields")
+    assert decode[Point]("<Point x=\"1\">text</Point>") = Err(wrongValue("text 'text' among the fields"))
