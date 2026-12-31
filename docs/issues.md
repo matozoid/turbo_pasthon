@@ -18,20 +18,6 @@ the tools, the language and the standard units.
 
 ## Open
 
-### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
-
-library · request · low priority · reported 2026-12-06
-
-Two units in `lib/openssl`, one per library: `Crypto` on `libcrypto.so.3` (SHA-2,
-HMAC, AES-GCM and ChaCha20-Poly1305, Ed25519 and X25519, PBKDF2 and scrypt, random
-bytes from the system, constant-time comparison) and `Tls` on `libssl.so.3` (a TLS
-client and server over `Net`'s sockets, with certificate checking on by default). Uses:
-passwords, tokens and signatures, encrypted files, HTTPS servers, any protocol over
-TLS. (libsodium is the smaller alternative for `Crypto`; OpenSSL has TLS too.)
-
-2026-12-26, from #56: a service needs a part of `Crypto` first: HMAC, comparing in constant time, scrypt and PBKDF2, and checking RS256 (#198). Argon2 where OpenSSL has
-it. `Tls` can wait, as a proxy in front of a service does it.
-
 ### #49 `Pango` and `PangoCairo`: text layout, on Pango
 
 library · request · medium priority · reported 2026-12-06
@@ -444,25 +430,6 @@ Pasthon that means a bitsliced one, slower. Say which in the unit's comment.
 
 Where it comes from: the same question as #196. Nothing is waiting for it.
 
-### #198 RSA: encrypting and checking signatures with a public key
-
-library · request · low priority · reported 2026-12-16, from the Beeldvangst port
-
-#48's `Crypto` lists Ed25519 and X25519, not RSA. Asked for: reading a public key (PEM,
-PKCS#1 and SubjectPublicKeyInfo), the raw operation `m^e mod n` on a block the size of
-the key, and on it the paddings: OAEP and PKCS#1 v1.5 to encrypt, PSS and PKCS#1 v1.5 to
-check a signature. The raw operation must be reachable: Telegram's MTProto encrypts its
-first message with RSA and a padding of its own. Private-key operations (signing,
-decrypting) can wait, or come from OpenSSL only, as they are the ones that must be
-constant-time.
-
-In `Crypto` on OpenSSL (#48), or in Pasthon on `BigInt` (#196): the public-key side is
-`modPow` and byte handling.
-
-Where it comes from: the same question as #196. Nothing is waiting for it.
-
-2026-12-26, from #56: something waits for it now: the tokens of login servers (OpenID Connect), whose keys come as a modulus and an exponent in JSON, not only as PEM.
-
 ### #199 Building a shared library: a DLL or `.so` that exports C functions
 
 tooling · request · low priority · reported 2026-12-16, by the user, from a question
@@ -543,32 +510,6 @@ passes its position. No library has asked yet.
 
 2026-12-17, the user: it waits until a library asks for it.
 
-### #255 Consider: a money library after Joda-Money
-
-library · request · reported 2026-12-17, by the user
-
-To consider porting Joda-Money (https://www.joda.org/joda-money/), as `Time` follows
-Joda-Time: amounts in a currency (`Money` at the currency's scale, `BigMoney` at any),
-`CurrencyUnit` with ISO 4217 codes and their decimal places, arithmetic that keeps the
-currency and refuses to mix two, rounding by a stated mode, allocation without losing a
-cent, and formatting and parsing. To decide: std or lib; built on `Numbers.Decimal`;
-where the currency data comes from (ISO 4217's list, as `Time` takes its zones from the
-system) and how it is kept current; what of Joda-Money's API to keep and what to name in
-Pasthon's way (§2.5).
-
-2026-12-26, the user: consider what Ledger has made for money too. Taken as the accounting program ledger-cli (https://ledger-cli.org, C++). From its manual and the
-comments in its source (`amount.h`, `balance.h`, `commodity.h`):
-
-- **A commodity, not a currency**: euros, shares, hours and kilobytes are all one. Joda-Money only has currencies of ISO 4217.
-- **Two types**: an amount is of one commodity, and adding another is an error. A *balance* may hold several at once, each kept apart: `10 EUR` and `5 AAPL`. Joda-Money
-  has nothing like it, and a program that adds up a purse or an account needs it.
-- **Exact inside, rounded when shown**: a product or a quotient keeps the digits it needs, and the commodity says how many are shown. `Money` rounds at each step.
-- **How a commodity is written** (the symbol before or after, the decimals, the thousands) is learned from how the user first wrote it. Handy in a program, but
-  hidden state for a library; here it would be part of the commodity.
-- **Prices with a time**: what one commodity was worth in another, so that a balance has a value on a date.
-
-To decide with the rest: whether the type is of a currency or of any unit, whether there is such a balance, and whether prices belong in it.
-
 ### #258 Consider: what of ThreeTen-Extra to port
 
 library · request · reported 2026-12-18, by the user
@@ -612,108 +553,6 @@ tooling · filed 2026-12-18, by the agent of #205, from reading the code
 The compiler runs `git` through `/usr/bin/env`, and `/bin/mkdir`, `/bin/rm` and `/bin/mv`
 around it (`fetch` in `Resolve.pst`), and Windows has none of them. `Files` has
 `makeDirectories`, `removeTree` and `rename` now, and `git` is found by its name there.
-
-### #309 Investigate: HTTP for Pasthon, on every platform
-
-library · design · requested 2026-12-18, by the user, on closing #205
-
-`Curl` isn't Pasthon's way to do HTTP: it is one of the first libraries that were wrapped, to
-have something that works, and it is for Linux only. To find out: is there an HTTP library
-that Pasthon can use on every platform it is for, or do we build our own?
-
-To look at:
-- What a program needs: requests and answers, headers, redirects, compressed bodies, large
-  bodies in pieces, several requests at once beside a user interface (`Sources`), time
-  limits, cookies, proxies, HTTP/2, WebSocket; and whether serving HTTP belongs to it.
-- What the users of `Curl` use of it today.
-- Libraries with the same API on Linux and Windows: how each is delivered on Windows, its
-  size, its licence, and who keeps it up to date.
-- The system's own service behind one Pasthon API with platform files, as elsewhere in std:
-  WinHTTP or WinINet on Windows, and what Linux has.
-- Our own, in Pasthon on `Net`: HTTP/1.1 is a modest amount of work, TLS is the hard part.
-  TLS could be the system's (Schannel on Windows, OpenSSL on Linux, #48) or our own, with
-  what that asks of cryptography and of upkeep. How others did it: Go wrote both in Go, Rust
-  has `rustls`, Java its own in the JDK, .NET takes the system's TLS.
-- Where it goes: std, as a thing most programs reach for, or lib; and what becomes of `Curl`.
-
-The findings and a proposal go to the user before anything is built.
-
-**Research, 2026-12-19** (by an agent that read only; nothing was run against a network). What
-is marked "from memory" wasn't looked up.
-
-- **Needed first:** methods, headers, a body, redirects, gzip, time limits, a size limit, a body
-  in pieces, several requests at once beside a window, cancelling, connection reuse, the
-  system's proxy and roots. Later: cookies, multipart, progress, client certificates, WebSocket.
-  did keeps 14 maps from request number to what the request was for; the interface should do that.
-- **One C library for both** (libcurl, Mbed TLS, BearSSL) has to be linked into the `.exe`, so it
-  waits for #200, and each security fix of it means new releases of the programs.
-- **WinHTTP** has redirects, connection reuse, and as options gzip (Windows 8.1) and HTTP/2
-  (Windows 10 1607). Its callbacks come on any thread: one may touch nothing of Pasthon's heap,
-  and sets an event that `Sources` waits on, as `Signals.windows.pst` does, with a queue in C
-  memory. It has time limits per step only. WinINet doesn't work in services.
-- **Linux:** `libcurl.so.4` has had that name since 2006, but a minimal system may lack it.
-  OpenSSL is `libssl.so.3` on some systems and `.so.4` on others (Fedora 45), and an `external`
-  block names one file: a question for #48.
-- **Our own HTTP/1.1 on `Net` with the system's TLS:** a guess of 4,000 to 6,000 lines; `lookup`
-  and `connect` of `Net` block; Schannel has TLS 1.3 only from Windows 11; no HTTP/2.
-- **TLS of our own: no.** Go's is about 14,000 lines, with 8,000 for certificates and 73,000 of
-  cryptography; constant-time code needs a compiler that promises it; a mistake is silent.
-- **HTTP/2** carried 85% of web requests in 2024 (HTTP Archive, with HTTP/3). Servers normally
-  still answer HTTP/1.1 (from memory); the loss is in many small requests to one server.
-
-Designs: **A**, the system's service behind one interface (WinHTTP, libcurl); **B**, libcurl on
-both, linked in on Windows; **C**, our own HTTP/1.1 with the system's TLS; **D**, all our own.
-The agent proposes A, in std as `Http`, client only. The interface names neither library, so C
-could replace what is behind it. Its form, which `pst check` accepts:
-
-```pascal
-let http := client(agent: "Sketch/1.0", timeout: 30_000)
-let response := try http.fetch(Request(url: "https://example.org/"))
-
-let loads := loading[Wanted](http)              { several at once; Wanted is the program's type }
-_ := loads.send(Request(url: tile), about: Tile(x: 3, y: 5))
-for done in loads.poll() do                     { after wait([window, loads.source()]) }
-    ...                                         { done.about, done.result }
-```
-
-To decide by the user: the design; std or lib; what becomes of `Curl`; `about` or a number;
-whether agent and time limit are required; a `Failure` with a kind or a text; leaving serving to
-#56 and `Tls` to #48. Not settled: WinHTTP under wine, and its HTTP/3.
-
-Decided with the user, 2026-12-19: design A, a unit `Http` for clients on what the system has,
-WinHTTP on Windows and libcurl on Linux, with an interface that names neither. The other
-points are still to be decided.
-
-Decided with the user, 2026-12-19: `Http` starts in lib, and moves to std later, once it has
-proven itself. Until then docs/writing-pasthon.md has to say where HTTP is, as an AI looks in
-std first.
-
-Decided with the user, 2026-12-19: `Curl` stays, as the thin wrapper of libcurl, for Linux and with
-libcurl's names, and `Http` is built on it there. Its docs and the guide point to `Http` for what
-`Http` can do, and to `Curl` only for the rest (FTP and the like).
-
-2026-12-19: the user sees `about` as a workaround for how Pasthon waits. Light tasks, which would
-take the cause away, were looked into (#353) and decided against: they are green threads. Several
-requests at once go by threads that share nothing (#355): a worker fetches and sends on what it made, so
-`Http` only has the part for one request at a time.
-
-2026-12-25: the user wants to design the unit `Http` themselves with Claude, from the start: the form sketched above is a proposal of the research
-and not decided. No single points of it are to be asked before that.
-
-2026-12-26, from #56: serving has an issue of its own, #489, to design with this. A service needs the client too, to fetch the keys of a login server.
-
-2026-12-26, from #57: widgetlink's toolkit wants one request at a time in a job, as is decided here. In a browser that is `fetch`, on macOS and iOS the system's own: the interface should leave room for those.
-
-Decided with the user, 2026-12-26: the client and the server (#489) are designed together, in one session.
-
-2026-12-26, the user: OkHttp (https://okhttp.org/) is state of the art for Java, so look at it for this design. From its site: one client object keeps the connections and shares them between requests; HTTP/2 where the
-server has it; gzip without asking; an optional cache on disk by HTTP's own rules; it tries another address when one fails; a request is a value that doesn't change; *interceptors*, one place for logging,
-tokens and retries; WebSocket and server-sent events; and a server for tests that gives prepared answers and records the requests. To look at in the design: which of these come first, and whether interceptors
-are the same thing as what a server needs around each request (#489).
-
-Decided with the user, 2026-12-26: **blocked by #505.** `Http` isn't designed before that report is there and the user has read it.
-
-**The design is there, 2026-12-27**, for both (#309, #489): docs/http-design.md. It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
 
 ### #346 What could still make release builds faster
 
@@ -2020,36 +1859,6 @@ code is for. Beside it, in constants of their own, the former keywords (`this`, 
 keywords only where a declaration starts. For tools that aren't Pasthon programs (an editor's highlighting, a tree-sitter
 grammar), the same list from `pst query`, such as `pst query keywords`.
 
-### #489 An HTTP server for services
-
-library · design · high priority · filed 2026-12-26, from #56
-
-There is no HTTP server in lib. #96 was closed as a duplicate of #56, and #309 is about the client and leaves serving to #56. A
-program copies `Requests.pst` and `Responses.pst` of examples/wiki and writes its own loop. The trial service of docs/backend.md
-did so; its first loop had a fault that every such loop will have: four clients that each sent half a request kept
-all four workers busy, and the next one waited 4.8 s.
-
-What a backend needs, for the design that the user makes with Claude (no form is proposed here):
-
-- A request is read whole before it takes a worker; a silent connection costs no thread.
-- Bodies in chunks, both ways, and large bodies in pieces.
-- Safe defaults for the size of head and body, for times, and for the number of connections.
-- Every status and header; the client's address from proxies that the program names.
-- Handlers on workers that keep something of their own, such as a database connection.
-- Something around each request, for tokens, logs, metrics and a request's number.
-- A stop that finishes what runs, within a set time.
-- Handlers that can be tested without a socket.
-- Routes as directives, with the tool that reads them, as `Routes.pst` and `tools/RouteTable.pst` of the Wiki.
-
-Not needed first: TLS and HTTP/2, which a proxy in front does. docs/backend.md says why our own code on `Net` is recommended over
-libmicrohttpd and h2o, and that nghttp2 fits on `Net` later.
-
-Decided with the user, 2026-12-26: designed together with `Http` (#309), in one session: our own HTTP/1.1 on `Net`, with a proxy in front for TLS.
-
-Decided with the user, 2026-12-26: **blocked by #505**, as `Http` (#309) is, with which it is designed.
-
-**The design is there, 2026-12-27**, for both (#309, #489): docs/http-design.md. It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
-
 ### #490 `JsonCodec`: an error names its field, and all errors come at once
 
 library · request · medium priority · filed 2026-12-26, from #56
@@ -2066,35 +1875,6 @@ Asked:
 - No cost for a text that is right: the path is only made when something is wrong. (Not the places of values, which #412 declined.)
 - Codecs for `Decimal`, `Instant` and `LocalDate`, so that not each program has its own `Amount` and `Day`, as Ledger and the trial
   have. To decide with it: a `Decimal` as a JSON text or a number.
-
-### #491 `Log` and `Metrics`: what a running service tells
-
-library · request · medium priority · filed 2026-12-26, from #56
-
-A service writes its log as one JSON object per line, for the program that collects it, and gives numbers to Prometheus. Both are
-written by hand now, 40 lines in the trial. `Display` has `logLine`, for people at a terminal, without fields.
-
-Asked, two units:
-
-- `Log`: a level, a message and named fields; JSON lines, or readable lines at a terminal; a lowest level that is set at the start.
-  From any job or worker, and from libraries. Fields that belong to a request, such as its number, are in each line written for it.
-- `Metrics`: counters, gauges and histograms with labels, that any job or worker adds to, and their text for Prometheus.
-
-The question to solve first: threads share nothing and there are no global variables, so where do the lowest level and the counters
-live? In the trial the workers send messages to the main thread, which counts. That works, but a library
-that wants to count something has to be given a `Sender`. `writeln` keeps lines whole with four jobs at once (tried, 8,000 lines).
-
-### #492 Settings as a record, from a file and the environment
-
-library · request · medium priority · filed 2026-12-26, from #56
-
-A service has its settings in a file and gets some from environment variables, above all secrets and addresses. Each program reads them by
-hand with `Toml` and `Env`: the trial took 32 lines for five settings, and stops at the first that is wrong.
-
-Asked: a record marked for `Reflect` is filled from a TOML file and then from the environment, whose variables go first. The name of a
-variable follows from the field (`SHOP_DATABASE_URL` for `database.url`). At the start, all errors at once: a key that the record doesn't have, a missing
-one without a default, a wrong type. A secret is read from the file that a variable names, and is of a type that writes itself as `***`.
-A tool or `--help` lists the settings from the doc comments of the fields. It needs a `Decoder` for TOML, which `Reflect` lacks.
 
 ### #496 A program with a window on Windows: no console, a manifest, an icon
 
@@ -2166,41 +1946,6 @@ arm64 is what macOS, iOS, Android phones and small Linux computers have; macOS 2
 3. **The screen:** a display server of widgetlink on AppKit, which is widgetlink's work.
 
 Architectures in the names of platform files (`X.linux-arm64.pst`) were named in #34, and are only to be added if a unit needs them.
-
-### #505 Investigate: how a modern network stack is designed, with a fresh view
-
-library · design · medium priority · filed 2026-12-26, from the user
-
-To shop around: which designs of networking are the best now, from sockets up to HTTP and beyond, and what makes them good. **What Pasthon has today is left out of it**, by the user's wish: not `Net`, `Curl`, `Sources`
-or `Workers`, not what was decided for `Http` (#309) and serving (#489), and not what would be easy to build. The report says what a language would do that starts today. Only a later step compares that with
-Pasthon.
-
-Where to look (a start, not a limit; each is to be read at its source and not told from memory):
-
-- **Clients:** OkHttp with Okio; Java's own `HttpClient`; Rust's `reqwest` and `hyper`; .NET's `HttpClient`; Swift's `URLSession`; Ktor; Elixir's Finch and Mint; curl.
-- **Servers:** Go's `net/http`; .NET's Kestrel; Rust's `axum` on `tower`; Netty; Erlang's Cowboy; Caddy, for certificates that need no setup.
-- **Below HTTP:** Apple's Network framework and the IETF's Transport Services, where a program says what it needs and not which socket; SwiftNIO; .NET's Pipelines; Zig's `Io` that is passed along; io_uring; `rustls`.
-- **Protocols:** HTTP/2 and HTTP/3, QUIC, WebSocket, WebTransport, server-sent events, gRPC and Connect, Cap'n Proto.
-
-Questions for each:
-
-- What is the smallest program, for a client and for a server? What does it do right without being asked (time limits, TLS, more than one address, reuse of connections, compression)?
-- How does it wait, stop and give up: threads, tasks, callbacks? How does a time limit or a stop reach everything below it?
-- How do bytes flow, and who waits when one side is slow? How often are they copied?
-- Where do logging, tokens, retries and caching go? Is that one idea for client and server?
-- Is the protocol apart from the reading and writing ("sans I/O"), so that it can be tested without a network?
-- How are errors told: what may be tried again, and what not?
-- How is it tested, and what do its own makers and users regret?
-
-As outcome: a report in `docs/`, first the handful of ideas that come back in the best designs and those that were tried and left, then the designs one by one, and last a sketch of the stack one would design today, in layers. No
-issues for Pasthon are made from it before the user has read it.
-
-Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#489) waits for this.
-
-2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
-user has read it.
-
-**Decided by the user, 2026-12-27:** the design follows the advice in all ten open choices of the report, and says at each what the other way would be. So #309 and #489 can be designed; nothing is built before the user has read the design.
 
 ### #526 A REPL: an interactive shell to try out Pasthon
 
@@ -2688,7 +2433,254 @@ repeat 3 times
 
 To decide: whether it is worth a form, and whether the body may stand on the line.
 
+## Closed
+
+### #489 An HTTP server for services
+
+**Moved 2026-12-31 to the project `pasthon_petstore`**, by the user, which works on the enterprise side of Pasthon. What follows is the state on that day.
+
+library · design · high priority · filed 2026-12-26, from #56
+
+There is no HTTP server in lib. #96 was closed as a duplicate of #56, and #309 is about the client and leaves serving to #56. A
+program copies `Requests.pst` and `Responses.pst` of examples/wiki and writes its own loop. The trial service of docs/backend.md
+did so; its first loop had a fault that every such loop will have: four clients that each sent half a request kept
+all four workers busy, and the next one waited 4.8 s.
+
+What a backend needs, for the design that the user makes with Claude (no form is proposed here):
+
+- A request is read whole before it takes a worker; a silent connection costs no thread.
+- Bodies in chunks, both ways, and large bodies in pieces.
+- Safe defaults for the size of head and body, for times, and for the number of connections.
+- Every status and header; the client's address from proxies that the program names.
+- Handlers on workers that keep something of their own, such as a database connection.
+- Something around each request, for tokens, logs, metrics and a request's number.
+- A stop that finishes what runs, within a set time.
+- Handlers that can be tested without a socket.
+- Routes as directives, with the tool that reads them, as `Routes.pst` and `tools/RouteTable.pst` of the Wiki.
+
+Not needed first: TLS and HTTP/2, which a proxy in front does. docs/backend.md says why our own code on `Net` is recommended over
+libmicrohttpd and h2o, and that nghttp2 fits on `Net` later.
+
+Decided with the user, 2026-12-26: designed together with `Http` (#309), in one session: our own HTTP/1.1 on `Net`, with a proxy in front for TLS.
+
+Decided with the user, 2026-12-26: **blocked by #505**, as `Http` (#309) is, with which it is designed.
+
+**The design is there, 2026-12-27**, for both (#309, #489): docs/http-design.md. It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
+
+### #309 Investigate: HTTP for Pasthon, on every platform
+
+**Moved 2026-12-31 to the project `pasthon_petstore`**, by the user, which works on the enterprise side of Pasthon. What follows is the state on that day.
+
+library · design · requested 2026-12-18, by the user, on closing #205
+
+`Curl` isn't Pasthon's way to do HTTP: it is one of the first libraries that were wrapped, to
+have something that works, and it is for Linux only. To find out: is there an HTTP library
+that Pasthon can use on every platform it is for, or do we build our own?
+
+To look at:
+- What a program needs: requests and answers, headers, redirects, compressed bodies, large
+  bodies in pieces, several requests at once beside a user interface (`Sources`), time
+  limits, cookies, proxies, HTTP/2, WebSocket; and whether serving HTTP belongs to it.
+- What the users of `Curl` use of it today.
+- Libraries with the same API on Linux and Windows: how each is delivered on Windows, its
+  size, its licence, and who keeps it up to date.
+- The system's own service behind one Pasthon API with platform files, as elsewhere in std:
+  WinHTTP or WinINet on Windows, and what Linux has.
+- Our own, in Pasthon on `Net`: HTTP/1.1 is a modest amount of work, TLS is the hard part.
+  TLS could be the system's (Schannel on Windows, OpenSSL on Linux, #48) or our own, with
+  what that asks of cryptography and of upkeep. How others did it: Go wrote both in Go, Rust
+  has `rustls`, Java its own in the JDK, .NET takes the system's TLS.
+- Where it goes: std, as a thing most programs reach for, or lib; and what becomes of `Curl`.
+
+The findings and a proposal go to the user before anything is built.
+
+**Research, 2026-12-19** (by an agent that read only; nothing was run against a network). What
+is marked "from memory" wasn't looked up.
+
+- **Needed first:** methods, headers, a body, redirects, gzip, time limits, a size limit, a body
+  in pieces, several requests at once beside a window, cancelling, connection reuse, the
+  system's proxy and roots. Later: cookies, multipart, progress, client certificates, WebSocket.
+  did keeps 14 maps from request number to what the request was for; the interface should do that.
+- **One C library for both** (libcurl, Mbed TLS, BearSSL) has to be linked into the `.exe`, so it
+  waits for #200, and each security fix of it means new releases of the programs.
+- **WinHTTP** has redirects, connection reuse, and as options gzip (Windows 8.1) and HTTP/2
+  (Windows 10 1607). Its callbacks come on any thread: one may touch nothing of Pasthon's heap,
+  and sets an event that `Sources` waits on, as `Signals.windows.pst` does, with a queue in C
+  memory. It has time limits per step only. WinINet doesn't work in services.
+- **Linux:** `libcurl.so.4` has had that name since 2006, but a minimal system may lack it.
+  OpenSSL is `libssl.so.3` on some systems and `.so.4` on others (Fedora 45), and an `external`
+  block names one file: a question for #48.
+- **Our own HTTP/1.1 on `Net` with the system's TLS:** a guess of 4,000 to 6,000 lines; `lookup`
+  and `connect` of `Net` block; Schannel has TLS 1.3 only from Windows 11; no HTTP/2.
+- **TLS of our own: no.** Go's is about 14,000 lines, with 8,000 for certificates and 73,000 of
+  cryptography; constant-time code needs a compiler that promises it; a mistake is silent.
+- **HTTP/2** carried 85% of web requests in 2024 (HTTP Archive, with HTTP/3). Servers normally
+  still answer HTTP/1.1 (from memory); the loss is in many small requests to one server.
+
+Designs: **A**, the system's service behind one interface (WinHTTP, libcurl); **B**, libcurl on
+both, linked in on Windows; **C**, our own HTTP/1.1 with the system's TLS; **D**, all our own.
+The agent proposes A, in std as `Http`, client only. The interface names neither library, so C
+could replace what is behind it. Its form, which `pst check` accepts:
+
+```pascal
+let http := client(agent: "Sketch/1.0", timeout: 30_000)
+let response := try http.fetch(Request(url: "https://example.org/"))
+
+let loads := loading[Wanted](http)              { several at once; Wanted is the program's type }
+_ := loads.send(Request(url: tile), about: Tile(x: 3, y: 5))
+for done in loads.poll() do                     { after wait([window, loads.source()]) }
+    ...                                         { done.about, done.result }
+```
+
+To decide by the user: the design; std or lib; what becomes of `Curl`; `about` or a number;
+whether agent and time limit are required; a `Failure` with a kind or a text; leaving serving to
+#56 and `Tls` to #48. Not settled: WinHTTP under wine, and its HTTP/3.
+
+Decided with the user, 2026-12-19: design A, a unit `Http` for clients on what the system has,
+WinHTTP on Windows and libcurl on Linux, with an interface that names neither. The other
+points are still to be decided.
+
+Decided with the user, 2026-12-19: `Http` starts in lib, and moves to std later, once it has
+proven itself. Until then docs/writing-pasthon.md has to say where HTTP is, as an AI looks in
+std first.
+
+Decided with the user, 2026-12-19: `Curl` stays, as the thin wrapper of libcurl, for Linux and with
+libcurl's names, and `Http` is built on it there. Its docs and the guide point to `Http` for what
+`Http` can do, and to `Curl` only for the rest (FTP and the like).
+
+2026-12-19: the user sees `about` as a workaround for how Pasthon waits. Light tasks, which would
+take the cause away, were looked into (#353) and decided against: they are green threads. Several
+requests at once go by threads that share nothing (#355): a worker fetches and sends on what it made, so
+`Http` only has the part for one request at a time.
+
+2026-12-25: the user wants to design the unit `Http` themselves with Claude, from the start: the form sketched above is a proposal of the research
+and not decided. No single points of it are to be asked before that.
+
+2026-12-26, from #56: serving has an issue of its own, #489, to design with this. A service needs the client too, to fetch the keys of a login server.
+
+2026-12-26, from #57: widgetlink's toolkit wants one request at a time in a job, as is decided here. In a browser that is `fetch`, on macOS and iOS the system's own: the interface should leave room for those.
+
+Decided with the user, 2026-12-26: the client and the server (#489) are designed together, in one session.
+
+2026-12-26, the user: OkHttp (https://okhttp.org/) is state of the art for Java, so look at it for this design. From its site: one client object keeps the connections and shares them between requests; HTTP/2 where the
+server has it; gzip without asking; an optional cache on disk by HTTP's own rules; it tries another address when one fails; a request is a value that doesn't change; *interceptors*, one place for logging,
+tokens and retries; WebSocket and server-sent events; and a server for tests that gives prepared answers and records the requests. To look at in the design: which of these come first, and whether interceptors
+are the same thing as what a server needs around each request (#489).
+
+Decided with the user, 2026-12-26: **blocked by #505.** `Http` isn't designed before that report is there and the user has read it.
+
+**The design is there, 2026-12-27**, for both (#309, #489): docs/http-design.md. It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
+
+### #505 Investigate: how a modern network stack is designed, with a fresh view
+
+**Moved 2026-12-31 to the project `pasthon_petstore`**, by the user, which works on the enterprise side of Pasthon. What follows is the state on that day.
+
+library · design · medium priority · filed 2026-12-26, from the user
+
+To shop around: which designs of networking are the best now, from sockets up to HTTP and beyond, and what makes them good. **What Pasthon has today is left out of it**, by the user's wish: not `Net`, `Curl`, `Sources`
+or `Workers`, not what was decided for `Http` (#309) and serving (#489), and not what would be easy to build. The report says what a language would do that starts today. Only a later step compares that with
+Pasthon.
+
+Where to look (a start, not a limit; each is to be read at its source and not told from memory):
+
+- **Clients:** OkHttp with Okio; Java's own `HttpClient`; Rust's `reqwest` and `hyper`; .NET's `HttpClient`; Swift's `URLSession`; Ktor; Elixir's Finch and Mint; curl.
+- **Servers:** Go's `net/http`; .NET's Kestrel; Rust's `axum` on `tower`; Netty; Erlang's Cowboy; Caddy, for certificates that need no setup.
+- **Below HTTP:** Apple's Network framework and the IETF's Transport Services, where a program says what it needs and not which socket; SwiftNIO; .NET's Pipelines; Zig's `Io` that is passed along; io_uring; `rustls`.
+- **Protocols:** HTTP/2 and HTTP/3, QUIC, WebSocket, WebTransport, server-sent events, gRPC and Connect, Cap'n Proto.
+
+Questions for each:
+
+- What is the smallest program, for a client and for a server? What does it do right without being asked (time limits, TLS, more than one address, reuse of connections, compression)?
+- How does it wait, stop and give up: threads, tasks, callbacks? How does a time limit or a stop reach everything below it?
+- How do bytes flow, and who waits when one side is slow? How often are they copied?
+- Where do logging, tokens, retries and caching go? Is that one idea for client and server?
+- Is the protocol apart from the reading and writing ("sans I/O"), so that it can be tested without a network?
+- How are errors told: what may be tried again, and what not?
+- How is it tested, and what do its own makers and users regret?
+
+As outcome: a report in `docs/`, first the handful of ideas that come back in the best designs and those that were tried and left, then the designs one by one, and last a sketch of the stack one would design today, in layers. No
+issues for Pasthon are made from it before the user has read it.
+
+Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#489) waits for this.
+
+2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
+user has read it.
+
+**Decided by the user, 2026-12-27:** the design follows the advice in all ten open choices of the report, and says at each what the other way would be. So #309 and #489 can be designed; nothing is built before the user has read the design.
+
+### #491 `Log` and `Metrics`: what a running service tells
+
+**Moved 2026-12-31 to the project `pasthon_petstore`**, by the user, which works on the enterprise side of Pasthon. What follows is the state on that day.
+
+library · request · medium priority · filed 2026-12-26, from #56
+
+A service writes its log as one JSON object per line, for the program that collects it, and gives numbers to Prometheus. Both are
+written by hand now, 40 lines in the trial. `Display` has `logLine`, for people at a terminal, without fields.
+
+Asked, two units:
+
+- `Log`: a level, a message and named fields; JSON lines, or readable lines at a terminal; a lowest level that is set at the start.
+  From any job or worker, and from libraries. Fields that belong to a request, such as its number, are in each line written for it.
+- `Metrics`: counters, gauges and histograms with labels, that any job or worker adds to, and their text for Prometheus.
+
+The question to solve first: threads share nothing and there are no global variables, so where do the lowest level and the counters
+live? In the trial the workers send messages to the main thread, which counts. That works, but a library
+that wants to count something has to be given a `Sender`. `writeln` keeps lines whole with four jobs at once (tried, 8,000 lines).
+
+### #492 Settings as a record, from a file and the environment
+
+**Moved 2026-12-31 to the project `pasthon_petstore`**, by the user, which works on the enterprise side of Pasthon. What follows is the state on that day.
+
+library · request · medium priority · filed 2026-12-26, from #56
+
+A service has its settings in a file and gets some from environment variables, above all secrets and addresses. Each program reads them by
+hand with `Toml` and `Env`: the trial took 32 lines for five settings, and stops at the first that is wrong.
+
+Asked: a record marked for `Reflect` is filled from a TOML file and then from the environment, whose variables go first. The name of a
+variable follows from the field (`SHOP_DATABASE_URL` for `database.url`). At the start, all errors at once: a key that the record doesn't have, a missing
+one without a default, a wrong type. A secret is read from the file that a variable names, and is of a type that writes itself as `***`.
+A tool or `--help` lists the settings from the doc comments of the fields. It needs a `Decoder` for TOML, which `Reflect` lacks.
+
+### #48 `Crypto` and `Tls`: cryptography, on OpenSSL
+
+**Moved 2026-12-31 to the project `pasthon_petstore`**, by the user, which works on the enterprise side of Pasthon. What follows is the state on that day.
+
+library · request · low priority · reported 2026-12-06
+
+Two units in `lib/openssl`, one per library: `Crypto` on `libcrypto.so.3` (SHA-2,
+HMAC, AES-GCM and ChaCha20-Poly1305, Ed25519 and X25519, PBKDF2 and scrypt, random
+bytes from the system, constant-time comparison) and `Tls` on `libssl.so.3` (a TLS
+client and server over `Net`'s sockets, with certificate checking on by default). Uses:
+passwords, tokens and signatures, encrypted files, HTTPS servers, any protocol over
+TLS. (libsodium is the smaller alternative for `Crypto`; OpenSSL has TLS too.)
+
+2026-12-26, from #56: a service needs a part of `Crypto` first: HMAC, comparing in constant time, scrypt and PBKDF2, and checking RS256 (#198). Argon2 where OpenSSL has
+it. `Tls` can wait, as a proxy in front of a service does it.
+
+### #198 RSA: encrypting and checking signatures with a public key
+
+**Moved 2026-12-31 to the project `pasthon_petstore`**, by the user, which works on the enterprise side of Pasthon. What follows is the state on that day.
+
+library · request · low priority · reported 2026-12-16, from the Beeldvangst port
+
+#48's `Crypto` lists Ed25519 and X25519, not RSA. Asked for: reading a public key (PEM,
+PKCS#1 and SubjectPublicKeyInfo), the raw operation `m^e mod n` on a block the size of
+the key, and on it the paddings: OAEP and PKCS#1 v1.5 to encrypt, PSS and PKCS#1 v1.5 to
+check a signature. The raw operation must be reachable: Telegram's MTProto encrypts its
+first message with RSA and a padding of its own. Private-key operations (signing,
+decrypting) can wait, or come from OpenSSL only, as they are the ones that must be
+constant-time.
+
+In `Crypto` on OpenSSL (#48), or in Pasthon on `BigInt` (#196): the public-key side is
+`modPow` and byte handling.
+
+Where it comes from: the same question as #196. Nothing is waiting for it.
+
+2026-12-26, from #56: something waits for it now: the tokens of login servers (OpenID Connect), whose keys come as a modulus and an exponent in JSON, not only as PEM.
+
 ### #550 A generator of Pasthon code from an OpenAPI description
+
+**Moved 2026-12-31 to the project `pasthon_petstore`**, by the user, which works on the enterprise side of Pasthon. What follows is the state on that day.
 
 tooling, lib · request · filed 2026-12-31, asked by the user: "add an issue for an openapi spec code generator"
 
@@ -2715,7 +2707,33 @@ A program gives it the OpenAPI description of a service, and gets the Pasthon co
 
 The other way, a description written from Pasthon code, is not this issue. The issue on what backend services need names it.
 
-## Closed
+### #255 Consider: a money library after Joda-Money
+
+**Moved 2026-12-31 to the project `pasthon_petstore`**, by the user, which works on the enterprise side of Pasthon. What follows is the state on that day.
+
+library · request · reported 2026-12-17, by the user
+
+To consider porting Joda-Money (https://www.joda.org/joda-money/), as `Time` follows
+Joda-Time: amounts in a currency (`Money` at the currency's scale, `BigMoney` at any),
+`CurrencyUnit` with ISO 4217 codes and their decimal places, arithmetic that keeps the
+currency and refuses to mix two, rounding by a stated mode, allocation without losing a
+cent, and formatting and parsing. To decide: std or lib; built on `Numbers.Decimal`;
+where the currency data comes from (ISO 4217's list, as `Time` takes its zones from the
+system) and how it is kept current; what of Joda-Money's API to keep and what to name in
+Pasthon's way (§2.5).
+
+2026-12-26, the user: consider what Ledger has made for money too. Taken as the accounting program ledger-cli (https://ledger-cli.org, C++). From its manual and the
+comments in its source (`amount.h`, `balance.h`, `commodity.h`):
+
+- **A commodity, not a currency**: euros, shares, hours and kilobytes are all one. Joda-Money only has currencies of ISO 4217.
+- **Two types**: an amount is of one commodity, and adding another is an error. A *balance* may hold several at once, each kept apart: `10 EUR` and `5 AAPL`. Joda-Money
+  has nothing like it, and a program that adds up a purse or an account needs it.
+- **Exact inside, rounded when shown**: a product or a quotient keeps the digits it needs, and the commodity says how many are shown. `Money` rounds at each step.
+- **How a commodity is written** (the symbol before or after, the decimals, the thousands) is learned from how the user first wrote it. Handy in a program, but
+  hidden state for a library; here it would be part of the commodity.
+- **Prices with a time**: what one commodity was worth in another, so that a balance has a value on a date.
+
+To decide with the rest: whether the type is of a currency or of any unit, whether there is such a balance, and whether prices belong in it.
 
 ### #551 `Rsvg` and `Cairo`: a drawing with a stylesheet (`rsvg_handle_set_stylesheet`)
 
