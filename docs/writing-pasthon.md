@@ -518,7 +518,8 @@ Not a `let` for each step only to make lines short.
   `x >= 0 and x < width`.
 - A real number has a digit on both sides of its point: `2.0`, `0.5`, not `2.` or `.5`. `1e20` is one too.
 - Enum members are qualified, `Color.Red`, except where the enum is known: `case` labels
-  (`Red:`) and `BitSet` literals (`[Red, Blue]`), where `Color.Red` is an error (`E0604`).
+  (`Red:`) and `BitSet` literals (`[Red, Blue]`), where `Color.Red` is an error (`E0604`). In the literal of any other collection of
+  `Color` both are right, so write the short one: `let warm: List[Color] := [Red]`, `if c in [Red, Blue] then`.
 - Numbers or text that belong to each member (a protocol's codes, a label) are the enum's
   fields, not a `case` function: write `enum`, the fields, `of`, then a member a line with
   its values. A member's number (`Integer(m)`) stays its place; `m.code` is the field, and

@@ -2605,6 +2605,7 @@ function listLit(self: ref TC, x: ListLit, expected: Type): Type
     if expected.isBuiltin("List") or expected.isBuiltin("Array") then
         let ea := expected.argsOf()
         for item in x.items do
+            self.bareMember(item, ea[0])
             _ := self.check(item, ea[0])
         if expected.isBuiltin("Array") then
             case ea[1] of
@@ -2627,6 +2628,7 @@ function listLit(self: ref TC, x: ListLit, expected: Type): Type
     if self.env.isSet(expected) then
         let elem := expected.argsOf()[0]
         for item in x.items do
+            self.bareMember(item, elem)
             _ := self.check(item, elem)
         return expected
     if self.env.isBitSet(expected) then
@@ -2634,12 +2636,12 @@ function listLit(self: ref TC, x: ListLit, expected: Type): Type
         for item in x.items do
             if item is Binary(r) then
                 if r.op = ".." then
-                    self.bareMember(r.left, elem)
-                    self.bareMember(r.right, elem)
+                    self.bareMember(r.left, elem, only: true)
+                    self.bareMember(r.right, elem, only: true)
                     _ := self.check(r.left, elem)
                     _ := self.check(r.right, elem)
                     continue
-            self.bareMember(item, elem)
+            self.bareMember(item, elem, only: true)
             _ := self.check(item, elem)
         return expected
     if x.items.length() = 0 and self.env.isMap(expected) then
@@ -2688,13 +2690,13 @@ procedure widenedItems(self: ref TC, values: List[Expr], shared: Type)
         if t.known() and not t.hasError() and not self.assignable(t, shared) then
             _ := self.check(v, shared)
 
-{ `Red` in a literal of a `BitSet[Color]` is the member of that name, as in a label, also
+{ `Red` in the literal of a collection of `Color` is the member of that name, as in a label, also
   where something else called `Red` is visible; what Resolve said of the name goes.
-  `Color.Red` there is E0604. }
-procedure bareMember(self: TC, e: Expr, elem: Type)
+  With `only`, for a `BitSet`, `Color.Red` there is E0604. }
+procedure bareMember(self: TC, e: Expr, elem: Type, only: Boolean := false)
     if self.env.kindOf(elem) <> "enum" then return
     let owner := elem.namedSym().value()
-    if e is FieldAccess(f) and self.refAt(f.name.span) is Some(r) and r.targets.length() = 1 then
+    if only and e is FieldAccess(f) and self.refAt(f.name.span) is Some(r) and r.targets.length() = 1 then
         let m := r.targets[0]
         if m.kind = Kind.EnumMember and self.env.owner.get(m.id) = Some(owner) then
             self.qualifiedMember(f.span, name: self.text(f.span), member: m.name)
@@ -2714,6 +2716,8 @@ function mapLit(self: ref TC, x: MapLit, expected: Type): Type
     if self.env.isMap(expected) then
         let kv := expected.argsOf()
         for en in x.entries do
+            self.bareMember(en.key, kv[0])
+            self.bareMember(en.value, kv[1])
             _ := self.check(en.key, kv[0])
             _ := self.check(en.value, kv[1])
         return expected
@@ -3700,6 +3704,11 @@ function inOp(self: ref TC, b: Binary): Type
         self.env.checkElement(self.file, b.right.exprSpan(), lt)
         _ := self.check(b.right, self.env.sys("BitSet").value().named([lt]))
         return booleanT()
+    if b.right.unparen() is ListLit(l) and l.items.any(item => item is Name(_)) then
+        let lt := self.value(b.left, noType())
+        if self.env.kindOf(lt) = "enum" then  { `c in [Red, Blue]` }
+            _ := self.check(b.right, builtin("List", [lt]))
+            return booleanT()
     var rt := self.value(b.right, noType())
     if self.opRoutines([rt], "contains").length() = 0 then  { a `contains` for the `ref` itself comes first }
         rt := self.seen(b.right, rt)
@@ -4680,11 +4689,11 @@ function prepare(self: ref TC, args: List[Arg], hints: List[Type] := [], trial: 
         var itemFlex: List[Type] := []
         case a.value of
             ListLit(l):
-                let byHint := l.hasConditional() or l.hasLambda() or hinted and self.env.isBitSet(hints[i])
+                let byHint := l.hasConditional() or l.hasLambda() or hinted and (self.env.isBitSet(hints[i]) or self.namesMember(l, hints[i]))
                 if l.items.length() > 0 and hinted and byHint then
                     { An `if` of different variants gets the element type from the one
                       candidate's parameter, not from the other items (#185), and so do
-                      the bare members of a `BitSet` literal and lambdas. }
+                      the bare members of an enum and lambdas. }
                     t := self.value(a.value, hints[i])
                 else if l.items.length() > 0 then
                     items := self.listItems(l)
@@ -4867,7 +4876,7 @@ function call(self: ref TC, req: CallReq): Type
     { An argument in error, which has been reported, could be of any type: which routine of
       the name is meant, and so the type of the result, isn't known. }
     let unsure := args.anyError()
-    if unsure and matches.length() = 0 and req.cands.length() > 1 then
+    if unsure and matches.length() = 0 then
         for a in args do
             if a.flex = listLitT() and self.bareItems(a).length() > 0 then
                 _ := self.value(a.expr, noType())
@@ -5727,6 +5736,10 @@ function mapFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): In
     let w := want.subst(s)
     if w.mentions(vars) or not self.env.isMap(w) then return -1
     if a.ty.known() and self.assignable(a.ty, w) then return 1
+    if a.expr.unparen() is MapLit(m) then
+        let kv := w.argsOf()
+        for en in m.entries do
+            if self.isNoMember(en.key, kv[0]) or self.isNoMember(en.value, kv[1]) then return -1
     let t := self.quietly(a.expr, w)
     return if t.known() and self.assignable(t, w) then 1 else -1
 
@@ -5770,8 +5783,12 @@ function listFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): I
 { The same, each item fitted to the element type by itself. }
 function itemsFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Integer
     let bare := self.bareItems(a)
+    if a.expr.unparen() is ListLit(l) and self.namesMember(l, want.subst(s)) then
+        { `finish` checks the list again, now with the members. }
+        let members := want.argsOf()[0].subst(s).namedSym().value().members
+        return if bare.any(n => not (n in members)) then -1 else 1
     if bare.length() > 0 then
-        if not self.env.isBitSet(want) then return 2
+        if not want.isBuiltin("List") and not want.isBuiltin("Array") and not self.env.isAnySet(want) then return 2
         let elem := want.argsOf()[0].subst(s)
         if self.env.kindOf(elem) <> "enum" then return 2
         for n in bare do
@@ -5823,7 +5840,7 @@ function itemsFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): 
     return tier
 
 { The items of a list literal argument that are names of nothing visible, or of a type:
-  the members of an enum, if the parameter is a `BitSet` of it (`bareMember`). }
+  the members of an enum, if the parameter is a collection of it (`bareMember`). }
 function bareItems(self: ref TC, a: CArg): List[String]
     var names: List[String] := []
     if a.expr.unparen() is ListLit(l) then
@@ -5846,6 +5863,20 @@ procedure testEqual(self: ref TC, b: Binary, subject, e: Expr)
         other: if self.env.isSysType(union, "Option") then "Some(_)" else "",
         negated: b.op = "<>",
     )
+
+{ Whether `e` is a name of nothing visible, and no member of `elem` if that is an enum. }
+function isNoMember(self: TC, e: Expr, elem: Type): Boolean
+    if e is Name(n) and self.refAt(n.span) is None then
+        return self.env.kindOf(elem) = "enum" and not (n.name in elem.namedSym().value().members)
+    return false
+
+{ Whether an item of the literal `l` is the bare name of a member, if `want` is a collection of an enum. }
+function namesMember(self: TC, l: ListLit, want: Type): Boolean
+    if not want.isBuiltin("List") and not want.isBuiltin("Array") and not self.env.isAnySet(want) then return false
+    let elem := want.argsOf()[0]
+    if self.env.kindOf(elem) <> "enum" then return false
+    let members := elem.namedSym().value().members
+    return l.items.any(item => item is Name(n) and n.name in members)
 
 { Whether a list literal argument has integer or real literal items or lambdas, which are
   checked again once their element type is known. }
@@ -5877,7 +5908,8 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
             if not a.ty.hasError() then
                 _ := self.check(a.expr, want)
         else if a.flex = listLitT() then
-            let again := a.hasLiteralItem() or self.bareItems(a).length() > 0
+            let named := if a.expr.unparen() is ListLit(l) then self.namesMember(l, want) else false
+            let again := named or a.hasLiteralItem() or self.bareItems(a).length() > 0
             let widened := (
                 want.isBuiltin("List")
                 and a.items.any(t => t.known() and not t.hasError() and not self.assignable(t, want.argsOf()[0]))

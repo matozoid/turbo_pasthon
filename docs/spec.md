@@ -1068,6 +1068,9 @@ Every enum:
 
 - As a label and in a `BitSet` literal a member is written bare, and `Color.Red` there is
   `E0604`, with a fix.
+- In the literal of another collection that is known to be of `Color` it can be bare too: `let warm: List[Color] := [Red]`,
+  `["x": Red]` for a `Map[String, Color]`, `c in [Red, Blue]`, and an argument. There `Red` is the member, also where something else of
+  that name is visible. `Color.Red` is right as well. Not in an expression inside the literal: `[Some(Color.Red)]`.
 - `Color(n)` panics (`P0003`) in every build if there is no member at the place.
 - An enum is `Ordinal`, `Ordered` and `Printable` (§4.10).
 - A second name for a member is a constant: `const Obsolete = Status.Error`.
