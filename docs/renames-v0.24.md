@@ -63,6 +63,7 @@ The compiler names every place, as no old form means something else now.
 | `Display` | `n.formatDuration()` of seconds, negative for unknown | `d.formatDuration()` of a `Duration`. For an unknown time the program writes its own text |
 | `Cairo` | `loadDrawing`, `drawDrawing`, `Drawing` with `uses Cairo` | the same names, with `uses Rsvg` too (#551) |
 | `Rsvg` | `s.drawDrawing(...)` gives nothing, and hides an error | an `Err[String]` (#551): `try s.drawDrawing(...)`, or `_ := s.drawDrawing(...)` to go on without the drawing |
+| `Rsvg` | `s.drawDrawing(d, ..., rgb: Some(c), alpha: a)` | `s.beginGroup()`, `s.drawDrawing(d, ...)`, `s.endGroupAsMask(c, alpha: a)` (#551). Without `rgb`, `alpha` did nothing. New: `d.setStylesheet(css)`, for more than one colour |
 | `Gtk` | -1 for none in `selected`, `selectedRow`, `selectRow` and `ask` | `None`, and `Some(i)` |
 
 ## What does something else (#535)

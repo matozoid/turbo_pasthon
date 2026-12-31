@@ -6948,8 +6948,10 @@ try s.writePng(path("dot.png"))
   `releaseContext`.
 
 **`rsvg`**: `Rsvg` draws SVG files on a `Surface` of `Cairo`, with librsvg (`librsvg-2.so.2`). `loadDrawing(path)` reads a
-file, and `s.drawDrawing(d, x: 0.0, ...)` draws it fitted into a box, with `rgb` in one colour. Both give an `Err` with
-librsvg's reason.
+file, and `s.drawDrawing(d, x: 0.0, ...)` draws it fitted into a box. Both give an `Err` with librsvg's reason.
+`d.setStylesheet(css)` gives the drawing other colours, as `"svg \{ fill: #444; color: #fff }"`, where `color` is the file's
+`currentColor`. What an earlier stylesheet set stays, unless this one sets it too, and CSS that librsvg doesn't understand is
+skipped without an error. For one colour, whatever the file has, draw between `beginGroup` and `endGroupAsMask` of `Cairo`.
 
 **`glib`**: the functions of GLib for the libraries on it, raw: `Glib` (`libglib-2.0.so.0`,
 with `errorMessage` to read a `GError`), `GObject` and `Gio`. `Collation` sorts as the user

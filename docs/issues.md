@@ -2712,9 +2712,11 @@ A program gives it the OpenAPI description of a service, and gets the Pasthon co
 
 The other way, a description written from Pasthon code, is not this issue. The issue on what backend services need names it.
 
+## Closed
+
 ### #551 `Rsvg` and `Cairo`: a drawing with a stylesheet (`rsvg_handle_set_stylesheet`)
 
-lib · request · high · filed 2026-12-31 by did, "no hurry" · waits for the header (`librsvg2-dev`), which isn't installed here
+lib · request · high · filed 2026-12-31 by did · done 2026-12-31, for v0.24
 
 did draws iD's preset icons with `drawDrawing`. An icon's paths are painted in its CSS `fill`, and those with `fill="currentColor"` in its CSS `color`: iD's road icon is a dark outline with a white body (`.preset-icon .icon.tag-highway-residential { color: #fff; fill: #444 }`). `drawDrawing` with `rgb` paints the whole drawing in one colour, so the white body is lost; without `rgb` the paths are black.
 
@@ -2726,10 +2728,8 @@ Asked for: `rsvgHandleSetStylesheet` in `Rsvg`, and in `Cairo` a way to use it, 
 
 - Done: librsvg has a library of its own, `lib/rsvg`, with `Drawing`, `loadDrawing` and `drawDrawing`, which were in `Cairo`. `drawDrawing` gives an `Err` where it hid librsvg's error. `Cairo` got `endGroupAsMask(rgb, alpha)`, cairo's own mask, and `layerContext` for `Rsvg`.
 - Found by the new test: after a drawing that librsvg couldn't draw, the surface kept the clip of that drawing, and with `rgb` it painted nothing any more. librsvg leaves a `cairo_save` in the context when it fails. It gets a context of its own now, on a layer.
-- To do, when the header is here: `setStylesheet(drawing, css)`.
-- Open, for the user: does `rgb` (with `alpha`) of `drawDrawing` go? librsvg has no such thing. did passes it in all its 11 calls, and can do without it if `Cairo` has a mask: `beginGroup`, `drawDrawing`, `endGroupAsMask`. A stylesheet alone isn't enough there: a label's icon is drawn in two colours in one frame.
-
-## Closed
+- `setStylesheet(drawing, css)`. librsvg gives no error for CSS it doesn't understand, and keeps what an earlier stylesheet set unless the new one sets it too: tried, and written in its comment.
+- `rgb` and `alpha` of `drawDrawing` are gone, decided by the user: librsvg has no such thing. did passed `rgb` in all its 11 calls, and can do without it now that `Cairo` has a mask: `beginGroup`, `drawDrawing`, `endGroupAsMask`. A stylesheet alone wasn't enough there, as a label's icon is drawn in two colours in one frame.
 
 ### #542 `Sqlite` takes plain values, as `Postgres` does
 

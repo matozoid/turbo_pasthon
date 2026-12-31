@@ -19,6 +19,9 @@ external "librsvg-2.so.2"
     { A handle on the SVG file at `path` (a GObject, to unref), or null and an `error`. }
     symbol("rsvg_handle_new_from_file")
     function rsvgHandleNewFromFile(path: CString, error: Ptr[Pointer]): Pointer
+    { Uses `length` bytes of CSS for the document; 0 and an `error` if it can't. }
+    symbol("rsvg_handle_set_stylesheet")
+    function rsvgHandleSetStylesheet(handle: Pointer, css: CString, length: CSize, error: Ptr[Pointer]): CInt
     { Draws the document fitted into `viewport` on the cairo context `cr`. }
     symbol("rsvg_handle_render_document") function rsvgHandleRenderDocument(
         handle,
@@ -44,8 +47,19 @@ export unsafe function loadDrawing(path: Path): Result[ref Drawing, String]
 procedure destroy(var self: Drawing)
     gObjectUnref(self.handle)
 
-{ Draws `d` fitted into the box at `x`, `y` of `w` by `h`; with `rgb` in that color
-  alone, as a mask: what the drawing covers is painted in it. A box without a size draws nothing.
+{ Uses the CSS in `css` for the drawing from now on, before the colors that its elements have:
+
+      try icon.setStylesheet("svg \{ fill: #444; color: #fff }")
+
+  `color` is what the file calls `currentColor`. What an earlier stylesheet set stays, unless this
+  one sets it too. librsvg skips CSS that it doesn't understand, without an error. }
+export unsafe procedure setStylesheet(self: ref Drawing, css: String): Err[String]
+    var error := NullPointer
+    if rsvgHandleSetStylesheet(self.handle, css.toCString(), CSize(css.byteLength()), addr(var error)) = 0 then
+        return Err("can't use the stylesheet: {errorMessage(error, otherwise: "librsvg gave no reason")}")
+
+{ Draws `d` fitted into the box at `x`, `y` of `w` by `h`. A box without a size draws nothing. For
+  one color, whatever the drawing's own are, draw it between `beginGroup` and `endGroupAsMask`.
   An `Err` if librsvg can't draw it; a part of it may be drawn then. }
 export unsafe procedure drawDrawing(
     self: ref Surface,
@@ -54,8 +68,6 @@ export unsafe procedure drawDrawing(
     y,
     w,
     h: Real,
-    rgb: Option[Integer] := None,
-    alpha: Real := 1.0,
 ): Err[String]
     if w <= 0.0 or h <= 0.0 then
         return
@@ -75,12 +87,12 @@ export unsafe procedure drawDrawing(
         error: addr(var error),
     )
     releaseContext(cr)
-    if rgb is Some(color) then self.endGroupAsMask(color, alpha) else self.endGroup(1.0)
+    self.endGroup(1.0)
     self.restore()
     if drawn = 0 then
         return Err("can't draw the drawing: {errorMessage(error, otherwise: "librsvg gave no reason")}")
 
-test "a drawing is drawn fitted into its box, in one color if asked"
+test "a drawing is drawn fitted into its box, and in one color as a mask"
     let dir := try tempDirectory()
     defer _ := dir.removeTree()
     let file := dir.resolve("drawing.svg")
@@ -92,7 +104,9 @@ test "a drawing is drawn fitted into its box, in one color if asked"
     s.paint($FFFFFF)
     try s.drawDrawing(d, 0.0, y: 0.0, w: 20.0, h: 20.0)
     assert s.pixel(4, y: 10) = $0000FF and s.pixel(15, y: 10) = $FFFFFF
-    try s.drawDrawing(d, 0.0, y: 0.0, w: 20.0, h: 20.0, rgb: Some($FF0000))
+    s.beginGroup()
+    try s.drawDrawing(d, 0.0, y: 0.0, w: 20.0, h: 20.0)
+    s.endGroupAsMask($FF0000, alpha: 1.0)
     assert s.pixel(4, y: 10) = $FF0000 and s.pixel(15, y: 10) = $FFFFFF
     { it is moved and scaled as all drawing is, and stays in the clip }
     s.paint($FFFFFF)
@@ -107,6 +121,22 @@ test "a drawing is drawn fitted into its box, in one color if asked"
     assert s.pixel(2, y: 2) = $FFFFFF and s.pixel(12, y: 7) = $FFFFFF
     assert loadDrawing(path("/nonexistent.svg")) is Err(_)
 
+test "a stylesheet gives a drawing two colors, and the next one changes what it sets"
+    let dir := try tempDirectory()
+    defer _ := dir.removeTree()
+    let file := dir.resolve("icon.svg")
+    try file.writeText(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><path d=\"M0,0h5v10h-5z\"/><path d=\"M5,0h5v10h-5z\" fill=\"currentColor\"/></svg>",
+    )
+    let icon := try loadDrawing(file)
+    let s := surface(10, 10, scale: 1)
+    try icon.setStylesheet("svg \{ fill: #444444; color: #ffffff }")
+    try s.drawDrawing(icon, 0.0, y: 0.0, w: 10.0, h: 10.0)
+    assert s.pixel(2, y: 5) = $444444 and s.pixel(7, y: 5) = $FFFFFF
+    try icon.setStylesheet("svg \{ color: #00ff00 }")
+    try s.drawDrawing(icon, 0.0, y: 0.0, w: 10.0, h: 10.0)
+    assert s.pixel(2, y: 5) = $444444 and s.pixel(7, y: 5) = $00FF00
+
 test "a drawing that librsvg can't draw is an Err, and the surface can still be used"
     let dir := try tempDirectory()
     defer _ := dir.removeTree()
@@ -119,7 +149,9 @@ test "a drawing that librsvg can't draw is an Err, and the surface can still be 
     let d := try loadDrawing(file)
     let s := surface(10, 10, scale: 1)
     s.paint($FFFFFF)
-    assert s.drawDrawing(d, 0.0, y: 0.0, w: 5.0, h: 5.0, rgb: Some($FF0000)) is Err(_)
+    s.beginGroup()
+    assert s.drawDrawing(d, 0.0, y: 0.0, w: 5.0, h: 5.0) is Err(_)
+    s.endGroupAsMask($FF0000, alpha: 1.0)
     { the clip and the layer of the failed drawing are gone }
     s.paint($00FF00)
     assert s.pixel(2, y: 2) = $00FF00 and s.pixel(8, y: 8) = $00FF00
@@ -143,7 +175,9 @@ test "an SVG file of Cairo is read back, and a drawing goes on a page of a PDF"
     try s.drawDrawing(d, 0.0, y: 0.0, w: 41.0, h: 20.0)
     assert s.pixel(4, y: 10) = $FF0000 and s.pixel(16, y: 10) = $0000FF and s.pixel(30, y: 10) = $FFFFFF
     let pdf := try createPdf(dir.resolve("page.pdf"), 41.0, 20.0)
-    try pdf.drawDrawing(d, 0.0, y: 0.0, w: 41.0, h: 20.0, rgb: Some($00FF00))
+    pdf.beginGroup()
+    try pdf.drawDrawing(d, 0.0, y: 0.0, w: 41.0, h: 20.0)
+    pdf.endGroupAsMask($00FF00, alpha: 1.0)
     let shown := surface(41, 20, scale: 1)
     shown.drawSurface(pdf, x: 0.0, y: 0.0)
     assert shown.pixel(4, y: 10) = $00FF00
