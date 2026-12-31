@@ -2528,13 +2528,13 @@ What it does to this issue (Claude's reading, not decided):
 | `p := p2`, `p := new(...)` of a `var` of one's own, or of a `var` parameter | refers to another | the same |
 | **`p := new(...)` of a parameter without `var`** | **right, and does nothing for the caller** | **an error** |
 | `H(child: p)`, `[p, p2]`, `Some(p)`, `same(p)`, `for x in ps` of a list of refs, `ps.any(x => x.n > 1)` | the `ref` itself | the same |
-| `p = p2`, `p <> p2` | whether both refer to one value | an error, see below; `p.isSame(p2)` |
+| `p = p2`, `p <> p2` | whether both refer to one value | an error, see below; `sameRef(p, p2)` |
 | `rr.n` of a `ref ref P` | `E0320` | the same: one step at a time |
 
 **Bad messages now**, whatever is chosen: `case o of` says that an `else` is missing, `o is Some(n)` that it isn't a union, `"{i}"` that `System` has no `toString`, `sm["x"].add(1)` to write `sm.elementAt("x")`, which can't be changed.
 
 **`=` between two refs.** `p = p2` asks whether both refer to one value, where `=` of two records compares their fields, and nothing says so. The user about the rule above and this: "nice, and the second is good (Java made a big mess of equality)". The second was: `p = p2` is an
-error, and a word of its own asks whether they are the same one, such as `p.isSame(p2)`. The error names that and `deref(p) = deref(p2)`.
+error, and a word of its own asks whether they are the same one, `sameRef(p, p2)`. The user chose that form over `p.isSame(p2)`: the two are equal in rank, as in `max(a, b)`, and after a dot one would think that the value behind the `ref` is asked. It is `function sameRef[T](anyOrder a, b: ref T): Boolean` (#543, point 4). The error names that and `deref(p) = deref(p2)`.
 
 Counted on 2026-12-31 with a throwaway compiler: 46 such comparisons in the compiler (45 of a `ref Symbol` or `ref Unit`), 2 in did, 1 in the examples, none in std, lib and the five other programs.
 
