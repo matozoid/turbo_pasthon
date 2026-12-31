@@ -759,7 +759,8 @@ Not a `let` for each step only to make lines short.
 - `m.get(k)` gives an `Option`: `if m.get(k) is Some(v) then`. To count, `m[k] := m.getOr(k, 0) + 1`; to group, `m.putIfAbsent(k, [])` and then
   `m[k].add(x)`. Each statement searches the map once.
 - Are the keys wanted in order, as totals by month? Then a `SortedMap` (`uses SortedMaps`), made with `sortedMap()`
-  and its type: `var totals: SortedMap[LocalDate, Decimal] := sortedMap()`. A loop goes over it by key. A `Map` keeps
+  and its type: `var totals: SortedMap[LocalDate, Decimal] := sortedMap()`. A loop goes over it by key.
+  Its `m[k].add(x)` copies the list each time: in a long loop collect in a `Map` first, or in a variable. A `Map` keeps
   the order in which the keys came. A `Deque` (`uses Deques`) takes and gives at both ends, a `PriorityQueue` (`uses PriorityQueues`)
   gives the smallest first. A sorted `List` has `binarySearch`, without `uses`.
 - `x in c` works on a `List`, `Array`, `Set`, `BitSet` or `Map` (its keys), not on a

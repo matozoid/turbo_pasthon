@@ -1129,6 +1129,7 @@ function stmt(self: ref TC, s: Stmt): Boolean
             if self.setDone then
                 self.setDone := false
             else
+                self.putElementsBack(a.target)
                 let why := self.immutable(a.target)
                 if why <> "" then
                     self.fail(a.target.exprSpan(), "E0340", "can't assign to {why}")
@@ -4033,6 +4034,43 @@ function index(self: ref TC, ix: Index, expected: Type): Type
 
 { ------------------------------------------------------------------------ calls }
 
+{ Checks for each element on the way to the place `e`, which is changed, that `elementAt` gives, the `setElementAt` with
+  the same keys that puts it back after the change (SPEC §4.4), if there is one: its call, `c[k] := c[k]`, under the
+  number `putBackId`. }
+procedure putElementsBack(self: ref TC, e: Expr)
+    case e of
+        Paren(x): self.putElementsBack(x.inner)
+        FieldAccess(x):
+            if not self.throughRef(x.target) then
+                self.putElementsBack(x.target)
+        Index(ix):
+            if not self.throughRef(ix.target) then
+                self.putElementsBack(ix.target)
+            if putBackId(ix) in self.calls or not (ix.id in self.calls) or self.calls[ix.id].slots.length() = 0 then
+                return
+            let getter := self.calls[ix.id]
+            if not self.throughRef(ix.target) and self.immutable(ix.target) <> "" then return
+            let t := self.types.getOr(ix.target.exprId(), default: noType())
+            let ops := for c in self.opRoutines([t.unref()], "setElementAt") do if self.sameKeys(c, getter) then c
+            if ops.length() = 0 then return
+            var given := [self.given(ix.target, t, isVar: true)]
+            for x in ix.items do
+                if x is Expr(k) then
+                    given.add(self.given(k, self.types.getOr(k.exprId(), default: noType()), isVar: false))
+            given.add(self.given(e, self.types.getOr(ix.id, default: noType()), isVar: false))
+            let site := OpCall(span: ix.span, id: putBackId(ix), opSpan: ix.span, name: "setElementAt", cands: ops)
+            _ := self.opCall(site, given, [], noType())
+        else: pass
+
+{ Whether the `setElementAt` `c` takes the keys that `getter`, the match of an `elementAt`, does. }
+function sameKeys(self: TC, c: Cand, getter: Match): Boolean
+    let keys := for p in getter.sig.params do p.ty.subst(getter.pre)
+    let taken := for p in c.sig.params do p.ty.subst(c.pre)
+    if taken.length() <> keys.length() + 1 then return false
+    let vars := for a in taken[0].argsOf() do if a is ParamT(p) then p
+    let own := vars.zipSubst(keys[0].argsOf())
+    return keys.indexed().all(k => k.index = 0 or taken[k.index].subst(own) = k.value)
+
 { Checks the call an operator stands for, as a call with the operator's id: `given` are
   its operands typed already, `more` the arguments after them. }
 function opCall(self: ref TC, o: OpCall, given: List[CArg], more: List[Expr], expected: Type): Type
@@ -5828,6 +5866,7 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
                     )])],
                 )
             else
+                self.putElementsBack(a.expr)
                 let why := self.immutable(a.expr)
                 if why <> "" then
                     self.fail(

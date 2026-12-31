@@ -232,6 +232,13 @@ type
         label: List[Label]
         arm: Integer
 
+    { An element that `elementAt` gave and a variable has while it is changed (`takeElements`); how many variables
+      there were before, and what was `given`. }
+    TakenElement = record
+        ix: Index
+        first: Integer
+        given: Map[Integer, Integer]
+
     { Code that is still to come, which may change what was read before it. }
     Ahead = record
         exprs: List[Expr] := []
@@ -1158,7 +1165,8 @@ procedure keepAgain(self: ref Lowering, e: Expr, p: Parts)
 
 { The call that `e` is, also that of an operator. }
 function callIn(self: Lay, e: Expr): Option[Call]
-    return if e is Call(c) then Some(c) else self.opCall(e)
+    let found := if e is Call(c) then Some(c) else self.opCall(e)
+    return if found is Some(c) and self.putsBack(c) then None else found
 
 { Whether the call `m` is of a routine that can give its record as its fields, which `p` keeps
   one by one (`Giving.Fields`). }
@@ -1782,6 +1790,18 @@ procedure stmtHere(self: ref Lowering, s: Stmt)
             else
                 self.discard(x.value)
         Assign(x):
+            if l.opCall(x.target) is None and l.setElements(x.target).length() > 0 then
+                let count := self.now.length()
+                let given := self.given
+                self.giveFor(x.value)
+                let elements := self.takeElements([x.target])
+                if elements.length() > 0 then
+                    self.stmt(s)
+                    self.putElements(elements)
+                    self.given := given
+                    self.letGoOfVariables(count)
+                    self.cutTo(count)
+                    return
             let t := l.typeOfExpr(x.target)
             if l.opCall(x.target) is Some(c) then
                 _ := self.call(c)
@@ -2931,6 +2951,7 @@ function passesFields(self: Lowering, c: Call, id: Integer, whole: Set[Integer])
 { The routine with a body that `c` calls, also one with more than 6 parameters, for which
   `calleeOf` has none. }
 function routineCalled(self: Lay, c: Call): Option[Callee]
+    if self.putsBack(c) then return None
     if self.calleeOf(c) is Some(callee) then
         return if callee.sym.node is Routine(_) then Some(callee) else None
     let mo := self.callOf(c)
@@ -4219,7 +4240,7 @@ function givesOption(self: Lowering, c: Call, t: Type): Option[Callee]
 
 { The same for an `Option` alone. }
 function opens(self: Lowering, c: Call, t: Type): Option[Callee]
-    return if self.l.env.isSysType(t, "Option") then self.givesOption(c, t) else None
+    return if self.l.env.isSysType(t, "Option") and not self.l.putsBack(c) then self.givesOption(c, t) else None
 
 { Calls `callee` as `c` does, which gives its `Option` to `d` (`givesOption`). }
 procedure callOption(self: ref Lowering, c: Call, callee: Callee, d: Sink)
@@ -5286,6 +5307,7 @@ procedure panicOf(self: ref Lowering, v: Integer)
   `briefly` while the caller holds it. }
 function spotOf(self: ref Lowering, e: Expr, briefly: Boolean := false): Spot
     let l := self.l
+    if self.given.length() > 0 and self.given.get(e.exprId()) is Some(i) then return Spot(root: i)
     case e of
         Paren(x):
             return self.spotOf(x.inner, briefly: briefly)
@@ -5346,6 +5368,86 @@ function spotOf(self: ref Lowering, e: Expr, briefly: Boolean := false): Spot
         else:
             self.missing(e.exprSpan(), "changing this kind of place")
     return Spot()
+
+{ The elements on the way to the place `e` that `elementAt` gives and `setElementAt` puts back (SPEC §4.4), the
+  outermost first. }
+function setElements(self: Lay, e: Expr): List[Index]
+    case e of
+        Paren(x): return self.setElements(x.inner)
+        FieldAccess(x): return self.setElements(x.target)
+        Index(x):
+            let before := self.setElements(x.target)
+            let c := Call(span: x.span, id: putBackId(x), callee: e, args: [])
+            return if self.callOf(c) is Some(_) then concat(before, [x]) else before
+        else: return []
+
+{ Whether the call `c` changes such an element, which goes back after it. }
+function putsBack(self: Lay, c: Call): Boolean
+    if self.callOf(c) is Some(m) then
+        for i, p in m.params.indexed() do
+            if p.isVar and m.slots[i] is Some(sl) and self.setElements(sl.expr).length() > 0 then return true
+    return false
+
+{ Computes the elements on the way to the `places` that aren't there yet, each in a variable that stands for it from
+  now on, as do variables for what they depend on, so that all of it is computed once. }
+function takeElements(self: ref Lowering, places: List[Expr]): List[TakenElement]
+    let first := self.now.length()
+    let given := self.given
+    var out: List[TakenElement] := []
+    for e in places do
+        if not self.l.setElements(e).all(ix => ix.id in self.given) then
+            self.takeAlong(e, first: first, given: given, out: var out)
+    return out
+
+procedure takeAlong(
+    self: ref Lowering,
+    e: Expr,
+    first: Integer,
+    given: Map[Integer, Integer],
+    var out: List[TakenElement],
+)
+    if e.exprId() in self.given then return
+    case e of
+        Paren(x): self.takeAlong(x.inner, first: first, given: given, out: var out)
+        FieldAccess(x):
+            if self.l.typeOfExpr(x.target).isRef() then
+                self.giveFor(x.target)
+            else
+                self.takeAlong(x.target, first: first, given: given, out: var out)
+        Deref(x): self.giveFor(x.target)
+        Index(x):
+            if self.l.typeOfExpr(x.target).isRef() then
+                self.giveFor(x.target)
+            else
+                self.takeAlong(x.target, first: first, given: given, out: var out)
+            for k in x.items do
+                if k is Expr(key) then
+                    self.giveFor(key)
+            if self.l.setElements(e).any(ix => ix.id = x.id) then
+                self.giveFor(e)
+                out.add(TakenElement(ix: x, first: first, given: given))
+        else: pass
+
+{ Computes `e` in a variable, which stands for it from now on (`given`). }
+procedure giveFor(self: ref Lowering, e: Expr)
+    if self.at < 0 or e is IntLit(_) or e is StringLit(_) or e is CharLit(_) or e.exprId() in self.given then return
+    let t := self.l.typeOfExpr(e)
+    let v := self.value(e)
+    if self.at >= 0 then
+        self.given[e.exprId()] := self.variable(v, self.l.ownedTy(t), flags: self.l.dropFlags(t))
+
+{ Puts the elements `taken` back where they are from, the innermost first. }
+procedure putElements(self: ref Lowering, taken: List[TakenElement])
+    for i := taken.length() - 1 downto 0 do
+        if self.at < 0 then break
+        let ix := taken[i].ix
+        _ := self.call(Call(
+            span: ix.span,
+            id: putBackId(ix),
+            callee: Name(span: ix.span, id: putBackId(ix), name: "setElementAt"),
+            args: [],
+        ))
+    self.given := taken[0].given
 
 { The value in the box that `e` refers to. Only what isn't just a place is held, or kept
   (`spotOf`). }
@@ -6114,6 +6216,19 @@ function setOperator(self: ref Lowering, x: Binary, t, result: Type): Integer
 { The value that `c` gives, owned if it is counted; nothing that may be used for a procedure. }
 function call(self: ref Lowering, c: Call): Integer
     let l := self.l
+    if l.putsBack(c) then
+        let places := (
+            for p, i in l.callOf(c).value().params.places()
+            do if p.isVar then l.callOf(c).value().slots[i].slotExpr()
+        )
+        let elements := self.takeElements(places)
+        if elements.length() > 0 then
+            let first := elements[0].first
+            let v := self.call(c)
+            self.putElements(elements)
+            self.letGoOfVariables(first)
+            self.cutTo(first)
+            return v
     if self.readsEntry(c.id) is Some(entry) then return self.entryValue(entry, l.typeOfExpr(c))
     let mo := l.callOf(c)
     var m := if mo is Some(v) then v else return self.converted(c)

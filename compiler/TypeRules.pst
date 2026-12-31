@@ -2312,6 +2312,8 @@ export function notInPlace(self: ref TC, subject: Expr): String
     if not (e is Name(_) or e is FieldAccess(_) or e is Index(_) or e is Deref(_)) then
         let what := if e is Call(_) then "the result of a call" else "a value that is computed"
         return "but that is {what}, which is in no variable: put it in a 'var' first, or {copy}"
+    if self.givenByRoutine(e) is Some(ix) then
+        return "but '{self.text(ix.span)}' is what 'elementAt' gives, which is in no variable: put it in a 'var' first, or {copy}"
     let path := self.placePath(e)
     if path is None or path.value().length() = 0 or path.value()[0].startsWith("ref ") then
         return "but that is reached through a 'ref', which other code may change while the name is known: {copy}, and put it back with ':='"
@@ -2323,6 +2325,16 @@ export function notInPlace(self: ref TC, subject: Expr): String
     if fixed <> "" then
         return "but that is {fixed}, which can't change"
     return ""
+
+{ The element on the way to the place `e` that a routine `elementAt` gives, if there is one. }
+function givenByRoutine(self: TC, e: Expr): Option[Index]
+    case e of
+        Paren(x): return self.givenByRoutine(x.inner)
+        FieldAccess(x): return self.givenByRoutine(x.target)
+        Index(x):
+            if self.calls.get(x.id) is Some(m) and m.slots.length() > 0 then return Some(x)
+            return self.givenByRoutine(x.target)
+        else: return None
 
 { The names that the condition `cond` gives with `var` are known in the operands of `and` after
   them, and in `exprs` and `stmts`: nothing there may give what they point into a new value. }
@@ -2421,10 +2433,10 @@ export function immutable(self: ref TC, e: Expr): String
             if self.throughRef(f.target) then return ""
             return self.immutable(f.target)
         Index(ix):
-            if ix.id in self.calls and self.calls[ix.id].slots.length() > 0 then
+            let why := if self.throughRef(ix.target) then "" else self.immutable(ix.target)
+            if why = "" and ix.id in self.calls and self.calls[ix.id].slots.length() > 0 and not (putBackId(ix) in self.calls) then
                 return "'{self.text(ix.span)}', a call to 'elementAt' (no 'setElementAt' takes it)"
-            if self.throughRef(ix.target) then return ""
-            return self.immutable(ix.target)
+            return why
         Deref(_):
             return ""
         else:

@@ -1315,8 +1315,17 @@ The other operators:
 - An arithmetic operator on such a value means only its own routine: `a - b` isn't `a + (-b)`.
 - `c[k]` is one element, to read and to write: if there are an `elementAt` and a `setElementAt`
   for the same keys, what the one gives is what the other takes (`E0732`). Without a
-  `setElementAt`, `c[k]` can't be assigned. Unlike `m[k]` of a `Map`, it can't be a `var`
-  argument.
+  `setElementAt`, `c[k]` can't be changed (`E0340`, `E0341`).
+- With both, `c[k]` is a place (§6.3), as `m[k]` of a `Map` is: `c[k].add(2)`, `c[k].name := "x"`, `inc(var c[k])`. That stands
+  for reading the element with `elementAt`, changing it, and putting it back with `setElementAt`:
+  ```pascal
+  var x := c.elementAt(k)
+  x.add(2)
+  c.setElementAt(k, x)
+  ```
+  The keys are computed once, and `c` is as it was if the change panics. While the element is changed, `c` has it too, so a list or a map in it is copied for
+  each change (§4.6): what adds many elements to one takes it out into a variable, and puts it back at the end.
+  A `var` label (§7.6) needs a place in a variable, and `c[k]` isn't one (`E0609`).
 - In a generic routine, the operators on a value of a type parameter use the operator routines
   that its bounds require (§8.2).
 
