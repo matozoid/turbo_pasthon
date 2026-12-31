@@ -2455,6 +2455,7 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
   Why not as decided at first: `Options` has a `compare`, so `=` of every `Option` would have gone by it. A union with its own `=` keeps each value in a block of its own (`isBoxed` in `Layout.pst`), so that an `Option[String]`, which costs nothing, would need memory for each `Some`.
   Of the 27 types of std and the examples with a `compare`, only `Decimal` needed an `equals` (`1.5 = 1.50`). The others compare all their fields.
 - **"Do this three times"** is #549.
+- **10: done 2026-12-31.** `c[k]` is a place where there are an `elementAt` and a `setElementAt` with the same keys (`putElementsBack` in `Typecheck.pst`, `takeElements` in `Lower.pst`). It reads, changes and puts back. **The cost:** the element is copied for each change, as the container has it meanwhile; a `Map` does it in place.
 - **7: done 2026-12-31.** A union has all operator routines, as a record. An enum has none. The unit `Json` has no `elementAt` yet: what `j["a"]` gives without an `"a"` is a choice of its own.
 - **6: done 2026-12-31.** `shape.name` reads and changes the field of the variant that is there, if all variants have it with one type (`sharedFields` in `TypeRules.pst`, `sharedAt` in `Lower.pst`). It also fulfils a bound that asks for the field. Where the variants have it at different places, each use looks which variant it is.
   **Left:** the compiler's own `case`s that give one field for all (`exprSpan`), once v0.24 builds it.
@@ -2493,6 +2494,13 @@ What it does to this issue (Claude's reading, not decided):
   mark stands wherever its value is read or changed, also before a dot.
 - So the question of the study is what that costs to write and read, in how many places of the programs in `~/dev`, and whether a short mark makes it bearable. If it doesn't, the exception must be one that can be said in one sentence.
 - Assigning to a parameter that is a `ref`, which does nothing for the caller, is hidden as well, and should be an error whatever is chosen.
+
+**Decided by the user, 2026-12-31:**
+
+- **`deref` stands wherever the code reaches through a `ref`**, to read and to change, also before a dot: `deref(p).n := 1`. A `ref` alone is only the reference. The word stays, and no sign such as `p^` comes: "because we do not want our code to look like `*(*#@^%@^#%(*^!(*%#`".
+- **Assigning to a parameter that is a `ref` is an error**, which names both things one can mean: to change the shared value, or a `var` of one's own to follow links with. It can be built before the rest.
+- **Whether a pointer of C gets another word: later.**
+- **First a study, on paper only**: real pieces of did, lindeboom and our own code before and after, and how many lines get a `deref`. Nothing of the first point is built before the user has seen it.
 
 **To think about, from the start and not from that proposal:**
 
