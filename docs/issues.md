@@ -2615,6 +2615,33 @@ repeat 3 times
 
 To decide: whether it is worth a form, and whether the body may stand on the line.
 
+### #550 A generator of Pasthon code from an OpenAPI description
+
+tooling, lib · request · filed 2026-12-31, asked by the user: "add an issue for an openapi spec code generator"
+
+A program gives it the OpenAPI description of a service, and gets the Pasthon code to call that service, or to be it.
+
+**What there is to build on:**
+
+- `PasthonSource` writes generated units: names, doc comments, `pst fmt`, and `--check` for a file that is out of date. `tools/Reflect.pst` is a generator that uses it.
+- `Json` reads the description, if it is in JSON, and `JsonCodec` reads and writes records. **There is no YAML reader**, and many descriptions are in YAML.
+- `docs/http-design.md` has the client, and routes as directives with a parameter `body`. It isn't built, and four of its choices wait for the user (§9 there). The routines that call or answer depend on it; the types don't.
+
+**Proposal by Claude, not decided**, in steps that are each of use alone:
+
+1. **The types.** Each schema becomes a record, enum or union with its codec: a `oneOf` a union, a property that isn't required an `Option`, `description` the doc comment.
+2. **The client.** A routine for each operation, with its parameters by name, which gives a `Result`.
+3. **The server.** For each operation the route and the head of its routine, whose body the program writes.
+
+**To choose first:**
+
+- The client, the server, or both.
+- YAML: a reader of our own, a C library such as libyaml, or only JSON at first.
+- Which versions: 3.0 and 3.1 differ in how a schema says that a value can be null, and 3.1 takes the whole of JSON Schema.
+- What happens to what has no good form in Pasthon, such as `anyOf` or a schema without a type: an error with its place, or a `JsonValue`.
+
+The other way, a description written from Pasthon code, is not this issue. The issue on what backend services need names it.
+
 ## Closed
 
 ### #542 `Sqlite` takes plain values, as `Postgres` does
