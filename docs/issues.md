@@ -2468,6 +2468,24 @@ function writeSome(self: ref Connection, data: List[Byte], start: Integer := 0):
 
 The name is a proposal. Until then that server writes 4,096 bytes at a time, each after `wait` said that the connection is writable.
 
+### #555 `pst fmt` refuses a file with a long `return if ... then` whose `else` is on the next line
+
+tooling · bug · medium priority · filed 2026-12-31, from pasthon_petstore
+
+`pst check` accepts this unit, and `pst fmt` leaves it as it is:
+
+```pascal
+unit Long
+
+function long(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbb, ccccccccccccccccccccc: Boolean): Integer
+    return if aaaaaaaaaaaaaaaaaaaa and bbbbbbbbbbbbbbbbbbbbbbb and ccccccccccccccccccccc and aaaaaaaaaaaaaaaaaaaa and ccccccccccccccccccccc then 1000000
+    else 0
+```
+
+    error E0050: formatting would break this file, so it is left as it is: line 12 of the result would have E0040, ''else' without a matching 'if''; this is a bug of pst fmt
+
+The condition has to be so long that it is broken over lines. In a file with a doc comment that has a `\{` in it, the message also blames that comment, which has nothing to do with it.
+
 ## Closed
 
 ### #554 The memory of a program with a worker grows with each message, though a debug build reports no leak
