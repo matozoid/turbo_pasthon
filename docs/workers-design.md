@@ -120,7 +120,8 @@ programs that can start threads.
 - **A pool of free blocks**, shared, under a lock (`rt_share`, `Emit::fromPool`). A block that came with a message is freed
   into the heap of the thread that got it. If messages go one way, one heap grows and the other starves. So a
   thread that has taken over more than 256 KB since the last time gives its free lists to the pool, whole, without
-  walking them, and a thread looks in the pool before it asks C for a new chunk. Each message has the number of its
+  walking them, and a thread looks in the pool before it asks C for a new chunk. It takes at most 64 blocks of the
+  size that it needs and leaves the rest: a thread that took a whole list for one block starved the other, and the program grew without end (#554). Each message has the number of its
   bytes with it, which `handOver` adds up. 300,000 messages of seven blocks one way: the program has 2 MB at most, and 122
   MB without the pool.
 - **The end of a thread** gives its free lists, and what is left of its chunk, to the pool. Chunks are never

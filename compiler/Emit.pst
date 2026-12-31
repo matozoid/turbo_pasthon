@@ -113,6 +113,8 @@ const
       have what it has free (`rtShare`). The rest of its last chunk is kept for them at its end if it is at
       least RestMin bytes. }
     ShareAfter = 262144
+    { The most blocks that a thread takes out of the pool at a time (`fromPool`). }
+    PoolBatch = 64
     RestMin = 1024
     { $CBF29CE484222325 and $100000001B3, as 64-bit words. }
     FnvOffset = -3750763034362895579
@@ -3706,7 +3708,7 @@ procedure rtMemory(self: Em)
     a.ret()
 
 { In `rt_memory`, when the chunk of this thread is used up, with the rounded size on the stack: gives
-  a list of blocks of that size which another thread had free, if there is one, or goes on at
+  up to PoolBatch blocks of that size which another thread had free, if there are any, or goes on at
   `carve` with the rest of a chunk of a thread that has ended. Else goes on after this. }
 procedure fromPool(self: Em, carve: String)
     let a := self.a
@@ -3721,6 +3723,24 @@ procedure fromPool(self: Em, carve: String)
     a.testR(Rax, y: Rax)
     a.jcc("e", label: rest)
     a.load(Rdx, base: Rax, disp: 8)
+    { The rest stays: a thread that needs one block would else take all that another waits for (#554). }
+    let more := a.newLabel("fp")
+    let whole := a.newLabel("fp")
+    a.mov(Rdi, src: Rax)
+    a.movImm(R8, value: PoolBatch)
+    a.label(more)
+    a.load(R9, base: Rdi)
+    a.testR(R9, y: R9)
+    a.jcc("e", label: whole)
+    a.decR(R8)
+    a.lea(R10, base: Rdi, disp: 0)
+    a.mov(Rdi, src: R9)
+    a.testR(R8, y: R8)
+    a.jcc("ne", label: more)
+    a.storeImm(R10, disp: 0, value: 0)
+    a.store(R9, disp: 8, src: Rdx)
+    a.mov(Rdx, src: R9)
+    a.label(whole)
     a.store(Rsi, disp: 0, src: Rdx)
     a.push(Rax)
     self.unlock()

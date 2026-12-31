@@ -2443,7 +2443,77 @@ repeat 3 times
 
 To decide: whether it is worth a form, and whether the body may stand on the line.
 
+### #553 `Net`: writing what the connection takes now, without waiting
+
+library · request · medium priority · filed 2026-12-31, from pasthon_petstore, whose HTTP server needs it
+
+`write` sends all of its data or gives an `Err`, and then doesn't say how much was sent. One thread that serves many connections, as the server of
+pasthon_petstore does, may not wait for a client that reads slowly: all others would wait with it. It can ask `wait` whether a connection
+is `writable`, but not write "as much as fits". With a time limit of 0 the rest of the data is lost:
+
+```pascal
+let data := [Byte(0)].repeated(count: 10_000_000)
+case connection.write(data, timeout: Some(0)) of
+    Ok(_): pass
+    Err(e): writeln(e)                  { timed out; and how much of it went? }
+```
+
+Reading has no such gap: `read` gives what has come.
+
+Asked: a routine that sends what the system takes at once and gives the number of bytes, 0 if it takes none, with an offset so that the rest needs no copy of the list:
+
+```pascal
+function writeSome(self: ref Connection, data: List[Byte], start: Integer := 0): Result[Integer, String]
+```
+
+The name is a proposal. Until then that server writes 4,096 bytes at a time, each after `wait` said that the connection is writable.
+
 ## Closed
+
+### #554 The memory of a program with a worker grows with each message, though a debug build reports no leak
+
+runtime · bug · high priority · filed and fixed 2026-12-31, from pasthon_petstore, whose HTTP server grows by about 240 bytes for each request
+
+A worker that gets a record and makes a text of its own beside its answer makes the program grow without end. This one, as a release build on Linux:
+
+```pascal
+program Grows
+
+uses Files, IO, Paths, Strings, Workers
+
+type
+    Question = record
+        number: Integer
+        text: String
+
+procedure answering(questions: Receiver[Question], out: Sender[String]): Err[Stopped]
+    for q in questions do
+        let between := "x {q.text}"
+        try out.send("answer {between.byteLength()}")
+
+let w := worker[Question, String]((questions, out) => answering(questions, out: out))
+var answers := w.awaited()
+for round := 1 to 6 do
+    for n := 1 to 50_000 do
+        w.send(Question(number: n, text: "a text of some length {n}"))
+        _ := answers.next()
+    writeln((try path("/proc/self/status").readText()).split("\n").find(l => l.startsWith("VmRSS")).getOr(""))
+w.close()
+```
+
+It writes 6,028, 10,724, 15,420, 20,112, 24,808, 29,500 kB: about 96 bytes more for each message. The server of pasthon_petstore went from 2 MB to 129 MB in 480,000 requests, in a straight line from the first 80,000 on.
+
+What was tried, as release builds:
+
+- Without `between`, so with `try out.send("answer {q.text}")` alone, it stays at 2,356 kB.
+- With a `String` as the message instead of the record, it stays flat too, also with `between`.
+- Lists of bytes as messages, of 20, 60 or 200 bytes and of different sizes in the two directions, stay flat.
+- The same kind of work in one thread, without a worker, stays flat.
+- A debug build of the server reports no leak when it ends. So the counts are probably right, and free blocks aren't used again.
+
+**Fixed 2026-12-31.** The thread with the free blocks gave its lists to the pool, then needed one block of a size and took the whole list of that size back. The other thread found nothing there and asked for a new chunk, whose blocks came to the first thread too, so that its list grew each round.
+It needs a text of the worker's own in the same size class as what comes in, which is why the variants stayed flat. A thread now takes at most 64 blocks at a time (`PoolBatch` in `Emit.pst`) and leaves the rest. 16, 32, 64 and 128 were equally fast, all about 2% slower than before
+in programs that do nothing but send messages. The user chose this after a comparison with other languages: tcmalloc and Go move limited batches too. Also in v0.23.1; it comes with v0.24. Case `build.worker-memory`.
 
 ### #552 A program crashed when threads want a constant whose making panics
 
