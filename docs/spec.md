@@ -1181,8 +1181,8 @@ Here `items` has no default, so only this unit can make a `SortedList`. Other un
 a function that it exports, such as `sortedList()`, and what must hold for the list can't be
 broken from outside.
 
-**Operators on records.** Some operators work on a record through a routine with a fixed name
-in the unit of the record:
+**Operators on records and unions.** Some operators work on a record or a union (§4.7) through a routine
+with a fixed name in the unit of that type, `R` below:
 
 ```pascal
 function plus(a, b: Money): Money
@@ -1202,7 +1202,7 @@ let total := price + shipping            { plus(price, shipping) }
 | `c[k] := v` | `c.setElementAt(k, v)` | `procedure setElementAt(var self: R, k: K, value: T)`, with one key or more |
 | the hash of a `Map` key or a `Set` element | `hash(var h, x)` | `procedure hash(var h: Hasher, x: R)` |
 
-Nothing else can give an operator a meaning, so a reader who sees `a + b` on a record knows
+Nothing else can give an operator a meaning, so a reader who sees `a + b` on such a value knows
 which name to look for. With `equals`, `compare` and `hash` a record gets its own equality,
 order and hash, such as a version with a note that doesn't count:
 
@@ -1308,7 +1308,11 @@ The other operators:
 - The operands needn't have the type of the result, as with a `divide(a, b: Money): Real`. A type
   that is expected of the result says what a literal in them is, as for numbers, and asks nothing
   of them: `let share: Real := (if whole then all else part) / all`.
-- An arithmetic operator on a record means only its own routine: `a - b` isn't `a + (-b)`.
+- One operand has to be of the type for which the routine is, and the other is converted to it as an argument is: for
+  a union `Formula = Integer | Sum`, `x + 1` calls `plus(a, b: Formula)` if `x` is a `Formula`. Two variants, `sum + sum`, don't
+  find it.
+- An enum has no operator routines.
+- An arithmetic operator on such a value means only its own routine: `a - b` isn't `a + (-b)`.
 - `c[k]` is one element, to read and to write: if there are an `elementAt` and a `setElementAt`
   for the same keys, what the one gives is what the other takes (`E0732`). Without a
   `setElementAt`, `c[k]` can't be assigned. Unlike `m[k]` of a `Map`, it can't be a `var`

@@ -10,7 +10,7 @@ unit TypeRules
 uses Strings, Source, Ast, Symbols, Resolve, Types, Decimal, CheckTypes
 
 const
-    { The operator routines that a type has for itself, and that not only a record can have. }
+    { The operator routines of which a type has one for the whole program. }
     Own = ["equals", "compare", "hash"]
 
 { ------------------------------------------------------------------ environment }
@@ -100,14 +100,17 @@ export function operatorOf(self: ref Env, sym: ref Symbol): String
         else:
             return ""
 
+{ Whether `t` is of a kind that can have operator routines (SPEC §4.4): a record or a union. }
+function hasOperators(self: ref Env, t: Type): Boolean
+    return self.kindOf(t) in ["record", "union"]
+
 { Takes `sym`, a routine of unit `u` with the name of an operator routine, as that operator, if
   `misuse` finds nothing wrong with it. }
 procedure addOp(self: ref Env, u: ref Unit, sym: ref Symbol)
     let name := sym.name
     let subject := self.forType(u.name, self.sig(sym), name)
     if subject is None or self.misuse(u, sym) is Some(_) then return
-    let kind := self.kindOf(subject.value())
-    if kind <> "record" and (kind <> "union" or not (name in Own)) then return
+    if not self.hasOperators(subject.value()) then return
     if name in Own then
         let rs := subject.value().namedSym().value()
         let k := "{rs.id}|{name}"
@@ -221,7 +224,7 @@ function misuse(self: ref Env, u: ref Unit, sym: ref Symbol): Option[Misuse]
     let types := self.forTypes(g, name)
     let found := self.forType(u.name, g, name)
     { System's for any type, or for a type that has its operators from the compiler. }
-    if u.isCore() and (found is None or name.isOpName() and self.kindOf(found.value()) <> "record") then
+    if u.isCore() and (found is None or name.isOpName() and not self.hasOperators(found.value())) then
         return None
     if found is None and types.length() > 0 then
         let first := types[0]
@@ -247,11 +250,10 @@ function misuse(self: ref Env, u: ref Unit, sym: ref Symbol): Option[Misuse]
         ))
     let subject := found.getOr(thisT())
     let rec := if found is None then "T" else if name.isOpName() then subject.unref().show() else subject.show()
-    let kind := self.kindOf(subject)
-    if found is Some(_) and name.isOpName() and not (subject is RefT(_)) and kind <> "record" and (kind <> "union" or not (name in Own)) then
+    if found is Some(_) and name.isOpName() and not (subject is RefT(_)) and not self.hasOperators(subject) then
         return Some(Misuse(
             code: "E0730",
-            message: "'{name}' is the operator {opText(name)} of a record, and {rec} is none: give this routine another name",
+            message: "'{name}' is the operator {opText(name)} of a record or a union, and {rec} is neither: give this routine another name",
         ))
     let ps := for p in g.params do p.ty
     var ok := self.hasForm(g, name, ps, subject)
@@ -352,8 +354,8 @@ export function userOp(self: ref Env, t: Type, name: String): Option[ref Symbol]
     return None
 
 { The operator routines called `name` that can apply to operands of types `ts`: those of
-  the units of the records among them, which the records bring (SPEC §4.10), whose
-  parameter for one of those records is of that record. Another record's routine in the
+  the units of the records and unions among them, which these bring (SPEC §4.10), whose
+  parameter for one of them is of that type. Another record's routine in the
   same unit isn't one: `m[k]` on a record without `elementAt` is no call to its neighbour's.
   And those that the bounds of the type parameters among them give. }
 export function opRoutines(self: TC, ts: List[Type], name: String): List[Cand]
@@ -361,7 +363,7 @@ export function opRoutines(self: TC, ts: List[Type], name: String): List[Cand]
     var units: List[String] := []
     var out := self.boundOps(ts, name)
     for t in ts do
-        if self.env.kindOf(t) <> "record" then continue
+        if not self.env.hasOperators(t) then continue
         for u in self.env.typeUnits(t) do
             if not (u.name in units) then
                 units.add(u.name)

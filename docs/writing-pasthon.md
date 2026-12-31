@@ -553,7 +553,8 @@ Not a `let` for each step only to make lines short.
   `procedure hash(var h: Hasher, r: R)`. For `<` and `sort` it has a `function compare(a, b: R): Order`,
   which gives the order alone and never changes `=`. `+ - * /`, unary `-`, `in`, `c[k]` and `c[k] := v`
   stand for routines `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`
-  and `setElementAt`; no other operator can be given a meaning, and only a record has them.
+  and `setElementAt`, for a record or a union, as `x + 1` for a `Formula = Integer | Sum`. No other operator
+  can be given a meaning, and an enum has none.
   There is no keyword: don't write `operator` before one (`E0051`).
 - Is the order of a type that of something in it, as an `Account = distinct String` goes by its
   text? Then its `compare` passes on: `return compare(a.value, b.value)`. `System` has `compare`
