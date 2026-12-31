@@ -2450,11 +2450,10 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
 - **9: done 2026-12-31.** `assert` and `pass` go on the line of `then`, `else` and `do`.
 - **18: the form is done 2026-12-31**, `for _ := 1 to 3 do`. **Left: the error for a counter that isn't used**, once v0.24 builds the compiler: some 40 loops of compiler/ and of the std and `Json` it uses have such a counter, and v0.23.1 doesn't know `_` there. It is one argument in
   `Resolve.pst` (`unusedFix` for `ForRange`). The other 68 loops of our code have `_` already.
-- **2: not built, a question for the user.** `Options` has a `compare`, so `=` of every `Option` would go by it. A union with its own `=` keeps each value in a block of its own (`isBoxed` in `Layout.pst`), so that an `Option[String]`, which costs nothing now, would need memory for each `Some`. It would
-  also need its own `hash` to be a key, and `Some(NaN) = Some(NaN)` would be true.
-  What others do, looked up 2026-12-31: in C++20 an own `<=>` gives no `==`, "to be efficient" (P1185); in Rust `Ord` and `PartialEq` are written apart, and the documentation asks that they agree. So there an order never gives an equality silently.
-  **Proposal by Claude, not decided: the other way round, `compare` gives the order alone, for a record too**, and an own `=` is always an `equals`. Then records and unions have one rule, without a directive and without the cost for `Option`. Of the some 25 records with a `compare` in std, the examples and the
-  programs, nearly all compare all their fields, so their `=` stays the same; `Decimal` (`1.5 = 1.50`) needs an `equals`. To check for each before it is built.
+- **2: done 2026-12-31, the other way round, with the user's yes** (proposal by Claude): `compare` gives the order alone, for a record and a `distinct` type too, and an own `=` is always an `equals`. The user asked first how other languages do it, and whether it is as in Java; it is. In C++20 an own `<=>` gives no `==`, for
+  speed (P1185); in Rust `Ord` and `PartialEq` are written apart.
+  Why not as decided at first: `Options` has a `compare`, so `=` of every `Option` would have gone by it. A union with its own `=` keeps each value in a block of its own (`isBoxed` in `Layout.pst`), so that an `Option[String]`, which costs nothing, would need memory for each `Some`.
+  Of the 27 types of std and the examples with a `compare`, only `Decimal` needed an `equals` (`1.5 = 1.50`). The others compare all their fields.
 - **"Do this three times"** is #549.
 
 ### #544 Rethink `ref`

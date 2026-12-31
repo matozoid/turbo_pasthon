@@ -549,9 +549,9 @@ Not a `let` for each step only to make lines short.
   without it: `function size(self: File): Integer`, `procedure write(var self: File, s: String)`, called as `file.size()`.
   `destroy` can call those too. One that a top-level `let` holds goes at the end of the program.
 - `=` on records compares every field. When that's wrong (a cache field, a circular
-  buffer), give the record `function equals(a, b: R): Boolean` in its unit, or
-  `function compare(a, b: R): Order` for `<` too, plus
-  `procedure hash(var h: Hasher, r: R)`. `+ - * /`, unary `-`, `in`, `c[k]` and `c[k] := v`
+  buffer), give the record `function equals(a, b: R): Boolean` in its unit, plus
+  `procedure hash(var h: Hasher, r: R)`. For `<` and `sort` it has a `function compare(a, b: R): Order`,
+  which gives the order alone and never changes `=`. `+ - * /`, unary `-`, `in`, `c[k]` and `c[k] := v`
   stand for routines `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`
   and `setElementAt`; no other operator can be given a meaning, and only a record has them.
   There is no keyword: don't write `operator` before one (`E0051`).

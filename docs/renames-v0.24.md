@@ -21,6 +21,15 @@ directory. A program on an older release first goes to v0.23 (docs/renames-v0.23
   | `m.entries()` | `m`: `for e in m do`, `m.any(e => e.value > 2)` |
 
   `NEW check` finds these, as an entry isn't a key and has no text: `for k in m do writeln("{k}")` is an error too. Only a loop that doesn't look at the item says nothing, and it does the same as before. `k in m` still asks for a key.
+- **An own `compare` of a record or a `distinct` type gives the order alone** (#543), as it did for a union. `=` is that of the fields, unless there is an `equals`. **The compiler can't find this.** Look first at a type with a `hash` of its own and no `equals`: it was a key by its `compare`. Then look at each `compare(a, b: R)` of your own without an
+  `equals` beside it. Does it look at all fields? Then nothing changes. If not, and `=` was meant to go by it, add:
+
+  ```pascal
+  function equals(a, b: R): Boolean
+      return compare(a, b) = Order.Equal
+  ```
+
+  A record with a `compare` and without an `equals` is now also a key for a `Map` or `Set` by its fields: `LocalDate` and the other types of `Time` are too.
 - A routine `entries` of your own type is no longer called by a loop with two variables. What `iter` gives is taken apart.
 
 ## Names in std and the libraries (#537)

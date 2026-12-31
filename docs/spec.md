@@ -1193,7 +1193,7 @@ let total := price + shipping            { plus(price, shipping) }
 
 | Operator | Stands for | Declared as |
 |---|---|---|
-| `a = b`, `a <> b` | `equals(a, b)`, or else `compare(a, b) = Order.Equal` | `function equals(a, b: R): Boolean` |
+| `a = b`, `a <> b` | `equals(a, b)`, or else that of the fields | `function equals(a, b: R): Boolean` |
 | `a < b`, `a <= b`, `a > b`, `a >= b` | `compare(a, b)` against `Order.Equal` | `function compare(a, b: R): Order` |
 | `a + b`, `a - b`, `a * b`, `a / b` | `plus(a, b)`, `minus(a, b)`, `times(a, b)`, `divide(a, b)` | `function plus(a: A, b: B): C`, with `A` or `B` an `R` |
 | `-a` | `negate(a)` | `function negate(a: R): T` |
@@ -1287,8 +1287,8 @@ Equality, order and hash:
   or the key of a map.
 - A record has one `equals`, one `compare` and one `hash` (`E0731`).
 - `compare` gives a member of `Order = (Less, Equal, Greater)`. It makes the record `Ordered`,
-  so that `sort` and `SortedMap` use it. Without an `equals` it is `=` too, and with one the
-  two must agree.
+  so that `sort` and `SortedMap` use it. It gives the order alone: `=` is that of the fields, unless
+  there is an `equals`. The two should agree, so that `a = b` where neither `a < b` nor `b < a`.
 - A record with its own `=` is `Hashable` only with its own `hash`, which gives what makes
   values equal to `h.combine(x)`, for any `Hashable` `x`. Equal values must have the same hash.
 - Those of a generic record take its type parameters, in order, with the bounds they need:
@@ -1729,7 +1729,7 @@ What the language calls for a union:
   the forms of §4.4; of the other routines that the language calls (§4.10) all but `destroy`.
 - They hold for every value of the type, also in a list, as a key, and in a record or another union
   that has a value of it. A wider union, which has its variants, is another type and has its own.
-- A `compare` gives the order alone: `=` is still that of the variants, unless there is an
+- A `compare` gives the order alone, as for a record (§4.4): `=` is that of the variants, unless there is an
   `equals`. The two should agree. With an own `equals` the union is `Hashable` only with an own
   `hash`.
 - Each unit that declares a union with the same variants has a name for the one type, and can
