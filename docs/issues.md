@@ -2712,6 +2712,16 @@ A program gives it the OpenAPI description of a service, and gets the Pasthon co
 
 The other way, a description written from Pasthon code, is not this issue. The issue on what backend services need names it.
 
+### #551 `Rsvg` and `Cairo`: a drawing with a stylesheet (`rsvg_handle_set_stylesheet`)
+
+lib · request · high · filed 2026-12-31 by did, "no hurry" · waits for the header (`librsvg2-dev`), which isn't installed here
+
+did draws iD's preset icons with `drawDrawing`. An icon's paths are painted in its CSS `fill`, and those with `fill="currentColor"` in its CSS `color`: iD's road icon is a dark outline with a white body (`.preset-icon .icon.tag-highway-residential { color: #fff; fill: #444 }`). `drawDrawing` with `rgb` paints the whole drawing in one colour, so the white body is lost; without `rgb` the paths are black.
+
+librsvg has what is needed: `rsvg_handle_set_stylesheet(handle, css, css_len, error)` (librsvg 2.48) applies a user stylesheet to the document, so `svg { fill: #444; color: #fff }` gives both colours.
+
+Asked for: `rsvgHandleSetStylesheet` in `Rsvg`, and in `Cairo` a way to use it, as `loadDrawing(path, css: String)` or `setStylesheet(drawing, css): Result[Nothing, String]`. did would load an icon once per colour pair.
+
 ## Closed
 
 ### #542 `Sqlite` takes plain values, as `Postgres` does
