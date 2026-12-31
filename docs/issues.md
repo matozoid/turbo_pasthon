@@ -2495,12 +2495,11 @@ What it does to this issue (Claude's reading, not decided):
 - So the question of the study is what that costs to write and read, in how many places of the programs in `~/dev`, and whether a short mark makes it bearable. If it doesn't, the exception must be one that can be said in one sentence.
 - Assigning to a parameter that is a `ref`, which does nothing for the caller, is hidden as well, and should be an error whatever is chosen.
 
-**Decided by the user, 2026-12-31:**
+**Under discussion, nothing decided** (the user, 2026-12-31: "i didn't decide, i asked for discussion"). Where the user leans, from answers to questions by Claude:
 
-- **`deref` stands wherever the code reaches through a `ref`**, to read and to change, also before a dot: `deref(p).n := 1`. A `ref` alone is only the reference. The word stays, and no sign such as `p^` comes: "because we do not want our code to look like `*(*#@^%@^#%(*^!(*%#`".
-- **Assigning to a parameter that is a `ref` is an error**, which names both things one can mean: to change the shared value, or a `var` of one's own to follow links with. It can be built before the rest.
-- **Whether a pointer of C gets another word: later.**
-- **First a study, on paper only**: real pieces of did, lindeboom and our own code before and after, and how many lines get a `deref`. Nothing of the first point is built before the user has seen it.
+- The code shows everywhere that it reaches through a `ref`, also before a dot, with the word `deref` and not a sign such as `p^`: "because we do not want our code to look like `*(*#@^%@^#%(*^!(*%#`".
+- Assigning to a parameter that is a `ref` could be an error.
+- Whether a pointer of C gets another word: later.
 
 **To think about, from the start and not from that proposal:**
 
