@@ -2442,7 +2442,7 @@ To decide: whether it is worth a form, and whether the body may stand on the lin
 library · design · high priority · filed 2026-12-26, from #56
 
 There is no HTTP server in lib. #96 was closed as a duplicate of #56, and #309 is about the client and leaves serving to #56. A
-program copies `Requests.pst` and `Responses.pst` of examples/wiki and writes its own loop. The trial service of docs/backend.md
+program copies `Requests.pst` and `Responses.pst` of examples/wiki and writes its own loop. The trial service of `backend.md` (now in docs/ of pasthon_petstore)
 did so; its first loop had a fault that every such loop will have: four clients that each sent half a request kept
 all four workers busy, and the next one waited 4.8 s.
 
@@ -2458,14 +2458,14 @@ What a backend needs, for the design that the user makes with Claude (no form is
 - Handlers that can be tested without a socket.
 - Routes as directives, with the tool that reads them, as `Routes.pst` and `tools/RouteTable.pst` of the Wiki.
 
-Not needed first: TLS and HTTP/2, which a proxy in front does. docs/backend.md says why our own code on `Net` is recommended over
+Not needed first: TLS and HTTP/2, which a proxy in front does. `backend.md` (now in docs/ of pasthon_petstore) says why our own code on `Net` is recommended over
 libmicrohttpd and h2o, and that nghttp2 fits on `Net` later.
 
 Decided with the user, 2026-12-26: designed together with `Http` (#309), in one session: our own HTTP/1.1 on `Net`, with a proxy in front for TLS.
 
 Decided with the user, 2026-12-26: **blocked by #505**, as `Http` (#309) is, with which it is designed.
 
-**The design is there, 2026-12-27**, for both (#309, #489): docs/http-design.md. It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
+**The design is there, 2026-12-27**, for both (#309, #489): `http-design.md` (now in docs/ of pasthon_petstore). It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
 
 ### #309 Investigate: HTTP for Pasthon, on every platform
 
@@ -2569,7 +2569,7 @@ are the same thing as what a server needs around each request (#489).
 
 Decided with the user, 2026-12-26: **blocked by #505.** `Http` isn't designed before that report is there and the user has read it.
 
-**The design is there, 2026-12-27**, for both (#309, #489): docs/http-design.md. It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
+**The design is there, 2026-12-27**, for both (#309, #489): `http-design.md` (now in docs/ of pasthon_petstore). It follows the ten advices, says at each what the other way would be, and ends with four points for the user. Nothing is built before the user has read it.
 
 ### #505 Investigate: how a modern network stack is designed, with a fresh view
 
@@ -2603,7 +2603,7 @@ issues for Pasthon are made from it before the user has read it.
 
 Decided with the user, 2026-12-26: the design of `Http` (#309) and of serving (#489) waits for this.
 
-2026-12-26: the report is there (an agent, without a look at Pasthon): docs/network-stacks.md. Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
+2026-12-26: the report is there (an agent, without a look at Pasthon): `network-stacks.md` (now in docs/ of pasthon_petstore). Five ideas come back in the best designs, and it ends with ten open choices for the user. This stays open, and `Http` blocked, until the
 user has read it.
 
 **Decided by the user, 2026-12-27:** the design follows the advice in all ten open choices of the report, and says at each what the other way would be. So #309 and #489 can be designed; nothing is built before the user has read the design.
@@ -2690,7 +2690,7 @@ A program gives it the OpenAPI description of a service, and gets the Pasthon co
 
 - `PasthonSource` writes generated units: names, doc comments, `pst fmt`, and `--check` for a file that is out of date. `tools/Reflect.pst` is a generator that uses it.
 - `Json` reads the description, if it is in JSON, and `JsonCodec` reads and writes records. **There is no YAML reader**, and many descriptions are in YAML.
-- `docs/http-design.md` has the client, and routes as directives with a parameter `body`. It isn't built, and four of its choices wait for the user (§9 there). The routines that call or answer depend on it; the types don't.
+- `http-design.md` (now in docs/ of pasthon_petstore) has the client, and routes as directives with a parameter `body`. It isn't built, and four of its choices wait for the user (§9 there). The routines that call or answer depend on it; the types don't.
 
 **Proposal by Claude, not decided**, in steps that are each of use alone:
 
@@ -2830,7 +2830,7 @@ record, queries with bound parameters, rows read as typed values, transactions,
 `LISTEN`/`NOTIFY`, and the connection as a source for #32's `wait` (libpq's
 non-blocking calls). Uses: web services and tools that work with a shared database.
 
-2026-12-26, from #56 (docs/backend.md): this is the one thing that stops a first backend service. To add to what is asked: rows into records by `Reflect`; `numeric` as `Decimal`,
+2026-12-26, from #56 (`backend.md` (now in docs/ of pasthon_petstore)): this is the one thing that stops a first backend service. To add to what is asked: rows into records by `Reflect`; `numeric` as `Decimal`,
 `timestamptz` as `Instant`, `uuid`, `jsonb`, arrays, null as `None`; the `SQLSTATE` of an error as a field; an error that tells a lost connection; a time
 limit for a statement, and a wait that ends when the worker is stopped. No pool: each worker has its own connection. Needed on this machine: libpq with
 its headers, and a PostgreSQL server for the tests.
@@ -3830,7 +3830,7 @@ Outcome: a short write-up in `docs/` (what exists, what is planned, what is miss
 with one small example service as the yardstick: a JSON API over PostgreSQL with
 authentication, logs and metrics) and the issues it finds.
 
-2026-12-26, investigated (an agent): docs/backend.md. A JSON API with tokens, a log, metrics and a clean stop was written and run on SQLite, 412 lines and 402 of
+2026-12-26, investigated (an agent): `backend.md` (now in docs/ of pasthon_petstore). A JSON API with tokens, a log, metrics and a clean stop was written and run on SQLite, 412 lines and 402 of
 the Wiki's units for HTTP; the program is on the branch `backend-trial`. What stops a first service is `Postgres` (#52). Filed from it: #489 to #494.
 
 ### #486 A skill for Claude Code, and SPEC.md in `docs`
