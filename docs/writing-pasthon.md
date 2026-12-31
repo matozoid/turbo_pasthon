@@ -332,11 +332,13 @@ Not a `let` for each step only to make lines short.
 
   A `ref` that isn't needed is `W0815`, with a fix. A resource record is no exception: its
   routines take `self: File` or `var self: File`, and `self: ref File` only to keep the reference,
-  or where a trait asks for it: a `ref File` is an `OutStream` by a `write(self: ref File, ...)`. In the parentheses a `ref T` isn't a `T`: write `deref(r)`, or
-  `var deref(r)`.
+  or where a trait asks for it: a `ref File` is an `OutStream` by a `write(self: ref File, ...)`. 
+- Do you look inside what a `ref` refers to? Then nothing is needed: `r.n`, `r[i]`, `for x in r`, `x in r`, `r is Some(x)`,
+  `case r of`. Do you need the whole value, to compute, compare, write, pass, store or replace it? Then `deref(r)`:
+  `deref(count) := deref(count) + 1`, `show(deref(r))`, `sort(var deref(r))`. A `ref` parameter can't be assigned.
 - Is a value to be seen by more than one place when it changes, as a node of a graph or the state
   of a window? Then it is a `ref T`. Else it is a `T`: a `ref` doesn't make a call faster, as a
-  record isn't copied for one. `=` on two `ref`s asks whether they are the same one.
+  record isn't copied for one. Are two `ref`s the same one? `sameRef(a, b)`. Are their values equal? `deref(a) = deref(b)`.
 - Do two things refer to each other, as a parent and its kids? Then neither ever goes: a leak, whose
   report names the field that closes the circle. Let the one that doesn't own the other hold a
   `Weak[T]`, made with `weak(r)`. `w.get()` gives an `Option[ref T]`, `None` once it is gone.

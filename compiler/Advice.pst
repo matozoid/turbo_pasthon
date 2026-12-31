@@ -204,7 +204,7 @@ function withoutEffect(self: ref TC, e: Expr): Boolean
         Call(x):  { a record without a destroy hook, all its fields given }
             let made := self.types.getOr(x.id, default: noType())
             if made is NamedT(n) and self.refAt(x.callee.exprSpan()) is Some(r) then
-                let plain := r.targets.length() = 1 and r.targets[0] = n.sym and not self.env.isResource(made)
+                let plain := r.targets.length() = 1 and sameRef(r.targets[0], n.sym) and not self.env.isResource(made)
                 if plain and x.args.length() = self.env.decl(n.sym).fields.length() then
                     return x.args.all(a => self.withoutEffect(a.value))
             return false
@@ -547,10 +547,17 @@ function addedTo(self: TC, x: ref Symbol, s: Stmt): Option[Expr]
                     return Some(e)
     return None
 
+{ Whether a label with `var` names a variant in the variable `y`. }
+function isLookedAt(self: TC, y: ref Symbol): Boolean
+    for subject in self.env.inPlace.values() do
+        if subject.rootName() is Name(n) and self.targetAt(n.span) is Some(s) and sameRef(s, y) then return true
+    return false
+
 { W0803: `var y := x`, a statement of the routine's body itself, where `x` is a value
   parameter that isn't read after it: the routine can change `x` itself (SPEC §6.2). The
   fix drops the line and renames `y` to `x`. Not in a block, where the copy is made again
-  each time. }
+  each time, and not where `x` can't take its place: a `ref` parameter can't be assigned (§6.6), and a
+  parameter without `var` can't be what a label with `var` looks at (§7.6). }
 procedure paramCopy(self: TC, r: Routine, v: VarDecl)
     if not v.mutable or v.declType is Some(_) or not (v.value is Name(_)) then
         return
@@ -562,7 +569,7 @@ procedure paramCopy(self: TC, r: Routine, v: VarDecl)
     let y := own.value()
     if x.kind <> Kind.ParamSym then return
     let byValue := if x.node is Param(p) then not p.isVar else false
-    if not byValue then return
+    if not byValue or self.throughRef(v.value) or self.isLookedAt(y) then return
     var later: List[Span] := []
     { A `defer` before the copy reads it when the routine ends. }
     let waiting := for st in r.body.stmts do if st is Defer(_) and st.stmtSpan().start < v.span.start then st.stmtSpan()

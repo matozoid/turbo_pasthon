@@ -1,0 +1,239 @@
+unit SeeThrough
+
+{ What looks inside goes through a `ref` (SPEC §4.9): an index, `for`, `in`, `is` and `case`. The type checker notes
+  where that happens (`TC.through`), and this pass writes a `deref` there, in the program that the code is made of, so
+  that the code generator knows nothing of it. It runs after the last check, as messages show what was written. A
+  second time it changes nothing: a unit can be in several programs. }
+
+uses Source, Ast, Symbols, Resolve, CheckTypes
+
+type
+    { The ids of the expressions of one file that are looked through. }
+    Marks = record
+        ids: Set[Integer]
+
+{ Writes the `deref`s in the units `units`, whose checkers are in `self`. }
+export procedure writeDerefs(self: Env, units: List[ref Unit])
+    var marked: Map[String, Marks] := [:]
+    for u in units do
+        var ids: Set[Integer] := []
+        for checkers in [self.checkers, self.constCheckers] do
+            if checkers.get(u.path) is Some(tc) then
+                for id in tc.through do ids.add(id)
+        if ids.length() > 0 then
+            marked[u.path] := Marks(ids: ids)
+    if marked.length() = 0 then return
+    for u in units do
+        if marked.get(u.path) is Some(m) then
+            u.parsed.file.items := for item in u.parsed.file.items do m.item(item)
+            for checkers in [self.checkers, self.constCheckers] do
+                if checkers.get(u.path) is Some(tc) then
+                    for id in tc.calls.keys() do
+                        tc.calls[id] := m.match(tc.calls[id])
+    { The symbols of routines and constants keep a copy of the declaration. }
+    for ref_ in self.index.refs do
+        if ref_.isDef and marked.get(ref_.file) is Some(m) then
+            for s in ref_.targets do
+                case s.node of
+                    Routine(r): s.node := m.routine(r)
+                    ConstDecl(c): s.node := m.constant(c)
+                    else: pass
+
+function item(self: Marks, item: TopItem): TopItem
+    case item of
+        Stmt(s): return self.stmt(s)
+        Decl(d):
+            case d of
+                Routine(r): return self.routine(r)
+                TestBlock(t):
+                    var out := t
+                    out.body := self.block(t.body)
+                    return out
+                ConstSection(c):
+                    var out := c
+                    out.decls := for x in c.decls do self.constant(x)
+                    return out
+                else: return item
+
+function routine(self: Marks, r: Routine): Routine
+    var out := r
+    out.pre := self.exprs(r.pre)
+    out.body := self.block(r.body)
+    return out
+
+function constant(self: Marks, c: ConstDecl): ConstDecl
+    var out := c
+    out.value := self.expr(c.value)
+    return out
+
+{ A checked call keeps its arguments, and the defaults of its parameters. }
+function match(self: Marks, m: Match): Match
+    var out := m
+    for i, sl in m.slots.indexed() do
+        if sl is Some(a) then
+            out.slots[i] := Some(self.argument(a))
+    out.extra := for a in m.extra do self.argument(a)
+    for i, p in m.params.indexed() do
+        if p.default is Some(d) then
+            out.params[i].default := Some(self.expr(d))
+    return out
+
+function argument(self: Marks, a: CArg): CArg
+    var out := a
+    out.expr := self.inside(a.expr)  { of an `in` that is a call of `contains` }
+    return out
+
+{ ------------------------------------------------------------------- expressions }
+
+{ `e`, which stands where one looks inside: in a `deref` if it is a `ref`. }
+function inside(self: Marks, e: Expr): Expr
+    let id := e.exprId()
+    let done := self.expr(e)
+    return if id in self.ids then Deref(span: e.exprSpan(), id: derefId(id), target: done) else done
+
+function exprs(self: Marks, es: List[Expr]): List[Expr]
+    return for e in es do self.expr(e)
+
+function expr(self: Marks, e: Expr): Expr
+    var out := e
+    case out of
+        InterpString(var x):
+            x.parts := for p in x.parts do self.part(p)
+        ListLit(var x):
+            x.items := self.exprs(x.items)
+        MapLit(var x):
+            for i, entry in x.entries.indexed() do
+                x.entries[i].key := self.expr(entry.key)
+                x.entries[i].value := self.expr(entry.value)
+        Paren(var x):
+            x.inner := self.expr(x.inner)
+        Unary(var x):
+            x.operand := self.expr(x.operand)
+        Binary(var x):
+            x.left := self.expr(x.left)
+            x.right := if x.op = "in" then self.inside(x.right) else self.expr(x.right)
+        Call(var x):
+            x.callee := self.expr(x.callee)
+            for i, a in x.args.indexed() do
+                x.args[i].value := self.expr(a.value)
+        Index(var x):
+            x.target := self.inside(x.target)
+            for i, item in x.items.indexed() do
+                if item is Expr(k) then
+                    x.items[i] := self.expr(k)
+        FieldAccess(var x):
+            x.target := self.expr(x.target)
+        Deref(var x):
+            x.target := self.expr(x.target)
+        IfExpr(var x):
+            for i, b in x.branches.indexed() do
+                x.branches[i].cond := self.expr(b.cond)
+                x.branches[i].value := self.expr(b.value)
+            x.elseValue := self.expr(x.elseValue)
+        CaseExpr(var x):
+            x.subject := self.inside(x.subject)
+            for i, arm in x.arms.indexed() do
+                x.arms[i].labels := for lb in arm.labels do self.label(lb)
+                x.arms[i].value := self.expr(arm.value)
+        ForExpr(var x):
+            x.loop := self.stmt(x.loop)
+        Lambda(var x):
+            x.body := self.expr(x.body)
+        IsExpr(var x):
+            x.subject := self.inside(x.subject)
+            x.label := self.label(x.label)
+        Leave(var x):
+            x.stmt := self.stmt(x.stmt)
+        BlockValue(var x):
+            x.body := self.block(x.body)
+            x.value := self.expr(x.value)
+        Name(_), IntLit(_), RealLit(_), CharLit(_), BoolLit(_), StringLit(_), ErrorExpr(_):
+            pass
+    return out
+
+function part(self: Marks, p: InterpPart): InterpPart
+    case p of
+        TextPart(_): return p
+        Expr(e): return self.expr(e)
+        FormatPart(f):
+            var out := f
+            out.value := self.expr(f.value)
+            out.width := self.expr(f.width)
+            if f.decimals is Some(d) then
+                out.decimals := Some(self.expr(d))
+            return out
+
+function label(self: Marks, lb: Label): Label
+    var out := lb
+    case out of
+        ValueLabel(var x):
+            x.value := self.expr(x.value)
+        RangeLabel(var x):
+            x.low := self.expr(x.low)
+            x.high := self.expr(x.high)
+        VariantLabel(var x):
+            x.inner := for i in x.inner do self.label(i)
+    return out
+
+{ -------------------------------------------------------------------- statements }
+
+function block(self: Marks, b: Block): Block
+    var out := b
+    out.stmts := for s in b.stmts do self.stmt(s)
+    return out
+
+function arm(self: Marks, b: ArmBody): ArmBody
+    case b of
+        Block(x): return self.block(x)
+        Stmt(s): return self.stmt(s)
+
+function stmt(self: Marks, s: Stmt): Stmt
+    var out := s
+    case out of
+        VarDecl(var x):
+            x.value := self.expr(x.value)
+        Assign(var x):
+            x.target := self.expr(x.target)
+            x.value := self.expr(x.value)
+        Discard(var x):
+            x.value := self.expr(x.value)
+        ExprStmt(var x):
+            x.expr := self.expr(x.expr)
+        If(var x):
+            for i, b in x.branches.indexed() do
+                x.branches[i].cond := self.expr(b.cond)
+                x.branches[i].body := self.block(b.body)
+            if x.elseBody is Some(b) then
+                x.elseBody := Some(self.block(b))
+        While(var x):
+            x.cond := self.expr(x.cond)
+            x.body := self.block(x.body)
+        Repeat(var x):
+            x.body := self.block(x.body)
+            x.cond := self.expr(x.cond)
+        ForRange(var x):
+            x.start := self.expr(x.start)
+            x.stop := self.expr(x.stop)
+            x.body := self.block(x.body)
+        ForIn(var x):
+            x.iterable := self.inside(x.iterable)
+            x.body := self.block(x.body)
+        Case(var x):
+            x.subject := self.inside(x.subject)
+            for i, a in x.arms.indexed() do
+                x.arms[i].labels := for lb in a.labels do self.label(lb)
+                x.arms[i].body := self.arm(a.body)
+        Defer(var x):
+            x.body := self.arm(x.body)
+        Return(var x):
+            if x.value is Some(v) then
+                x.value := Some(self.expr(v))
+        Assert(var x):
+            x.cond := self.expr(x.cond)
+            if x.message is Some(m) then
+                x.message := Some(self.expr(m))
+        ForValue(var x):
+            x.value := self.expr(x.value)
+        Break(_), Continue(_), Pass(_), ErrorStmt(_):
+            pass
+    return out

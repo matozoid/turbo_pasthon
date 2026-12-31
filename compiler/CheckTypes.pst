@@ -557,6 +557,9 @@ type
         export labelSubjects: Map[Integer, Expr] := [:]
         { The names of `var` labels on what can't change where it is (`E0609`). }
         export notPlaces: Set[Integer] := []
+        { The ids of the expressions that are a `ref` and stand where one looks inside: `SeeThrough` writes a
+          `deref` around them (SPEC §4.9). }
+        export through: Set[Integer] := []
         { By expression id: the questions which variant a value holds that aren't asked
           with `is`. }
         export tests: Map[Integer, VariantTest] := [:]
@@ -786,7 +789,7 @@ export function isPointer(self: Type): Boolean
 { Whether `s` is `NullPointer` as `C` declares it: a constant of each pointer type, through which
   nothing can be changed (SPEC §4.13). }
 export function isNullPointer(self: Checker, s: ref Symbol): Boolean
-    if self.nullPointer is Some(n) then return n = s
+    if self.nullPointer is Some(n) then return sameRef(n, s)
     return false
 
 { The number of type arguments of a builtin generic; 0 for other builtin types. }
@@ -1006,7 +1009,7 @@ export function sys(self: Env, name: String): Option[ref Symbol]
 export function isSys(self: Env, s: ref Symbol, name: String): Boolean
     case self.sys(name) of
         Some(x):
-            return x = s
+            return sameRef(x, s)
         None:
             return false
 
@@ -1322,7 +1325,7 @@ export function unifyBoth(a, b: Type, var s: Subst, vars: Vars): Boolean
         return true
     case x of
         NamedT(m):
-            if y is NamedT(n) and m.sym = n.sym then return unifyAllBoth(m.args, n.args, var s, vars)
+            if y is NamedT(n) and sameRef(m.sym, n.sym) then return unifyAllBoth(m.args, n.args, var s, vars)
         BuiltinT(m):
             if y is BuiltinT(n) and m.name = n.name then return unifyAllBoth(m.args, n.args, var s, vars)
         RefT(m):
@@ -1770,7 +1773,7 @@ export procedure deprecations(self: Env)
         if key in done then continue
         done.add(key)
         let latest := if self.c.index.lookup(r.file, r.span) is Some(l) then l.targets else []
-        if latest.length() <> 1 or not (latest[0] = s) then continue
+        if latest.length() <> 1 or not sameRef(latest[0], s) then continue
         let why := if message = "" then "" else ": {message}"
         self.c.error(r.file, "W0804", r.span, message: "'{s.name}' is deprecated{why}")
         let n := self.c.diagnostics.length()
@@ -2439,7 +2442,7 @@ export function arith(self: TC, b: Binary, lt, rt: Type): Type
             msg := "{msg}; join lists with concat(a, b)"
         else if lt.isNumeric() and rt.isNumeric() then
             msg := "{msg}; mixed numeric types: convert one side (Real(i), trunc(r), Int32(i))"
-        self.fail(b.opSpan, "E0305", msg)
+        self.fail(b.opSpan, "E0305", "{msg}{self.behindRefs([b.left, b.right])}")
         return errorT()
     let whole := b.left.isIntLit() and b.right.isIntLit()
     if op = "/" and (whole or not lt.isReal()) then
@@ -2496,7 +2499,7 @@ export procedure unlikeBranch(self: TC, v: Expr, t, first: Type)
     self.fail(
         v.exprSpan(),
         "E0802",
-        "this branch is {t.show()}, but the first is {first.show()}; all branches must have the same type, or be variants of one union",
+        "this branch is {t.show()}, but the first is {first.show()}; all branches must have the same type, or be variants of one union{if first.unref() = t then "; 'deref(...)' around that one gives the value behind the 'ref'" else self.behindRefs([v])}",
     )
 
 { ------------------------------------------------------------------------ calls }
@@ -2684,9 +2687,37 @@ export function anyError(self: List[CArg]): Boolean
 
 { `deref(e)` of type `t`, with what is before a dot, `e`, as its place in the source. }
 export function derefOf(self: ref TC, e: Expr, t: Type): Expr
-    let id := -1 - e.exprId()  { its own, as those of the source are positive }
+    let id := derefId(e.exprId())
     self.types[id] := t
     return Deref(span: e.exprSpan(), id: id, target: e)
+
+{ What is before an index, `e` of type `t`, as the first argument of `elementAt` or `setElementAt`: what it refers to if it is a `ref`. }
+export function looked(self: ref TC, e: Expr, t: Type): Expr
+    return if t is RefT(r) then self.derefOf(e, r) else e
+
+{ The id of a `deref` that isn't in the source, around the expression `id`: its own, as those of the source are positive. }
+export function derefId(id: Integer): Integer
+    return -1 - id
+
+{ What an error adds where a value has to stand, if some of `es` are a `ref` instead (SPEC §4.9); else "". }
+export function behindRefs(self: TC, es: List[Expr]): String
+    let refs := (
+        for e in es
+        do if self.types.getOr(e.exprId(), default: noType()).isRefT() then "'deref({self.text(e.exprSpan())})'"
+    )
+    return case refs.length() of
+        0: ""
+        1: "; {refs[0]} is the value behind the 'ref'"
+        else: "; {refs.join(separator: " and ")} are the values behind the refs"
+
+{ The type that one looks into where `e`, of type `t`, stands before an index or in a `for`, `in`, `is` or `case`: for
+  a `ref` that of what it refers to (SPEC §4.9). }
+export function seen(self: ref TC, e: Expr, t: Type): Type
+    if t is RefT(r) then
+        self.through.add(e.exprId())
+        self.types[derefId(e.exprId())] := r
+        return r
+    return t
 
 { Whether the routine of `self` is called with the dot, as `takesThis` says. }
 export function takesThis(self: Cand): Boolean

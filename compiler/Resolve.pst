@@ -154,12 +154,12 @@ type
 
 export function containsSym(self: List[ref Symbol], s: ref Symbol): Boolean
     for x in self do
-        if x = s then return true
+        if sameRef(x, s) then return true
     return false
 
 export function containsUnit(self: List[ref Unit], u: ref Unit): Boolean
     for x in self do
-        if x = u then return true
+        if sameRef(x, u) then return true
     return false
 
 { Whether `u` is one of the files that were asked to be checked, or at least not a unit of
@@ -590,7 +590,7 @@ export function resolveInto(self: ref Checker, file: String): Resolved
         )
     var order: List[ref Unit] := []
     if main is Some(m) then
-        if self.shared and self.units.get(m.name) is Some(u) and not (u = m) then
+        if self.shared and self.units.get(m.name) is Some(u) and not sameRef(u, m) then
             self.mixed := true
         if self.mixed and before > 0 then
             return Resolved(main: main, units: [], checker: self)
@@ -606,7 +606,7 @@ export function resolveInto(self: ref Checker, file: String): Resolved
         if m.id > before then
             order.add(m)
         for _, u in self.units do
-            if u.id > before and not (u = m) then
+            if u.id > before and not sameRef(u, m) then
                 order.add(u)
         for u in order do
             self.runResolver(u)
@@ -617,7 +617,7 @@ export function resolveInto(self: ref Checker, file: String): Resolved
 export function replaceMain(self: ref Checker, m: ref Unit, overlay: Map[String, String]): Resolved
     self.overlay := overlay
     for name, u in self.units do
-        if u = m then self.units.remove(name)
+        if sameRef(u, m) then self.units.remove(name)
     self.index.dropFile(m.path)
     self.labelNames := [:]
     self.diagnostics := []
@@ -972,7 +972,7 @@ function findCore(self: ref Checker, name: String, user: ref Unit): Option[ref U
 { Whether unit `u` was loaded from `file`, by a shared checker. }
 function isFileOf(self: ref Checker, u: ref Unit, file: String): Boolean
     if file = "" then return false
-    if self.files.get(realName(file)) is Some(v) then return v = u
+    if self.files.get(realName(file)) is Some(v) then return sameRef(v, u)
     return false
 
 { Where `user` finds the unit `name` that it uses without a source (SPEC §3.5): in the
@@ -1320,7 +1320,7 @@ procedure visit(
                     var names: List[String] := []
                     var on := false
                     for w in stack do
-                        if w = v then
+                        if sameRef(w, v) then
                             on := true
                         if on then
                             names.add(w.name)
@@ -1814,7 +1814,7 @@ function directiveIn(self: Resolver, u: ref Unit, name: String): Option[ref Symb
 
 { Whether `s` is System's directive `name`: one the compiler gives a meaning (SPEC §5.3). }
 export function isSystemDirective(self: Checker, s: ref Symbol, name: String): Boolean
-    if self.systemDirectives.get(name) is Some(d) then return d = s
+    if self.systemDirectives.get(name) is Some(d) then return sameRef(d, s)
     return false
 
 { Whether the directive `d`, written in `file`, is System's directive `name`. }
@@ -2167,7 +2167,7 @@ function unusedUnitsWith(self: Resolver, name: String, types: Boolean): List[Str
     loaded.sort()
     for n in loaded do
         let u := self.c.units[n]
-        if u = self.cur or used.any(v => v = u) then continue
+        if sameRef(u, self.cur) or used.any(v => sameRef(v, u)) then continue
         for s in u.top.getOr(name, default: []) do
             if s.exported and s.kind.isType() = types and not s.takesThis() and not (n in units) then
                 units.add(n)
@@ -2199,7 +2199,7 @@ function unitsBehind(self: ref Unit): List[ref Unit]
     var i := 0
     while i < seen.length() do
         for v in seen[i].usedUnits() do
-            if v <> self and not seen.containsUnit(v) then
+            if not sameRef(v, self) and not seen.containsUnit(v) then
                 seen.add(v)
                 out.add(v)
         i := i + 1
@@ -2429,14 +2429,15 @@ function isEnum(self: Symbol): Boolean
 
 { The enum that `sym` is, or is an alias of, also through other aliases (SPEC §4.2). }
 function enumOf(self: Resolver, sym: ref Symbol): Option[ref Symbol]
+    var at := sym
     var met: Set[Integer] := []
-    while not (sym.id in met) do  { aliases in a circle are an error elsewhere }
-        met.add(sym.id)
-        if sym.isEnum() then return Some(sym)
-        let d := (if sym.kind = Kind.TypeSym and sym.node is TypeDecl(x) then x else return None)
+    while not (at.id in met) do  { aliases in a circle are an error elsewhere }
+        met.add(at.id)
+        if at.isEnum() then return Some(at)
+        let d := (if at.kind = Kind.TypeSym and at.node is TypeDecl(x) then x else return None)
         let t := (if d.body is TypeName(x) and x.args.length() = 0 then x else return None)
-        let home := if sym.unitName = self.cur.name then self.cur else (
-            if self.c.units.get(sym.unitName) is Some(u) then u
+        let home := if at.unitName = self.cur.name then self.cur else (
+            if self.c.units.get(at.unitName) is Some(u) then u
             else return None
         )
         let there := self.c.newResolver(home)
@@ -2446,7 +2447,7 @@ function enumOf(self: Resolver, sym: ref Symbol): Option[ref Symbol]
             else []
         )
         if syms.length() <> 1 then return None
-        sym := syms[0]
+        at := syms[0]
     return None
 
 { Whether `q`, the left side of `q.name`, is an unknown name written as a unit's and

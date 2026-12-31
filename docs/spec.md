@@ -1912,10 +1912,22 @@ writeln(a.value)                { 2: a and b are the same node }
 |---|---|
 | `new(x)` | a reference to a new place that holds `x` |
 | `r.field` | a field of what `r` refers to |
+| `r[i]`, `for x in r`, `x in r`, `r is Some(x)`, `case r of` | the same as for what `r` refers to |
 | `r.up()` | a call of a routine for `ref T`, or else of one for the `T` that `r` refers to (§6.6) |
 | `deref(r)` | a copy of all of it |
 | `deref(r) := x` | puts another value there |
-| `a = b` | whether the two refer to the same place; `deref(a) = deref(b)` compares what is there |
+| `sameRef(a, b)` | whether the two refer to the same place |
+| `deref(a) = deref(b)` | whether what is there is equal |
+
+**What looks inside goes through a `ref`; what needs the whole value gets `deref`.** A dot, an index, `for`, `in`, `is` and
+`case` look inside. To compute with the value, compare, write, pass, store or replace it takes the whole:
+
+```pascal
+procedure addAll(total: ref Integer, xs: ref List[Integer])
+    for x in xs do
+        deref(total) := deref(total) + x
+    if 0 in xs then writeln("{xs[0]} of {deref(total)}")
+```
 
 There is no null: a place that may have no reference is an `Option[ref T]`. What nothing refers
 to any more is released at once (§11), but references that go round in a circle keep each
@@ -1931,10 +1943,17 @@ if w.get() is Some(node) then        { None once the last ref is gone }
 
 - A `let` with a reference can't get another one, but what it refers to can be changed:
   `r.value := 2`, and `r.up()` with `procedure up(var self: Node)`.
-- Only a field and a routine after the dot are looked for in what a `ref` refers to. Everywhere
-  else a `ref T` isn't a `T`: not as an argument in the parentheses, in a `for`, or where a trait
-  is asked for (§4.10).
-- Both look through one `ref`: for a `ref ref T`, write `deref(r).field` and `deref(r).up()`.
+- Everywhere else a `ref T` isn't a `T`: not as an argument in the parentheses, an operand, a condition, or where a trait
+  is asked for (§4.10). The error names the `deref` that gives the value.
+- A place in what a `ref` refers to can be changed: `r[i] := x`, `inc(var r[i])`.
+- `for` goes over what is there at its start, also if the body changes it (§4.14).
+- The name in a label is a copy, `r is Some(x)`; `Some(var x)` is `E0609` there (§7.6).
+- A routine `iter` or `contains` of one's own for the `ref` itself goes before that for what it refers to.
+- All of these look through one `ref`: for a `ref ref T`, write `deref(r).field` and `deref(r)[i]`.
+- `=` and `<>` between two `ref`s are `E0305`, as they don't say which of the two questions is asked. Inside something they
+  do compare, by the place that they refer to: two records, lists or `Option`s that hold `ref`s, and `r in refs`.
+- A parameter that is a `ref` can't be assigned (`E0340`), as the caller wouldn't see it. `deref(r) := x` changes the value that
+  both refer to, and `var at := r` makes a variable for a walk along references. A `var` parameter can be assigned.
 - `deref` is a keyword, and the only call that can stand on the left of `:=`.
 - The value that a `Weak` refers to is released with the last `ref`, also while weak references
   remain. `=` on two of those is true if they refer to the same place, or both to none.
@@ -4095,8 +4114,8 @@ let rest := not low
 | `x is V(W(v))`, `x is V(None)` | `x` holds `V`, and that holds the variant `W` or `None` |
 | `x is V(var v)` | the same as `x is V(v)`, but `v` is the place of the value in `x`, where a change of it goes |
 
-`=` compares what is in records, unions, lists, maps, sets and strings. On a `ref` it asks
-whether both refer to the same value (§4.9).
+`=` compares what is in records, unions, lists, maps, sets and strings. Between two `ref`s it is `E0305`: `sameRef(a, b)` asks
+whether both refer to the same value, and `deref(a) = deref(b)` compares the values (§4.9).
 
 **`is`** asks which variant a union holds: an `Option`, a `Result` or a union of the program's
 own. As the condition of an `if` or a `while` it can also name the value, for the `then` branch
@@ -8036,7 +8055,7 @@ CODE` gives the same line.
 | `E0302` | the arguments don't show what a type parameter is: write it, `f[Integer](x)` (§8) |
 | `E0303` | a type with more or fewer type arguments than it has parameters (§4.12) |
 | `E0304` | something that isn't a type where a type should be (§4) |
-| `E0305` | an operator that these operands don't have, such as `/` on integers (§9.1) |
+| `E0305` | an operator that these operands don't have, such as `/` on integers (§9.1), or `=` between two `ref`s (§4.9) |
 | `E0306` | a type, a unit or the call of a procedure where a value should be (§9) |
 | `E0307` | a call of something that isn't a routine (§6) |
 | `E0308` | a type called to make a value it doesn't make that way: a `List`, `Map` or set is written as a literal, a union is one of its variants, an enum one of its members (§4.5) |
@@ -8058,7 +8077,7 @@ CODE` gives the same line.
 | `E0324` | a number in a type that isn't an integer known when the program is compiled, that has no value or that doesn't fit; a constant parameter that isn't an integer; an `Array` of fewer than 0 elements (§4.12) |
 | `E0325` | operators mixed in a way that Pascal reads otherwise, such as `a + b and c`: write the parentheses (§9.1); fix that keeps what it means here |
 | `E0330` | making a record of another unit that has a private field without a default (§4.4) |
-| `E0340` | an assignment to something that can't change: a `let`, a loop variable, the name in a label without `var` (§7.6), a constant, or the field of an enum (§5.2) |
+| `E0340` | an assignment to something that can't change: a `let`, a loop variable, the name in a label without `var` (§7.6), a constant, the field of an enum (§5.2), or a parameter that is a `ref` (§4.9) |
 | `E0341` | something that can't change where a call changes it, as a `var` argument or before the dot (§5.2, §6.6); fix for a `let`: make it a `var` |
 | `E0350` | `for ... in` over something that isn't an `Iterable` (§4.14) |
 | `E0351` | two or more loop variables for items that are no records, or have another number of fields (§4.14) |

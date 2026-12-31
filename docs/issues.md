@@ -2470,7 +2470,10 @@ Build nothing before the user has chosen. It began with `r[1]` on a `ref List`, 
 **What the user said** (2026-12-30): the rule has to change, and should say what is *not* allowed on a `ref` in place of what is. "I'm not sure what we should not allow, maybe nothing? Then what is deref for?" And on the first
 proposal: "I'm worried that your "assigning" example invites accidental mistakes".
 
-**What is wrong now** (§4.9, §6.6). Only what follows a dot looks through a `ref`: `r.length()`, `p.n` and `p.show()` work. `r[1]`, `for x in r`, `20 in r`, `i + 1`, `"{i}"`, `o is Some(n)`, `case o of` and `show(p)` are errors. All tried on v0.23.1.
+**Built 2026-12-31**, for v0.24. The checker notes where a `ref` is looked through, and `SeeThrough` writes a `deref` there before code is made, so the code generator is the same. Tried besides the table: resource records with `elementAt`, `Weak`, `calm`, and type parameters. Compile time is the same.
+`sameRef(a, b)` is in System; it gets `anyOrder` with #543, point 4. `W0803` said to change the parameter itself where that is an error now, and also where a label with `var` looks at the copy, which was wrong already: both are repaired. Open: a trial on an AI that doesn't know it (rule 4 of `docs/language-changes.md`).
+
+**What was wrong** (§4.9, §6.6). Only what follows a dot looks through a `ref`: `r.length()`, `p.n` and `p.show()` work. `r[1]`, `for x in r`, `20 in r`, `i + 1`, `"{i}"`, `o is Some(n)`, `case o of` and `show(p)` are errors. All tried on v0.23.1.
 
 **The trap that is there already.** Assigning to a parameter that is a `ref` does nothing for the caller, without an error or warning:
 

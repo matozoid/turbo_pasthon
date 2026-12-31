@@ -12,6 +12,7 @@ stayed as it was.
 | `Resources` | where a resource record may be | `TypeRules` |
 | `Exposure` | what an exported declaration shows of a private type | `CheckTypes` |
 | `NeedlessRefs` | `W0815`, over the whole program | `Typecheck` |
+| `SeeThrough` | after the checks, for the code generator: writes a `deref` where a `ref` is looked through (`TC.through`) | `CheckTypes` |
 | `Check` | the entry: `typecheck`, `checkAgain` for an editor, and a `Session` for several files. It has each of the above do its part | all |
 
 ## Where a new routine goes

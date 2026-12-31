@@ -189,6 +189,11 @@ function repair(self: TC, e: Expr, have, want: Type, flex: Type): Pair[String, L
         )
     if self.env.isSysType(want, "Result") and not self.env.isSysType(have, "Done") and self.assignable(have, want.argsOf()[0]) then
         return Pair(first: "; what went well is given as 'Ok(...)'", second: [])
+    if have is RefT(r) and self.assignable(r, want) then return Pair(first: self.behindRefs([e]), second: [])
+    if want is RefT(r) and have = r then
+        return Pair(first: "; 'new({self.text(span)})' gives a 'ref' to a value of its own", second: [])
+    if self.env.isSysType(want, "Option") and e.unparen() is Call(c) and c.args.length() = 1 then  { `Some(p)` }
+        return Pair(first: self.behindRefs([c.args[0].value]), second: [])
     return self.declaredAs(e, want)
 
 { The repair where `e`, or an item of it as a list literal, is a variable declared without a
@@ -212,6 +217,7 @@ function declaredAs(self: TC, e: Expr, want: Type): Pair[String, List[Fix]]
   routine could then leave another variant in `e`. If `e` is a variable declared without a type
   the repair is to declare it. }
 function varRepair(self: TC, e: Expr, have, want: Type): Pair[String, List[Fix]]
+    if have is RefT(r) and r = want then return Pair(first: self.behindRefs([e]), second: [])
     if have = want or not self.assignable(have, want) then return Pair(first: "", second: [])
     let declared := self.declaredWith(e, have, want)
     if declared.second.length() > 0 then return declared
@@ -320,7 +326,7 @@ procedure oneMeaning(self: ref TC, s: ref Symbol)
     let t := g.params[0].ty
     if t.hasError() or not (g.params[0].isVar or g.result = t) then return
     for o in self.visibleRoutines(s.name) do
-        if o = s or not o.takesThis() or (o.file = s.file and o.span.value().start > s.span.value().start) then
+        if sameRef(o, s) or not o.takesThis() or (o.file = s.file and o.span.value().start > s.span.value().start) then
             continue
         let h := self.env.sig(o)
         let u := h.params[0].ty
@@ -1139,7 +1145,16 @@ function stmt(self: ref TC, s: Stmt): Boolean
                     self.paramChange(a.target)
                 let given := self.value(a.value, t)
                 if not self.assignable(given, t) then
-                    self.mismatch(a.value.exprSpan(), given, t, fixes: self.asUnion(a.target, types: [t, given]))
+                    var advice := ""
+                    if t is RefT(r) and self.assignable(given, r) then
+                        advice := "; to change the value behind the 'ref' write 'deref({self.text(a.target.exprSpan())}) := ...'"
+                    self.mismatch(
+                        a.value.exprSpan(),
+                        given,
+                        t,
+                        fixes: self.asUnion(a.target, types: [t, given]),
+                        advice: advice,
+                    )
                 self.capturedForC(a.target, value: a.value)
         Discard(d):
             _ := self.value(d.value, noType())
@@ -1607,7 +1622,10 @@ function elements(self: ref TC, t0: Type, names: List[Ident], e: Expr): Elements
             if t0 = voidT() then
                 t := self.asValue(t0, e)
     if t.hasError() then return bad
-    let item := self.oneElement(t)
+    var item := self.oneElement(t)
+    if item is None and t is RefT(_) then  { an `iter` for the `ref` itself comes first }
+        t := self.seen(e, t)
+        item := self.oneElement(t)
     var why := self.why
     if item is Some(x) then
         if n = 1 or x.item.hasError() then
@@ -1718,7 +1736,7 @@ export function maker(self: ref TC, t: Type, routine: String): Option[Found]
 { ------------------------------------------------------------------------ case }
 
 function caseStmt(self: ref TC, s: Case): Boolean
-    var info := self.caseBegin(self.value(s.subject, noType()))
+    var info := self.caseBegin(self.seen(s.subject, self.value(s.subject, noType())))
     var ends := s.arms.length() > 0
     var hasElse := false
     for arm in s.arms do
@@ -2306,7 +2324,7 @@ function namedLabel(self: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean)
         var foreign := false
         if sym is Some(s) then
             foreign := case self.env.owner.get(s.id) of
-                Some(o): not (o = owner)
+                Some(o): not sameRef(o, owner)
                 None: true
         if foreign or not (member in info.members) then
             self.fail(span, "E0603", "'{name}' is not a member of {info.ty.show()}")
@@ -2443,7 +2461,7 @@ function expr(self: ref TC, e: Expr, expected: Type): Type
             for b in x.branches do
                 self.condInPlace(b.cond, [b.value.lastValue()], b.value.blockStmts())
         IsExpr(x):
-            let st := self.value(x.subject, noType())
+            let st := self.seen(x.subject, self.value(x.subject, noType()))
             var info := self.caseBegin(st)
             if info.kind = "union" then
                 self.caseLabels(var info, [x.label])
@@ -2456,7 +2474,7 @@ function expr(self: ref TC, e: Expr, expected: Type): Type
                 )
             t := booleanT()
         CaseExpr(x):
-            var info := self.caseBegin(self.value(x.subject, noType()))
+            var info := self.caseBegin(self.seen(x.subject, self.value(x.subject, noType())))
             var hasElse := false
             var values: List[Expr] := []
             var known: List[List[Ident]] := []
@@ -2569,7 +2587,11 @@ function printable(self: ref TC, e: Expr): Type
     if printable is Some(asked) then
         var s: Subst := [:]
         if not self.satisfies(t, TraitT(sym: asked, args: []), var s, [], 0) then
-            self.fail(e.exprSpan(), "E0421", "{t.show()} can't be shown in a string: it isn't Printable ({self.why})")
+            self.fail(
+                e.exprSpan(),
+                "E0421",
+                "{t.show()} can't be shown in a string: it isn't Printable{if t.isRefT() then self.behindRefs([e]) else " ({self.why})"}",
+            )
     return t
 
 function listLit(self: ref TC, x: ListLit, expected: Type): Type
@@ -3161,7 +3183,7 @@ function unary(self: ref TC, u: Unary, e: Expr, expected: Type): Type
             self.tests[inner].negated := not self.tests[inner].negated
             self.tests[inner].operand := false
         if t.hasError() or t = booleanT() or t.isInteger() then return t
-        self.fail(u.span, "E0305", "'not' needs a Boolean or an integer, not {t.show()}")
+        self.fail(u.span, "E0305", "'not' needs a Boolean or an integer, not {t.show()}{self.behindRefs([u.operand])}")
         return errorT()
     let v := e.literalValue()
     if v.kind = 1 then return self.intLit(v, u.span, expected)
@@ -3187,7 +3209,7 @@ function unary(self: ref TC, u: Unary, e: Expr, expected: Type): Type
                 "'-' isn't available on '{p.name}': its bounds don't provide arithmetic",
             )
         else:
-            self.fail(u.span, "E0305", "'-' needs a number, not {t.show()}")
+            self.fail(u.span, "E0305", "'-' needs a number, not {t.show()}{self.behindRefs([u.operand])}")
     return errorT()
 
 { `calm e` (SPEC §9.5), where `x` is `() => e`: a call of a routine of `CalmRuntime`, whose `Panic` joins the errors
@@ -3258,7 +3280,11 @@ function tryExpr(self: ref TC, u: Unary, expected: Type): Type
                 endCol: u.span.col + 3,
             ))
         else
-            self.fail(u.span, "E0505", "'try' needs an Option or a Result, not {t.show()}")
+            self.fail(
+                u.span,
+                "E0505",
+                "'try' needs an Option or a Result, not {t.show()}{self.behindRefs([u.operand])}",
+            )
         return errorT()
     self.tryReturns(u.span, t)
     return t.argsOf()[0]
@@ -3380,7 +3406,7 @@ procedure tryReturns(self: ref TC, span: Span, t: Type)
         { A `None` goes up as `Err(None)` where the error can be that (#481). }
         if not failing and self.env.isSysType(r, "Result") and self.assignable(self.env.sys("None").value().named([]), r.argsOf()[1]) then
             return
-        if rs is None or not (rs.value() = t.namedSym().value()) then
+        if rs is None or not sameRef(rs.value(), t.namedSym().value()) then
             self.fail(
                 span,
                 "E0508",
@@ -3510,7 +3536,16 @@ function binary(self: ref TC, b: Binary, expected: Type): Type
     if op.isArith() then return self.arith(b, lt, rt)
     if lt.hasError() or rt.hasError() then return booleanT()
     if not (self.fits(lt, rt) or self.fits(rt, lt)) then
-        self.fail(b.opSpan, "E0305", "can't compare {lt.show()} with {rt.show()}")
+        self.fail(b.opSpan, "E0305", "can't compare {lt.show()} with {rt.show()}{self.behindRefs([b.left, b.right])}")
+        return booleanT()
+    if lt.isRefT() and (op = "=" or op = "<>") then
+        let p := self.text(b.left.exprSpan())
+        let q := self.text(b.right.exprSpan())
+        self.fail(
+            b.opSpan,
+            "E0305",
+            "'{op}' doesn't say what of two refs is compared: '{if op = "=" then "" else "not "}sameRef({p}, {q})' asks whether they refer to the same value, and 'deref({p}) {op} deref({q})' compares the values",
+        )
         return booleanT()
     var t := lt
     if op = "=" or op = "<>" then
@@ -3534,7 +3569,11 @@ function binary(self: ref TC, b: Binary, expected: Type): Type
                         how := " (as {unlike.join(separator: " and ")} isn't)"
                 else if wanted = "Ordered" and self.env.kindOf(t) = "union" then
                     how := " ({self.without("compare", t)})"
-                self.fail(b.opSpan, "E0305", "'{op}' doesn't work on {t.show()}: it isn't {wanted}{how}")
+                self.fail(
+                    b.opSpan,
+                    "E0305",
+                    "'{op}' doesn't work on {t.show()}: it isn't {wanted}{how}{self.behindRefs([b.left, b.right])}",
+                )
     return booleanT()
 
 { Whether `self` is a `[...]` literal with a range `a..b` in it: a set. }
@@ -3654,7 +3693,9 @@ function inOp(self: ref TC, b: Binary): Type
         self.env.checkElement(self.file, b.right.exprSpan(), lt)
         _ := self.check(b.right, self.env.sys("BitSet").value().named([lt]))
         return booleanT()
-    let rt := self.value(b.right, noType())
+    var rt := self.value(b.right, noType())
+    if self.opRoutines([rt], "contains").length() = 0 then  { a `contains` for the `ref` itself comes first }
+        rt := self.seen(b.right, rt)
     { System's own types have their `in` from the compiler, not from their `contains`. }
     let builtin := rt.isBuiltin("List") or rt.isBuiltin("Array") or self.env.isMap(rt) or self.env.isAnySet(rt)
     var ops: List[Cand] := []
@@ -3701,12 +3742,12 @@ function optionOfBranches(self: ref TC, x: IfExpr, values: List[Expr], expected:
     let option := if opt is Some(v) then v else return errorT()
     var inner := noType()
     if expected is NamedT(n) then
-        if n.sym = option and n.args.length() = 1 then
+        if sameRef(n.sym, option) and n.args.length() = 1 then
             inner := n.args[0]
     let t := self.branches(values, inner, x.span, hint: x.id in self.hinted)
     if t.hasError() or t = voidT() then return errorT()
     if t is NamedT(n) then
-        if n.sym = option then
+        if sameRef(n.sym, option) then
             self.fail(
                 x.span,
                 "E0810",
@@ -3897,7 +3938,7 @@ function visibleUnions(self: ref TC): List[ref Symbol]
     for u in concat([self.home], self.home.usedUnits()) do
         for _, syms in u.top do
             for s in syms do
-                if (s.exported or u = self.home) and s.node is TypeDecl(d) then
+                if (s.exported or sameRef(u, self.home)) and s.node is TypeDecl(d) then
                     if d.body is UnionType(_) then
                         out.add(s)
     self.unions := Some(out)
@@ -4003,10 +4044,11 @@ function index(self: ref TC, ix: Index, expected: Type): Type
                     self.fail(x.itemSpan(), "E0315", "'{name}' takes values, not types")
                     return errorT()
         let site := OpCall(span: ix.span, id: ix.id, opSpan: ix.span, name: name, cands: ops)
+        _ := self.seen(ix.target, t)
         let made := if setting is Some(v) then v else
-            return self.opCall(site, [self.given(ix.target, t, isVar: false)], keys, expected)
+            return self.opCall(site, [self.given(self.looked(ix.target, t), b, isVar: false)], keys, expected)
         keys.add(made)
-        _ := self.opCall(site, [self.given(ix.target, t, isVar: true)], keys, noType())
+        _ := self.opCall(site, [self.given(self.looked(ix.target, t), b, isVar: true)], keys, noType())
         self.setDone := true
         return noType()
     if ix.items.length() <> 1 then
@@ -4016,23 +4058,13 @@ function index(self: ref TC, ix: Index, expected: Type): Type
             self.fail(ix.span, "E0315", "index with one value: 'a[i]'")
         return errorT()
     let item := ix.items[0]
-    if t <> b and (b.isBuiltin("List") or b.isBuiltin("Array") or self.env.isMap(b)) then
-        _ := self.valueItem(item, noType())
-        let shown := self.text(ix.target.exprSpan())
-        self.fail(
-            ix.span,
-            "E0311",
-            "{t.show()} can't be indexed: what is behind the 'ref' can, so write 'deref({shown})[...]'",
-            fixes: [Fix(
-                description: "write 'deref({shown})'",
-                edits: [Edit(span: ix.target.exprSpan(), text: "deref({shown})")],
-            )],
-        )
-        return errorT()
+    if b.isBuiltin("List") or b.isBuiltin("Array") or self.env.isMap(b) then
+        _ := self.seen(ix.target, t)
     if b.isBuiltin("List") or b.isBuiltin("Array") then
         let it := self.valueItem(item, integerT())
         if not it.hasError() and not it.isInteger() then
-            self.fail(item.itemSpan(), "E0300", "an index must be an integer, not {it.show()}")
+            let behind := if item is Expr(k) then self.behindRefs([k]) else ""
+            self.fail(item.itemSpan(), "E0300", "an index must be an integer, not {it.show()}{behind}")
         return b.argsOf()[0]
     if self.env.isMap(b) then
         _ := self.checkItem(item, b.argsOf()[0])
@@ -4071,7 +4103,7 @@ procedure putElementsBack(self: ref TC, e: Expr)
             let t := self.types.getOr(ix.target.exprId(), default: noType())
             let ops := for c in self.opRoutines([t.unref()], "setElementAt") do if self.sameKeys(c, getter) then c
             if ops.length() = 0 then return
-            var given := [self.given(ix.target, t, isVar: true)]
+            var given := [self.given(self.looked(ix.target, t), t.unref(), isVar: true)]
             for x in ix.items do
                 if x is Expr(k) then
                     given.add(self.given(k, self.types.getOr(k.exprId(), default: noType()), isVar: false))
@@ -4237,10 +4269,10 @@ function calledOnType(self: TC, t: Type, name: String): String
 function outOfSight(self: TC, t: Type, name: String): String
     var units := self.home.usedUnits()
     for u in self.env.typeUnits(t) do
-        if not units.any(v => v = u) then
+        if not units.any(v => sameRef(v, u)) then
             units.add(u)
     for u in units do
-        if u = self.home or u.std then continue
+        if sameRef(u, self.home) or u.std then continue
         for s in u.top.getOr(name, default: []) do
             if s.kind.isRoutine() and s.takesThis() and [Cand(sig: self.env.sig(s), pre: [:])].takes(t.unref()) then
                 return (
@@ -4249,7 +4281,11 @@ function outOfSight(self: TC, t: Type, name: String): String
                 )
     { One that the program has, through another unit, and this file doesn't use: for this type, or
       else for the same type of other things, as the `join` of `Strings` for a `List[String]`. }
-    var names := for n, u in self.c.units do if u <> self.home and not self.home.usedUnits().any(v => v = u) then n
+    var names := (
+        for n, u in self.c.units
+        do if not sameRef(u, self.home)
+        and not self.home.usedUnits().any(v => sameRef(v, u)) then n
+    )
     names.sort()
     var near := ""
     for n in names do
@@ -4272,7 +4308,7 @@ function outOfSight(self: TC, t: Type, name: String): String
 { Whether `self` and `other` are the same generic type, of whatever. }
 function sameHead(self: Type, other: Type): Boolean
     if self is BuiltinT(a) and other is BuiltinT(b) then return a.name = b.name and a.args.length() > 0
-    if self is NamedT(a) and other is NamedT(b) then return a.sym = b.sym and a.args.length() > 0
+    if self is NamedT(a) and other is NamedT(b) then return sameRef(a.sym, b.sym) and a.args.length() > 0
     return false
 
 { `cast[T](x)`: reinterprets a pointer or integer as another (SPEC §10.4). }
@@ -4524,7 +4560,7 @@ function convert(self: ref TC, e: Call, target: Type): Type
             msg := "{msg}; 'Real.parse(s)', from unit Strings, reads a number from text and gives a Result"
         else if target = stringT() then
             msg := "{msg}; 'x.toString()' gives a value's text"
-        self.fail(x.exprSpan(), "E0300", msg)
+        self.fail(x.exprSpan(), "E0300", "{msg}{self.behindRefs([x])}")
     return target
 
 function callValue(self: ref TC, e: Call, t: Type, name: String): Type
@@ -4558,7 +4594,11 @@ function callValue(self: ref TC, e: Call, t: Type, name: String): Type
             return self.call(request(e, name, [Cand(sig: g, pre: [:])], None, noType(), None))
         else:
             _ := self.prepare(e.args)
-            self.fail(e.callee.exprSpan(), "E0307", "'{name}' is {t.show()}, not a function")
+            self.fail(
+                e.callee.exprSpan(),
+                "E0307",
+                "'{name}' is {t.show()}, not a function{self.behindRefs([e.callee])}",
+            )
             return errorT()
 
 { Arguments whose type depends on the parameter: literals, `[]`, `[:]`, and overloaded
@@ -4871,6 +4911,8 @@ function call(self: ref TC, req: CallReq): Type
                         iterating.add(fix)
             if (req.name = "writeln" or req.name = "write") and args.length() > 1 then
                 hint := "; what it writes is one text, with the values in it: writeln(\"n = \{n}\")"
+            if hint = "" then
+                hint := self.behindRefs(for a in args do if not a.receiver then a.expr)
             self.fail(
                 req.e.span,
                 "E0511",
@@ -5406,8 +5448,11 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             tier := maxInt(tier, 1)
             climb := climb + self.climbOf(a.ty, want)
             continue
-        let how := (
-            if p.isVar then self.varRepair(a.expr, a.ty, want)
+        { Given in the parentheses for `self`: the call with the dot is the repair, which goes through a `ref` (§6.6). }
+        let undotted := i = 0 and a.ty.isRefT() and (if g.sym is Some(called) then called.takesThis() else false)
+        let how: Pair[String, List[Fix]] := (
+            if undotted then Pair(first: "", second: [])
+            else if p.isVar then self.varRepair(a.expr, a.ty, want)
             else self.repair(a.expr, a.ty, want, flex: noType())
         )
         return Fail(
@@ -5455,8 +5500,9 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                     var msg := "{have.show()} doesn't satisfy {asked.show()}, required by '{g.name}'"
                     if st.sym.kind = Kind.BuiltinTrait and st.sym.name = "Sendable" then
                         msg := "{have.show()} can't go to another worker: {self.unsendable(have, subject: have)}"
-                    else if self.why <> "" then
-                        msg := "{msg}: {self.why}"
+                    else
+                        let refs := for sl in slots do if sl is Some(a) and have.isRefT() and a.ty = have then a.expr
+                        msg := "{msg}{if self.why = "" then "" else ": {self.why}"}{self.behindRefs(refs)}"
                     return failure(r.span, "E0700", msg, true)
     var errors := r.expected.known() and r.expected.hasError()
     for sl in slots do
@@ -5684,11 +5730,11 @@ function sameRecord(self: TC, have: Type, want: Type): Boolean
         NamedT(h):
             if h.args.length() = 0 then return false
             if want is NamedT(w) then
-                if w.sym = h.sym then return true
+                if sameRef(w.sym, h.sym) then return true
             if self.env.kindOf(want) = "union" then
                 for v in self.env.variants(want) do
                     if v is NamedT(vn) then
-                        if vn.sym = h.sym then return true
+                        if sameRef(vn.sym, h.sym) then return true
             return false
         else:
             return false
@@ -6189,7 +6235,7 @@ function iterCall(self: ref TC, e: Expr): Option[IterCall]
         if self.env.sys("Iterable") is Some(tr) and self.env.decl(tr).routines[0].name <> sym.name then
             return None
         if self.looped(a.ty) is Some(l) then
-            let same := if l.made is Some(made) then made.f = sym else self.env.givesItself(sym)
+            let same := if l.made is Some(made) then sameRef(made.f, sym) else self.env.givesItself(sym)
             return if same and not self.madeOtherwise(a.ty, sym.name, Some(sym)) then found else None
     return None
 

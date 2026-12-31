@@ -191,7 +191,7 @@ procedure clash(self: ref Env, first, second: ref Symbol, t: Type)
     self.clashes.add(key)
     { As the unit of the second writes it, so that it isn't by which one is read first. }
     let own := t.namedSym().value()
-    let written := for s in self.namesOf(t) do if s.unitName = second.unitName and s <> own then s
+    let written := for s in self.namesOf(t) do if s.unitName = second.unitName and not sameRef(s, own) then s
     let vs := (
         if own.unitName = second.unitName or written.length() = 0 then self.variants(t)
         else self.decl(written[0]).variants
@@ -390,7 +390,7 @@ function takesOperand(self: TC, s: ref Symbol, ts: List[Type]): Boolean
     let ps := self.env.sig(s).params
     for i := 0 to min(ps.length(), ts.length()) - 1 do
         if ps[i].ty.namedSym() is Some(p) and ts[i].namedSym() is Some(o) then
-            if p = o then return true
+            if sameRef(p, o) then return true
     return false
 
 { Whether `op`, record `t`'s own `equals`, `compare` or `hash`, takes `t`: its type
@@ -1329,7 +1329,7 @@ export function typeRoutines(self: ref TC, t: Type, name: String, asking: String
     var out := self.visibleRoutines(name)
     let asked := for u in [self.env.units.get(asking)] do if u is Some(x) then x
     for u in concat(self.env.typeUnits(t), asked) do
-        if u <> self.home then
+        if not sameRef(u, self.home) then
             for s in u.exports(name) do
                 if s.kind.isRoutine() and not out.containsSym(s) then
                     out.add(s)
@@ -2275,7 +2275,10 @@ export function inPlaceLabels(self: ref TC, subject: Expr, labels: List[Label]):
     var out: List[Ident] := []
     for lb in labels do
         if lb.varBindingOf() is Some(name) then
-            let why := self.notInPlace(subject)
+            let why := self.notInPlace((
+                if self.throughRef(subject) then self.derefOf(subject, self.types[derefId(subject.exprId())])
+                else subject
+            ))
             if why <> "" then
                 self.fail(
                     name.span,
@@ -2414,6 +2417,8 @@ export function immutable(self: ref TC, e: Expr): String
             if s.kind = Kind.ParamSym then
                 if s.node is Param(p) and p.isThis and not p.isVar and self.env.isResource(self.env.symTypes.getOr(s.id, default: noType())) then
                     return "'self' of a resource record, which has no copies (declare it 'var self')"
+                if s.node is Param(p) and not p.isVar and self.throughRef(e) then
+                    return "'{s.name}', a parameter that is a 'ref': the caller keeps the one it has. To change the value that both refer to, write 'deref({s.name}) := ...'; for a variable of this routine, 'var at := {s.name}'"
                 if own then  { a lambda's, which its type has to say (SPEC §4.11) }
                     return "lambda parameter '{s.name}'"
                 return ""  { a routine's value parameter is one of its variables (SPEC §6.2) }
@@ -2464,7 +2469,7 @@ export function satisfies(
     if t is ParamT(p) then
         for b in self.env.bounds(p) do
             if b is TraitT(bt) then
-                if bt.sym = sym then
+                if sameRef(bt.sym, sym) then
                     var s2 := s
                     var ok := true
                     var i := 0
@@ -2696,7 +2701,7 @@ export function provider(
     let one := self.chosen(found, m.name, t)
     if one is Some(fd) then
         for i := 0 to found.length() - 1 do
-            if found[i].f = fd.f then
+            if sameRef(found[i].f, fd.f) then
                 s := substs[i]
     else if self.why = "" and not maker and self.env.kindOf(t) = "union" then
         { Its variants may share one. Of what the language calls that is only the text; `=` and a
