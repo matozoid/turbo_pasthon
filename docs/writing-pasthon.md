@@ -155,15 +155,17 @@ reference; `pst query explain CODE` explains an error code.
   function that checks and gives a `Result`, as `level` does: no other unit can make a `Level`
   (`E0330`). There are no types such as `1..5`. The field of a distinct type is never private, so
   anyone can write its values.
-- A program's top-level statements are its main code; there is no `main` routine. `try` stands
-  only in a routine, so the work that can fail is a procedure, and the main code ends on its error:
+- A program's top-level statements are its main code; there is no `main` routine. `try` of a `Result` there ends the program with
+  the text of the error and exit status 1: `let text := try path(args()[0]).readText()`. That does for a script. An
+  `Option` can't be tried there: `if ... is Some(x) then`.
+  Should the name of the program stand before the error, or another status be given? Then the work is a procedure:
 
   ```pascal
   procedure run(): Err[String]
       write(try path(args()[0]).readText())
 
   if run() is Err(e) then
-      writelnError(e)
+      writelnError("show: {e}")
       halt(1)
   ```
 

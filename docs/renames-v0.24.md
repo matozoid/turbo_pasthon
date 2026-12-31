@@ -32,6 +32,7 @@ directory. A program on an older release first goes to v0.23 (docs/renames-v0.23
   A record with a `compare` and without an `equals` is now also a key for a `Map` or `Set` by its fields: `LocalDate` and the other types of `Time` are too.
 - New: a field that all variants of a union have can be read and changed on the union, `task.name` (#543). A `case` whose arms all give the same field can go.
 - New: a union can have all the operator routines that a record can, such as `plus` and `elementAt` (#543).
+- New: `try` of a `Result` in the main code of a program ends it with the text of the error and exit status 1 (#543). A `run` procedure whose error is written as it is can go.
 - New: `c[k]` can be changed in place if its type has `elementAt` and `setElementAt`, such as a `SortedMap`: `s["x"].add(2)` (#543).
 - A routine `entries` of your own type is no longer called by a loop with two variables. What `iter` gives is taken apart.
 

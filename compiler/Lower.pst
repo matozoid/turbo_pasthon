@@ -142,6 +142,9 @@ type
         { It is the body of a `test`, which a `try` ends with an `Err` of any type (SPEC §13): its
           variables and deferred statements go, and then it panics with the error. }
         test: Boolean := false
+        { It is the main code of a program, which a `try` ends with an `Err` (SPEC §9.2): its variables and deferred
+          statements go, then the text of the error goes to standard error, and the exit status is 1. }
+        main: Boolean := false
         count: Integer := 0
         held: Integer := 0
         sink: Option[Sink] := None
@@ -716,7 +719,7 @@ export function loweredLambda(self: ref Lay, lm: Lam): ref Fun
   a `test` if `test`. }
 export function loweredBody(self: ref Lay, ss: List[Stmt], name: String, test: Boolean := false): ref Fun
     let f := self.newBody(name, Ty.Nothing)
-    let w := new(Lowering(l: self, f: f, entryAt: self.at, exit: Exit(result: voidT(), test: test)))
+    let w := new(Lowering(l: self, f: f, entryAt: self.at, exit: Exit(result: voidT(), test: test, main: not test)))
     self.deferredIn(ss, var w.toPin)
     w.begin(f.block())
     w.stmts(ss)
@@ -3997,6 +4000,18 @@ procedure fails(self: ref Lowering, v: Integer, t: Type, at: Span, tried: Expr)
         self.leave(self.exit.count, self.exit.held)
         self.panicOf(text)
         return
+    if self.exit.main then
+        let e := t.arg0()
+        let count := self.now.length()
+        let i := self.variable(self.takenOut(self.fieldIn(v, t), e, v: v, t: t), l.ownedTy(e), flags: l.dropFlags(e))
+        let text := self.textOfValue(i, e, e, site: tried, span: at)
+        let line := self.callRuntime("rt_concat", self.laidOut([text, self.data(l.literal("\n"))]), Ty.Owned)
+        self.letGoOfVariables(count)
+        self.cutTo(count)
+        self.leave(self.exit.count, self.exit.held)
+        _ := self.callRuntime("rt_write_str", [line, self.f.constant(2)], Ty.Nothing)
+        self.halt(self.f.constant(1))
+        return
     let result := self.exit.result
     if l.fieldCount(t) = 0 and l.env.isSysType(result, "Option") then
         if self.exit.sink is Some(d) then
@@ -4020,6 +4035,13 @@ procedure fails(self: ref Lowering, v: Integer, t: Type, at: Span, tried: Expr)
         self.give(d, d.other, w)
     else
         self.returns(w)
+
+{ Ends the program with the exit status `v`. }
+procedure halt(self: ref Lowering, v: Integer)
+    _ := self.callRuntime("rt_halt", [v], Ty.Nothing)
+    self.f.n[self.put(Op.Panic, Ty.Nothing)] := -1
+    self.f.close(self.at)
+    self.at := -1
 
 { The `None` that the error type `t` is or has as a variant; it may be that of another `Option` than was tried. }
 function noneOf(self: Lay, t: Type): Type
@@ -7714,10 +7736,7 @@ function builtinCall(self: ref Lowering, c: Call, m: Match, name: String): Integ
         "halt":
             let v := self.value(x)
             if self.at >= 0 then
-                _ := self.callRuntime("rt_halt", [v], Ty.Nothing)
-                f.n[self.put(Op.Panic, Ty.Nothing)] := -1
-                f.close(self.at)
-                self.at := -1
+                self.halt(v)
             return f.constant(0)
         "weak":
             return self.weakOf(x, t)

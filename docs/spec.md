@@ -553,7 +553,7 @@ which every routine sees, also when it is only known once the program runs, as d
   difference to what it means (§3.4).
 - A unit has no statements at its top level (`E0101`).
 - The exit status is 0 when the last statement is done. `halt(code)` ends the program with
-  another.
+  another, and a `try` of an `Err` with 1 (§9.2).
 
 ### 3.4 Declaration order
 
@@ -4198,6 +4198,20 @@ fail (§6.1), and one with a `try` of an `Option` gives an `Option`. A `test` (�
 that can fail with any error: an `Err` ends it as failed, and so does the `None` of an `Option`.
 A routine whose error type is `None`, or a union with it, as `: Err[None | String]`, passes a `None` up as `Err(None)`.
 
+**In the main code of a program** (§3.3) an `Err` ends the program: its deferred statements and destroy hooks run, then the text of the
+error goes to standard error, with an end of line, and the exit status is 1:
+
+```pascal
+program Count
+
+uses Files, IO, Paths
+
+let text := try path("list.txt").readText()       { list.txt: No such file or directory }
+writeln(text.lines().length())
+```
+
+The error has to be `Printable` (`E0421`). A `try` of an `Option` is `E0508` there, as a `None` has no text to end with.
+
 **Different errors.** The error must be one that the function can return: of the same type, a
 variant of the function's error type, a union whose variants that type all has, or a variant of
 a union in it; it then converts (§4.7). So a function that calls others with different errors declares a union of them:
@@ -4278,7 +4292,7 @@ What fits:
 
 - A `try` in a function or lambda that gives no `Option` or no `Result` to match, or whose
   error is another that doesn't convert to the function's, is `E0508`, and so is one in a
-  procedure that can't fail. No union is made for it. For a union the message names the
+  procedure that can't fail, and one of an `Option` in the main code. No union is made for it. For a union the message names the
   variants that the function's error type lacks.
 - `try` on something that can't fail is `E0505`.
 
@@ -8049,7 +8063,7 @@ CODE` gives the same line.
 | `E0350` | `for ... in` over something that isn't an `Iterable` (§4.14) |
 | `E0351` | two or more loop variables for items that are no records, or have another number of fields (§4.14) |
 | `E0420` | a trait as the type of a value (§4.10) |
-| `E0421` | a value in a string whose type has no `toString` (§4.10) |
+| `E0421` | a value in a string whose type has no `toString` (§4.10), or such an error of a `try` in the main code of a program (§9.2) |
 | `E0422` | decimals, `{x:0:2}`, for a value that isn't a real (§2.8) |
 | `E0423` | zeros in front, `{x:02}`, for a value that isn't an integer (§2.8) |
 | `E0501` | a function that can end without a `return` (§6.1) |
@@ -8059,7 +8073,7 @@ CODE` gives the same line.
 | `E0505` | `try` on something that can't fail: a value that is no `Option` or `Result`, or a loop (§9.2, §7.5) |
 | `E0506` | `continue` in a `repeat` loop (§7.4) |
 | `E0507` | a deferred statement that would leave: a `return`, a `try`, or a `break` or `continue` of a loop around it (§7.8); a `try` in what `calm` is about (§9.5) |
-| `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error (§9.2) |
+| `E0508` | `try` in a routine or lambda that gives no `Option` or `Result` to match, or one with another error, or of an `Option` in the main code of a program (§9.2) |
 | `E0509` | a procedure with another type after its parameters than `Err[E]` (§6.1); fix: `Err[E]` for `Result[Done, E]`, and else `function` |
 | `E0510` | a call that fits two overloads equally well (§6.7); if they only differ in what they give, write the type before the dot, `Instant.parse(text)` (§4.10) |
 | `E0511` | a call that fits none of the overloads; the message lists them (§6.7) |
