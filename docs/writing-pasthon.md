@@ -626,6 +626,8 @@ Not a `let` for each step only to make lines short.
   (`toString`, `compare`)? Then name it, `Piece = WikiLink | String`, and write the name. The two
   are one type, in any order, so routines for `Piece` and for `WikiLink | String` clash; two unions
   that must stay apart get other variants, or one is `distinct`.
+- Do all variants have a field of the same name and type, as each task its `name`? Then use it on the union, to read and to
+  change: `task.name`, `inc(var tasks[i].tries)`. No `case` whose arms all give the same field.
 - Does every variant do the thing in its own way, as each shape has its area? Then write the routine
   for each variant, with the same parameters and result, and call it on the union: `s.area()`,
   `s.draw(var canvas)`. It goes to that of the variant that `s` holds, and a new variant without one is

@@ -3326,6 +3326,8 @@ function alongSpot(self: ref Lowering, var s: Spot, find: Boolean): Word
         else if find and step.index >= 0 then
             self.inList(block, step.index, step.span, length: step.count)
         w := Word(block: block, at: step.at, index: s.steps[k].index)
+        if step.union_ is Some(t) then
+            w := self.sharedAt(block, t, step.field, renew: false)
     return w
 
 { The statements or the value of arm `i` of a `case` (`caseOf`). }
@@ -4926,6 +4928,19 @@ function fieldOf(self: ref Lowering, x: FieldAccess, want: Type): Reading
     let t := l.typeOfExpr(x.target)
     let from := self.read(x.target)
     let record_ := t.unboxed()
+    if l.kind(record_) = "union" then
+        let block := if t.isRef() then self.put(
+            Op.Load,
+            Ty.Borrowed,
+            x: from.v,
+            n: memoryAt(Memory.Box, disp: Value),
+        ) else from.v
+        let w := self.sharedAt(block, record_, x.name.name, renew: false)
+        let v := self.put(Op.Load, l.borrowedTy(want), x: w.block, y: w.index, n: w.at)
+        if not from.own then return Reading(v: v)
+        let kept := self.owned(v, want)
+        self.letGo(from, t)
+        return Reading(v: kept, own: l.managed(want))
     let inside := l.transparent(record_)  { then it is what the record itself would be }
     let disp := Fields + 8 * l.fieldIndex(record_, x.name.name)
     if not t.isRef() then
@@ -4937,6 +4952,59 @@ function fieldOf(self: ref Lowering, x: FieldAccess, want: Type): Reading
     let kept := self.owned(v, want)
     self.letGo(from, t)
     return Reading(v: kept, own: l.managed(want))
+
+{ Where the union `v`, of type `t`, has the field `name`, which all its variants have (SPEC §4.7). With `renew` the
+  blocks on the way there are made unshared, as `v` is already. }
+function sharedAt(self: ref Lowering, v: Integer, t: Type, name: String, renew: Boolean): Word
+    let l := self.l
+    let f := self.f
+    let vs := l.env.variants(t)
+    let last := vs.length() - 1
+    let slots := for u in vs do l.slotIn(t, u, name)
+    let first := slots[0]
+    if slots.all(k => k = first) and first >= 0 then
+        return Word(block: v, at: memoryAt(Memory.Block, disp: Fields + 8 * first))
+    let at := memoryAt(Memory.Block, disp: Fields, scale: 3)
+    if slots.all(k => k >= 0) then
+        var slot := f.constant(slots[last])
+        for i := 0 to last - 1 do
+            slot := self.put(Op.Select, Ty.Int, x: self.holding(v, t, i: i), y: f.constant(slots[i]), z: slot)
+        return Word(block: v, at: at, index: slot)
+    { Some variants are in a block of the union that has another block. }
+    let block := self.variable(v, Ty.Borrowed)
+    let index := self.variable(f.constant(0), Ty.Int)
+    let fin := self.join()
+    for i := 0 to last do
+        let next := self.join()
+        if i < last then
+            let here := self.join()
+            self.branch(self.holding(v, t, i: i), here, next)
+            self.land(here)
+        var w := Word(block: v, at: at, index: f.constant(max(slots[i], 0)))
+        if slots[i] < 0 then
+            let inner := self.put(
+                if renew then Op.Renew else Op.Load,
+                Ty.Borrowed,
+                x: v,
+                n: memoryAt(Memory.Block, disp: Fields),
+            )
+            w := (
+                if l.kind(vs[i]) = "union" then self.sharedAt(inner, vs[i], name, renew: renew)
+                else Word(block: inner, at: at, index: f.constant(l.fieldIndex(vs[i], name)))
+            )
+        self.now[block] := Int32(w.block)
+        self.now[index] := Int32(if w.index >= 0 then w.index else f.constant((dispOf(w.at) - Fields) div 8))
+        self.jump(fin)
+        if i < last then
+            self.land(next)
+    self.land(fin)
+    let found := self.lastVariable(Ty.Int)
+    return Word(block: self.lastVariable(Ty.Borrowed), at: at, index: found)
+
+{ The slot of the field `name` in the block of a union `t` that holds the variant `v`; -1 if it is in another block, which that one has. }
+function slotIn(var self: Lay, t, v: Type, name: String): Integer
+    if self.bare(t, v) then return self.fieldIndex(v, name)
+    return if self.kind(v) = "record" and self.transparent(v) then 0 else -1
 
 { `m.code`, the field of type `want` of the member `m` of an enum (SPEC §4.3): known where the
   member is, else read from the table of the field, or, if a value has to be made, from the list of them, which is
@@ -5251,7 +5319,9 @@ function spotOf(self: ref Lowering, e: Expr, briefly: Boolean := false): Spot
                 else self.spotOf(x.target, briefly: briefly)
             )
             let record_ := t.unboxed()
-            if not l.transparent(record_) then
+            if l.kind(record_) = "union" then
+                s.steps.add(Step(at: 0, union_: Some(record_), field: x.name.name))
+            else if not l.transparent(record_) then
                 s.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields + 8 * l.fieldIndex(record_, x.name.name))))
             return s
         Index(x):
@@ -5323,6 +5393,8 @@ function reach(self: ref Lowering, var s: Spot): Word
         if step.index >= 0 and (step.key < 0 or s.box >= 0 and not self.l.looksQuietly(step.map)) then
             self.inList(block, step.index, step.span, length: if step.key < 0 then step.count else 0)
         w := Word(block: block, at: step.at, index: step.index, c: memoryOf(step.at) = Memory.Raw)
+        if step.union_ is Some(t) then
+            w := self.sharedAt(block, t, step.field, renew: true)
     return w
 
 { The entry of the key of `step` in the map `map`, the value of a variable if it `isRoot`. }

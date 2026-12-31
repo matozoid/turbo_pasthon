@@ -1603,6 +1603,36 @@ that all of them have needs a `case`. `shapes[0].scaled(2.0)` is `E0515`: a `Rec
 `"{x}"` writes a union by the `toString` of its variants in the same way, and it meets a trait
 (§4.10) whose routines its variants have.
 
+**Fields that the variants share.** A field that every variant has, with one type, is a field of the
+union. It is that of the variant that the value holds, to read and to change:
+
+```pascal
+type
+    Task = Download | Upload
+
+    Download = record
+        name: String
+        tries: Integer
+        url: String
+
+    Upload = record
+        name: String
+        tries: Integer
+        file: String
+
+function shown(self: Task): String
+    return "{self.name}: {self.tries} tries"
+
+for i := 0 to tasks.length() - 1 do
+    inc(var tasks[i].tries)                 { the task stays the variant that it is }
+```
+
+So `task.name` is a place where `task` is one (§6.3), and it stands wherever a field of a record does, also
+for a bound that asks for the field (§8.2). The order of the fields in the variants doesn't matter. A union in the
+union counts with its own variants. A field that a variant lacks, or has with another type, is `E0320`,
+which names that variant; one that is private to another unit in some variant is `E0321`. The fields of a C record
+(§10.5) aren't shared.
+
 **What the language calls for a union** (§4.10) can be declared for the union itself, in the unit
 that declares it:
 
@@ -7994,7 +8024,7 @@ CODE` gives the same line.
 | `E0317` | a union whose type parameters its variants don't tell: two variants that are type parameters, `T | E`, or a parameter in no variant (§4.7) |
 | `E0318` | two generic unions that are one type for some type arguments, or a union without type parameters that is a generic one with some: as a union is a name of the type of its variants, one couldn't be told from the other (§4.7) |
 | `E0319` | a union without a name whose variants have type parameters, where no declared union has those variants: declare it (§4.7) |
-| `E0320` | a type has no field of this name: after a dot, in making a record (§4.4), or in a member of an enum (§4.3); it names the unit that has a routine of the name, if the file doesn't use it |
+| `E0320` | a type has no field of this name: after a dot, in making a record (§4.4), or in a member of an enum (§4.3); a union has a field if all its variants have it with one type (§4.7), and the message names the variant that lacks it; it names the unit that has a routine of the name, if the file doesn't use it |
 | `E0321` | a field that is private to its unit (§4.4) |
 | `E0322` | an exported declaration shows a type that the unit doesn't export (§3.5) |
 | `E0323` | `export` on a field of a record or enum that isn't exported itself (§3.5) |

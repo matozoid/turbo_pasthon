@@ -2455,6 +2455,8 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
   Why not as decided at first: `Options` has a `compare`, so `=` of every `Option` would have gone by it. A union with its own `=` keeps each value in a block of its own (`isBoxed` in `Layout.pst`), so that an `Option[String]`, which costs nothing, would need memory for each `Some`.
   Of the 27 types of std and the examples with a `compare`, only `Decimal` needed an `equals` (`1.5 = 1.50`). The others compare all their fields.
 - **"Do this three times"** is #549.
+- **6: done 2026-12-31.** `shape.name` reads and changes the field of the variant that is there, if all variants have it with one type (`sharedFields` in `TypeRules.pst`, `sharedAt` in `Lower.pst`). It also fulfils a bound that asks for the field. Where the variants have it at different places, each use looks which variant it is.
+  **Left:** the compiler's own `case`s that give one field for all (`exprSpan`), once v0.24 builds it.
 
 ### #544 Rethink `ref`
 

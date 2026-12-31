@@ -1872,6 +1872,12 @@ export function findField(self: TC, t: Type, name: String): Option[FoundField]
     case b of
         NamedT(n):
             let d := self.env.decl(n.sym)
+            if d.kind = "union" then
+                let all := self.env.sharedFields(b, name)
+                { One that is private there makes it private for the union. }
+                for x in all do
+                    if self.hidden(x) then return Some(x)
+                return if all.length() > 0 then Some(all[0]) else None
             if d.kind = "record" or d.kind = "enum" then
                 if d.findFieldInfo(name) is Some(f) then
                     return Some(FoundField(
@@ -1892,6 +1898,46 @@ export function findField(self: TC, t: Type, name: String): Option[FoundField]
         else:
             pass
     return None
+
+{ The field `name` of each variant of the union `t`, if every one of them is a record with a field of that name and
+  they have one type (SPEC §4.7); none otherwise. }
+export function sharedFields(self: ref Env, t: Type, name: String): List[FoundField]
+    var out: List[FoundField] := []
+    for v in self.variants(t) do
+        if v is NamedT(n) then
+            let d := self.decl(n.sym)
+            if d.kind = "union" then
+                let inner := self.sharedFields(v, name)
+                if inner.length() = 0 then return []
+                out := concat(out, inner)
+            else if d.kind = "record" and not d.c and d.findFieldInfo(name) is Some(f) then
+                out.add(FoundField(f: f, owner: Some(n.sym), unitName: n.sym.unitName, s: d.params.zipSubst(n.args)))
+            else
+                return []
+        else
+            return []
+    if out.length() = 0 then return []
+    let first := out[0].f.ty.subst(out[0].s)
+    return if out.all(x => x.f.ty.subst(x.s) = first) then out else []
+
+{ Of each field that all variants of the union `t` have, the one of its first record. }
+export function allShared(self: ref Env, t: Type): List[FoundField]
+    var first := t
+    while self.variants(first).first() is Some(v) do
+        first := v
+    if first = t or not (first is NamedT(_)) then return []
+    return for f in self.decl(first.namedSym().value()).fields do
+        if self.sharedFields(t, f.name).first() is Some(x) then x
+
+{ Why `name` is no field of the union `t`, though some of its variants have one; "" if none has, or `t` is no union. }
+export function whyNotShared(self: TC, t: Type, name: String): String
+    let vs := self.env.variants(t.unref())
+    let have := for v in vs do if v is NamedT(_) and self.findField(v, name) is Some(_) then v
+    if have.length() = 0 then return ""
+    for v in vs do
+        if not (v in have) then return ": its variant {v.show()} has none"
+    let kinds := for v in vs do if self.findField(v, name) is Some(x) then "{x.f.ty.subst(x.s).show()} in {v.show()}"
+    return ": it is {kinds.join(separator: ", ")}"
 
 { ------------------------------------------------------------------------ calls }
 
