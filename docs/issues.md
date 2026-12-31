@@ -2528,14 +2528,21 @@ What it does to this issue (Claude's reading, not decided):
 | `p := p2`, `p := new(...)` of a `var` of one's own, or of a `var` parameter | refers to another | the same |
 | **`p := new(...)` of a parameter without `var`** | **right, and does nothing for the caller** | **an error** |
 | `H(child: p)`, `[p, p2]`, `Some(p)`, `same(p)`, `for x in ps` of a list of refs, `ps.any(x => x.n > 1)` | the `ref` itself | the same |
-| `p = p2` | whether both refer to one value | the same; see below |
+| `p = p2`, `p <> p2` | whether both refer to one value | an error, see below; `p.isSame(p2)` |
 | `rr.n` of a `ref ref P` | `E0320` | the same: one step at a time |
 
 **Bad messages now**, whatever is chosen: `case o of` says that an `else` is missing, `o is Some(n)` that it isn't a union, `"{i}"` that `System` has no `toString`, `sm["x"].add(1)` to write `sm.elementAt("x")`, which can't be changed.
 
+**`=` between two refs.** `p = p2` asks whether both refer to one value, where `=` of two records compares their fields, and nothing says so. The user about the rule above and this: "nice, and the second is good (Java made a big mess of equality)". The second was: `p = p2` is an
+error, and a word of its own asks whether they are the same one, such as `p.isSame(p2)`. The error names that and `deref(p) = deref(p2)`.
+
+Counted on 2026-12-31 with a throwaway compiler: 46 such comparisons in the compiler (45 of a `ref Symbol` or `ref Unit`), 2 in did, 1 in the examples, none in std, lib and the five other programs.
+
+**Refs inside something** stay comparable, by which value they refer to: a record, list, `Option` or `Result` that holds refs, and `p in ps`. Without that did, std, lib and the examples get errors too, and those looked at were right as they are: the tests that write `connect(...) = Err("...")`, where the `ref` in the
+`Ok` plays no part, and did's `Graph`, whose copies share what didn't change. In the compiler `Type` holds a `ref Symbol`, and is compared in 321 places. A `ref` is no key of a `Map` or `Set` (it isn't `Hashable`), and that stays.
+
 **What stays to be thought about:**
 
-- **`p = p2` compares the references, without a word**, where `=` of two records compares their fields. It is right for links (`while at <> last`), and as in Java, but it is the one place left where an AI can mean the other without an error.
 - `if b` and `i + 1` get a `deref`, `case i of` doesn't. The rule "looks inside" is thin for a `case` over a number. It hardly comes up: a search of our code and six programs in `~/dev` found two parameters that are a `ref` to a single number (`examples/vault/Backup.pst`), and none to a `Boolean`, `Real` or `Char`.
 - `iter(self: ref T)` or `contains(self: ref T, ...)` of one's own comes before going through.
 - Not tried: what goes to another thread, `Weak`, `calm`, and a type parameter that is a `ref` where its bound asks for what the value has.
