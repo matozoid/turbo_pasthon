@@ -1049,8 +1049,7 @@ export function exprKids(self: Expr): List[Expr]
         ForExpr(x):
             out.loopExprs(x.loop)
         Leave(x):
-            if x.stmt is Return(r) and r.value is Some(v) then
-                out.add(v)
+            out.stmtExprs(x.stmt)
         BlockValue(x):
             out.blockExprs(x.body)
             out.add(x.value)
@@ -1085,6 +1084,68 @@ export procedure loopExprs(var self: List[Expr], s: Stmt)
 
 { Whether `self`, or a statement in its blocks, is a `return`: in the loops of a `for`
   expression, a body written as a block may leave the routine so (SPEC §9.4). }
+{ Whether the body of lambda `self` is written as a statement, which gives nothing (SPEC §4.11). }
+export function onlyDoes(self: Lambda): Boolean
+    return self.drops or self.body is Leave(_)
+
+{ The body `self` of a lambda for a procedure as the statement that it looks like, if it is an `if` without `else`, or
+  with one in a branch, or a `for`, and all that its branches do is a call or a statement. }
+export function asStmt(self: Expr): Option[Stmt]
+    case self of
+        IfExpr(_): return if self.branchValues().any(v => v.unparen() is IfExpr(_)) then self.madeStmt() else None
+        ForExpr(_): return self.madeStmt()
+        else: return None
+
+function madeStmt(self: Expr): Option[Stmt]
+    case self of
+        IfExpr(x):
+            var branches: List[CondBlock] := []
+            for b in x.branches do
+                let done := try b.value.madeStmt()
+                branches.add(CondBlock(
+                    span: b.span,
+                    cond: b.cond,
+                    body: Block(span: done.stmtSpan(), stmts: [done]),
+                ))
+            var other: Option[Block] := None
+            if x.hasElse then
+                let done := try x.elseValue.madeStmt()
+                other := Some(Block(span: done.stmtSpan(), stmts: [done]))
+            return Some(If(span: x.span, branches: branches, elseBody: other))
+        ForExpr(x): return if x.blocks.length() > 0 then None else x.loop.doing()
+        Leave(x): return Some(x.stmt)
+        Call(_): return Some(ExprStmt(span: self.exprSpan(), expr: self))
+        Unary(x): return if x.op = "try" then Some(ExprStmt(span: x.span, expr: self)) else None
+        Paren(x): return x.inner.madeStmt()
+        else: return None
+
+{ The loop `self` of a `for` expression, with a statement for each value that it gives. }
+function doing(self: Stmt): Option[Stmt]
+    case self of
+        ForValue(v): return v.value.madeStmt()
+        ForIn(x):
+            var out := x
+            out.body := try x.body.doing()
+            return Some(out)
+        ForRange(x):
+            var out := x
+            out.body := try x.body.doing()
+            return Some(out)
+        If(x):
+            var out := x
+            for i, b in x.branches.indexed() do
+                out.branches[i].body := try b.body.doing()
+            if x.elseBody is Some(b) then
+                out.elseBody := Some(try b.doing())
+            return Some(out)
+        else: return Some(self)
+
+function doing(self: Block): Option[Block]
+    var out := self
+    for i, s in self.stmts.indexed() do
+        out.stmts[i] := try s.doing()
+    return Some(out)
+
 export function returnsIn(self: Stmt): Boolean
     case self of
         Return(_): return true

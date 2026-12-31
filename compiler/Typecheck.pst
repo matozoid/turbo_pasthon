@@ -1257,14 +1257,14 @@ function lambda(self: ref TC, x: Lambda, expected: Type): Type
         self.lambdaVars(x, expected, wrong)
     let outer := self.succeeding
     let elseless := self.elseless
-    self.succeeding := if x.drops then [] else x.mayOnlyDo(result)
-    self.elseless := if x.drops then [] else x.lacksElse(result)
+    self.succeeding := if x.onlyDoes() then [] else x.mayOnlyDo(result)
+    self.elseless := if x.onlyDoes() then [] else x.lacksElse(result)
     self.open.add(x)
-    if x.drops and ok and not result.hasError() and not (result = voidT()) and result.failure() is None then
+    if x.onlyDoes() and ok and not result.hasError() and not (result = voidT()) and result.failure() is None then
         self.fail(
             x.body.exprSpan(),
             "E0300",
-            "expected {result.show()}, and '_ := ...' gives nothing: it is the body of a lambda for a procedure; write only the value",
+            "expected {result.show()}, and {if x.drops then "'_ := ...'" else "a statement"} gives nothing: it is the body of a lambda for a procedure; write only the value",
         )
         _ := self.lambdaBody(x, errorT(), expected: noType())
     else if not ok then
@@ -1346,7 +1346,17 @@ function lambdaBody(self: ref TC, x: Lambda, result: Type, expected: Type): Type
     self.inDefer := false
     self.lambdas := self.lambdas + 1
     var t := result
-    if x.drops then
+    { An error in the value that `if` would give says less than one in what it does. }
+    let asDone := if result = voidT() or result.failure() is Some(_) then x.body.asStmt() else None
+    if x.body is Leave(done) then
+        _ := self.stmt(done.stmt)
+        if result.hasError() then
+            t := voidT()
+    else if asDone is Some(done) then
+        self.doing[x.body.exprId()] := done
+        self.types[x.body.exprId()] := voidT()
+        _ := self.stmt(done)
+    else if x.drops then
         _ := self.value(x.body, noType())
         if result.hasError() then
             t := voidT()
@@ -4781,7 +4791,7 @@ function byLambdas(self: ref TC, matches: List[Match]): List[Match]
 function givesAsAsked(self: ref TC, l: Lambda, f: FuncT): Boolean
     if l.params.length() <> f.params.length() or f.result.hasError() then return true
     let fails := f.result.failure() is Some(_)
-    if l.drops then return f.result = voidT() or fails
+    if l.onlyDoes() then return f.result = voidT() or fails
     let n := self.c.diagnostics.length()
     for i := 0 to l.params.length() - 1 do
         self.setType(self.symAt(l.params[i].name.span), f.params[i])

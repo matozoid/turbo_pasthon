@@ -2249,13 +2249,20 @@ updateAll(var xs, (var n) => inc(var n))
   let show: procedure(Integer) := n => if n > 0 then writeln(n) else writeln(-n)
   let keep: procedure(String): Err[String] := s => if s = "" then writeln("empty") else save(s)
   ```
-  - The `if` needs its `else`. Without one it gives an `Option` here too (§9.3), so it is `E0306`
-    with a call that gives nothing in it, and otherwise `E0300`.
+  - An `if` without `else` and a `for` are the statements here, not the expressions of §9.3 and §9.4, if each branch or body in them is a
+    call or a statement: `x => if x > 0 then writeln(x)`. A value that a call gives is then `E0502`, as in any statement. With
+    another value in it, it stays an expression, `E0300`.
   - Where the procedure can't fail, a call that gives something is `E0300`, also as a branch.
   - A value that isn't needed is dropped as in a statement (§7.9), with `_ :=` before the whole
-    body: `each(lines, line => _ := puts(line.toCString()))`. That is the only statement a lambda can be.
-    It gives nothing, so it stands for a procedure type only (`E0300` for a function type), also
-    for one that can fail, where it is success. In a branch, or anywhere else in an expression,
+    body: `each(lines, line => _ := puts(line.toCString()))`.
+  - The body can also be another statement that fits on one line: an assignment, `assert`, `pass`, or an `if`, `for` or `while` with
+    one simple statement (§7.2) in it. A block is `E0040`, and so is `return`:
+    ```pascal
+    ns.change((var n) => n := n * 2)
+    ns.change((var n) => if n < 0 then n := 0)
+    ```
+  - A statement gives nothing, so it stands for a procedure type only (`E0300` for a function type), also
+    for one that can fail, where it is success. In parentheses, or anywhere else in an expression,
     `_ := ...` is `E0040`. The `E0300` for a body that gives a value names it, with a fix.
   - This holds for lambdas only. The name of a procedure that can't fail has another type than
     that of one that can, and is `E0300` there.

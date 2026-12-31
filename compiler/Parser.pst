@@ -119,6 +119,8 @@ type
         { Whether the statement being read is the body on the line of an `if`'s `then`, which an
           `else` on that line ends. }
         afterThen: Boolean := false
+        { Reading a statement that is the body of a lambda, which ends where the lambda does (SPEC §4.11). }
+        inLambda: Boolean := false
         { Where the `else`s of `if` statements that stand on the line of their `then` start. }
         lineElses: Set[Integer] := []
         { Where a first parameter called `this` starts (E0055). }
@@ -457,12 +459,17 @@ function prevWasDedent(self: State): Boolean
 function lineElseAhead(self: State): Boolean
     return self.afterThen and self.at(TokenKind.KwElse) and self.peek(1).kind <> TokenKind.Colon
 
+{ Whether the lambda whose body is a statement ends here. }
+function lambdaEnds(self: State): Boolean
+    return self.inLambda and self.peek().kind in [TokenKind.Rparen, TokenKind.Rbracket, TokenKind.Comma, TokenKind.Eof]
+
 { The end of a simple line: NEWLINE, or nothing right after an indented block or before the
   `else` of the `if` on the line. }
 function endLine(var self: State): Parsed[Boolean]
+    if self.inLambda and self.at(TokenKind.Newline) then return Ok(true)  { for who reads the line of the lambda }
     if self.at(TokenKind.Newline) then
         self.step()
-    else if not self.prevWasDedent() and not self.lineElseAhead() then
+    else if not self.prevWasDedent() and not self.lineElseAhead() and not self.lambdaEnds() then
         return self.fail(
             "E0040",
             self.peek().span,
@@ -567,9 +574,12 @@ function indented[T](
         return Ok(none)
     let indent := self.advance()
     let outer := self.afterThen
+    let inLambda := self.inLambda
     self.afterThen := false
+    self.inLambda := false
     let out := self.lineList(how: how)
     self.afterThen := outer
+    self.inLambda := inLambda
     self.skipOver(TokenKind.Dedent)
     if out.length() = 0 then
         self.report("E0042", indent.span, message: "expected an indented {what}")
@@ -2121,6 +2131,8 @@ function blockSpan(stmts: List[Stmt], fallback: Span): Span
 
 function block(self: ref State): Parsed[Block]
     let start := self.peek().span
+    if self.inLambda and self.at(TokenKind.Newline) then
+        return self.fail("E0040", start.point(), message: OneLine)
     if not self.at(TokenKind.Newline) and not self.prevWasDedent() then
         self.report("E0049", start, message: "a block must start on a new line, indented by 4 spaces")
         let s := try self.stmt()
@@ -2235,7 +2247,7 @@ function stmt(self: ref State): Parsed[Stmt]
         return Ok(Continue(span: start))
     if k = TokenKind.KwReturn then
         self.step()
-        if self.at(TokenKind.Newline) or self.lineElseAhead() then
+        if self.at(TokenKind.Newline) or self.lineElseAhead() or self.lambdaEnds() then
             _ := try self.endLine()
             return Ok(Return(span: start, value: None))
         let value := try self.rhs()
@@ -3269,8 +3281,59 @@ function lambda(self: ref State, whole: Boolean := false): Parsed[Lambda]
         self.step()
         let dropped := try self.expr()
         return Ok(Lambda(span: self.finish(start), id: self.newId(), params: params, body: dropped, drops: true))
+    if self.lambdaDoes() then
+        let done := try self.lambdaStmt()
+        return Ok(Lambda(span: self.finish(start), id: self.newId(), params: params, body: done))
     let body := try self.lambdaBody(whole: whole)
     return Ok(Lambda(span: self.finish(start), id: self.newId(), params: params, body: body))
+
+{ Whether the body of a lambda that starts here is a statement that can't be a value: `assert`, `pass`, `while`, or one with
+  an assignment, `assert` or `pass` in it. An `if` or `for` with only calls is read as an expression: whether it is one
+  depends on the type that is asked. }
+function lambdaDoes(self: State): Boolean
+    if self.lambdaAhead() then return false
+    let first := self.peek().kind
+    if first in [TokenKind.KwAssert, TokenKind.KwPass, TokenKind.KwWhile] then return true
+    var i := 0
+    var depth := 0
+    var isHead := first = TokenKind.KwFor  { `:=` before the first `do` is of the `for` itself }
+    while true do
+        case self.peek(i).kind of
+            Lparen, Lbracket: inc(var depth)
+            Rparen, Rbracket:
+                if depth = 0 then return false
+                dec(var depth)
+            Newline, Eof: return false
+            Comma:
+                if depth = 0 and not isHead then return false
+            KwDo:
+                if depth = 0 then
+                    isHead := false
+            Assign, KwAssert, KwPass:
+                if depth = 0 and not isHead then return true
+            else: pass
+        inc(var i)
+
+const
+    OneLine = "a statement as the body of a lambda is on one line; write a routine for more"
+
+{ The body of a lambda that is a statement. It is one line, and isn't left by `return`. }
+function lambdaStmt(self: ref State): Parsed[Expr]
+    let outer := self.inLambda
+    let start := self.peek().span
+    self.inLambda := true
+    let read := self.stmt()
+    self.inLambda := outer
+    let s := try read
+    if self.newLine() then
+        self.report(
+            "E0040",
+            start,
+            message: OneLine,
+        )
+    else if s.returnsIn() then
+        self.report("E0040", start, message: "a lambda has no 'return'; write a routine, or an 'if' around the rest")
+    return Ok(Leave(span: s.stmtSpan(), id: self.newId(), stmt: s))
 
 function lambdaParam(var self: State): LambdaParam
     let start := self.peek().span

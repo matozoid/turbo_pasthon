@@ -727,14 +727,13 @@ Not a `let` for each step only to make lines short.
   a line, is a routine of its own, given by its name.
 - A lambda has its own copy of the variables around it, and can't change them (`E0341`). Is something to be collected or counted
   in one? Then a `for` loop does it, or the lambda changes what a `ref` that it holds refers to.
-- A lambda for a procedure is one call, or an `if` or `case` with a call in each branch:
-  `visit(xs, x => if x > 0 then writeln(x) else writeln(-x))`. Always write the `else`. Where a
+- A lambda for a procedure is one call, or another statement that fits on one line: `(var n) => n := n * 2`, `(var p) => p.x := 0`,
+  `(var n) => if n < 0 then n := 0`, `x => if x > 0 then writeln(x) else writeln(-x)`. So a routine of one line needs no name. Where a
   `procedure(T): Err[E]` is expected, the calls may be of procedures that can fail and of ones
   that can't: `each(xs, x => if x = "" then writeln("empty") else save(x))`. Not the name of one
   that can't: for `show` write `x => show(x)`.
 - Does the call in such a lambda give something that isn't needed, as C's `puts` gives a number?
-  Then drop it as in a statement: `each(lines, line => _ := puts(line.toCString()))`. Only before
-  the whole body, not in a branch. Is the value needed? Then the lambda is for a function, without
+  Then drop it as in a statement: `each(lines, line => _ := puts(line.toCString()))`. Is the value needed? Then the lambda is for a function, without
   `_ :=`.
 - Is `next` what a loop is to call, `for token in lexer do`? Then it is
   `function next(var self: Lexer): Option[Token]`, with `None` at the end, or one that gives a

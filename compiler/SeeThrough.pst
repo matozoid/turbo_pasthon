@@ -11,17 +11,22 @@ type
     { The ids of the expressions of one file that are looked through. }
     Marks = record
         ids: Set[Integer]
+        { The bodies of lambdas that are statements but were read as expressions (`TC.doing`), by the id of those. }
+        bodies: Map[Integer, Stmt]
 
 { Writes the `deref`s in the units `units`, whose checkers are in `self`. }
 export procedure writeDerefs(self: Env, units: List[ref Unit])
     var marked: Map[String, Marks] := [:]
     for u in units do
         var ids: Set[Integer] := []
+        var bodies: Map[Integer, Stmt] := [:]
         for checkers in [self.checkers, self.constCheckers] do
             if checkers.get(u.path) is Some(tc) then
                 for id in tc.through do ids.add(id)
-        if ids.length() > 0 then
-            marked[u.path] := Marks(ids: ids)
+                for id, s in tc.doing do
+                    bodies[id] := s
+        if ids.length() + bodies.length() > 0 then
+            marked[u.path] := Marks(ids: ids, bodies: bodies)
     if marked.length() = 0 then return
     for u in units do
         if marked.get(u.path) is Some(m) then
@@ -138,7 +143,11 @@ function expr(self: Marks, e: Expr): Expr
         ForExpr(var x):
             x.loop := self.stmt(x.loop)
         Lambda(var x):
-            x.body := self.expr(x.body)
+            let id := x.body.exprId()
+            x.body := (
+                if self.bodies.get(id) is Some(s) then Leave(span: s.stmtSpan(), id: id, stmt: self.stmt(s))
+                else self.expr(x.body)
+            )
         IsExpr(var x):
             x.subject := self.inside(x.subject)
             x.label := self.label(x.label)
