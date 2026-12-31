@@ -54,6 +54,7 @@ The compiler names every place, as no old form means something else now.
 | Unit | Was | Is |
 |---|---|---|
 | `Files` | `makeDirectory(p)`, `makeDirectories(p)` | `p.makeDirectory()`, `p.makeDirectories()` |
+| `Lists` | `concat(xs, ys)` | `xs.concat(ys)`. Where the result goes back into `xs`, `xs.append(ys)` is faster (#543) |
 | `Net` | `c.readText()` of a connection: one piece of what comes | `c.readPiece()`. For all that comes: `c.readAll()` |
 | `Net` | `c.read(var into, max: n, timeout: 50)`, `c.write(bytes, timeout: 50)` | `timeout: Some(50)`, as the others have it |
 | `Pcre2` | `re.replace(text, replacement: t)`: the first match | `re.replaceFirst(...)` |

@@ -260,7 +260,7 @@ procedure ifForm(self: ref TC, s: If, before: Option[VarDecl])
     for a in assigns do
         values.add(a.value)
         if a.value.unfitBranch() then return
-    for e in concat(conds, b: values) do
+    for e in conds.concat(values) do
         if e.exprSpan().severalLines() then return
     if self.formHead(target.value(), before, s.span, conds, values: values) is Some(head) then
         var line := head.text
@@ -729,7 +729,7 @@ procedure heldCopies(self: ref TC, r: Routine, stmts: List[Stmt])
 function labelsOf(self: Expr): List[Label]
     return case self.unparen() of
         IsExpr(x): [x.label]
-        Binary(b): if b.op = "and" then concat(b.left.labelsOf(), b: b.right.labelsOf()) else []
+        Binary(b): if b.op = "and" then b.left.labelsOf().concat(b.right.labelsOf()) else []
         else: []
 
 { W0821 for each statement `var y := l` of `body` where `l` is the name in one of `labels`. }
@@ -869,10 +869,10 @@ procedure askedInBlock(self: ref TC, known: List[ref Asked], stmts: List[Stmt], 
                     self.askedIn(others, b.cond, var all, names: true)
                     let yes := self.told(b.cond, true, AskedHow.Branch, b.body.stmts.first())
                     all.append(yes)
-                    self.askedInBlock(concat(others, b: yes), b.body.stmts, var all)
+                    self.askedInBlock(others.concat(yes), b.body.stmts, var all)
                     let no := self.told(b.cond, false, AskedHow.Otherwise, None)
                     all.append(no)
-                    others := concat(others, b: no)
+                    others.append(no)
                 if x.elseBody is Some(b) then
                     self.askedInBlock(others, b.stmts, var all)
                 else if x.branches.length() = 1 and x.branches[0].body.stmts.endsAway() then
@@ -881,7 +881,7 @@ procedure askedInBlock(self: ref TC, known: List[ref Asked], stmts: List[Stmt], 
                         a.guard := Some(x)
                         a.from := x.span.end
                     all.append(left)
-                    known := concat(known, b: left)
+                    known.append(left)
             Case(x):
                 for e in st.ownExprs() do self.askedIn(known, e, var all)
                 for arm in x.arms do self.askedInBlock(known, arm.body.armStmts(), var all)
@@ -890,7 +890,7 @@ procedure askedInBlock(self: ref TC, known: List[ref Asked], stmts: List[Stmt], 
                 self.askedIn(kept, x.cond, var all, names: true)
                 let yes := self.told(x.cond, true, AskedHow.Branch, x.body.stmts.first())
                 all.append(yes)
-                self.askedInBlock(concat(kept, b: yes), x.body.stmts, var all)
+                self.askedInBlock(kept.concat(yes), x.body.stmts, var all)
             Repeat(x): self.askedInBlock(self.unchangedIn(known, x.span), x.body.stmts, var all)
             ForRange(x):
                 for e in st.ownExprs() do self.askedIn(known, e, var all)
@@ -914,7 +914,7 @@ procedure askedIn(self: ref TC, known: List[ref Asked], e: Expr, var all: List[r
             self.askedIn(known, b.left, var all, names)
             let yes := if names and b.op = "and" then self.told(b.left, true, AskedHow.Branch, None) else []
             all.append(yes)
-            self.askedIn(concat(known, b: yes), b.right, var all, names)
+            self.askedIn(known.concat(yes), b.right, var all, names)
         IfExpr(x):
             var others := known
             for b in x.branches do
@@ -923,8 +923,8 @@ procedure askedIn(self: ref TC, known: List[ref Asked], e: Expr, var all: List[r
                 let no := self.told(b.cond, false, AskedHow.Otherwise, None)
                 all.append(yes)
                 all.append(no)
-                self.askedIn(concat(others, b: yes), b.value, var all)
-                others := concat(others, b: no)
+                self.askedIn(others.concat(yes), b.value, var all)
+                others.append(no)
             if x.hasElse then self.askedIn(others, x.elseValue, var all)
         else:
             if self.valueOf(e) is Some(v) then self.askedAgain(known, v.first, variant: v.second, span: e.exprSpan())
@@ -957,7 +957,7 @@ function told(self: TC, e: Expr, truth: Boolean, how: AskedHow, next: Option[Stm
         Unary(u): return if u.op = "not" then self.told(u.operand, not truth, how, next) else []
         Binary(b):
             if not truth or b.op <> "and" then return []
-            return concat(self.told(b.left, true, how, next), b: self.told(b.right, true, how, next))
+            return self.told(b.left, true, how, next).concat(self.told(b.right, true, how, next))
         IsExpr(x):
             let name := case x.label of
                 VariantLabel(v): v.variant.parts.last().getOr("")
@@ -1083,9 +1083,8 @@ function isOnly(self: TC, stmts: List[Stmt], v: VarDecl): Boolean
     if stmts.length() = 1 and stmts[0].stmtSpan() = v.span then return true
     for st in stmts do
         let inside := case st of
-            If(x): concat(
-                for b in x.branches do self.isOnly(b.body.stmts, v),
-                b: if x.elseBody is Some(b) then [self.isOnly(b.stmts, v)] else [],
+            If(x): (for b in x.branches do self.isOnly(b.body.stmts, v)).concat(
+                if x.elseBody is Some(b) then [self.isOnly(b.stmts, v)] else [],
             )
             Case(x): for arm in x.arms do self.isOnly(arm.body.armStmts(), v)
             While(x): [self.isOnly(x.body.stmts, v)]

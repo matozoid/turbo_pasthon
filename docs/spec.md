@@ -862,7 +862,7 @@ external "pst"
   One without the types that the compiler reads there or in the other core units (those of literals, `Option`,
   `Result`, `Order`, `Hasher`, `Map`, `BitSet`) is `E0125`: the name is taken.
 - The names of the core units are taken too: any other unit called `Lists` or `Maps` is `E0114`.
-- After its unit a name is that of the unit that has it: `Options::None`, `Lists::concat`. `System::None` is `E0100`, with the
+- After its unit a name is that of the unit that has it: `Options::None`, `Lists::filled`. `System::None` is `E0100`, with the
   right unit as its fix.
 
 ---
@@ -1389,7 +1389,7 @@ What does the same has the same name on each of them, and on those of `Deques`,
 | `xs.sort()` | sorts from low to high |
 | `xs.sort(key: p => p.name)` | sorts by what the function gives for each element |
 | `xs.sort(less: (a, b) => a.size > b.size)` | sorts by a function that says whether `a` goes before `b` |
-| `concat(xs, ys)` | gives a new list with the elements of both |
+| `xs.concat(ys)` | gives a new list with the elements of both |
 | `xs.slice(start, stop: end)` | gives a new list of the elements from `start` up to `end`, as `slice` of a `String`; without `stop` up to the last |
 | `xs.repeated(count: n)` | gives a new list of the elements `n` times over: `[0].repeated(count: 8)` is eight zeros |
 
@@ -1442,7 +1442,7 @@ Indexes:
 Lists:
 
 - `add` takes amortized O(1) (§4.6). `append` copies each element of `ys` once, where
-  `xs := concat(xs, ys)` copies all of `xs` each time too.
+  `xs := xs.concat(ys)` copies all of `xs` each time too.
 - The sorts are stable merge sorts, O(n log n), and O(n) for a list that is in order. `sort()` and the result of `key` need an
   `Ordered` type (§4.10). `key` is called once for each element.
 
@@ -5499,7 +5499,7 @@ can declare what the compiler itself implements (`external "pst"`, §3.6).
 | What | Names |
 |---|---|
 | types | those of chapter 4, `Option`, `Result`, the traits (§4.10) |
-| collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `toSet`, `concat(xs, ys)`, `slice`, `repeated`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
+| collections (§4.5) | `length`, `add`, `append`, `insert`, `remove`, `removeLast`, `sort`, `first`, `last`, `indexOf`, `get`, `getOr`, `putIfAbsent`, `keys`, `values`, `toList`, `toSet`, `xs.concat(ys)`, `slice`, `repeated`, `filled(x)` (an `Array` of copies of `x`); `elementAt` and `contains` for generic code |
 | iterators (§4.14) | `iter`, `take`, `skip`, `indexed`, `reversed`, `zip`, `collect`, `count`, `sum`, `any`, `all`, `find` |
 | numbers | `inc`, `dec`, `trunc`, `round`, `floor`, `ceil`, `abs`, `min`, `max`, `clamp`, `popCount` |
 | references (§4.9) | `new`, `weak` |
@@ -7523,7 +7523,7 @@ Symbols, colours and hints:
   enum members) and defaultLibrary (the standard units and what is built in). Keywords,
   numbers, strings, each part of one with placeholders, and comments are tokens too.
 - Inlay hints are the type after a `let`, `var` or loop variable without one, and the type
-  arguments after a generic routine that is called without them: `concat[Integer]`.
+  arguments after a generic routine that is called without them: `filled[Integer, 3]`.
 - A line folds with the deeper lines after it, up to the last of them. Blank lines don't end a
   fold.
 

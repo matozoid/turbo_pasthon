@@ -2188,10 +2188,12 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
 - **17: the other way round.** The user asked why `inc` works on a `Boolean`: only as 2913e846 put it in the list of `Ordinal`, without a reason. **Done 2026-12-30**: a `Boolean` is no longer `Ordinal`, so `inc`, `dec` and a `BitSet` of it are errors, as `<` and
   `for b := false to true` were. `Integer(b)`, `case`, and a `Boolean` in a `Map` or `Set` stay. No program in `~/dev` used it.
 - **4: `a, b: T` is the same as `a: T, b: T`**, so a call names the second. A directive says of parameters that they can be given in any order, as those of `max`, and then no names are needed. Decided 2026-12-30: `function max[T: Ordered](anyOrder a, b: T): T`.
-  `between`, `concat`, `compare` and the like do not get the dot form: the user said no.
+  `between`, `compare` and the like do not get the dot form: the user said no.
+  **`concat` has it, 2026-12-31**, decided by the user: `a.concat(b)`. It had none before because the user took it that `concat` takes any number of lists; it takes two. The name stays: Free Pascal, Delphi, Scala, C#, JavaScript, Go and Java's streams have it (`appended`, proposed by Claude, adds one item in Scala).
+  Of the 132 calls in our code 22 put the result back in the same list, and are `append` now.
   **Done 2026-12-31**, after the user confirmed the decision with the numbers below. `anyOrder` is a directive of `System` on parameters that are declared together, and `E0816` on one alone. In std and our own code the routines that mean the same in any order have it: `min`, `max`, `sameRef`, `gcd`, `hypot`, `equals`, the union and
   intersection of sets, `overlaps`, `overlap`, `abuts` and `gap`. The fix names the rest of the call too, as no argument without a name can follow one; before, it gave a new error there. A call of a C routine with `...` that gives more arguments needs no names, as those could not stand behind one.
-  In our code some 3,200 calls got names. Most read well (`slice(1, stop: 3)`, `localDate(2026, month: 5, day: 27)`), and those of parameters called `a, b` don't: `compare(x, b: y)`, `concat(xs, b: ys)`.
+  In our code some 3,200 calls got names. Most read well (`slice(1, stop: 3)`, `localDate(2026, month: 5, day: 27)`), and those of parameters called `a, b` don't: `compare(x, b: y)`. **Open**: a better name for the second of `compare`; `with` is proposed.
   **Measured before it was built.** With a trial compiler in which only `max`, `min` and `sameRef` take their arguments in any order, about 4,200 calls in our own code need a name, and about 9,700 in the programs of `~/dev`: did 7,246, batchpad 627, lindeboom 505, widgetlink 374,
   dungeonvillage 357, deflower 295, tweedehands-zoeker 175, telegram_downloader 160. The user decided on the number of declarations (some 1,300), not of calls. Many are pairs with a usual order: `surface(8, 6)`, `lineTo(x, y)`, `mov(dst, src)`, `localDate(1979, 5, 27)`, `concat(a, b)`.
   `E0530` has a fix that writes the name, so the change itself is no work by hand.
@@ -2434,6 +2436,13 @@ repeat 3 times
 To decide: whether it is worth a form, and whether the body may stand on the line.
 
 ## Closed
+
+### #552 A program crashed when threads want a constant whose making panics
+
+runtime · bug · found and fixed 2026-12-31, by the suite
+
+`build.spec-corners` crashed once, and 7 times in 2,800 runs of its program. A constant is made by the first thread that needs it, and the others wait. If its making panics under `calm`, the word that says who makes it goes back to 0. A thread that hadn't woken yet
+was then taken as waiting for a thread at address 0, by the check for threads that wait for each other (`rtStuck` in `Emit.pst`). Also in v0.23.1. The case `build.constant-remade` asks for such a constant 20,000 times from four threads: it crashed in 3 of 5 runs.
 
 ### #489 An HTTP server for services
 
