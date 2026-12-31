@@ -2722,6 +2722,13 @@ librsvg has what is needed: `rsvg_handle_set_stylesheet(handle, css, css_len, er
 
 Asked for: `rsvgHandleSetStylesheet` in `Rsvg`, and in `Cairo` a way to use it, as `loadDrawing(path, css: String)` or `setStylesheet(drawing, css): Result[Nothing, String]`. did would load an icon once per colour pair.
 
+2026-12-31, decided by the user: `setStylesheet`, which follows the rule for wrappers (docs/spec.md §14.1), and the two places where the SVG part broke that rule.
+
+- Done: librsvg has a library of its own, `lib/rsvg`, with `Drawing`, `loadDrawing` and `drawDrawing`, which were in `Cairo`. `drawDrawing` gives an `Err` where it hid librsvg's error. `Cairo` got `endGroupAsMask(rgb, alpha)`, cairo's own mask, and `layerContext` for `Rsvg`.
+- Found by the new test: after a drawing that librsvg couldn't draw, the surface kept the clip of that drawing, and with `rgb` it painted nothing any more. librsvg leaves a `cairo_save` in the context when it fails. It gets a context of its own now, on a layer.
+- To do, when the header is here: `setStylesheet(drawing, css)`.
+- Open, for the user: does `rgb` (with `alpha`) of `drawDrawing` go? librsvg has no such thing. did passes it in all its 11 calls, and can do without it if `Cairo` has a mask: `beginGroup`, `drawDrawing`, `endGroupAsMask`. A stylesheet alone isn't enough there: a label's icon is drawn in two colours in one frame.
+
 ## Closed
 
 ### #542 `Sqlite` takes plain values, as `Postgres` does

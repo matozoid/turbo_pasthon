@@ -6454,7 +6454,7 @@ writeln(v.field("user").field("name").string().getOr("nobody"))
 | data | `sqlite`, `postgres` |
 | text | `pcre2` (regular expressions), `icu` (languages and their rules) |
 | a terminal | `display`, `prompts` |
-| a window | `gtk3`, `cairo`, `glib`, `geoclue`, `libsecret` |
+| a window | `gtk3`, `cairo`, `rsvg` (SVG files), `glib`, `geoclue`, `libsecret` |
 | the rest | `gexiv2` (photos), `geos` (polygons), `ecmascript` (the rules of JavaScript), `snippets` (tests), `pasthonsource` (writing Pasthon) |
 
 **Details**
@@ -6940,11 +6940,16 @@ try s.writePng(path("dot.png"))
 - `s.inFill(x, y: y)` and `s.inStroke(x, y: y)` ask whether a point is in the current path, the
   first by the fill rule, its edge included, the second by the width, caps, joins and dashes of
   the line. `fillExtents` and `strokeExtents` give its `Extents`.
-- `loadDrawing(path)` reads an SVG file, with librsvg (`librsvg-2.so.2`, in `Rsvg`), and
-  `s.drawDrawing(d, x: 0.0, ...)` draws it, with `rgb` in one colour. `SvgPath` adds the path
-  data of SVG to a path.
+- `s.beginGroup()` starts a layer of its own. `endGroup(alpha)` puts it on the surface with an opacity, and
+  `endGroupAsMask(rgb, alpha: 1.0)` paints what the layer covers in one colour.
+- `SvgPath` adds the path data of SVG to a path.
 - For units that give cairo to C, as `Gtk` does, there are the unsafe `retainHandle`,
-  `releaseHandle`, `paintHandle` and `fillFrom`.
+  `releaseHandle`, `paintHandle`, `fillFrom`, `layerContext` and
+  `releaseContext`.
+
+**`rsvg`**: `Rsvg` draws SVG files on a `Surface` of `Cairo`, with librsvg (`librsvg-2.so.2`). `loadDrawing(path)` reads a
+file, and `s.drawDrawing(d, x: 0.0, ...)` draws it fitted into a box, with `rgb` in one colour. Both give an `Err` with
+librsvg's reason.
 
 **`glib`**: the functions of GLib for the libraries on it, raw: `Glib` (`libglib-2.0.so.0`,
 with `errorMessage` to read a `GError`), `GObject` and `Gio`. `Collation` sorts as the user

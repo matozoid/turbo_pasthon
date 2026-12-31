@@ -14,10 +14,10 @@ unit Cairo
       pdf.drawText(72.0, y: 72.0, text: "The second")
       try pdf.finish()
 
-  Threads: any job can draw, as each `Surface`, `Image` and `Drawing` stays in the thread that
+  Threads: any job can draw, as each `Surface` and `Image` stays in the thread that
   made it. What a job gives is `Pixels`, or a file. }
 
-uses C, Math, Files, Paths, Strings, Glib, GObject, Rsvg
+uses C, Math, Files, Paths, Strings, Glib, GObject
 
 external "libcairo.so.2"
     type
@@ -28,6 +28,14 @@ external "libcairo.so.2"
             height: Real
             xAdvance: Real
             yAdvance: Real
+        { `cairo_matrix_t`. }
+        Matrix = record
+            xx: Real
+            yx: Real
+            xy: Real
+            yy: Real
+            x0: Real
+            y0: Real
         Dashes = record
             on: Real
             off: Real
@@ -61,6 +69,9 @@ external "libcairo.so.2"
     symbol("cairo_surface_write_to_png") function cairoSurfaceWriteToPng(s: Pointer, path: CString): CInt
     symbol("cairo_create") function cairoCreate(s: Pointer): Pointer
     symbol("cairo_destroy") procedure cairoDestroy(cr: Pointer)
+    symbol("cairo_get_group_target") function cairoGetGroupTarget(cr: Pointer): Pointer
+    symbol("cairo_get_matrix") procedure cairoGetMatrix(cr: Pointer, matrix: Ptr[Matrix])
+    symbol("cairo_set_matrix") procedure cairoSetMatrix(cr: Pointer, matrix: Ptr[Matrix])
     symbol("cairo_save") procedure cairoSave(cr: Pointer)
     symbol("cairo_restore") procedure cairoRestore(cr: Pointer)
     symbol("cairo_set_source_rgba") procedure cairoSetSourceRgba(cr: Pointer, r, g, b, a: Real)
@@ -405,69 +416,22 @@ export unsafe function image(pixels: Pixels): ref Image
 procedure destroy(var self: Image)
     cairoSurfaceDestroy(self.handle)
 
-{ ----------------------------------------------------------- SVG drawings }
+{ ------------------------------------------- for units that hand cairo to C (Gtk, Rsvg) }
 
-type
-    { An SVG file, read once and drawn at any size (librsvg). }
-    export Drawing = resource record
-        handle: Pointer
+{ A new cairo context that draws in the layer of the last `beginGroup`, for a C library that draws
+  with cairo; `releaseContext` frees it. It has what `translate`, `scale` and `rotate` did. A
+  library that fails halfway can leave a context broken: then it is this one, not the surface's. }
+export unsafe function layerContext(self: ref Surface): Pointer
+    requires self.groups > 0
+    var matrix := Matrix(xx: 1.0, yx: 0.0, xy: 0.0, yy: 1.0, x0: 0.0, y0: 0.0)
+    cairoGetMatrix(self.cr(), addr(var matrix))
+    let made := cairoCreate(cairoGetGroupTarget(self.cr()))
+    cairoSetMatrix(made, addr(var matrix))
+    return made
 
-{ The SVG drawing in a file. }
-export unsafe function loadDrawing(path: Path): Result[ref Drawing, String]
-    var error := NullPointer
-    let h := rsvgHandleNewFromFile(path.toString().toCString(), addr(var error))
-    if isNull(h) then
-        return Err("can't read the drawing in {path}: {errorMessage(error, otherwise: "librsvg gave no reason")}")
-    return Ok(new(Drawing(handle: h)))
-
-{ Frees the drawing, when the last reference to it goes. }
-procedure destroy(var self: Drawing)
-    gObjectUnref(self.handle)
-
-{ Draws `d` fitted into the box at `x`, `y` of `w` by `h`; with `rgb` in that color
-  alone, as a mask: what the drawing covers is painted in it. }
-export unsafe procedure drawDrawing(
-    self: ref Surface,
-    d: ref Drawing,
-    x,
-    y,
-    w,
-    h: Real,
-    rgb: Option[Integer] := None,
-    alpha: Real := 1.0,
-)
-    if w <= 0.0 or h <= 0.0 then
-        return
-    var viewport := Rectangle(x: x, y: y, width: w, height: h)
-    var error := NullPointer
-    cairoSave(self.cr())
-    { nothing of the drawing outside its box }
-    cairoRectangle(self.cr(), x, y, w, h)
-    cairoClip(self.cr())
-    if rgb is Some(_) then
-        cairoPushGroup(self.cr())
-    _ := rsvgHandleRenderDocument(
-        d.handle,
-        self.cr(),
-        viewport: addr(var viewport),
-        error: addr(var error),
-    )
-    if not isNull(error) then
-        gErrorFree(error)
-    if rgb is Some(color) then
-        let pattern := cairoPopGroup(self.cr())
-        cairoSetSourceRgba(
-            self.cr(),
-            Real((color shr 16) and 255) / 255.0,
-            Real((color shr 8) and 255) / 255.0,
-            Real(color and 255) / 255.0,
-            alpha,
-        )
-        cairoMask(self.cr(), pattern)
-        cairoPatternDestroy(pattern)
-    cairoRestore(self.cr())
-
-{ ------------------------------------------- for units that hand cairo to C (Gtk) }
+{ Frees a context of `layerContext`. }
+export unsafe procedure releaseContext(cr: Pointer)
+    cairoDestroy(cr)
 
 { A reference of its own to the surface's cairo surface, for C code that keeps it after
   the `ref Surface` may be gone; `releaseHandle` gives it back. A panic for a page of a file,
@@ -792,6 +756,24 @@ export procedure endGroup(self: ref Surface, alpha: Real)
     cairoRestore(self.cr())
     cairoPatternDestroy(layer)
 
+{ Ends the layer that the last `beginGroup` began, as `endGroup` does, but uses it as a mask: what
+  the layer covers is painted in the color `rgb` with opacity `alpha`, whatever its own colors. }
+export procedure endGroupAsMask(self: ref Surface, rgb: Integer, alpha: Real)
+    requires self.groups > 0
+    let layer := cairoPopGroup(self.cr())
+    self.groups := self.groups - 1
+    cairoSave(self.cr())
+    cairoSetSourceRgba(
+        self.cr(),
+        Real((rgb shr 16) and 255) / 255.0,
+        Real((rgb shr 8) and 255) / 255.0,
+        Real(rgb and 255) / 255.0,
+        alpha,
+    )
+    cairoMask(self.cr(), layer)
+    cairoRestore(self.cr())
+    cairoPatternDestroy(layer)
+
 test "a filled rectangle has its color, and the rest the background"
     let s := surface(8, 6, scale: 1)
     s.paint($FFFFFF)
@@ -988,21 +970,6 @@ test "setDashes cuts a pattern longer than 64 lengths"
     assert solidWith(concat(zeros, [4.0, 4.0]))
     assert not solidWith(concat([4.0, 4.0], zeros))
 
-test "an SVG drawing is drawn fitted into its box, in one color if asked"
-    let dir := try Files::tempDirectory()
-    let file := dir.resolve("drawing.svg")
-    _ := Files::create(file).value().writeAll(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\"><rect x=\"0\" y=\"0\" width=\"5\" height=\"10\" fill=\"#000\"/></svg>",
-    )
-    let d := try loadDrawing(file)
-    let s := surface(20, 20, 1)
-    s.paint($FFFFFF)
-    s.drawDrawing(d, 0.0, 0.0, 20.0, 20.0, rgb: Some($FF0000))
-    assert s.pixel(4, y: 10) = $FF0000 and s.pixel(15, y: 10) = $FFFFFF
-    assert loadDrawing(path("/nonexistent.svg")) is Err(_)
-    _ := file.removeFile()
-    _ := dir.removeDirectory()
-
 { How often `part` is in the bytes of `file`. }
 function occurrences(file: Path, part: String): Integer
     let bytes := file.readBytes().value()
@@ -1072,10 +1039,6 @@ test "an SVG file has the elements that were drawn, and its size in points"
     let text := try file.readText()
     assert text.contains("width=\"20.5pt\" height=\"10pt\""), text
     assert text.contains("<path fill-rule=") and text.contains("stroke=\"rgb(0%, 0%, 100%)\""), text
-    let s := surface(41, 20, scale: 1)
-    s.paint($FFFFFF)
-    s.drawDrawing(try loadDrawing(file), 0.0, y: 0.0, w: 41.0, h: 20.0)
-    assert s.pixel(4, y: 10) = $FF0000 and s.pixel(16, y: 10) = $0000FF and s.pixel(30, y: 10) = $FFFFFF
 
 test "a file that can't be written, and a size that is none, are an Err"
     let missing := path("/nonexistent-directory/x")
@@ -1112,7 +1075,7 @@ procedure drawnAndLeft(file: Path): Err[String]
     pdf.circle(5.0, y: 5.0, r: 2.0)
     pdf.fill()
 
-test "a page takes what a picture takes: a sprite, a group, tiles, a drawing; and is drawn itself"
+test "a page takes what a picture takes: a sprite, a group, tiles; and is drawn itself"
     let dir := try tempDirectory()
     defer _ := dir.removeTree()
     let file := dir.resolve("all.pdf")
@@ -1132,15 +1095,20 @@ test "a page takes what a picture takes: a sprite, a group, tiles, a drawing; an
     pdf.rectangle(0.0, y: 0.0, w: 10.0, h: 10.0)
     pdf.fill()
     pdf.endGroup(1.0)
-    let svg := dir.resolve("drawing.svg")
-    try svg.writeText(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\"/></svg>",
-    )
-    pdf.drawDrawing(try loadDrawing(svg), 10.0, y: 10.0, w: 10.0, h: 10.0, rgb: Some($0000FF))
     let s := surface(40, 40, scale: 1)
     s.paint($FFFFFF)
     s.drawSurface(pdf, x: 0.0, y: 0.0)
-    assert s.pixel(5, y: 5) = $FF0000 and s.pixel(15, y: 15) = $0000FF and s.pixel(31, y: 31) = $00FF00
+    assert s.pixel(5, y: 5) = $FF0000 and s.pixel(31, y: 31) = $00FF00
     assert s.pixel(35, y: 5) = $FFFFFF and s.pixel(22, y: 2) = $FFFFFF
     try pdf.finish()
     assert pagesOf(file) = 1
+
+test "a layer used as a mask is painted in one color"
+    let s := surface(4, 4, scale: 1)
+    s.paint($FFFFFF)
+    s.beginGroup()
+    s.setColor($00FF00)
+    s.rectangle(0.0, y: 0.0, w: 2.0, h: 4.0)
+    s.fill()
+    s.endGroupAsMask($FF0000, 1.0)
+    assert s.pixel(1, y: 1) = $FF0000 and s.pixel(3, y: 1) = $FFFFFF

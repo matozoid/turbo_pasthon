@@ -61,6 +61,8 @@ The compiler names every place, as no old form means something else now.
 | `Zlib` | `r.read(count)` of a `GzReader`: a list | `r.read(var into, max: count)`: the number of bytes, 0 at the end. So `copy` takes one |
 | `LibArchive` | `mtime` in seconds, as an `Integer` | an `Instant` |
 | `Display` | `n.formatDuration()` of seconds, negative for unknown | `d.formatDuration()` of a `Duration`. For an unknown time the program writes its own text |
+| `Cairo` | `loadDrawing`, `drawDrawing`, `Drawing` with `uses Cairo` | the same names, with `uses Rsvg` too (#551) |
+| `Rsvg` | `s.drawDrawing(...)` gives nothing, and hides an error | an `Err[String]` (#551): `try s.drawDrawing(...)`, or `_ := s.drawDrawing(...)` to go on without the drawing |
 | `Gtk` | -1 for none in `selected`, `selectedRow`, `selectRow` and `ask` | `None`, and `Some(i)` |
 
 ## What does something else (#535)

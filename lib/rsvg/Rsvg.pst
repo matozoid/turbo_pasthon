@@ -1,0 +1,150 @@
+unit Rsvg
+
+{ SVG files drawn with librsvg, GNOME's SVG renderer (`librsvg-2.so.2`), on a `Surface` of `Cairo`:
+
+      let icon := try loadDrawing(path("icon.svg"))
+      try s.drawDrawing(icon, x: 0.0, y: 0.0, w: 24.0, h: 24.0)
+
+  On Linux only. Threads: any job can draw, as each `Drawing` stays in the thread that made it. }
+
+uses C, Files, Paths, Strings, Cairo, Glib, GObject
+
+external "librsvg-2.so.2"
+    type
+        Rectangle = record
+            x: Real
+            y: Real
+            width: Real
+            height: Real
+    { A handle on the SVG file at `path` (a GObject, to unref), or null and an `error`. }
+    symbol("rsvg_handle_new_from_file")
+    function rsvgHandleNewFromFile(path: CString, error: Ptr[Pointer]): Pointer
+    { Draws the document fitted into `viewport` on the cairo context `cr`. }
+    symbol("rsvg_handle_render_document") function rsvgHandleRenderDocument(
+        handle,
+        cr: Pointer,
+        viewport: Ptr[Rectangle],
+        error: Ptr[Pointer],
+    ): CInt
+
+type
+    { An SVG file, read once and drawn at any size. }
+    export Drawing = resource record
+        handle: Pointer
+
+{ The SVG drawing in a file. }
+export unsafe function loadDrawing(path: Path): Result[ref Drawing, String]
+    var error := NullPointer
+    let h := rsvgHandleNewFromFile(path.toString().toCString(), addr(var error))
+    if isNull(h) then
+        return Err("can't read the drawing in {path}: {errorMessage(error, otherwise: "librsvg gave no reason")}")
+    return Ok(new(Drawing(handle: h)))
+
+{ Frees the drawing, when the last reference to it goes. }
+procedure destroy(var self: Drawing)
+    gObjectUnref(self.handle)
+
+{ Draws `d` fitted into the box at `x`, `y` of `w` by `h`; with `rgb` in that color
+  alone, as a mask: what the drawing covers is painted in it. A box without a size draws nothing.
+  An `Err` if librsvg can't draw it; a part of it may be drawn then. }
+export unsafe procedure drawDrawing(
+    self: ref Surface,
+    d: ref Drawing,
+    x,
+    y,
+    w,
+    h: Real,
+    rgb: Option[Integer] := None,
+    alpha: Real := 1.0,
+): Err[String]
+    if w <= 0.0 or h <= 0.0 then
+        return
+    var viewport := Rectangle(x: x, y: y, width: w, height: h)
+    var error := NullPointer
+    self.save()
+    { nothing of the drawing outside its box }
+    self.rectangle(x, y: y, w: w, h: h)
+    self.clip()
+    self.beginGroup()
+    { of its own, as librsvg leaves a `cairo_save` in it when it fails }
+    let cr := self.layerContext()
+    let drawn := rsvgHandleRenderDocument(
+        d.handle,
+        cr,
+        viewport: addr(var viewport),
+        error: addr(var error),
+    )
+    releaseContext(cr)
+    if rgb is Some(color) then self.endGroupAsMask(color, alpha) else self.endGroup(1.0)
+    self.restore()
+    if drawn = 0 then
+        return Err("can't draw the drawing: {errorMessage(error, otherwise: "librsvg gave no reason")}")
+
+test "a drawing is drawn fitted into its box, in one color if asked"
+    let dir := try tempDirectory()
+    defer _ := dir.removeTree()
+    let file := dir.resolve("drawing.svg")
+    try file.writeText(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\"><rect x=\"0\" y=\"0\" width=\"5\" height=\"10\" fill=\"#00f\"/></svg>",
+    )
+    let d := try loadDrawing(file)
+    let s := surface(20, 20, scale: 1)
+    s.paint($FFFFFF)
+    try s.drawDrawing(d, 0.0, y: 0.0, w: 20.0, h: 20.0)
+    assert s.pixel(4, y: 10) = $0000FF and s.pixel(15, y: 10) = $FFFFFF
+    try s.drawDrawing(d, 0.0, y: 0.0, w: 20.0, h: 20.0, rgb: Some($FF0000))
+    assert s.pixel(4, y: 10) = $FF0000 and s.pixel(15, y: 10) = $FFFFFF
+    { it is moved and scaled as all drawing is, and stays in the clip }
+    s.paint($FFFFFF)
+    s.save()
+    s.rectangle(10.0, y: 0.0, w: 10.0, h: 5.0)
+    s.clip()
+    s.translate(10.0, y: 0.0)
+    s.scale(0.5, y: 0.5)
+    try s.drawDrawing(d, 0.0, y: 0.0, w: 20.0, h: 20.0)
+    s.restore()
+    assert s.pixel(12, y: 2) = $0000FF and s.pixel(17, y: 2) = $FFFFFF
+    assert s.pixel(2, y: 2) = $FFFFFF and s.pixel(12, y: 7) = $FFFFFF
+    assert loadDrawing(path("/nonexistent.svg")) is Err(_)
+
+test "a drawing that librsvg can't draw is an Err, and the surface can still be used"
+    let dir := try tempDirectory()
+    defer _ := dir.removeTree()
+    let file := dir.resolve("drawing.svg")
+    { each group shows the one before it ten times: more elements than librsvg allows }
+    let groups := for i := 1 to 7 do "<g id=\"g{i}\">{["<use href=\"#g{i - 1}\"/>"].repeated(count: 10).join("")}</g>"
+    try file.writeText(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><defs><g id=\"g0\"/>{groups.join("")}</defs><use href=\"#g7\"/></svg>",
+    )
+    let d := try loadDrawing(file)
+    let s := surface(10, 10, scale: 1)
+    s.paint($FFFFFF)
+    assert s.drawDrawing(d, 0.0, y: 0.0, w: 5.0, h: 5.0, rgb: Some($FF0000)) is Err(_)
+    { the clip and the layer of the failed drawing are gone }
+    s.paint($00FF00)
+    assert s.pixel(2, y: 2) = $00FF00 and s.pixel(8, y: 8) = $00FF00
+
+test "an SVG file of Cairo is read back, and a drawing goes on a page of a PDF"
+    let dir := try tempDirectory()
+    defer _ := dir.removeTree()
+    let file := dir.resolve("made.svg")
+    let svg := try createSvg(file, 20.5, 10.0)
+    svg.setColor($FF0000)
+    svg.rectangle(0.0, y: 0.0, w: 5.0, h: 10.0)
+    svg.fill()
+    svg.setColor($0000FF)
+    svg.moveTo(8.0, y: 0.0)
+    svg.lineTo(8.0, y: 10.0)
+    svg.stroke()
+    try svg.finish()
+    let d := try loadDrawing(file)
+    let s := surface(41, 20, scale: 1)
+    s.paint($FFFFFF)
+    try s.drawDrawing(d, 0.0, y: 0.0, w: 41.0, h: 20.0)
+    assert s.pixel(4, y: 10) = $FF0000 and s.pixel(16, y: 10) = $0000FF and s.pixel(30, y: 10) = $FFFFFF
+    let pdf := try createPdf(dir.resolve("page.pdf"), 41.0, 20.0)
+    try pdf.drawDrawing(d, 0.0, y: 0.0, w: 41.0, h: 20.0, rgb: Some($00FF00))
+    let shown := surface(41, 20, scale: 1)
+    shown.drawSurface(pdf, x: 0.0, y: 0.0)
+    assert shown.pixel(4, y: 10) = $00FF00
+    try pdf.finish()
