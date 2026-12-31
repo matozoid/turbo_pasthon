@@ -2455,6 +2455,8 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
   Why not as decided at first: `Options` has a `compare`, so `=` of every `Option` would have gone by it. A union with its own `=` keeps each value in a block of its own (`isBoxed` in `Layout.pst`), so that an `Option[String]`, which costs nothing, would need memory for each `Some`.
   Of the 27 types of std and the examples with a `compare`, only `Decimal` needed an `equals` (`1.5 = 1.50`). The others compare all their fields.
 - **"Do this three times"** is #549.
+- **3: done 2026-12-31.** One meaning, in §5.1: what `fixedOf` works out. Array sizes, enum fields and directives had it; `case` labels took names and literals only, and also a constant that calls a routine, which is `E0605` now. No program in `~/dev` has one.
+  A label takes no conversion, as `Byte(Size):` reads as a variant; a number in a type takes none either, `Array[T, Integer(B)]`, as before; and over an enum a label is a member's name, not a constant that holds a member.
 - **5: done 2026-12-31.** `try` of a `Result` in the main code: its `defer`s and hooks run, the text goes to standard error, status 1. A `try` of an `Option` stays an error there, as a `None` has no text (a choice by Claude). Five examples write their name before the error, so they keep their form.
 - **10: done 2026-12-31.** `c[k]` is a place where there are an `elementAt` and a `setElementAt` with the same keys (`putElementsBack` in `Typecheck.pst`, `takeElements` in `Lower.pst`). It reads, changes and puts back. **The cost:** the element is copied for each change, as the container has it meanwhile; a `Map` does it in place.
 - **7: done 2026-12-31.** A union has all operator routines, as a record. An enum has none. The unit `Json` has no `elementAt` yet: what `j["a"]` gives without an `"a"` is a choice of its own.
@@ -2471,7 +2473,8 @@ Build nothing before the user has chosen. It began with `r[1]` on a `ref List`, 
 proposal: "I'm worried that your "assigning" example invites accidental mistakes".
 
 **Built 2026-12-31**, for v0.24. The checker notes where a `ref` is looked through, and `SeeThrough` writes a `deref` there before code is made, so the code generator is the same. Tried besides the table: resource records with `elementAt`, `Weak`, `calm`, and type parameters. Compile time is the same.
-`sameRef(a, b)` is in System; it gets `anyOrder` with #543, point 4. `W0803` said to change the parameter itself where that is an error now, and also where a label with `var` looks at the copy, which was wrong already: both are repaired. Open: a trial on an AI that doesn't know it (rule 4 of `docs/language-changes.md`).
+`sameRef(a, b)` is in System; it gets `anyOrder` with #543, point 4. `W0803` said to change the parameter itself where that is an error now, and also where a label with `var` looks at the copy, which was wrong already: both are repaired. Tried on an AI (Sonnet) that had only the guide: five programs with shared values, no mistake with `ref`. It showed that the guide never said what `new` does and named a `swap` that doesn't exist, that `c := 5` first said to declare `c` with `var`, and that `None` for a `ref Option` didn't
+name `new(None)`: all repaired.
 
 **What was wrong** (§4.9, §6.6). Only what follows a dot looks through a `ref`: `r.length()`, `p.n` and `p.show()` work. `r[1]`, `for x in r`, `20 in r`, `i + 1`, `"{i}"`, `o is Some(n)`, `case o of` and `show(p)` are errors. All tried on v0.23.1.
 

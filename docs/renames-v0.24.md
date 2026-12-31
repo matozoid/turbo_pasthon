@@ -33,6 +33,8 @@ directory. A program on an older release first goes to v0.23 (docs/renames-v0.23
 - **`=` and `<>` between two `ref`s are `E0305`** (#544): write `sameRef(a, b)` for the same one, or `deref(a) = deref(b)` for equal values. Records, lists and `Option`s that hold `ref`s, and `r in refs`, compare as before.
 - **Assigning to a parameter that is a `ref` is `E0340`** (#544), as the caller never saw it. Write `deref(p) := ...` to change the shared value, or `var at := p` for a variable of the routine.
 - New: an index, `for`, `in`, `is` and `case` go through a `ref`, as the dot does (#544): `r[1]`, `for x in r`, `r is Some(x)`. `deref(r)[1]` stays right.
+- **A constant that calls a routine is no `case` label** (#543), `E0605`: its value isn't known when the program is compiled. Use `if`.
+- New: a `case` label can be computed, `Size + 1:` (#543). Two labels with the same value are now `E0601` for named constants too.
 - New: a field that all variants of a union have can be read and changed on the union, `task.name` (#543). A `case` whose arms all give the same field can go.
 - New: a union can have all the operator routines that a record can, such as `plus` and `elementAt` (#543).
 - New: `try` of a `Result` in the main code of a program ends it with the text of the error and exit status 1 (#543). A `run` procedure whose error is written as it is can go.

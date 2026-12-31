@@ -190,7 +190,7 @@ function repair(self: TC, e: Expr, have, want: Type, flex: Type): Pair[String, L
     if self.env.isSysType(want, "Result") and not self.env.isSysType(have, "Done") and self.assignable(have, want.argsOf()[0]) then
         return Pair(first: "; what went well is given as 'Ok(...)'", second: [])
     if have is RefT(r) and self.assignable(r, want) then return Pair(first: self.behindRefs([e]), second: [])
-    if want is RefT(r) and have = r then
+    if want is RefT(r) and self.assignable(have, r) then
         return Pair(first: "; 'new({self.text(span)})' gives a 'ref' to a value of its own", second: [])
     if self.env.isSysType(want, "Option") and e.unparen() is Call(c) and c.args.length() = 1 then  { `Some(p)` }
         return Pair(first: self.behindRefs([c.args[0].value]), second: [])
@@ -1139,11 +1139,16 @@ function stmt(self: ref TC, s: Stmt): Boolean
             else
                 self.putElementsBack(a.target)
                 let why := self.immutable(a.target)
-                if why <> "" then
-                    self.fail(a.target.exprSpan(), "E0340", "can't assign to {why}")
-                else
+                if why = "" then
                     self.paramChange(a.target)
                 let given := self.value(a.value, t)
+                { `c := 5` for a `ref Integer` is meant for what is behind it, which can change: the error below says so. }
+                let isBehind := (
+                    if t is RefT(r) then not self.assignable(given, t) and self.assignable(given, r)
+                    else false
+                )
+                if why <> "" and not isBehind then
+                    self.fail(a.target.exprSpan(), "E0340", "can't assign to {why}")
                 if not self.assignable(given, t) then
                     var advice := ""
                     if t is RefT(r) and self.assignable(given, r) then
@@ -2228,7 +2233,11 @@ procedure variantLabel(self: ref TC, var info: CaseInfo, label: VariantLabel)
             vt := self.env.wayTypes(info.ty, way).last().value()
             at := way[0]
     else if info.kind <> "error" then
-        self.fail(label.span, "E0603", "'{name}(...)' needs a union to match, not {info.ty.show()}")
+        self.fail(
+            label.span,
+            "E0603",
+            "'{name}(...)' needs a union to match, not {info.ty.show()}{if info.ty.isInteger() or info.ty = charT() then "; a converted value gets a name in 'const' first, as 'Name(...)' in a label is a variant" else ""}",
+        )
     let ht := self.heldType(vt)
     if label.inner.length() = 0 then
         self.setType(self.symAt(label.binding.span), ht)
@@ -2370,45 +2379,29 @@ function constLabel(self: ref TC, info: CaseInfo, e: Expr): LVal
             self.types[n.id] := t
             if info.kind <> "error" and not self.fits(t, info.ty) then
                 self.mismatch(n.span, t, info.ty)
-            case sym.symConstInt() of
-                Some(v):
-                    return LVal(kind: 1, i: v, s: "")
-                None:
-                    return noVal()
+            return self.labelValue(info, e)
     if info.kind = "error" then
         _ := self.value(e, noType())
         return noVal()
-    _ := self.check(e, info.ty)
-    case e of
-        BoolLit(b):
-            if b.value then return LVal(kind: 2, i: 1, s: "")
-            return LVal(kind: 2, i: 0, s: "")
-        CharLit(c):
-            return LVal(kind: 1, i: Integer(c.value), s: "")
-        StringLit(s):
-            return LVal(kind: 3, i: 0, s: s.value)
-        Name(_):
-            return noVal()
-        FieldAccess(x):
-            if self.env.enumField(self.file, x.name.span) is Some(_) then  { `Status.Error.code` }
-                let v := self.env.fixedOf(e, self.file)
-                case v.kind of
-                    "int", "char": return LVal(kind: 1, i: v.i, s: "")
-                    "bool": return LVal(kind: 2, i: v.i, s: "")
-                    "string": return LVal(kind: 3, i: 0, s: v.s)
-                    "":
-                        self.fail(
-                            e.exprSpan(),
-                            "E0605",
-                            "case labels must be constants; '{self.text(e.exprSpan())}' isn't known when the program is compiled",
-                        )
-                    else: pass
-            return noVal()
-        else:
-            let v := e.literalValue()
-            if v.kind = 1 then return LVal(kind: 1, i: v.litInt(), s: "")
-            self.fail(e.exprSpan(), "E0605", "case labels must be constants")
-            return noVal()
+    if self.check(e, info.ty).hasError() then return noVal()
+    return self.labelValue(info, e)
+
+{ The value of the label `e`, whose type is checked, which is known when the program is compiled (SPEC §5.1). }
+function labelValue(self: ref TC, info: CaseInfo, e: Expr): LVal
+    let v := self.env.fixedOf(e, self.file, want: info.ty.numberName())
+    case v.kind of
+        "int", "char": return LVal(kind: 1, i: v.i, s: "")
+        "bool": return LVal(kind: 2, i: v.i, s: "")
+        "string": return LVal(kind: 3, i: 0, s: v.s)
+        "":
+            if not v.told then
+                let why := (
+                    if v.code = "E0300" then "has no value: {v.why}"
+                    else "isn't known when the program is compiled"
+                )
+                self.fail(e.exprSpan(), "E0605", "case labels must be constants; '{self.text(e.exprSpan())}' {why}")
+        else: pass
+    return noVal()
 
 { ----------------------------------------------------------------- expressions }
 

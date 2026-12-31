@@ -303,7 +303,7 @@ Not a `let` for each step only to make lines short.
 - What a call is about stands before a dot: `xs.add(3)`, `line.trim()`, `file.readAll()`,
   `words.join(separator: ", ")`. Without a dot are routines that have no single object
   (SPEC §2.5): what makes something (`open(path("a"))`, `deque()`), what
-  takes equals (`max(a, b)`, `swap(var a, var b)`), printing (`writeln(x)`), mathematics
+  takes equals (`max(a, b)`, `sameRef(a, b)`), printing (`writeln(x)`), mathematics
   (`sqrt(x)`, `abs(n)`, `inc(var n)`) and C. The declaration says which it is: a first
   parameter named `self` is called with the dot. The other way round is `E0516`, with a
   fix.
@@ -337,7 +337,8 @@ Not a `let` for each step only to make lines short.
   `case r of`. Do you need the whole value, to compute, compare, write, pass, store or replace it? Then `deref(r)`:
   `deref(count) := deref(count) + 1`, `show(deref(r))`, `sort(var deref(r))`. A `ref` parameter can't be assigned.
 - Is a value to be seen by more than one place when it changes, as a node of a graph or the state
-  of a window? Then it is a `ref T`. Else it is a `T`: a `ref` doesn't make a call faster, as a
+  of a window? Then it is a `ref T`, made by `new(value)`: `let count := new(0)`, `let names: ref List[String] := new([])`. `let b := a` and
+  passing it give the same one to more places; no value is copied. Else it is a `T`: a `ref` doesn't make a call faster, as a
   record isn't copied for one. Are two `ref`s the same one? `sameRef(a, b)`. Are their values equal? `deref(a) = deref(b)`.
 - Do two things refer to each other, as a parent and its kids? Then neither ever goes: a leak, whose
   report names the field that closes the circle. Let the one that doesn't own the other hold a

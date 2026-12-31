@@ -1082,7 +1082,7 @@ The fields of an enum:
 - A field is read on a member: `m.code`. `Status.code` names no member (`E0100`). It can't be
   assigned (`E0340`) or passed as `var` (`E0341`).
 - `Status.Error.code` can be the value of a constant. If it is known when the program is compiled, it
-  can also be a `case` label (`E0605`) and the argument of a directive (`E0817`).
+  can also be used where such a value has to be (§5.1).
 - An enum that has a field meets a trait that requires it (§4.10), where the field is visible,
   as a record does.
 - A member is still its place and nothing else. `Integer(m)`, `Status(n)`, `<`, `=`, `for`,
@@ -2317,7 +2317,7 @@ var turn: Matrix[Real, 3, 3] := Matrix(cells: filled(0.0))      { nine cells }
 
 A constant argument, the number that is given for a constant parameter:
 
-- It is an integer literal, a constant (§5.2) whose value is known when the program is compiled, a
+- It is an integer literal, a constant whose value is known when the program is compiled (§5.1), a
   constant parameter, or `+`, `-`, `*`, `div`, `mod`, `and`, `or`, `xor`, `not`, `shl` or `shr` on
   those: `Array[T, Rows * Cols]`, `Array[Byte, 2 * Side]`. Anything else is `E0324`, as are a number
   that has no value (`4 div 0`, or beyond an `Integer`) and one that doesn't fit the type of its
@@ -2613,6 +2613,11 @@ argument. So it is for a value that isn't of that type by itself: a number of an
 list of them, a `Set`, an empty `Map`, a `BitSet` with its ranges, and a variant where the
 constant is of its union (§4.7). A value of another type is `E0300`.
 
+**Known when the program is compiled** is the value of a literal, an enum member, a constant whose own value is known so, a field
+of a member that is (§4.3), operators and conversions (`Byte(Size)`) on these, and a text with such whole numbers, Booleans, characters and texts in its
+placeholders (`"{Name}-{Size}"`). A call of a routine isn't, also if it could be
+worked out. This is what a `case` label (§7.6), the argument of a directive (§5.3) and a number in a type (§4.12) have to be.
+
 **Data that is loaded once.** As the value can call a routine, a constant can hold what the program reads
 when it runs. It is loaded at its first use, once, and every routine and every worker reads that one value:
 
@@ -2650,8 +2655,8 @@ relative to the file of the unit.
 
 When the value is made:
 
-- A literal, a name and arithmetic on those are known when the program is compiled. Anything
-  else (a call, a list, map or record, text with placeholders) is made when the constant is
+- What is known when the program is compiled needs no making. Anything
+  else (a call, a list, map or record, text with other placeholders) is made when the constant is
   first used, and kept. So a table costs its construction once, however many routines use it,
   and a function in the value runs at most once. If a panic ends it, and `calm` catches that, the next use makes it again.
 - With several threads (§11.2), the first one that uses a constant makes it, for all of them;
@@ -2785,8 +2790,7 @@ Using one:
 
 - It is `name`, `name(args)` or `Unit::name(args)`. The arguments are written as in a call:
   first those by position, then those by name, and one with a default can be left out.
-- An argument is known when the program is compiled: a literal, an enum member, a constant
-  whose value is one of these or arithmetic on them, or a list of these (`E0817`).
+- An argument is known when the program is compiled (§5.1), or a list of such values (`E0817`).
 - `E0826`: arguments that don't fit the parameters. `E0827`: a directive twice on one
   declaration. `E0816`: one on a declaration of a kind that it isn't for.
 - `@get("/x")` and `[Get("/x")]`, as other languages write it, are `E0814`, with a fix to
@@ -3690,8 +3694,8 @@ Which type a label belongs to:
   `Tree`'s isn't in `uses`.
 - Only a name that no variant has is looked up as other names are (§3.5), for an alias of a
   variant.
-- Over any other value a name is always looked up as other names are. It has to be that of a constant
-  (`E0605`), and a type parameter of its name hides that.
+- Over any other value a label is known when the program is compiled (§5.1): `Size:`, `Size + 1:`, `First..First + 9:`. Anything
+  else is `E0605`. A conversion gets a name in a `const` first, as `Byte(Size):` would be the variant `Byte` (`E0603`). A name in it is looked up as other names are, and a type parameter of that name hides a constant.
 - A union's label may name the variant's unit, also the unit it stands in: `Xml::Node(n):`,
   `Xml::Nothing:`.
 - A union with two variants of one name, `Trees::Node | Shapes::Node`, needs the unit: there
@@ -8113,7 +8117,7 @@ CODE` gives the same line.
 | `E0602` | a `case` that doesn't cover every value: an arm or the `else` is missing (§7.6) |
 | `E0603` | a `case` label, or a variant after `is`, that the type of the value doesn't have, or has in two unions on the way down (§7.6, §9.1) |
 | `E0604` | an enum member written `Color.Red` where the enum is known, as a `case` label or in a `BitSet` (§4.3); fix: `Red` |
-| `E0605` | a `case` label that isn't a constant (§7.6) |
+| `E0605` | a `case` label that isn't known when the program is compiled (§7.6) |
 | `E0606` | a range as a `case` label whose low end is above its high end (§7.6) |
 | `E0607` | a `case` label that names its value, in an arm with other labels (§7.6) |
 | `E0608` | `=` or `<>` with a variant without fields, `o = None` (§9.1); fix: `o is None` |
