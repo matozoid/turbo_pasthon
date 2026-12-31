@@ -788,6 +788,13 @@ real thread, as in Java. What tasks share nothing makes simpler: no task sees an
 waits, so nothing that the compiler assumes about a routine's boxes changes. If each task stays on
 the thread where it began, the heap can be the thread's.
 
+2026-12-31, from pasthon_petstore, with the user's yes: the HTTP server that is designed there (`docs/http-design.md` in that project) is a reason to do this. It doesn't wait
+for it. With few workers a slow client keeps one busy, so a large upload goes to a file first. With light tasks a stream could be the default, and server-sent events
+and streams both ways would no longer take a worker each. Two points for the design:
+
+- **Database connections:** each worker of that server keeps one of its own. Thousands of tasks can't, so they need a pool to borrow from.
+- **Calls of C:** a query through libpq waits inside C, so it holds the real thread, unless libpq's calls that don't wait are used.
+
 ### #357 `Sources` out of programs, once workers are proven
 
 library · design · requested 2026-12-19, by the user, from #355; after #355
@@ -2188,9 +2195,10 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
 - **17: the other way round.** The user asked why `inc` works on a `Boolean`: only as 2913e846 put it in the list of `Ordinal`, without a reason. **Done 2026-12-30**: a `Boolean` is no longer `Ordinal`, so `inc`, `dec` and a `BitSet` of it are errors, as `<` and
   `for b := false to true` were. `Integer(b)`, `case`, and a `Boolean` in a `Map` or `Set` stay. No program in `~/dev` used it.
 - **4: `a, b: T` is the same as `a: T, b: T`**, so a call names the second. A directive says of parameters that they can be given in any order, as those of `max`, and then no names are needed. Decided 2026-12-30: `function max[T: Ordered](anyOrder a, b: T): T`.
-  `between`, `compare` and the like do not get the dot form: the user said no.
+  `between`, `compare` and the like do not get the dot form: the user said no (for `compare` changed later, below).
   **`concat` has it, 2026-12-31**, decided by the user: `a.concat(b)`. It had none before because the user took it that `concat` takes any number of lists; it takes two. The name stays: Free Pascal, Delphi, Scala, C#, JavaScript, Go and Java's streams have it (`appended`, proposed by Claude, adds one item in Scala).
   Of the 132 calls in our code 22 put the result back in the same list, and are `append` now.
+  **`compare` has it too, 2026-12-31**, decided by the user on Claude's advice: `a.compare(b)`, declared `compare(self: R, other: R)`. Before that the user had agreed to `compare(x, with: y)`, but inside a `compare` of one's own that gives `compare(a.amount, with: with.amount)`.
   **Done 2026-12-31**, after the user confirmed the decision with the numbers below. `anyOrder` is a directive of `System` on parameters that are declared together, and `E0816` on one alone. In std and our own code the routines that mean the same in any order have it: `min`, `max`, `sameRef`, `gcd`, `hypot`, `equals`, the union and
   intersection of sets, `overlaps`, `overlap`, `abuts` and `gap`. The fix names the rest of the call too, as no argument without a name can follow one; before, it gave a new error there. A call of a C routine with `...` that gives more arguments needs no names, as those could not stand behind one.
   In our code some 3,200 calls got names. Most read well (`slice(1, stop: 3)`, `localDate(2026, month: 5, day: 27)`), and those of parameters called `a, b` don't: `compare(x, b: y)`. **Open**: a better name for the second of `compare`; `with` is proposed.

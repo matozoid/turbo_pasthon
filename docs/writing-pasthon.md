@@ -560,21 +560,21 @@ Not a `let` for each step only to make lines short.
   `destroy` can call those too. One that a top-level `let` holds goes at the end of the program.
 - `=` on records compares every field. When that's wrong (a cache field, a circular
   buffer), give the record `function equals(a, b: R): Boolean` in its unit, plus
-  `procedure hash(var h: Hasher, r: R)`. For `<` and `sort` it has a `function compare(a, b: R): Order`,
+  `procedure hash(var h: Hasher, r: R)`. For `<` and `sort` it has a
+  `function compare(self: R, other: R): Order`,
   which gives the order alone and never changes `=`. `+ - * /`, unary `-`, `in`, `c[k]` and `c[k] := v`
   stand for routines `plus`, `minus`, `times`, `divide`, `negate`, `contains`, `elementAt`
   and `setElementAt`, for a record or a union, as `x + 1` for a `Formula = Integer | Sum`. No other operator
   can be given a meaning, and an enum has none.
   There is no keyword: don't write `operator` before one (`E0051`).
 - Is the order of a type that of something in it, as an `Account = distinct String` goes by its
-  text? Then its `compare` passes on: `return compare(a.value, b: b.value)`. `System` has `compare`
+  text? Then its `compare` passes on: `return self.value.compare(other.value)`. `System` has `compare`
   for numbers, `Char`, `String` and enums. By two things, the first decides unless it is equal:
-  `let byName := compare(a.name, b: b.name)`, then
-  `return if byName <> Order.Equal then byName else compare(a.age, b: b.age)`. Not
-  `if a < b then Order.Less else if ...`, which compares twice. Without an `equals` the `compare` is
-  `=` too, so that `=` and the order agree, as a `SortedMap` keeps one of two keys that compare
-  `Equal`: two people of one name and age are then equal whatever else they have. Should they
-  differ? Then compare by the rest too, last.
+  `let byName := self.name.compare(other.name)`, then
+  `return if byName <> Order.Equal then byName else self.age.compare(other.age)`. Not
+  `if a < b then Order.Less else if ...`, which compares twice. A `compare` never changes `=`, and a
+  `SortedMap` keeps one of two keys that compare `Equal`: of two people of one name and age it keeps
+  one, whatever else they have. Should it keep both? Then compare by the rest too, last.
 - Are values that may be missing sorted, as tasks by an `Option` of a date? `None` comes first:
   `tasks.sort(key: t => t.due)`. Should they come last? Then write the comparison,
   `tasks.sort(less: sooner)`, with a `sooner(a, b: Task): Boolean`.
@@ -666,7 +666,7 @@ Not a `let` for each step only to make lines short.
 - `"{x}"` writes a union by the `toString` of its variants, and `=` and a key of a `Map` go by the
   variants, so an error union needs a `toString` for each error and none of its own. Should it
   show as something else? Then declare that beside the union. An order it only has with a `compare`
-  of its own: `function compare(a, b: Shape): Order`.
+  of its own: `function compare(self: Shape, other: Shape): Order`.
 - Calls that fail with different errors go together with `try` in a function whose error is
   a union of them: with `LoadError = NotFound | Broken`, a function that gives
   `Result[T, LoadError]` can `try` both. Declare the union; `try` converts to it.

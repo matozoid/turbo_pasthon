@@ -1201,7 +1201,7 @@ let total := price + shipping            { plus(price, shipping) }
 | Operator | Stands for | Declared as |
 |---|---|---|
 | `a = b`, `a <> b` | `equals(a, b)`, or else that of the fields | `function equals(a, b: R): Boolean` |
-| `a < b`, `a <= b`, `a > b`, `a >= b` | `compare(a, b)` against `Order.Equal` | `function compare(a, b: R): Order` |
+| `a < b`, `a <= b`, `a > b`, `a >= b` | `a.compare(b)` against `Order.Equal` | `function compare(self: R, other: R): Order` |
 | `a + b`, `a - b`, `a * b`, `a / b` | `plus(a, b)`, `minus(a, b)`, `times(a, b)`, `divide(a, b)` | `function plus(a: A, b: B): C`, with `A` or `B` an `R` |
 | `-a` | `negate(a)` | `function negate(a: R): T` |
 | `x in c` | `c.contains(x)` | `function contains(self: R, x: T): Boolean` |
@@ -1274,15 +1274,15 @@ Operator routines:
   compiler provides (§3.6). So a number meets a trait that asks for an operator (§4.10), and `plus`
   is a function value.
 - `=`, `<` and the others on numbers, `Char`, `String` and enums are the compiler's. `System` has a
-  `compare(a, b)` of them too, which gives their `Order`, so the `compare` of a record passes on to
+  `compare` of them too, `a.compare(b)`, which gives their `Order`, so the `compare` of a record passes on to
   that of what it holds:
   ```pascal
-  function compare(a, b: Account): Order          { Account = distinct String }
-      return compare(a.value, b: b.value)
+  function compare(self: Account, other: Account): Order    { Account = distinct String }
+      return self.value.compare(other.value)
 
-  function compare(a, b: Money): Order            { the commodity first, then the amount }
-      let byCommodity := compare(a.commodity, b: b.commodity)
-      return if byCommodity <> Order.Equal then byCommodity else compare(a.amount, b: b.amount)
+  function compare(self: Money, other: Money): Order        { the commodity first, then the amount }
+      let byCommodity := self.commodity.compare(other.commodity)
+      return if byCommodity <> Order.Equal then byCommodity else self.amount.compare(other.amount)
   ```
   A `Boolean` has no order, so no `compare`. A `Real` that is no number (NaN) is `Greater`
   than any other, and any other than it.
@@ -1660,8 +1660,8 @@ that declares it:
 function toString(self: Shape): String
     return "a shape of {self.area()}"
 
-function compare(a, b: Shape): Order            { by size }
-    return compare(a.area(), b: b.area())
+function compare(self: Shape, other: Shape): Order            { by size }
+    return self.area().compare(other.area())
 ```
 
 Without an own `toString`, `=` or hash the union has those of its variants, and values of
