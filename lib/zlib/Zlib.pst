@@ -238,8 +238,8 @@ const
     { RFC 1951 §3.2.6: the fixed codes' lengths, and their decoding tables. }
     FixedLitLengths = fixedLitLengths()
     FixedDistLengths = fixedDistLengths()
-    FixedLit = fixedTable(FixedLitLengths, LitInfo, LitRoot)
-    FixedDist = fixedTable(FixedDistLengths, DistInfo, DistRoot)
+    FixedLit = fixedTable(FixedLitLengths, info: LitInfo, root: LitRoot)
+    FixedDist = fixedTable(FixedDistLengths, info: DistInfo, root: DistRoot)
     { For deflating: the index in `LengthBase` of each length 0 to 258, and the
       distance code of distances 1 to 256 (at `d - 1`) and of the larger ones (at
       `256 + (d - 1) shr 7`). }
@@ -264,22 +264,22 @@ function entry(value, extra, kind: Integer): Integer
     return value shl 16 or extra shl 12 or kind shl 8
 
 function litInfo(): List[Integer]
-    var info := for s := 0 to 255 do entry(s, 0, Literal)
-    info.add(entry(0, 0, EndOfBlock))
+    var info := for s := 0 to 255 do entry(s, extra: 0, kind: Literal)
+    info.add(entry(0, extra: 0, kind: EndOfBlock))
     for k := 0 to 28 do
-        info.add(entry(LengthBase[k], LengthExtra[k], Base))
-    info.add(entry(0, 0, Invalid))
-    info.add(entry(0, 0, Invalid))
+        info.add(entry(LengthBase[k], extra: LengthExtra[k], kind: Base))
+    info.add(entry(0, extra: 0, kind: Invalid))
+    info.add(entry(0, extra: 0, kind: Invalid))
     return info
 
 function distInfo(): List[Integer]
-    var info := for k := 0 to 29 do entry(DistBase[k], DistExtra[k], Base)
-    info.add(entry(0, 0, Invalid))
-    info.add(entry(0, 0, Invalid))
+    var info := for k := 0 to 29 do entry(DistBase[k], extra: DistExtra[k], kind: Base)
+    info.add(entry(0, extra: 0, kind: Invalid))
+    info.add(entry(0, extra: 0, kind: Invalid))
     return info
 
 function codeLengthInfo(): List[Integer]
-    let info := for s := 0 to 18 do entry(s, 0, Literal)
+    let info := for s := 0 to 18 do entry(s, extra: 0, kind: Literal)
     return info
 
 function fixedLitLengths(): List[Integer]
@@ -294,7 +294,7 @@ function fixedDistLengths(): List[Integer]
 
 function fixedTable(lengths, info: List[Integer], root: Integer): List[Integer]
     var table: List[Integer] := []
-    _ := table.buildTable(lengths, 0, lengths.length(), info: info, root: root)
+    _ := table.buildTable(lengths, 0, n: lengths.length(), info: info, root: root)
     return table
 
 function lengthCodes(): List[Integer]
@@ -363,7 +363,7 @@ function canonicalCodes(lengths: List[Integer], start, n: Integer): List[Integer
     for s := start to start + n - 1 do
         let len := lengths[s]
         if len > 0 then
-            codes.add(reversed(next[len], len))
+            codes.add(reversed(next[len], bits: len))
             inc(var next[len])
         else
             codes.add(0)
@@ -398,7 +398,7 @@ function buildTable(
     while self.length() < rootSize do
         self.add(0)
     for k := 0 to rootSize - 1 do
-        self[k] := entry(0, 0, Invalid) or root
+        self[k] := entry(0, extra: 0, kind: Invalid) or root
     var next: List[Integer] := [0]
     var code := 0
     counts[0] := 0
@@ -410,7 +410,7 @@ function buildTable(
         let len := lengths[s]
         if len = 0 then
             continue
-        let rev := reversed(next[len], len)
+        let rev := reversed(next[len], bits: len)
         inc(var next[len])
         let e := info[s - start] or len
         if len <= root then
@@ -422,13 +422,13 @@ function buildTable(
             let low := rev and (rootSize - 1)
             var link := self[low]
             if (link shr 8 and $F) <> Link then
-                link := entry(used, subBits, Link) or root
+                link := entry(used, extra: subBits, kind: Link) or root
                 self[low] := link
                 let size := 1 shl subBits
                 while self.length() < used + size do
                     self.add(0)
                 for k := used to used + size - 1 do
-                    self[k] := entry(0, 0, Invalid) or longest
+                    self[k] := entry(0, extra: 0, kind: Invalid) or longest
                 inc(var used, size)
             let sub := link shr 16
             var k := rev shr root
@@ -632,7 +632,7 @@ function readBlock(var self: Inflater): Step
                 return Step.NeedInput
             lengths[CodeLengthOrder[k]] := r.take(3)
         var table: List[Integer] := []
-        if not table.buildTable(lengths, 0, 19, info: CodeLengthInfo, root: 7) then
+        if not table.buildTable(lengths, 0, n: 19, info: CodeLengthInfo, root: 7) then
             return self.fail("invalid code lengths set")
         lengths := []
         let total := nlit + ndist
@@ -668,9 +668,9 @@ function readBlock(var self: Inflater): Step
                 lengths.add(value)
         if lengths[256] = 0 then
             return self.fail("invalid code -- missing end-of-block")
-        if not self.lit.buildTable(lengths, 0, nlit, info: LitInfo, root: LitRoot) then
+        if not self.lit.buildTable(lengths, 0, n: nlit, info: LitInfo, root: LitRoot) then
             return self.fail("invalid literal/lengths set")
-        if not self.dist.buildTable(lengths, nlit, ndist, info: DistInfo, root: DistRoot) then
+        if not self.dist.buildTable(lengths, nlit, n: ndist, info: DistInfo, root: DistRoot) then
             return self.fail("invalid distances set")
         self.fixed := false
         self.mode := Mode.Codes
@@ -1096,7 +1096,7 @@ procedure writeBlock(var self: Deflater, last: Boolean)
             self.writer.put(ncode - 4, n: 4)
             for j := 0 to ncode - 1 do
                 self.writer.put(clLengths[CodeLengthOrder[j]], n: 3)
-            let clCodes := canonicalCodes(clLengths, 0, 19)
+            let clCodes := canonicalCodes(clLengths, 0, n: 19)
             for item in items do
                 let s := item and $FF
                 self.writer.put(clCodes[s], n: clLengths[s])
@@ -1115,8 +1115,8 @@ procedure writeBlock(var self: Deflater, last: Boolean)
 procedure writeSymbols(var self: Deflater, lit, dist: List[Integer])
     { All of `lit`: the fixed code has lengths for 288 symbols (RFC 1951 §3.2.6), and the two
       that are never written still take their codes, before those of the bytes from 144 on. }
-    let litCodes := canonicalCodes(lit, 0, lit.length())
-    let distCodes := canonicalCodes(dist, 0, 30)
+    let litCodes := canonicalCodes(lit, 0, n: lit.length())
+    let distCodes := canonicalCodes(dist, 0, n: 30)
     let symbols := self.symbols
     var w := self.writer
     self.writer := BitWriter(out: [], bits: 0, count: 0)
@@ -1239,7 +1239,16 @@ procedure gather(var self: Deflater, final: Boolean)
             if most >= MinMatch then
                 let c := head.filePosition(var prev, data: data, p: pos - base, at: pos)
                 if c >= 0 and pos - c <= WindowSize then
-                    len := self.longest(prev, data, pos - base, pos, c, MinMatch - 1, most, start: var start)
+                    len := self.longest(
+                        prev,
+                        data,
+                        pos - base,
+                        at: pos,
+                        c: c,
+                        best: MinMatch - 1,
+                        most: most,
+                        start: var start,
+                    )
                     if len = MinMatch and pos - start > TooFar then
                         len := 0
             if len >= MinMatch then
@@ -1274,10 +1283,10 @@ procedure gather(var self: Deflater, final: Boolean)
                     prev,
                     data,
                     pos - base,
-                    pos,
-                    c,
-                    max(prevLength, MinMatch - 1),
-                    most,
+                    at: pos,
+                    c: c,
+                    best: max(prevLength, MinMatch - 1),
+                    most: most,
                     start: var start,
                 )
                 if len = MinMatch and pos - start > TooFar then
@@ -1779,8 +1788,8 @@ test "invalid, truncated and trailing data are errors"
     let packed := sample(5000).compress()
     assert textBytes("not compressed").decompress() is Err(_)
     assert packed.slice(0, stop: packed.length() - 3).decompress() = Err("the compressed data ends early")
-    let trailing := concat(packed, textBytes("abc")).decompress(Format.Zlib)
-    assert concat(packed, textBytes("abc")).decompress() is Err(_)
+    let trailing := concat(packed, b: textBytes("abc")).decompress(Format.Zlib)
+    assert concat(packed, b: textBytes("abc")).decompress() is Err(_)
     assert trailing = Err("there is data after the end of the compressed data")
     assert packed.decompress(Format.Gzip) is Err(_)
 
@@ -1803,16 +1812,16 @@ test "a stream compresses and decompresses in parts"
     var packed: List[Byte] := []
     var at := 0
     while at < data.length() do
-        packed := concat(packed, d.update(data.slice(at, stop: min(at + 7777, data.length()))))
+        packed := concat(packed, b: d.update(data.slice(at, stop: min(at + 7777, data.length()))))
         inc(var at, 7777)
-    packed := concat(packed, d.finish())
+    packed := concat(packed, b: d.finish())
     assert packed.decompress() = Ok(data)
     let i := inflater(Format.Gzip)
     var out: List[Byte] := []
     at := 0
     while at < packed.length() do
         let part := packed.slice(at, stop: min(at + 1000, packed.length()))
-        out := concat(out, i.update(part).value())
+        out := concat(out, b: i.update(part).value())
         inc(var at, 1000)
     assert i.ended() and i.produced() = data.length()
     assert i.finish() = Ok([])

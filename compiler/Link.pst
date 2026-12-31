@@ -172,7 +172,7 @@ unsafe function field(self: List[Byte], at, n: Integer): String
     let out := for i := at to at + n - 1 do self[i]
     var s := ofBytes(out)
     while s.byteLength() > 0 and s.endsWith(" ") do
-        s := s.slice(0, s.byteLength() - 1)
+        s := s.slice(0, stop: s.byteLength() - 1)
     return s
 
 function decimal(s: String): Integer
@@ -190,14 +190,14 @@ unsafe function readArchive(path: Path): Result[List[Obj], String]
     let bs := case f.readAllBytes() of
         Ok(b): b
         Err(e): return Err("can't read {path}: {e}")
-    if bs.length() < 8 or bs.field(0, 8) <> "!<arch>\n" then
+    if bs.length() < 8 or bs.field(0, n: 8) <> "!<arch>\n" then
         return Err("{path} isn't an archive")
     var out: List[Obj] := []
     var longNames := 0  { the offset of the long names member's data, if any }
     var pos := 8
     while pos + 60 <= bs.length() do
-        var name := bs.field(pos, 16)
-        let size := decimal(bs.field(pos + 48, 10))
+        var name := bs.field(pos, n: 16)
+        let size := decimal(bs.field(pos + 48, n: 10))
         let start := pos + 60
         if name = "//" then
             longNames := start
@@ -210,16 +210,16 @@ unsafe function readArchive(path: Path): Result[List[Obj], String]
                     j := j + 1
                 name := ofBytes(b)
             if name.endsWith("/") then
-                name := name.slice(0, name.byteLength() - 1)
+                name := name.slice(0, stop: name.byteLength() - 1)
             out.add(try readObject(bs, start, name: "{path}({name})"))
         pos := start + size + size mod 2
     return Ok(out)
 
 { The ELF relocatable object at `base` of `bs`. }
 unsafe function readObject(bs: List[Byte], base: Integer, name: String): Result[Obj, String]
-    if bs.num(base, 4) <> $464C457F or Integer(bs[base + 4]) <> 2 or Integer(bs[base + 5]) <> 1 then
+    if bs.num(base, n: 4) <> $464C457F or Integer(bs[base + 4]) <> 2 or Integer(bs[base + 5]) <> 1 then
         return Err("{name} isn't a 64-bit little-endian ELF object")
-    if bs.num(base + 16, 2) <> 1 or bs.num(base + 18, 2) <> $3E then
+    if bs.num(base + 16, n: 2) <> 1 or bs.num(base + 18, n: 2) <> $3E then
         return Err("{name} isn't an x86-64 relocatable object")
     let secs := sections(bs, base)
     return Ok(Obj(name: name, data: bs, base: base, secs: secs, syms: symbols(bs, base, secs: secs, table: ShtSymtab)))
@@ -228,7 +228,7 @@ unsafe function readObject(bs: List[Byte], base: Integer, name: String): Result[
 unsafe function sharedNames(name: String): Option[Set[String]]
     for d in Dirs do
         if open(path(d).resolve(name)) is Ok(f) and f.readAllBytes() is Ok(bs) then
-            if bs.length() < 64 or bs.num(0, 4) <> $464C457F then return None
+            if bs.length() < 64 or bs.num(0, n: 4) <> $464C457F then return None
             var out: Set[String] := []
             for s in symbols(bs, 0, secs: sections(bs, 0), table: ShtDynsym) do
                 if s.shndx <> ShnUndef then out.add(s.name)
@@ -237,27 +237,27 @@ unsafe function sharedNames(name: String): Option[Set[String]]
 
 { The sections of the ELF file at `base`. }
 unsafe function sections(bs: List[Byte], base: Integer): List[Sec]
-    let shoff := bs.num(base + 40, 8)
-    let shnum := bs.num(base + 60, 2)
-    let shstrndx := bs.num(base + 62, 2)
+    let shoff := bs.num(base + 40, n: 8)
+    let shnum := bs.num(base + 60, n: 2)
+    let shstrndx := bs.num(base + 62, n: 2)
     var secs: List[Sec] := []
     for i := 0 to shnum - 1 do
         let h := base + shoff + 64 * i
         secs.add(Sec(
             name: "",
-            kind: bs.num(h + 4, 4),
-            flags: bs.num(h + 8, 8),
-            offset: bs.num(h + 24, 8),
-            size: bs.num(h + 32, 8),
-            align: bs.num(h + 48, 8),
-            link: bs.num(h + 40, 4),
-            info: bs.num(h + 44, 4),
+            kind: bs.num(h + 4, n: 4),
+            flags: bs.num(h + 8, n: 8),
+            offset: bs.num(h + 24, n: 8),
+            size: bs.num(h + 32, n: 8),
+            align: bs.num(h + 48, n: 8),
+            link: bs.num(h + 40, n: 4),
+            info: bs.num(h + 44, n: 4),
             area: 0,
             at: 0,
         ))
     let names := secs[shstrndx].offset
     for i := 0 to shnum - 1 do
-        secs[i].name := bs.cText(base + names + bs.num(base + shoff + 64 * i, 4))
+        secs[i].name := bs.cText(base + names + bs.num(base + shoff + 64 * i, n: 4))
     return secs
 
 { The symbols in the sections of kind `table`. }
@@ -270,12 +270,12 @@ unsafe function symbols(bs: List[Byte], base: Integer, secs: List[Sec], table: I
                 let e := base + s.offset + 24 * k
                 let info := Integer(bs[e + 4])
                 syms.add(Sym(
-                    name: bs.cText(base + strtab + bs.num(e, 4)),
+                    name: bs.cText(base + strtab + bs.num(e, n: 4)),
                     bind: info shr 4,
                     kind: info and 15,
-                    shndx: bs.num(e + 6, 2),
-                    value: bs.num(e + 8, 8),
-                    size: bs.num(e + 16, 8),
+                    shndx: bs.num(e + 6, n: 2),
+                    value: bs.num(e + 8, n: 8),
+                    size: bs.num(e + 16, n: 8),
                 ))
     return syms
 
@@ -354,7 +354,7 @@ unsafe procedure findShared(var self: Selection, undefined, shared: List[String]
         if not (lib in shared) and sharedNames(lib) is Some(names) then Pair(first: lib, second: names)
     for name in undefined do
         if name in Made then
-            self.dataLen := align(self.dataLen, 8)
+            self.dataLen := align(self.dataLen, a: 8)
             self.commons[name] := self.dataLen
             self.dataLen := self.dataLen + 8
             continue
@@ -404,12 +404,12 @@ procedure layOut(var self: Selection): Err[String]
                     let al := if s.align > 1 then s.align else 1
                     self.alignment := max(self.alignment, al)
                     if (s.flags and ShfWrite) <> 0 or s.kind = ShtNobits then
-                        self.dataLen := align(self.dataLen, al)
+                        self.dataLen := align(self.dataLen, a: al)
                         self.objs[i].secs[k].area := 2
                         self.objs[i].secs[k].at := self.dataLen
                         self.dataLen := self.dataLen + s.size
                     else
-                        self.textLen := align(self.textLen, al)
+                        self.textLen := align(self.textLen, a: al)
                         self.objs[i].secs[k].area := 1
                         self.objs[i].secs[k].at := self.textLen
                         self.textLen := self.textLen + s.size
@@ -419,13 +419,13 @@ procedure layOut(var self: Selection): Err[String]
                 if s.shndx = ShnCommon and s.defines() and not (s.name in self.commons) then
                     let al := if s.value > 1 then s.value else 1
                     self.alignment := max(self.alignment, al)
-                    self.dataLen := align(self.dataLen, al)
+                    self.dataLen := align(self.dataLen, a: al)
                     self.commons[s.name] := self.dataLen
                     self.dataLen := self.dataLen + s.size
 
     { Each `.init` is a piece of one routine, without a return: they go one right after the other. }
     if starts.length() > 0 then
-        self.textLen := align(self.textLen, 16)
+        self.textLen := align(self.textLen, a: 16)
         self.start := Some(self.textLen)
         for obj, sym in starts do
             self.objs[obj].secs[sym].area := 1
@@ -454,7 +454,7 @@ procedure reach(var self: Selection): Err[String]
                 if rs.kind = ShtRela and o.secs[rs.info].area > 0 then
                     for k := 0 to rs.size div 24 - 1 do
                         let e := o.base + rs.offset + 24 * k
-                        let info := o.data.num(e + 8, 8)
+                        let info := o.data.num(e + 8, n: 8)
                         let kind := info and $FFFFFFFF
                         let si := info shr 32
                         let s := o.syms[si]
@@ -463,7 +463,7 @@ procedure reach(var self: Selection): Err[String]
                             if imported and not (s.name in self.stubs) then
                                 self.stubs[s.name] := 0
                         else if kind = GotPcRel or kind = GotPcRelX or kind = RexGotPcRelX then
-                            let key := self.wordKey(i, si)
+                            let key := self.wordKey(i, k: si)
                             if not imported and not (key in self.words) then
                                 let target := (
                                     if s.shndx <> ShnUndef then Some(Ref(obj: i, sym: si))
@@ -478,11 +478,11 @@ procedure reach(var self: Selection): Err[String]
                         else if kind <> RNone then
                             return Err("{o.name} has a relocation of type {kind} (to '{s.name}'), which static linking doesn't support")
     for name, _ in self.stubs do
-        self.textLen := align(self.textLen, 8)
+        self.textLen := align(self.textLen, a: 8)
         self.stubs[name] := self.textLen
         self.textLen := self.textLen + 8
     for name, _ in self.words do
-        self.dataLen := align(self.dataLen, 8)
+        self.dataLen := align(self.dataLen, a: 8)
         self.words[name].at := self.dataLen
         self.dataLen := self.dataLen + 8
 
@@ -505,7 +505,7 @@ function address(
         if s.name in self.defs then
             let d := self.defs[s.name]
             if d.obj <> i or d.sym <> k then
-                return self.address(d.obj, d.sym, textAddr, dataAddr)
+                return self.address(d.obj, k: d.sym, textAddr: textAddr, dataAddr: dataAddr)
         if s.name in self.commons then return dataAddr + self.commons[s.name]
         if s.name in self.stubs then return textAddr + self.stubs[s.name]
         return 0  { a weak reference no one defines }
@@ -549,10 +549,10 @@ export function place(
                     let target := o.secs[rs.info]
                     for k := 0 to rs.size div 24 - 1 do
                         let e := o.base + rs.offset + 24 * k
-                        let at := target.at + o.data.num(e, 8)
-                        let info := o.data.num(e + 8, 8)
+                        let at := target.at + o.data.num(e, n: 8)
+                        let info := o.data.num(e + 8, n: 8)
                         let kind := info and $FFFFFFFF
-                        let addend := o.data.num(e + 16, 8)
+                        let addend := o.data.num(e + 16, n: 8)
                         let si := info shr 32
                         let s := o.syms[si]
                         let p := if target.area = 1 then textAddr + at else dataAddr + at
@@ -562,7 +562,7 @@ export function place(
                             n := 0
                         else if kind = GotPcRel or kind = GotPcRelX or kind = RexGotPcRelX then
                             var slot := 0
-                            if self.words.get(self.wordKey(i, si)) is Some(w) then
+                            if self.words.get(self.wordKey(i, k: si)) is Some(w) then
                                 slot := dataAddr + w.at
                             else
                                 slot := got[s.name]
@@ -571,7 +571,7 @@ export function place(
                             loads.add(Load(address: p, name: s.name, addend: addend))
                             n := 0
                         else
-                            let sv := self.address(i, si, textAddr, dataAddr)
+                            let sv := self.address(i, k: si, textAddr: textAddr, dataAddr: dataAddr)
                             if kind = R64 then
                                 v := sv + addend
                                 n := 8
@@ -596,14 +596,15 @@ export function place(
     for name, off in self.stubs do  { jmp [rip + slot] }
         text[off] := Byte($FF)
         text[off + 1] := Byte($25)
-        text.setLE(off + 2, got[name] - (textAddr + off + 6), n: 4)
+        text.setLE(off + 2, v: got[name] - (textAddr + off + 6), n: 4)
     if self.start is Some(_) then  { jmp program }
         text[self.startEnd] := Byte($E9)
-        text.setLE(self.startEnd + 1, program - (textAddr + self.startEnd + 5), n: 4)
+        text.setLE(self.startEnd + 1, v: program - (textAddr + self.startEnd + 5), n: 4)
     for _, w in self.words do
-        if w.target is Some(d) then data.setLE(w.at, self.address(d.obj, d.sym, textAddr, dataAddr), n: 8)
+        if w.target is Some(d) then
+            data.setLE(w.at, v: self.address(d.obj, k: d.sym, textAddr: textAddr, dataAddr: dataAddr), n: 8)
     var addresses: Map[String, Integer] := [:]
     for w in wanted do
         let d := self.defs[w]
-        addresses[w] := self.address(d.obj, d.sym, textAddr, dataAddr)
+        addresses[w] := self.address(d.obj, k: d.sym, textAddr: textAddr, dataAddr: dataAddr)
     return Ok(Placed(text: text, data: data, addresses: addresses, loads: loads))

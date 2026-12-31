@@ -71,10 +71,10 @@ function answersHere(self: ref Env, f, m: ref Symbol): Option[Answer]
     var at: Subst := [:]
     let open: Subst := [ThisId: self.elemVar.param()]
     let generic := fs.tparams.length() > 0
-    if not unify(ms.result.subst(open), fs.result, var at, vars) and not generic then return None
+    if not unify(ms.result.subst(open), actual: fs.result, s: var at, vars: vars) and not generic then return None
     if not generic then
         for i, p in ms.params.indexed() do
-            if not unify(p.ty.subst(open), fs.params[i].ty, var at, vars) then return None
+            if not unify(p.ty.subst(open), actual: fs.params[i].ty, s: var at, vars: vars) then return None
     let about := if m.isMaker() then at.get(self.elemVar.id) else Some(fs.params[0].ty)  { what it has for `Self` }
     if about is Some(t) and self.isBrought(f, t) then return None
     return Some(Answer(sym: f, about: about))
@@ -89,26 +89,26 @@ function fits(self: TC, actual, expected: Type): Boolean
 { Whether a value of type `actual` can stand where one of type `expected` is expected: it fits,
   or it is of a union all of whose variants `expected` has too (SPEC §4.7). }
 export function assignable(self: TC, actual, expected: Type): Boolean
-    return self.fits(actual, expected) or self.env.widens(actual, expected) or self.climbsOnce(actual, expected)
+    return self.fits(actual, expected) or self.env.widens(actual, wide: expected) or self.climbsOnce(actual, expected)
 
 { Whether a value of type `actual` becomes one of the union `expected` in one way through unions
   that are variants of others (SPEC §4.7). }
 function climbsOnce(self: TC, actual, expected: Type): Boolean
     if actual.hasError() or self.env.variants(expected).length() = 0 then return false
-    return self.env.climbs(actual, expected).length() = 1
+    return self.env.climbs(actual, want: expected).length() = 1
 
 { How many unions a value of type `actual` goes through to become one of the union `expected`, of
   which it isn't a variant (SPEC §4.7); 0 for one that needs none of them. }
 function climbOf(self: TC, actual, expected: Type): Integer
-    if actual.hasError() or self.fits(actual, expected) or self.env.widens(actual, expected) then return 0
-    let ways := self.env.climbs(actual, expected)
+    if actual.hasError() or self.fits(actual, expected) or self.env.widens(actual, wide: expected) then return 0
+    let ways := self.env.climbs(actual, want: expected)
     return if ways.length() = 1 then ways[0].length() else 0
 
 { What a message adds where a value of type `actual` becomes one of the union `expected` in more
   than one way through unions that are variants of others (SPEC §4.7); "" if it doesn't. }
 function climbAdvice(self: TC, actual, expected: Type): String
     if actual.hasError() or self.env.variants(expected).length() = 0 then return ""
-    let ways := self.env.climbs(actual, expected)
+    let ways := self.env.climbs(actual, want: expected)
     if ways.length() < 2 then return ""
     let names := for way in ways do "through {(for u in way do u.show()).join(separator: " in ")}"
     return "; {actual.show()} is in {expected.show()} in {ways.length()} ways, {names.join(separator: " and ")}: make it one of them first, as in 'let x: {ways[0][0].show()} := ...'"
@@ -129,7 +129,7 @@ procedure mismatch(
     else if actual.isInteger() and expected.isInteger() then
         msg := "{msg}; convert with {expected.show()}(...)"
     msg := "{msg}{varAdvice(actual, expected: expected)}{self.unionAdvice(actual, expected: expected)}"
-    self.fail(span, "E0300", "{msg}{advice}", fixes: fixes)
+    self.fail(span, "E0300", message: "{msg}{advice}", fixes: fixes)
 
 { What an error adds where a union is given for another union that lacks some of its variants,
   and where a `Result` is given for one with a wider error (SPEC §4.7, §9.2). }
@@ -137,7 +137,7 @@ function unionAdvice(self: TC, actual, expected: Type): String
     if self.env.isSysType(actual, "Result") and self.env.isSysType(expected, "Result") then
         let a := actual.argsOf()
         let e := expected.argsOf()
-        if a[0] = e[0] and self.env.widens(a[1], e[1]) then
+        if a[0] = e[0] and self.env.widens(a[1], wide: e[1]) then
             return "; only a value of {a[1].show()} itself becomes a {e[1].show()}: write 'Ok(try ...)' in a function that gives this Result, or take it apart with 'case'"
     let lacks := self.lacking(actual, expected)
     return if lacks = "" then self.climbAdvice(actual, expected) else "; {expected.show()} has no variant {lacks}"
@@ -187,10 +187,10 @@ function repair(self: TC, e: Expr, have, want: Type, flex: Type): Pair[String, L
             first: "; an empty map is '[:]'",
             second: [Fix(description: "write '[:]'", edits: [Edit(span: span, text: "[:]")])],
         )
-    if self.env.isSysType(want, "Result") and not self.env.isSysType(have, "Done") and self.assignable(have, want.argsOf()[0]) then
+    if self.env.isSysType(want, "Result") and not self.env.isSysType(have, "Done") and self.assignable(have, expected: want.argsOf()[0]) then
         return Pair(first: "; what went well is given as 'Ok(...)'", second: [])
-    if have is RefT(r) and self.assignable(r, want) then return Pair(first: self.behindRefs([e]), second: [])
-    if want is RefT(r) and self.assignable(have, r) then
+    if have is RefT(r) and self.assignable(r, expected: want) then return Pair(first: self.behindRefs([e]), second: [])
+    if want is RefT(r) and self.assignable(have, expected: r) then
         return Pair(first: "; 'new({self.text(span)})' gives a 'ref' to a value of its own", second: [])
     if self.env.isSysType(want, "Option") and e.unparen() is Call(c) and c.args.length() = 1 then  { `Some(p)` }
         return Pair(first: self.behindRefs([c.args[0].value]), second: [])
@@ -205,7 +205,7 @@ function declaredAs(self: TC, e: Expr, want: Type): Pair[String, List[Fix]]
         let elem := want.argsOf()[0]
         for item in l.items do
             let t := self.types.getOr(item.exprId(), default: errorT())
-            if t.known() and not t.hasError() and not self.assignable(t, elem) then
+            if t.known() and not t.hasError() and not self.assignable(t, expected: elem) then
                 return self.declaredAs(item, elem)
         return none
     let have := self.types.getOr(e.exprId(), default: errorT())
@@ -218,7 +218,7 @@ function declaredAs(self: TC, e: Expr, want: Type): Pair[String, List[Fix]]
   the repair is to declare it. }
 function varRepair(self: TC, e: Expr, have, want: Type): Pair[String, List[Fix]]
     if have is RefT(r) and r = want then return Pair(first: self.behindRefs([e]), second: [])
-    if have = want or not self.assignable(have, want) then return Pair(first: "", second: [])
+    if have = want or not self.assignable(have, expected: want) then return Pair(first: "", second: [])
     let declared := self.declaredWith(e, have, want)
     if declared.second.length() > 0 then return declared
     return Pair(
@@ -238,7 +238,10 @@ function callable(self: TC, g: Sig, f: FuncT): Boolean
             if not p.hasDefault then return false
             continue
         if p.isVar <> f.isVar[i] or not f.params[i].known() then return false
-        if g.tparams.length() = 0 and not (if p.isVar then f.params[i] = p.ty else self.fits(f.params[i], p.ty)) then
+        if g.tparams.length() = 0 and not (
+            if p.isVar then f.params[i] = p.ty
+            else self.fits(f.params[i], expected: p.ty)
+        ) then
             return false
     return true
 
@@ -276,12 +279,16 @@ procedure runDecl(self: ref TC, d: Decl)
                     if not t.hasError() and not cd.noValue then
                         let v := self.env.fixedOf(cd.value, self.file, want: t.numberName())
                         if v.code = "E0300" and not v.told then
-                            self.fail(cd.value.exprSpan(), "E0300", "constant '{cd.name.name}' has no value: {v.why}")
+                            self.fail(
+                                cd.value.exprSpan(),
+                                "E0300",
+                                message: "constant '{cd.name.name}' has no value: {v.why}",
+                            )
                     if not t.hasError() and not self.builtinTrait(t, "Unchangeable") and not self.c.isNullPointer(s) then
                         self.fail(
                             cd.name.span,
                             "E0819",
-                            "constant '{cd.name.name}' has type {t.show()}, which holds a ref, Weak, Ptr or Pointer through which it can be changed: every routine would share it; make the value where it is used, or pass it",
+                            message: "constant '{cd.name.name}' has type {t.show()}, which holds a ref, Weak, Ptr or Pointer through which it can be changed: every routine would share it; make the value where it is used, or pass it",
                         )
         Routine(r):
             self.routine(r)
@@ -305,7 +312,7 @@ procedure runDecl(self: ref TC, d: Decl)
                                 self.fail(
                                     t.typeSpan(),
                                     "E0901",
-                                    "a routine of C can't give an Err: write a 'function' with what C gives, such as ': CInt', and a routine of your own that makes an Err of it",
+                                    message: "a routine of C can't give an Err: write a 'function' with what C gives, such as ': CInt', and a routine of your own that makes an Err of it",
                                 )
                             else if b.library <> "pst" then
                                 self.cSignature(s, x.sig)
@@ -334,11 +341,11 @@ procedure oneMeaning(self: ref TC, s: ref Symbol)
             continue
         var sb: Subst := [:]
         var sc: Subst := [:]
-        if unify(u, t, var sb, setOf(h.tparams)) or unify(t, u, var sc, setOf(g.tparams)) then
+        if unify(u, actual: t, s: var sb, vars: setOf(h.tparams)) or unify(t, actual: u, s: var sc, vars: setOf(g.tparams)) then
             self.fail(
                 s.span.value(),
                 "E0835",
-                "'{s.name}' {if g.params[0].isVar then "changes" else "gives a changed copy of"} a {t.show()}, and the one at {o.location()} {if g.params[0].isVar then "gives a changed copy" else "changes it"}: a call with the dot wouldn't say which; give the copy another name, such as 'sorted' next to 'sort'",
+                message: "'{s.name}' {if g.params[0].isVar then "changes" else "gives a changed copy of"} a {t.show()}, and the one at {o.location()} {if g.params[0].isVar then "gives a changed copy" else "changes it"}: a call with the dot wouldn't say which; give the copy another name, such as 'sorted' next to 'sort'",
             )
             return
 
@@ -353,13 +360,13 @@ procedure besideField(self: TC, s: ref Symbol)
             self.fail(
                 s.span.value(),
                 "E0836",
-                "the field '{s.name}' of {t.show()} holds a function, so a call with the dot means the field and never this routine; give one of them another name",
+                message: "the field '{s.name}' of {t.show()} holds a function, so a call with the dot means the field and never this routine; give one of them another name",
             )
         else
             self.warn(
                 s.span.value(),
                 "W0818",
-                "the field '{s.name}' of {t.show()}, of unit {x.unitName}, holds a function, so a call with the dot means the field, and this routine is only reached without it, as '{s.name}(b, ...)'; give it another name",
+                message: "the field '{s.name}' of {t.show()}, of unit {x.unitName}, holds a function, so a call with the dot means the field, and this routine is only reached without it, as '{s.name}(b, ...)'; give it another name",
             )
 
 { A type the compiler provides (SPEC §3.6) declared with as many type parameters as it
@@ -371,7 +378,7 @@ procedure providedArity(self: TC, d: TypeDecl)
         self.fail(
             d.name.span,
             "E0118",
-            "'{d.name.name}' takes {n} type parameter{if n = 1 then "" else "s"}, as the compiler provides it",
+            message: "'{d.name.name}' takes {n} type parameter{if n = 1 then "" else "s"}, as the compiler provides it",
         )
 
 { Checks the directives in declaration `d`. }
@@ -391,7 +398,7 @@ procedure declDirectives(self: ref TC, d: Decl)
                         self.fail(
                             dir.name.span,
                             "E0833",
-                            "'embed' gives '{cd.name.name}' its value, the file's contents; {how}",
+                            message: "'embed' gives '{cd.name.name}' its value, the file's contents; {how}",
                         )
         Routine(r):
             self.sigDirectives(r.sig)
@@ -411,7 +418,7 @@ procedure declDirectives(self: ref TC, d: Decl)
                     self.fail(
                         p.directives[0].span,
                         "E0816",
-                        "a directive's parameters can't have directives",
+                        message: "a directive's parameters can't have directives",
                     )
 
 { The directive `symbol` of System on the routine with signature `sig` in `file`. }
@@ -434,7 +441,7 @@ procedure notExternal(self: TC, sig: Signature)
         self.fail(
             d.name.span,
             "E0816",
-            "'symbol' goes on a routine of an 'external' block, whose C symbol it gives; '{sig.name.name}' isn't one",
+            message: "'symbol' goes on a routine of an 'external' block, whose C symbol it gives; '{sig.name.name}' isn't one",
         )
 
 procedure sigDirectives(self: ref TC, sig: Signature)
@@ -443,6 +450,12 @@ procedure sigDirectives(self: ref TC, sig: Signature)
         self.checkDirectives(p.directives, target: "parameter")
         if p.directives.length() > 0 then
             self.sendableParam(p)
+            if p.names.length() < 2 and self.c.isMarked(self.file, p.directives, name: "anyOrder") then
+                self.fail(
+                    p.span,
+                    "E0816",
+                    message: "'anyOrder' goes on parameters that are declared together: 'anyOrder a, b: T'",
+                )
 
 { The parameter `p`, if it is marked `sendable`: it takes a function, whose default is written
   there, as its arguments are (SPEC §11.2). }
@@ -450,7 +463,7 @@ procedure sendableParam(self: ref TC, p: Param)
     if not self.c.isMarked(self.file, p.directives, name: "sendable") then return
     let t := self.env.optTypeOf(p.declType, self.file, thisOk: true)
     if not t.hasError() and (p.isVar or not t.isFuncT()) then
-        self.fail(p.span, "E0816", "'sendable' goes on a parameter that takes a function, without 'var'")
+        self.fail(p.span, "E0816", message: "'sendable' goes on a parameter that takes a function, without 'var'")
     else if p.default is Some(e) then
         self.sendableFunction(e)
 
@@ -469,7 +482,7 @@ procedure sendableFunction(self: ref TC, e: Expr)
             self.fail(
                 l.span,
                 "E0839",
-                "this lambda keeps '{s.name}', which can't go to another worker: {self.unsendable(t, subject: noType())}",
+                message: "this lambda keeps '{s.name}', which can't go to another worker: {self.unsendable(t, subject: noType())}",
             )
         return
     let name := if at is Index(ix) then ix.target else at  { `scan[Photo]` }
@@ -480,7 +493,7 @@ procedure sendableFunction(self: ref TC, e: Expr)
     self.fail(
         e.exprSpan(),
         "E0840",
-        "write the lambda or the name of the routine here: what the function in '{self.text(e.exprSpan())}' keeps can't be seen",
+        message: "write the lambda or the name of the routine here: what the function in '{self.text(e.exprSpan())}' keeps can't be seen",
     )
 
 { Why `t` isn't `Sendable`, naming the field of a record that is the reason, also deep in `t`;
@@ -589,14 +602,14 @@ function fixedValue(self: TC, e: Expr, file: String): Boolean
 procedure directiveDecl(self: ref TC, a: DirectiveDecl)
     for p in a.params do
         if p.isVar or p.isThis or p.isVarargs then
-            self.fail(p.span, "E0828", "a directive's parameters are values: 'name: Type'")
+            self.fail(p.span, "E0828", message: "a directive's parameters are values: 'name: Type'")
             continue
         let t := self.env.optTypeOf(p.declType, self.file, thisOk: false)
         if not self.directiveType(t) then
             self.fail(
                 p.declType.value().typeSpan(),
                 "E0828",
-                "a directive's parameter is a number, Boolean, Char, String, an enum or a List of these, not {t.show()}",
+                message: "a directive's parameter is a number, Boolean, Char, String, an enum or a List of these, not {t.show()}",
             )
         if p.default is Some(d) then
             _ := self.check(d, t)
@@ -604,14 +617,14 @@ procedure directiveDecl(self: ref TC, a: DirectiveDecl)
                 self.fail(
                     d.exprSpan(),
                     "E0817",
-                    "a default here must be known when the program is compiled: a literal, an enum member or such a constant",
+                    message: "a default here must be known when the program is compiled: a literal, an enum member or such a constant",
                 )
     for t in a.targets do
         if not (t.name in directiveTargets()) then
             self.fail(
                 t.span,
                 "E0828",
-                "a directive goes on {directiveTargets().join(separator: ", ")}; not on '{t.name}'",
+                message: "a directive goes on {directiveTargets().join(separator: ", ")}; not on '{t.name}'",
             )
 
 { Checks the directives on a declaration of kind `target` (one of
@@ -625,7 +638,7 @@ procedure checkDirectives(self: ref TC, list: List[Directive], target: String)
         let s := targets[0]
         if s.kind <> Kind.DirectiveSym then continue
         if s.name in seen then
-            self.fail(a.span, "E0827", "'{s.name}' is already on this declaration")
+            self.fail(a.span, "E0827", message: "'{s.name}' is already on this declaration")
         seen.add(s.name)
         var names: List[String] := []
         var types: List[Type] := []
@@ -648,20 +661,20 @@ procedure checkDirectives(self: ref TC, list: List[Directive], target: String)
             self.fail(
                 a.name.span,
                 "E0816",
-                "'{s.name}' goes on a program: how a program is linked is the program's choice, not a unit's",
+                message: "'{s.name}' goes on a program: how a program is linked is the program's choice, not a unit's",
             )
         if target = "var" then
             self.fail(
                 a.name.span,
                 "E0816",
-                "'{s.name}' can't go on a 'var': of the variables only a 'let' has directives",
+                message: "'{s.name}' can't go on a 'var': of the variables only a 'let' has directives",
             )
         else if allowed.length() > 0 and not (target in allowed) then
             let shown := if target = "let" then "'let'" else target
             self.fail(
                 a.name.span,
                 "E0816",
-                "'{s.name}' can't go on a {shown}; it goes on {allowed.join(separator: ", ")}",
+                message: "'{s.name}' can't go on a {shown}; it goes on {allowed.join(separator: ", ")}",
             )
         var given := for _ in names do false
         var next := 0
@@ -670,7 +683,7 @@ procedure checkDirectives(self: ref TC, list: List[Directive], target: String)
             if arg.name is Some(n) then
                 k := names.indexOf(n.name).getOr(-1)
                 if k < 0 then
-                    self.fail(n.span, "E0826", "'{s.name}' has no parameter '{n.name}'")
+                    self.fail(n.span, "E0826", message: "'{s.name}' has no parameter '{n.name}'")
                     continue
             else
                 next := next + 1
@@ -678,24 +691,24 @@ procedure checkDirectives(self: ref TC, list: List[Directive], target: String)
                 self.fail(
                     arg.span,
                     "E0826",
-                    "'{s.name}' takes {names.length()} argument{if names.length() = 1 then "" else "s"}",
+                    message: "'{s.name}' takes {names.length()} argument{if names.length() = 1 then "" else "s"}",
                 )
                 continue
             if given[k] then
-                self.fail(arg.span, "E0826", "'{names[k]}' is given twice")
+                self.fail(arg.span, "E0826", message: "'{names[k]}' is given twice")
             given[k] := true
             if arg.isVar then
-                self.fail(arg.span, "E0826", "a directive's arguments are values, not 'var'")
+                self.fail(arg.span, "E0826", message: "a directive's arguments are values, not 'var'")
             _ := self.check(arg.value, types[k])
             if not self.fixedValue(arg.value, self.file) then
                 self.fail(
                     arg.value.exprSpan(),
                     "E0817",
-                    "a directive's argument must be known when the program is compiled: a literal, an enum member or such a constant",
+                    message: "a directive's argument must be known when the program is compiled: a literal, an enum member or such a constant",
                 )
         for i := 0 to names.length() - 1 do
             if not given[i] and not optional[i] then
-                self.fail(a.span, "E0826", "'{s.name}' needs its argument '{names[i]}'")
+                self.fail(a.span, "E0826", message: "'{s.name}' needs its argument '{names[i]}'")
         if linking and target = "unit" and self.home.parsed.file.kind = "program" and a.args.length() = 1 then
             self.linkNames(a.args[0].value, static: self.c.isSystemDirective(s, name: "linkStatic"))
 
@@ -711,7 +724,7 @@ procedure linkNames(self: ref TC, value: Expr, static: Boolean)
                 self.fail(
                     value.exprSpan(),
                     "E0826",
-                    "write the {if static then "libraries" else "directories"} as a list of strings: {example}",
+                    message: "write the {if static then "libraries" else "directories"} as a list of strings: {example}",
                 )
             return
     if not static then return
@@ -726,10 +739,10 @@ procedure linkNames(self: ref TC, value: Expr, static: Boolean)
                 self.fail(
                     n.span,
                     "E0818",
-                    "no unit this program uses declares the library '{n.value}' in an external block",
+                    message: "no unit this program uses declares the library '{n.value}' in an external block",
                 )
         else if self.fixedValue(e, self.file) then
-            self.fail(e.exprSpan(), "E0826", "write each library as a string: {example}")
+            self.fail(e.exprSpan(), "E0826", message: "write each library as a string: {example}")
 
 { The program body or a test block. }
 procedure body(self: ref TC, ss: List[Stmt])
@@ -749,7 +762,7 @@ procedure besideSystem(self: TC, sym: ref Symbol, span: Span)
         self.warn(
             span,
             "W0819",
-            "'{sym.name}' is also a type of {s.unitName}, which every file has: units that use this one will have to write {sym.unitName}::{sym.name}; give it another name",
+            message: "'{sym.name}' is also a type of {s.unitName}, which every file has: units that use this one will have to write {sym.unitName}::{sym.name}; give it another name",
         )
 
 procedure checkTypeDecl(self: ref TC, d: TypeDecl)
@@ -802,7 +815,7 @@ procedure checkTypeDecl(self: ref TC, d: TypeDecl)
                     self.fail(
                         ut.variants[i].typeSpan(),
                         "E0313",
-                        "variant {v.show()} appears twice in the union",
+                        message: "variant {v.show()} appears twice in the union",
                     )
                 seen.add(v)
                 i := i + 1
@@ -821,7 +834,7 @@ procedure makerForm(self: TC, m: ref Symbol)
     self.fail(
         m.span.value(),
         "E0838",
-        "nothing in '{m.name}' says which type it is for: a routine of a trait has {ways}",
+        message: "nothing in '{m.name}' says which type it is for: a routine of a trait has {ways}",
     )
 
 { The declaration says that a record is a resource record, `rt` of `sym` (SPEC §11.1): E1107
@@ -837,20 +850,20 @@ procedure resourceMark(self: TC, d: TypeDecl, sym: ref Symbol, rt: RecordType)
         self.fail(
             d.name.span,
             "E1107",
-            "'{sym.name}' is a 'resource record' without a destroy hook: {why}",
+            message: "'{sym.name}' is a 'resource record' without a destroy hook: {why}",
         )
     if not hooked or rt.isResource then return
     if rt.isDistinct then
         self.fail(
             d.name.span,
             "E1108",
-            "'{sym.name}' has a destroy hook, and a distinct type can't have one: write a 'resource record' with a field",
+            message: "'{sym.name}' has a destroy hook, and a distinct type can't have one: write a 'resource record' with a field",
         )
     else
         self.fail(
             d.name.span,
             "E1108",
-            (
+            message: (
                 if rt.c
                 then "'{sym.name}' is a C record, which can't have a destroy hook: keep it in a field of a 'resource record'"
                 else "'{sym.name}' has a destroy hook, so it is declared as one: 'resource record'"
@@ -868,7 +881,7 @@ procedure unchangeableRecord(self: ref TC, d: TypeDecl, sym: ref Symbol, info: r
         self.fail(
             d.name.span,
             "E1104",
-            "'{sym.name}' is a 'const record' without a destroy hook: only a resource record is declared unchangeable; a plain record is a value, which nothing shares",
+            message: "'{sym.name}' is a 'const record' without a destroy hook: only a resource record is declared unchangeable; a plain record is a value, which nothing shares",
         )
         return
     var pointers := false
@@ -881,14 +894,14 @@ procedure unchangeableRecord(self: ref TC, d: TypeDecl, sym: ref Symbol, info: r
             self.fail(
                 rt.fields[i].declType.typeSpan(),
                 "E1104",
-                "field '{f.name}' of 'const record' '{sym.name}' has type {f.ty.show()}, which can be changed through a ref, Weak, Ptr or Pointer in it; its fields are pointers or unchangeable values",
+                message: "field '{f.name}' of 'const record' '{sym.name}' has type {f.ty.show()}, which can be changed through a ref, Weak, Ptr or Pointer in it; its fields are pointers or unchangeable values",
             )
         i := i + 1
     if not pointers then
         self.fail(
             d.name.span,
             "E1104",
-            "'const record' '{sym.name}' has no Pointer or Ptr field: only a record that keeps what C made, which 'const' parameters leave alone, is declared unchangeable",
+            message: "'const record' '{sym.name}' has no Pointer or Ptr field: only a record that keeps what C made, which 'const' parameters leave alone, is declared unchangeable",
         )
 
 { An extern routine's parameters and result must be C-compatible (SPEC §10.1). }
@@ -914,21 +927,21 @@ function cCompatible(
         self.fail(
             span,
             "E0901",
-            "a function value goes to C only as a parameter of an external routine or a field of a C record; C can't give one to Pasthon, here as a result or a callback's parameter",
+            message: "a function value goes to C only as a parameter of an external routine or a field of a C record; C can't give one to Pasthon, here as a result or a callback's parameter",
         )
         return false
     if t is FuncT(f) and (true in f.isVar) then
         self.fail(
             span,
             "E0901",
-            "a callback has no 'var' parameters: what C passes there is a pointer, which may be null or point to several values; write Ptr[T], and read and change it with 'deref'",
+            message: "a callback has no 'var' parameters: what C passes there is a pointer, which may be null or point to several values; write Ptr[T], and read and change it with 'deref'",
         )
         return false
     if self.isCType(t, inRecord) then return true
     self.fail(
         span,
         "E0901",
-        "{t.show()} isn't C-compatible; use numbers, Boolean, C types (CInt, CString, Ptr[T], Pointer), C records, or function types of those",
+        message: "{t.show()} isn't C-compatible; use numbers, Boolean, C types (CInt, CString, Ptr[T], Pointer), C records, or function types of those",
     )
     return false
 
@@ -972,7 +985,7 @@ procedure constBounds(self: ref TC, tparams: List[ref Symbol])
                 self.fail(
                     node.bounds[0].typeSpan(),
                     "E0324",
-                    "a constant parameter is an integer, '{tp.name}: Integer', and a bound is a trait: {t.show()} is neither",
+                    message: "a constant parameter is an integer, '{tp.name}: Integer', and a bound is a trait: {t.show()} is neither",
                 )
 
 function signature(self: ref TC, sym: ref Symbol): Sig
@@ -995,7 +1008,7 @@ procedure noConst(self: TC, g: Signature)
             self.fail(
                 p.span,
                 "E0906",
-                "only a routine of an external block takes a 'const' parameter: it says that C leaves what a pointer points to alone",
+                message: "only a routine of an external block takes a 'const' parameter: it says that C leaves what a pointer points to alone",
             )
 
 { The `const` parameters of external routine `s` are pointers (E0906). }
@@ -1007,7 +1020,7 @@ procedure constPointers(self: TC, s: ref Symbol, g: Signature)
             self.fail(
                 g.params[p.group].span,
                 "E0906",
-                "a 'const' parameter is a Pointer or a Ptr[T], whose target C leaves alone; '{p.name}' has type {p.ty.show()}",
+                message: "a 'const' parameter is a Pointer or a Ptr[T], whose target C leaves alone; '{p.name}' has type {p.ty.show()}",
             )
 
 procedure routine(self: ref TC, r: Routine)
@@ -1038,7 +1051,7 @@ procedure routine(self: ref TC, r: Routine)
         self.fail(
             r.sig.name.span,
             "E0501",
-            "function '{sym.name}' doesn't return a value on every path; end it with a 'return'",
+            message: "function '{sym.name}' doesn't return a value on every path; end it with a 'return'",
         )
     if r.sig.result is Some(t) then
         let exits := if self.failedSince(before) then None else self.exitEdits()
@@ -1097,19 +1110,19 @@ procedure variableDirectives(self: ref TC, v: VarDecl, t: Type)
         self.fail(
             found[0],
             "E0700",
-            "a 'frozen let' can't hold {t.show()}, which can't go to another worker: {self.unsendable(t, subject: t)}",
+            message: "a 'frozen let' can't hold {t.show()}, which can't go to another worker: {self.unsendable(t, subject: t)}",
         )
     else if not self.builtinTrait(t, "Freezable") then
         self.fail(
             found[0],
             "E0700",
-            "a 'frozen let' can't hold {t.show()}: it holds, or as a type parameter may hold, a resource record, of which each worker gets one of its own",
+            message: "a 'frozen let' can't hold {t.show()}: it holds, or as a type parameter may hold, a resource record, of which each worker gets one of its own",
         )
     else if self.loops.length() > 0 then
         self.warn(
             found[0],
             "W0816",
-            "a 'frozen let' is never freed, so in this loop '{v.name.name}' takes new memory each time; load it once, before the loop",
+            message: "a 'frozen let' is never freed, so in this loop '{v.name.name}' takes new memory each time; load it once, before the loop",
         )
 
 function stmt(self: ref TC, s: Stmt): Boolean
@@ -1144,19 +1157,19 @@ function stmt(self: ref TC, s: Stmt): Boolean
                 let given := self.value(a.value, t)
                 { `c := 5` for a `ref Integer` is meant for what is behind it, which can change: the error below says so. }
                 let isBehind := (
-                    if t is RefT(r) then not self.assignable(given, t) and self.assignable(given, r)
+                    if t is RefT(r) then not self.assignable(given, expected: t) and self.assignable(given, expected: r)
                     else false
                 )
                 if why <> "" and not isBehind then
-                    self.fail(a.target.exprSpan(), "E0340", "can't assign to {why}")
-                if not self.assignable(given, t) then
+                    self.fail(a.target.exprSpan(), "E0340", message: "can't assign to {why}")
+                if not self.assignable(given, expected: t) then
                     var advice := ""
-                    if t is RefT(r) and self.assignable(given, r) then
+                    if t is RefT(r) and self.assignable(given, expected: r) then
                         advice := "; to change the value behind the 'ref' write 'deref({self.text(a.target.exprSpan())}) := ...'"
                     self.mismatch(
                         a.value.exprSpan(),
                         given,
-                        t,
+                        expected: t,
                         fixes: self.asUnion(a.target, types: [t, given]),
                         advice: advice,
                     )
@@ -1238,7 +1251,7 @@ function lambda(self: ref TC, x: Lambda, expected: Type): Type
                 self.fail(
                     x.span,
                     "E0807",
-                    "this lambda takes {x.params.length()} parameter{plural(x.params.length())}, but {expected.show()} takes {f.params.length()}",
+                    message: "this lambda takes {x.params.length()} parameter{plural(x.params.length())}, but {expected.show()} takes {f.params.length()}",
                 )
         else:
             if not expected.hasError() then
@@ -1247,7 +1260,11 @@ function lambda(self: ref TC, x: Lambda, expected: Type): Type
                     "list item": "it is an item of a list whose type isn't known, so give the list a type, as 'let checks: List[function(String): Boolean] := [...]'"
                     "map value": "it is a value of a map whose type isn't known, so give the map a type, as 'let actions: Map[String, function(Integer): Integer] := [...]'"
                     else: "put it in a variable of a function type first"
-                self.fail(x.span, "E0806", "a lambda needs a function type here, to know its parameter types; {repair}")
+                self.fail(
+                    x.span,
+                    "E0806",
+                    message: "a lambda needs a function type here, to know its parameter types; {repair}",
+                )
     for i := 0 to x.params.length() - 1 do
         var t := errorT()
         if ok then
@@ -1264,7 +1281,7 @@ function lambda(self: ref TC, x: Lambda, expected: Type): Type
         self.fail(
             x.body.exprSpan(),
             "E0300",
-            "expected {result.show()}, and {if x.drops then "'_ := ...'" else "a statement"} gives nothing: it is the body of a lambda for a procedure; write only the value",
+            message: "expected {result.show()}, and {if x.drops then "'_ := ...'" else "a statement"} gives nothing: it is the body of a lambda for a procedure; write only the value",
         )
         _ := self.lambdaBody(x, errorT(), expected: noType())
     else if not ok then
@@ -1289,7 +1306,7 @@ procedure giveNothing(self: TC, x: Lambda, asked: String)
     self.fail(
         x.body.exprSpan(),
         "E0306",
-        "this lambda gives no value{why}, and '{asked}' asks for one; a lambda that only does something goes where a procedure type is",
+        message: "this lambda gives no value{why}, and '{asked}' asks for one; a lambda that only does something goes where a procedure type is",
     )
 
 { E0837 for lambda `x`, whose parameters `wrong` are `var` ones and those of the function type
@@ -1306,7 +1323,7 @@ procedure lambdaVars(self: ref TC, x: Lambda, expected: Type, wrong: List[Intege
     self.fail(
         p.span,
         "E0837",
-        (
+        message: (
             if p.isVar then "'{p.name.name}' is no 'var' parameter in {expected.show()}; remove 'var'"
             else "'{p.name.name}' is a 'var' parameter in {expected.show()}; write '{list} => ...'"
         ),
@@ -1327,7 +1344,7 @@ procedure does(self: ref TC, e: Expr, whole: Boolean := false)
         self.fail(
             e.exprSpan(),
             "E0300",
-            "expected no value (the lambda is a procedure), found {t.show()}{self.elseAdvice(e)}{if drops then "; to drop it, write '_ := ...'" else ""}",
+            message: "expected no value (the lambda is a procedure), found {t.show()}{self.elseAdvice(e)}{if drops then "; to drop it, write '_ := ...'" else ""}",
             fixes: (
                 if drops
                 then [Fix(description: "drop the value", edits: [Edit(span: self.src.span(at, end: at), text: "_ := ")])]
@@ -1383,7 +1400,7 @@ function lambdaGives(self: ref TC, x: Lambda): Type
     self.ways := outer
     if not t.known() or t = voidT() or t.hasError() or ways.length() = 0 then return t
     var all := Shared()
-    for w in concat([t], ways) do
+    for w in concat([t], b: ways) do
         if not self.joins(var all, w) then return t
     return self.sharedType(all, x.body.exprSpan())
 
@@ -1449,11 +1466,11 @@ export function fieldless(self: TC, t: Type): Boolean
 
 procedure returnStmt(self: ref TC, s: Return)
     if self.inDefer then
-        self.fail(s.span, "E0507", "'return' can't leave a deferred statement")
+        self.fail(s.span, "E0507", message: "'return' can't leave a deferred statement")
     case s.value of
         None:
             if self.isFunction and not self.fails then
-                self.fail(s.span, "E0503", "missing return value of type {self.result.show()}")
+                self.fail(s.span, "E0503", message: "missing return value of type {self.result.show()}")
         Some(v):
             if not self.isFunction then
                 let t := self.value(v, noType())
@@ -1463,7 +1480,7 @@ procedure returnStmt(self: ref TC, s: Return)
                     then "a procedure can't return a value; one that can fail says so after its parameters, ': {t.show()}'"
                     else "a procedure can't return a value"
                 )
-                self.fail(v.exprSpan(), "E0503", why)
+                self.fail(v.exprSpan(), "E0503", message: why)
                 return
             if self.fails then
                 self.returnErr(s, v)
@@ -1478,9 +1495,9 @@ procedure returnErr(self: ref TC, s: Return, v: Expr)
     let errs := self.env.sys("Err").value().named([self.result.failure().value()])
     let ok := self.onlyVariant(v) = Some("Ok")
     let t := self.value(v, if self.onlyErrs(v) then errs else self.result)
-    if t.hasError() or self.assignable(t, errs) then return
+    if t.hasError() or self.assignable(t, expected: errs) then return
     if not ok and t.failure() is None and not self.env.isSysType(t, "Ok") then
-        self.mismatch(v.exprSpan(), t, errs)
+        self.mismatch(v.exprSpan(), t, expected: errs)
         return
     var fixes: List[Fix] := []
     for x in self.exits do
@@ -1492,7 +1509,7 @@ procedure returnErr(self: ref TC, s: Return, v: Expr)
     self.fail(
         v.exprSpan(),
         "E0503",
-        (
+        message: (
             if ok then "a procedure that can fail returns only an Err: it succeeds at its end, or with 'return' alone"
             else "a procedure that can fail returns only an Err, not a whole {t.show()}: 'try' returns the Err in it"
         ),
@@ -1511,7 +1528,7 @@ procedure failForm(
     result: TypeExpr,
     exits: Option[List[Edit]] := Some([]),
 )
-    let t := self.env.typeOfFull(result, self.file, true, true)
+    let t := self.env.typeOfFull(result, self.file, true, value: true)
     if t.hasError() then return
     let word := self.src.span(span.start, end: span.start + (if isFunction then 8 else 9))
     if not isFunction then
@@ -1531,7 +1548,7 @@ procedure failForm(
         self.fail(
             result.typeSpan(),
             "E0509",
-            "a procedure can only have an Err after its parameters, for how it can fail, not {t.show()}; {advice}",
+            message: "a procedure can only have an Err after its parameters, for how it can fail, not {t.show()}; {advice}",
             fixes: fixes,
         )
         return
@@ -1542,11 +1559,11 @@ procedure failForm(
                 Edit(span: word, text: "procedure"),
                 Edit(span: result.typeSpan(), text: "Err[{text}]"),
             ]
-            fixes.add(Fix(description: "make it a procedure", edits: concat(head, edits)))
+            fixes.add(Fix(description: "make it a procedure", edits: concat(head, b: edits)))
         self.fail(
             result.typeSpan(),
             "E0517",
-            "what can fail but gives nothing is a procedure: 'procedure ...: Err[{e.show()}]'",
+            message: "what can fail but gives nothing is a procedure: 'procedure ...: Err[{e.show()}]'",
             fixes: fixes,
         )
 
@@ -1572,7 +1589,7 @@ procedure forRange(self: ref TC, s: ForRange)
         self.fail(
             s.start.exprSpan(),
             "E0300",
-            "'for ... to' needs integer, Char or enum bounds, not {t.show()}",
+            message: "'for ... to' needs integer, Char or enum bounds, not {t.show()}",
         )
         t := errorT()
     _ := self.check(s.stop, t)
@@ -1604,7 +1621,7 @@ procedure loopError(self: ref TC, s: ForIn, el: Elements)
             self.fail(
                 join(s.span, b: s.iterable.exprSpan()),
                 "E0502",
-                "this loop can fail, and its Err ({e.show()}) is ignored; write 'try for'",
+                message: "this loop can fail, and its Err ({e.show()}) is ignored; write 'try for'",
                 fixes: [Fix(
                     description: "return the error with 'try'",
                     edits: [Edit(span: s.span.point(), text: "try ")],
@@ -1615,7 +1632,7 @@ procedure loopError(self: ref TC, s: ForIn, el: Elements)
                 self.fail(
                     s.iterable.exprSpan(),
                     "E0834",
-                    "this loop fails with {e.show()}, but the one before it with {before.show()}; the loops of a 'for' expression fail with one type",
+                    message: "this loop fails with {e.show()}, but the one before it with {before.show()}; the loops of a 'for' expression fail with one type",
                 )
         else
             self.fors[n].error := Some(e)
@@ -1645,12 +1662,12 @@ function elements(self: ref TC, t0: Type, names: List[Ident], e: Expr): Elements
     if item is Some(x) then
         if n = 1 or x.item.hasError() then
             return Elements(vars: if n = 1 then [x.item] else bad.vars, error: x.error)
-        if self.itemFields(t, x.item, names, e) is Some(types) then
+        if self.itemFields(t, item: x.item, names: names, e: e) is Some(types) then
             return Elements(vars: types, error: x.error)
         return bad
     if self.ambiguity() then
         why := self.why
-    self.fail(e.exprSpan(), "E0350", "can't iterate over {t.show()}: {why}")
+    self.fail(e.exprSpan(), "E0350", message: "can't iterate over {t.show()}: {why}")
     return bad
 
 { The types of the fields of `item`, a record that the loop over `e`, of type `t`, gives,
@@ -1662,7 +1679,7 @@ function itemFields(self: TC, t, item: Type, names: List[Ident], e: Expr): Optio
         self.fail(
             e.exprSpan(),
             "E0351",
-            "{n} loop variables take the fields of a record, and {t.show()} gives {item.show()}",
+            message: "{n} loop variables take the fields of a record, and {t.show()} gives {item.show()}",
         )
         return None
     let owner := item.namedSym().value()
@@ -1674,7 +1691,7 @@ function itemFields(self: TC, t, item: Type, names: List[Ident], e: Expr): Optio
         self.fail(
             join(names[0].span, b: names[n - 1].span),
             "E0351",
-            "{n} loop variables, but {item.show()} has {count} field{if count = 1 then "" else "s"}{which}; give each field a variable, or '_'",
+            message: "{n} loop variables, but {item.show()} has {count} field{if count = 1 then "" else "s"}{which}; give each field a variable, or '_'",
         )
         return None
     for i := 0 to n - 1 do
@@ -1743,7 +1760,7 @@ export function maker(self: ref TC, t: Type, routine: String): Option[Found]
         let fs := self.env.sig(f)
         if fs.params.length() <> 1 or f.isSignatureNode() then continue
         var sf: Subst := [:]
-        if unify(fs.params[0].ty, t, var sf, setOf(fs.tparams)) then
+        if unify(fs.params[0].ty, actual: t, s: var sf, vars: setOf(fs.tparams)) then
             if self.iteratorItem(fs.result.subst(sf)) is Some(_) then
                 found.add(Found(f: f, sf: sf, general: fs.generality()))
     return self.chosen(found, routine, t)
@@ -1773,7 +1790,10 @@ function caseStmt(self: ref TC, s: Case): Boolean
 procedure endless(self: ref TC, own: ref Symbol, r: Routine)
     let way := self.wayOf(r.body.stmts, own)
     if way.on or way.out or way.jumps or way.call is None then return
-    let units := (for o in self.visibleRoutines(own.name) do if self.standsFor(own, o) then o.unitName).toSet().toList()
+    let units := (
+        for o in self.visibleRoutines(own.name)
+        do if self.standsFor(own, other: o) then o.unitName
+    ).toSet().toList()
     var advice := "; it needs a way that ends without that call"
     if units.length() > 0 then
         let unitName := units[0]
@@ -1788,7 +1808,7 @@ procedure endless(self: ref TC, own: ref Symbol, r: Routine)
     self.warn(
         way.call.value(),
         "W0822",
-        "every way through '{own.name}' calls '{own.name}' itself again, so it never ends{advice}",
+        message: "every way through '{own.name}' calls '{own.name}' itself again, so it never ends{advice}",
     )
 
 { Whether `other`, of another unit, takes what `own` takes, and gives what it gives or another
@@ -1803,7 +1823,8 @@ function standsFor(self: ref TC, own, other: ref Symbol): Boolean
             { the general one for any type, as `toString`, isn't meant }
             var s: Subst := [:]
             if a.params[i].ty.hasError() then return false
-            if p.ty is ParamT(_) or not unify(p.ty, a.params[i].ty, var s, setOf(b.tparams)) then return false
+            if p.ty is ParamT(_) or not unify(p.ty, actual: a.params[i].ty, s: var s, vars: setOf(b.tparams)) then
+                return false
         else if p.default is None then
             return false
     if not a.isFunction or a.result = b.result then return true
@@ -2004,7 +2025,7 @@ function caseEnd(self: ref TC, info: CaseInfo, hasElse: Boolean, span: Span): Bo
     if info.kind = "union" then return self.unionEnd(info, hasElse, span)
     if info.kind = "error" or hasElse then return true
     if info.kind = "value" then
-        self.fail(span, "E0602", "'case' over {info.ty.show()} needs an 'else' arm")
+        self.fail(span, "E0602", message: "'case' over {info.ty.show()} needs an 'else' arm")
         return false
     var missing: List[String] := []
     for i := 0 to info.keyCount() - 1 do
@@ -2014,7 +2035,7 @@ function caseEnd(self: ref TC, info: CaseInfo, hasElse: Boolean, span: Span): Bo
         self.fail(
             span,
             "E0602",
-            "'case' doesn't cover {missing.join(separator: ", ")}; add arms for them, or 'else'",
+            message: "'case' doesn't cover {missing.join(separator: ", ")}; add arms for them, or 'else'",
         )
         return false
     return true
@@ -2028,7 +2049,7 @@ function unionEnd(self: ref TC, info: CaseInfo, hasElse: Boolean, span: Span): B
             self.warn(
                 r.span,
                 "W0817",
-                "this label is never reached: the labels before it take every value that it fits",
+                message: "this label is never reached: the labels before it take every value that it fits",
             )
         before.add(r.pat)
     if hasElse then return true
@@ -2037,7 +2058,7 @@ function unionEnd(self: ref TC, info: CaseInfo, hasElse: Boolean, span: Span): B
         self.fail(
             span,
             "E0602",
-            "'case' doesn't cover {missing.join(separator: ", ")}; add arms for them, or 'else'",
+            message: "'case' doesn't cover {missing.join(separator: ", ")}; add arms for them, or 'else'",
         )
         return false
     return true
@@ -2091,7 +2112,7 @@ procedure coverVariant(self: TC, var info: CaseInfo, span: Span, i: Integer, nam
     if sub.length() = 0 then
         repeated := key in info.covered
         if repeated then
-            self.fail(span, "E0601", "'{name}' is already covered by an earlier label")
+            self.fail(span, "E0601", message: "'{name}' is already covered by an earlier label")
         info.covered.add(key)
     info.rows.add(PatRow(pat: Pat(variant: i, sub: sub), span: span, repeated: repeated))
 
@@ -2107,7 +2128,7 @@ procedure caseLabels(self: ref TC, var info: CaseInfo, labels: List[Label])
                     self.fail(
                         bound.span,
                         "E0607",
-                        "a label that binds the variant needs an arm of its own",
+                        message: "a label that binds the variant needs an arm of its own",
                     )
             ValueLabel(v):
                 if info.kind = "union" or info.kind = "enum" then
@@ -2126,21 +2147,21 @@ procedure caseLabels(self: ref TC, var info: CaseInfo, labels: List[Label])
                             self.fail(
                                 r.span,
                                 "E0606",
-                                "empty range: '{low}' comes after '{high}'",
+                                message: "empty range: '{low}' comes after '{high}'",
                             )
                         for i := a to b do
-                            self.cover(var info, r.span, info.members[i], info.members[i])
+                            self.cover(var info, r.span, info.members[i], name: info.members[i])
                 else if info.kind = "union" or info.kind = "bool" then
                     self.fail(
                         r.span,
                         "E0603",
-                        "a range label needs integer, Char or enum values, not {info.ty.show()}",
+                        message: "a range label needs integer, Char or enum values, not {info.ty.show()}",
                     )
                 else
                     let lo := self.constLabel(info, r.low)
                     let hi := self.constLabel(info, r.high)
                     if lo.kind <> 0 and hi.kind <> 0 and lo.kind <> 3 and hi.kind <> 3 and lo.i > hi.i then
-                        self.fail(r.span, "E0606", "empty range: the low end is above the high end")
+                        self.fail(r.span, "E0606", message: "empty range: the low end is above the high end")
                     self.addRange(var info, LRange(lo: lo, hi: hi), r.span)
 
 { `a < b` for label values of comparable kinds; false for others. }
@@ -2155,11 +2176,11 @@ procedure addRange(self: TC, var info: CaseInfo, r: LRange, span: Span)
         var k := "false"
         if r.lo.i <> 0 then
             k := "true"
-        self.cover(var info, span, k, k)
+        self.cover(var info, span, k, name: k)
         return
     for lo, hi in info.ranges do
-        if lo.kind = r.lo.kind and not (lvLess(r.hi, lo) or lvLess(hi, r.lo)) then
-            self.fail(span, "E0601", "this label overlaps an earlier one")
+        if lo.kind = r.lo.kind and not (lvLess(r.hi, b: lo) or lvLess(hi, b: r.lo)) then
+            self.fail(span, "E0601", message: "this label overlaps an earlier one")
             break
     info.ranges.add(r)
 
@@ -2176,7 +2197,7 @@ procedure notVariant(self: TC, info: CaseInfo, name: String, span: Span)
     self.fail(
         span,
         "E0603",
-        "'{name}' is not a variant of {info.ty.show()} (variants: {names.join(separator: ", ")})",
+        message: "'{name}' is not a variant of {info.ty.show()} (variants: {names.join(separator: ", ")})",
         fixes: info.closeVariants(name, span),
     )
 
@@ -2210,7 +2231,7 @@ function bareVariant(self: TC, info: CaseInfo, name: String, span: Span): Option
         self.fail(
             span,
             "E0110",
-            "'{name}' is ambiguous: {info.ty.show()} has the variants {names.join(separator: " and ")}; qualify it",
+            message: "'{name}' is ambiguous: {info.ty.show()} has the variants {names.join(separator: " and ")}; qualify it",
             fixes: fixes,
         )
         return None
@@ -2246,7 +2267,7 @@ procedure variantLabel(self: ref TC, var info: CaseInfo, label: VariantLabel)
         self.fail(
             label.span,
             "E0603",
-            "'{name}(...)' needs a union to match, not {info.ty.show()}{if info.ty.isInteger() or info.ty = charT() then "; a converted value gets a name in 'const' first, as 'Name(...)' in a label is a variant" else ""}",
+            message: "'{name}(...)' needs a union to match, not {info.ty.show()}{if info.ty.isInteger() or info.ty = charT() then "; a converted value gets a name in 'const' first, as 'Name(...)' in a label is a variant" else ""}",
         )
     let ht := self.heldType(vt)
     if label.inner.length() = 0 then
@@ -2261,7 +2282,7 @@ procedure variantLabel(self: ref TC, var info: CaseInfo, label: VariantLabel)
         self.fail(
             label.inner[0].labelSpanOf(),
             "E0603",
-            "'{name}' holds {ht.show()}, which isn't a union: a pattern tests variants only; write '{name}(value)' and test 'value' by itself",
+            message: "'{name}' holds {ht.show()}, which isn't a union: a pattern tests variants only; write '{name}(value)' and test 'value' by itself",
         )
     if sub.rows.length() = 1 and not sub.broken then
         if at >= 0 then
@@ -2293,7 +2314,7 @@ function labelWay(self: TC, info: CaseInfo, sym: ref Symbol, name: String, span:
     self.fail(
         span,
         "E0603",
-        "'{name}' is in more than one variant of {info.ty.show()}: write the way down, '{written[0]}' or '{written[1]}'",
+        message: "'{name}' is in more than one variant of {info.ty.show()}: write the way down, '{written[0]}' or '{written[1]}'",
     )
     return None
 
@@ -2335,7 +2356,7 @@ function namedLabel(self: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean)
             name := n.name
             member := n.name
         else:
-            self.fail(span, "E0603", "labels over {info.ty.show()} must be names")
+            self.fail(span, "E0603", message: "labels over {info.ty.show()} must be names")
             _ := self.value(e, noType())
             return None
     if info.kind = "enum" then
@@ -2346,14 +2367,14 @@ function namedLabel(self: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean)
                 Some(o): not sameRef(o, owner)
                 None: true
         if foreign or not (member in info.members) then
-            self.fail(span, "E0603", "'{name}' is not a member of {info.ty.show()}")
+            self.fail(span, "E0603", message: "'{name}' is not a member of {info.ty.show()}")
             return None
         if name <> member then
             self.qualifiedMember(span, name, member)
         if sym is None then
             self.env.index.add(self.file, span, [owner.members[member]])
         if doCover then
-            self.cover(var info, span, member, member)
+            self.cover(var info, span, member, name: member)
         return Some(member)
     if sym is None then
         sym := self.bareVariant(info, name, span)
@@ -2364,7 +2385,7 @@ function namedLabel(self: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean)
             self.fail(
                 span,
                 "E0603",
-                "variant {v.show()} has fields; bind it: '{name}(x)' or '{name}(_)'",
+                message: "variant {v.show()} has fields; bind it: '{name}(x)' or '{name}(_)'",
             )
         if doCover then
             self.coverVariant(var info, span, way[0], name, way.downPats([]))
@@ -2374,21 +2395,21 @@ function namedLabel(self: ref TC, var info: CaseInfo, e: Expr, doCover: Boolean)
 function constLabel(self: ref TC, info: CaseInfo, e: Expr): LVal
     if e is Name(n) then
         if self.refAt(n.span) is None then
-            let found := self.c.labelName(self.file, n.name, n.span)
+            let found := self.c.labelName(self.file, name: n.name, span: n.span)
             if found.length() = 0 then return noVal()
             let sym := found[0]
             if sym.kind <> Kind.ConstSym then
                 self.fail(
                     n.span,
                     "E0605",
-                    "case labels must be constants; '{n.name}' is a {sym.kind.name()}",
+                    message: "case labels must be constants; '{n.name}' is a {sym.kind.name()}",
                 )
                 return noVal()
             self.env.index.add(self.file, n.span, [sym])
             let t := self.env.constType(sym)
             self.types[n.id] := t
-            if info.kind <> "error" and not self.fits(t, info.ty) then
-                self.mismatch(n.span, t, info.ty)
+            if info.kind <> "error" and not self.fits(t, expected: info.ty) then
+                self.mismatch(n.span, t, expected: info.ty)
             return self.labelValue(info, e)
     if info.kind = "error" then
         _ := self.value(e, noType())
@@ -2409,7 +2430,11 @@ function labelValue(self: ref TC, info: CaseInfo, e: Expr): LVal
                     if v.code = "E0300" then "has no value: {v.why}"
                     else "isn't known when the program is compiled"
                 )
-                self.fail(e.exprSpan(), "E0605", "case labels must be constants; '{self.text(e.exprSpan())}' {why}")
+                self.fail(
+                    e.exprSpan(),
+                    "E0605",
+                    message: "case labels must be constants; '{self.text(e.exprSpan())}' {why}",
+                )
         else: pass
     return noVal()
 
@@ -2477,7 +2502,7 @@ function expr(self: ref TC, e: Expr, expected: Type): Type
                 self.fail(
                     x.opSpan,
                     "E0603",
-                    "'is' tests which variant a union holds; {st.show()} isn't a union",
+                    message: "'is' tests which variant a union holds; {st.show()} isn't a union",
                 )
             t := booleanT()
         CaseExpr(x):
@@ -2513,7 +2538,7 @@ function expr(self: ref TC, e: Expr, expected: Type): Type
                 self.fail(
                     x.value.exprSpan(),
                     "E0842",
-                    "the last line of a block that is a branch gives its value or leaves with 'return', 'continue' or 'break'; this one calls a procedure, which gives nothing",
+                    message: "the last line of a block that is a branch gives its value or leaves with 'return', 'continue' or 'break'; this one calls a procedure, which gives nothing",
                 )
                 t := errorT()
             self.longBranch(x)
@@ -2528,7 +2553,7 @@ procedure longBranch(self: TC, x: BlockValue)
         self.warn(
             first,
             "W0820",
-            "this branch is a block of {lines} lines; a branch of more than {LongBranch} reads better as a routine of its own, called here",
+            message: "this branch is a block of {lines} lines; a branch of more than {LongBranch} reads better as a routine of its own, called here",
         )
 
 { Like expr, but the result must be a value. }
@@ -2539,7 +2564,7 @@ function value(self: ref TC, e: Expr, expected: Type): Type
 export function check(self: ref TC, e: Expr, expected: Type): Type
     let t := self.value(e, expected)
     if expected.known() and not self.assignable(t, expected) then
-        let how := self.repair(e, t, expected, flex: self.flex(e))
+        let how := self.repair(e, t, want: expected, flex: self.flex(e))
         self.mismatch(e.exprSpan(), t, expected, fixes: how.second, advice: "{self.elseAdvice(e)}{how.first}")
     return t
 
@@ -2575,7 +2600,7 @@ function interp(self: ref TC, x: InterpString): Type
                         self.fail(
                             f.width.exprSpan(),
                             "E0423",
-                            "only an integer is padded with zeros, not {t.show()}{if f.decimals is Some(_) then " with decimals" else ""}",
+                            message: "only an integer is padded with zeros, not {t.show()}{if f.decimals is Some(_) then " with decimals" else ""}",
                         )
                 if f.decimals is Some(decimals) then
                     _ := self.check(decimals, integerT())
@@ -2583,7 +2608,7 @@ function interp(self: ref TC, x: InterpString): Type
                         self.fail(
                             decimals.exprSpan(),
                             "E0422",
-                            "only a real is written with decimals, not {t.show()}",
+                            message: "only a real is written with decimals, not {t.show()}",
                         )
     return stringT()
 
@@ -2597,7 +2622,7 @@ function printable(self: ref TC, e: Expr): Type
             self.fail(
                 e.exprSpan(),
                 "E0421",
-                "{t.show()} can't be shown in a string: it isn't Printable{if t.isRefT() then self.behindRefs([e]) else " ({self.why})"}",
+                message: "{t.show()} can't be shown in a string: it isn't Printable{if t.isRefT() then self.behindRefs([e]) else " ({self.why})"}",
             )
     return t
 
@@ -2614,13 +2639,13 @@ function listLit(self: ref TC, x: ListLit, expected: Type): Type
                         self.fail(
                             x.span,
                             "E0300",
-                            "{expected.show()} needs {n.value} elements, found {x.items.length()}",
+                            message: "{expected.show()} needs {n.value} elements, found {x.items.length()}",
                         )
                 ParamT(_), ConstOpT(_):
                     self.fail(
                         x.span,
                         "E0300",
-                        "{expected.show()} needs {ea[1].show()} elements, a number that each call can have another, found {x.items.length()}; make it with 'filled(x)' and assign its elements",
+                        message: "{expected.show()} needs {ea[1].show()} elements, a number that each call can have another, found {x.items.length()}; make it with 'filled(x)' and assign its elements",
                     )
                 else:
                     pass
@@ -2648,7 +2673,7 @@ function listLit(self: ref TC, x: ListLit, expected: Type): Type
         self.fail(
             x.span,
             "E0301",
-            "an empty map is '[:]'",
+            message: "an empty map is '[:]'",
             fixes: [Fix(description: "write '[:]'", edits: [Edit(span: x.span, text: "[:]")])],
         )
         return expected
@@ -2656,7 +2681,7 @@ function listLit(self: ref TC, x: ListLit, expected: Type): Type
         self.fail(
             x.span,
             "E0301",
-            "the type of '[]' isn't known here; declare it: '{self.declared(x.span, "xs", ty: "List[T]", value: "[]")}'",
+            message: "the type of '[]' isn't known here; declare it: '{self.declared(x.span, "xs", ty: "List[T]", value: "[]")}'",
         )
         return errorT()
     let outer := self.rangeOf
@@ -2674,7 +2699,7 @@ function sharedItems(self: ref TC, items: List[Expr], span: Span): Type
     for item in items do
         let t := self.beside(item, all)
         if not self.joins(var all, t) then
-            self.mismatch(item.exprSpan(), t, all.types[0])
+            self.mismatch(item.exprSpan(), t, expected: all.types[0])
     let shared := self.sharedType(all, span)
     self.widenedItems(items, shared)
     return shared
@@ -2687,7 +2712,7 @@ procedure widenedItems(self: ref TC, values: List[Expr], shared: Type)
     for v in values do
         if v.leaves() then continue
         let t := self.types.getOr(v.exprId(), default: errorT())
-        if t.known() and not t.hasError() and not self.assignable(t, shared) then
+        if t.known() and not t.hasError() and not self.assignable(t, expected: shared) then
             _ := self.check(v, shared)
 
 { `Red` in the literal of a collection of `Color` is the member of that name, as in a label, also
@@ -2723,13 +2748,13 @@ function mapLit(self: ref TC, x: MapLit, expected: Type): Type
         return expected
     if x.entries.length() = 0 and expected.known() and not expected.hasError() then
         let hint := if self.env.isAnySet(expected) or expected.isBuiltin("List") then "; write '[]'" else ""
-        self.fail(x.span, "E0300", "expected {expected.show()}, found the empty map '[:]'{hint}")
+        self.fail(x.span, "E0300", message: "expected {expected.show()}, found the empty map '[:]'{hint}")
         return errorT()
     if x.entries.length() = 0 then
         self.fail(
             x.span,
             "E0301",
-            "the type of '[:]' isn't known here; declare it: '{self.declared(x.span, "m", ty: "Map[K, V]", value: "[:]")}'",
+            message: "the type of '[:]' isn't known here; declare it: '{self.declared(x.span, "m", ty: "Map[K, V]", value: "[:]")}'",
         )
         return errorT()
     for en in x.entries do
@@ -2783,7 +2808,7 @@ function symValue(self: ref TC, syms: List[ref Symbol], span: Span, expected: Ty
     if k = Kind.TypeParamSym then
         if self.env.isConstParam(s) then return self.env.constParamType(s)
         return TypeValueT(s.param())
-    self.fail(span, "E0306", "{s.describe()} is not a value")
+    self.fail(span, "E0306", message: "{s.describe()} is not a value")
     return errorT()
 
 { E0840 if `g`, used as a value, has a `sendable` parameter: who calls the value doesn't see
@@ -2793,7 +2818,7 @@ procedure sendableInValue(self: TC, g: Sig, span: Span)
         self.fail(
             span,
             "E0840",
-            "'{g.name}' takes a 'sendable' function, so it can only be called: as a value, nothing would see what that function keeps",
+            message: "'{g.name}' takes a 'sendable' function, so it can only be called: as a value, nothing would see what that function keeps",
         )
 
 { E0841 if `g`, used as a value, only does what it should in a call that is written where it
@@ -2810,7 +2835,7 @@ procedure calledOnly(self: TC, g: Sig, span: Span)
     else if g.params.any(p => p.varargs) then
         why := "it takes any number of arguments, and a function value as many as its type says"
     if why <> "" then
-        self.fail(span, "E0841", "'{g.name}' can only be called, and isn't a value: {why}")
+        self.fail(span, "E0841", message: "'{g.name}' can only be called, and isn't a value: {why}")
 
 { `self` with its type parameters replaced by `targs`. }
 function instantiate(self: Sig, targs: List[Type]): Sig
@@ -2834,7 +2859,7 @@ function routineValue(
             if sigs.length() = 1 and sigs[0].tparams.length() = ta.length() then
                 for i, t in ta.indexed() do
                     if self.env.unfitArg(sigs[0].tparams[i], t, owner: sigs[0].name) is Some(w) then
-                        self.fail(span, w.first, w.second)
+                        self.fail(span, w.first, message: w.second)
                         return errorT()
             sigs := for g in sigs do if g.tparams.length() = ta.length() then g.instantiate(ta)
         None:
@@ -2856,7 +2881,7 @@ function routineValue(
             self.fail(
                 span,
                 "E0314",
-                "generic '{g.name}' must be instantiated to be used as a value: '{g.name}[{g.tparams.tparamNames()}]' with the types filled in",
+                message: "generic '{g.name}' must be instantiated to be used as a value: '{g.name}[{g.tparams.tparamNames()}]' with the types filled in",
             )
             return errorT()
         self.narrowTo(span, g.sym)
@@ -2864,7 +2889,7 @@ function routineValue(
         self.calledOnly(g, span)
         return g.functype()
     if sigs.length() = 0 then
-        self.fail(span, "E0314", "'{syms[0].name}' can't be used as a value here")
+        self.fail(span, "E0314", message: "'{syms[0].name}' can't be used as a value here")
         return errorT()
     let os := for g in sigs do g.sym.value()
     return OverloadsT(os)
@@ -2902,7 +2927,8 @@ function isCalledAsValue(self: ref TC, t: Type, name: String): Boolean
             var s := c.pre
             let first := c.sig.params[0].ty
             let vars := setOf(c.sig.tparams)
-            if unify(first, t, var s, vars) or self.inject(first.subst(c.pre), t, var s, vars) then return true
+            if unify(first, actual: t, s: var s, vars: vars) or self.inject(first.subst(c.pre), actual: t, s: var s, vars: vars) then
+                return true
     return self.env.makers(self.typeRoutines(t, name), t).length() = 0
 
 { Those of `syms` that are called on the type `t`, `t.name(...)`: functions without `self` that
@@ -2962,7 +2988,7 @@ procedure noneGives(self: ref TC, x: FieldAccess, t: Type, syms: List[ref Symbol
     if syms.length() = 0 then
         { For an enum this is E0100, from the resolver. }
         if self.staticOwner(x.target) is None then
-            self.fail(x.name.span, "E0514", "no function '{name}' is visible that gives {what}{there}")
+            self.fail(x.name.span, "E0514", message: "no function '{name}' is visible that gives {what}{there}")
         return
     let plain := for s in syms do if not s.takesThis() then s
     if plain.length() = 0 then
@@ -2970,7 +2996,7 @@ procedure noneGives(self: ref TC, x: FieldAccess, t: Type, syms: List[ref Symbol
         self.fail(
             x.name.span,
             "E0514",
-            "'{name}' takes 'self', so it is called on a value{on} and not on a type",
+            message: "'{name}' takes 'self', so it is called on a value{on} and not on a type",
         )
         return
     var others: List[String] := []
@@ -2981,7 +3007,7 @@ procedure noneGives(self: ref TC, x: FieldAccess, t: Type, syms: List[ref Symbol
     self.fail(
         x.name.span,
         "E0514",
-        "no function '{name}' gives {what}{there}; there is: {others.join(separator: "; ")}",
+        message: "no function '{name}' gives {what}{there}; there is: {others.join(separator: "; ")}",
     )
 
 { `T.read(text)`: a call of a maker that a bound of the type parameter `tp` asks for (SPEC
@@ -3019,7 +3045,7 @@ procedure noMaker(self: ref TC, x: FieldAccess, tp: ref Symbol, e: Option[Call],
         self.fail(
             x.name.span,
             "E0710",
-            "'{name}' takes 'self', so it is called on a value of '{tp.name}' and not on the type",
+            message: "'{name}' takes 'self', so it is called on a value of '{tp.name}' and not on the type",
         )
         return
     var why := "no bound of '{tp.name}' promises '{name}'"
@@ -3027,13 +3053,13 @@ procedure noMaker(self: ref TC, x: FieldAccess, tp: ref Symbol, e: Option[Call],
     if traits.length() = 1 then
         let takes := self.env.decl(traits[0]).params.tparamNames()
         let wanted := if takes = "" then traits[0].name else "{traits[0].name}[{takes}]"
-        let bounds := concat(for b in self.env.bounds(tp) do b.show(), [wanted])
+        let bounds := concat(for b in self.env.bounds(tp) do b.show(), b: [wanted])
         why := "{why}; trait {traits[0].name} asks for it: '[{tp.name}: {bounds.join(separator: " + ")}]'"
     else if traits.length() > 1 then
         why := "{why}; these traits ask for it: {(for s in traits do s.name).join(separator: ", ")}"
     else
         why := "{why}; declare a trait with {self.makerFor(tp, name, args, expected)}, and give it to '{tp.name}' as a bound"
-    self.fail(x.name.span, "E0710", why)
+    self.fail(x.name.span, "E0710", message: why)
 
 { The maker that `name(args)`, called on `tp`, could be of, as far as its types are known. }
 function makerFor(self: TC, tp: ref Symbol, name: String, args: List[CArg], expected: Type): String
@@ -3056,7 +3082,7 @@ function plainName(self: Expr, i: Integer): String
 function makerTraits(self: TC, name: String): List[ref Symbol]
     var all: List[ref Symbol] := []
     for _, syms in self.home.top do
-        all := concat(all, syms)
+        all := concat(all, b: syms)
     for u in self.home.usedUnits() do
         for _, syms in u.top do
             for s in syms do
@@ -3095,7 +3121,7 @@ function onlySet(self: TC, t: Type, ft: Type, at: Span): Boolean
     self.fail(
         at,
         "E0907",
-        "a C record's function field is only set: what C keeps there is no Pasthon function value",
+        message: "a C record's function field is only set: what C keeps there is no Pasthon function value",
     )
     return true
 
@@ -3107,7 +3133,7 @@ procedure capturedForC(self: TC, target: Expr, value: Expr)
             self.fail(
                 l.span,
                 "E0808",
-                "C calls this lambda without its captured variables; set a lambda that captures none, or a named function",
+                message: "C calls this lambda without its captured variables; set a lambda that captures none, or a named function",
             )
 
 { Whether `t` (or what a `ref` of it holds) is a C record. }
@@ -3140,7 +3166,7 @@ function field(self: ref TC, t: Type, ident: Ident): Type
         self.fail(
             ident.span,
             "E0710",
-            "'{p.name}' has no field '{ident.name}': no bound of '{p.name}' provides one",
+            message: "'{p.name}' has no field '{ident.name}': no bound of '{p.name}' provides one",
         )
         return errorT()
     var msg := "{t.show()} has no field '{ident.name}'{self.whyNotShared(t, ident.name)}"
@@ -3152,7 +3178,7 @@ function field(self: ref TC, t: Type, ident: Ident): Type
     if self.holdsValue(t.unref()) and not self.takenBy(ident.name, t) and not self.takenBy(ident.name, t.unref()) then
         msg := "{msg}; what it holds is '.value'"
         fixes := [Fix(description: "write '.value'", edits: [Edit(span: ident.span, text: "value")])]
-    self.fail(ident.span, "E0320", msg, fixes: fixes)
+    self.fail(ident.span, "E0320", message: msg, fixes: fixes)
     return errorT()
 
 { Whether `t` is a distinct type (SPEC §4.4), with what it holds as its field `value`. }
@@ -3168,7 +3194,7 @@ function takenBy(self: ref TC, name: String, t: Type): Boolean
         if r.takesThis() then
             let g := self.env.sig(r)
             var s: Subst := [:]
-            if unify(g.params[0].ty, t, var s, setOf(g.tparams)) then return true
+            if unify(g.params[0].ty, actual: t, s: var s, vars: setOf(g.tparams)) then return true
     return false
 
 function derefExpr(self: ref TC, x: Deref): Type
@@ -3178,7 +3204,7 @@ function derefExpr(self: ref TC, x: Deref): Type
         self.requireUnsafe(x.span, "dereferencing a pointer")
         return t.argsOf()[0]
     if not t.hasError() then
-        self.fail(x.span, "E0305", "'deref' needs a ref, not {t.show()}")
+        self.fail(x.span, "E0305", message: "'deref' needs a ref, not {t.show()}")
     return errorT()
 
 { operators }
@@ -3194,7 +3220,11 @@ function unary(self: ref TC, u: Unary, e: Expr, expected: Type): Type
             self.tests[inner].negated := not self.tests[inner].negated
             self.tests[inner].operand := false
         if t.hasError() or t = booleanT() or t.isInteger() then return t
-        self.fail(u.span, "E0305", "'not' needs a Boolean or an integer, not {t.show()}{self.behindRefs([u.operand])}")
+        self.fail(
+            u.span,
+            "E0305",
+            message: "'not' needs a Boolean or an integer, not {t.show()}{self.behindRefs([u.operand])}",
+        )
         return errorT()
     let v := e.literalValue()
     if v.kind = 1 then return self.intLit(v, u.span, expected)
@@ -3217,10 +3247,10 @@ function unary(self: ref TC, u: Unary, e: Expr, expected: Type): Type
             self.fail(
                 u.span,
                 "E0710",
-                "'-' isn't available on '{p.name}': its bounds don't provide arithmetic",
+                message: "'-' isn't available on '{p.name}': its bounds don't provide arithmetic",
             )
         else:
-            self.fail(u.span, "E0305", "'-' needs a number, not {t.show()}{self.behindRefs([u.operand])}")
+            self.fail(u.span, "E0305", message: "'-' needs a number, not {t.show()}{self.behindRefs([u.operand])}")
     return errorT()
 
 { `calm e` (SPEC §9.5), where `x` is `() => e`: a call of a routine of `CalmRuntime`, whose `Panic` joins the errors
@@ -3272,7 +3302,7 @@ function tryExpr(self: ref TC, u: Unary, expected: Type): Type
             self.fail(
                 u.operand.exprSpan(),
                 "E0805",
-                "this expression needs a value in some branch; to only leave, write a statement",
+                message: "this expression needs a value in some branch; to only leave, write a statement",
             )
         let hint := if rank = 0 then noType() else expected
         return self.value(u.operand, hint)
@@ -3294,7 +3324,7 @@ function tryExpr(self: ref TC, u: Unary, expected: Type): Type
             self.fail(
                 u.span,
                 "E0505",
-                "'try' needs an Option or a Result, not {t.show()}{self.behindRefs([u.operand])}",
+                message: "'try' needs an Option or a Result, not {t.show()}{self.behindRefs([u.operand])}",
             )
         return errorT()
     self.tryReturns(u.span, t)
@@ -3319,8 +3349,8 @@ function triedValue(self: ref TC, v: Expr, good: Type, hint: Boolean): Type
     let variant := self.env.sumVariant(t)
     if variant <> "" then
         let other := hint and (variant = "Ok" or variant = "Some")
-        if want.known() and not other and not self.assignable(t, want) then
-            self.mismatch(v.exprSpan(), t, want)
+        if want.known() and not other and not self.assignable(t, expected: want) then
+            self.mismatch(v.exprSpan(), t, expected: want)
             return errorT()
         let option := variant = "Some" or variant = "None"
         let error := if variant = "Err" then t.argsOf()[0] else errorT()
@@ -3332,7 +3362,7 @@ function triedValue(self: ref TC, v: Expr, good: Type, hint: Boolean): Type
         self.fail(
             v.exprSpan(),
             "E0505",
-            "'try' needs an Option or a Result from each branch, and this one gives {t.show()}; put 'try' in the branches that can fail instead",
+            message: "'try' needs an Option or a Result from each branch, and this one gives {t.show()}; put 'try' in the branches that can fail instead",
         )
         return errorT()
     self.tryReturns(v.exprSpan(), t)
@@ -3356,13 +3386,13 @@ function triedRank(self: TC, v: Expr): Integer
   `Err` with the same error type or a union that has it as a variant (SPEC §9.2). }
 procedure tryReturns(self: ref TC, span: Span, t: Type)
     if self.inDefer then
-        self.fail(span, "E0507", "'try' can't leave a deferred statement")
+        self.fail(span, "E0507", message: "'try' can't leave a deferred statement")
         return
     if self.isCalming() then
         self.fail(
             span,
             "E0507",
-            "'try' can't leave what 'calm' is about; do it before, as 'let x := try f()', and then 'calm g(x)'",
+            message: "'try' can't leave what 'calm' is about; do it before, as 'let x := try f()', and then 'calm g(x)'",
         )
         return
     let args := t.argsOf()
@@ -3385,7 +3415,7 @@ procedure tryReturns(self: ref TC, span: Span, t: Type)
             then "say what it gives with the type arguments of the call it is passed to, or with the type of a variable"
             else "to leave the function around it, use a 'for' expression with 'try' instead of the lambda"
         )
-        self.fail(span, "E0508", "'try' leaves the lambda it is in, which {given}, not {want}; {advice}")
+        self.fail(span, "E0508", message: "'try' leaves the lambda it is in, which {given}, not {want}; {advice}")
     else if not self.isFunction and self.inTest and self.lambdas = 0 then
         pass  { a test fails with any `Err`, and with `None` (SPEC §13) }
     else if not self.isFunction and self.inMain and self.lambdas = 0 then
@@ -3394,7 +3424,7 @@ procedure tryReturns(self: ref TC, span: Span, t: Type)
             self.fail(
                 span,
                 "E0508",
-                "'try' in the main code of a program ends it with the text of an Err, and None has none: take the value with 'if ... is Some(x) then', or 'getOr'",
+                message: "'try' in the main code of a program ends it with the text of an Err, and None has none: take the value with 'if ... is Some(x) then', or 'getOr'",
             )
         else if not args[1].hasError() and self.env.sys("Printable") is Some(asked) then
             var s: Subst := [:]
@@ -3402,7 +3432,7 @@ procedure tryReturns(self: ref TC, span: Span, t: Type)
                 self.fail(
                     span,
                     "E0421",
-                    "'try' in the main code of a program ends it with the text of the error, and {args[1].show()} isn't Printable ({self.why})",
+                    message: "'try' in the main code of a program ends it with the text of the error, and {args[1].show()} isn't Printable ({self.why})",
                 )
     else if not self.isFunction then
         let orElse := (
@@ -3410,26 +3440,26 @@ procedure tryReturns(self: ref TC, span: Span, t: Type)
             then ", or in a procedure that says ': Err[{args[1].show()}]' after its parameters"
             else ""
         )
-        self.fail(span, "E0508", "'try' can only be used in a function that returns {want}{orElse}")
+        self.fail(span, "E0508", message: "'try' can only be used in a function that returns {want}{orElse}")
     else if not self.result.hasError() then
         let r := self.result
         let rs := r.namedSym()
         { A `None` goes up as `Err(None)` where the error can be that (#481). }
-        if not failing and self.env.isSysType(r, "Result") and self.assignable(self.env.sys("None").value().named([]), r.argsOf()[1]) then
+        if not failing and self.env.isSysType(r, "Result") and self.assignable(self.env.sys("None").value().named([]), expected: r.argsOf()[1]) then
             return
         if rs is None or not sameRef(rs.value(), t.namedSym().value()) then
             self.fail(
                 span,
                 "E0508",
-                (
+                message: (
                     if self.fails and self.lambdas = 0
                     then "'try' here needs a function that returns {want}; this procedure returns only an Err"
                     else "'try' here needs the {around} to return {want}, not {r.show()}"
                 ),
             )
-        else if failing and not self.assignable(args[1], r.argsOf()[1]) then
+        else if failing and not self.assignable(args[1], expected: r.argsOf()[1]) then
             let given := r.argsOf()[1]
-            let lacks := self.lacking(args[1], given)
+            let lacks := self.lacking(args[1], expected: given)
             let why := (
                 if lacks <> "" then "and {given.show()}, the {around}'s error type, has no variant {lacks}"
                 else if self.env.kindOf(given) = "union"
@@ -3439,7 +3469,7 @@ procedure tryReturns(self: ref TC, span: Span, t: Type)
             self.fail(
                 span,
                 "E0508",
-                "'try' would return an error of type {args[1].show()}, {why}{self.climbAdvice(args[1], given)}",
+                message: "'try' would return an error of type {args[1].show()}, {why}{self.climbAdvice(args[1], expected: given)}",
             )
 
 { The types of the operands of `b`, whose result should be a `hint`, if that is known. It tells what a
@@ -3469,7 +3499,7 @@ function isRightFirst(self: Binary): Boolean
   what is wrong. }
 function demanded(self: ref TC, e: Expr, t, want: Type): Type
     if e.conditionalIn() is None or not want.known() or t.hasError() or self.env.kindOf(t) = "record" then return t
-    if self.assignable(t, want) then return t
+    if self.assignable(t, expected: want) then return t
     let n := self.c.diagnostics.length()
     let asked := self.value(e, want)
     return if self.failedSince(n) then errorT() else asked
@@ -3485,7 +3515,7 @@ function maybe(self: ref TC, e: Expr, hint: Type): Type
 function byItself(self: ref TC, e: Expr, t: Type, ops: List[Cand], i: Integer): Type
     if t.hasError() or self.flex(e).known() then return t
     let asked := for c in ops do if i < c.sig.params.length() then c.sig.params[i].ty.subst(c.pre)
-    if ops.any(c => c.sig.tparams.length() > 0) or asked.any(p => self.assignable(t, p)) then return t
+    if ops.any(c => c.sig.tparams.length() > 0) or asked.any(p => self.assignable(t, expected: p)) then return t
     let alone := self.quietly(e, noType())
     return if alone.known() and asked.containsType(alone) then self.value(e, noType()) else t
 
@@ -3497,7 +3527,7 @@ function binary(self: ref TC, b: Binary, expected: Type): Type
         let lt := self.value(b.left, expected.unlessReal())
         _ := self.check(b.right, integerT())
         if lt.hasError() or lt.isInteger() then return lt
-        self.fail(b.opSpan, "E0305", "'{op}' shifts an integer, not {lt.show()}")
+        self.fail(b.opSpan, "E0305", message: "'{op}' shifts an integer, not {lt.show()}")
         return errorT()
     if op = "in" then return self.inOp(b)
     if op = ".." then
@@ -3506,7 +3536,7 @@ function binary(self: ref TC, b: Binary, expected: Type): Type
         var how := ""
         if self.untyped <> "" and self.rangeOf = self.untypedAt then
             how := "; give the constant that type: '{self.untyped}: BitSet[T] = [...]'"
-        self.fail(b.opSpan, "E0305", "a range 'a..b' works only in a BitSet literal{how}")
+        self.fail(b.opSpan, "E0305", message: "a range 'a..b' works only in a BitSet literal{how}")
         return errorT()
     var hint := noType()
     if op.isArith() then
@@ -3546,8 +3576,12 @@ function binary(self: ref TC, b: Binary, expected: Type): Type
         return self.setOp(b, lt, rt)
     if op.isArith() then return self.arith(b, lt, rt)
     if lt.hasError() or rt.hasError() then return booleanT()
-    if not (self.fits(lt, rt) or self.fits(rt, lt)) then
-        self.fail(b.opSpan, "E0305", "can't compare {lt.show()} with {rt.show()}{self.behindRefs([b.left, b.right])}")
+    if not (self.fits(lt, expected: rt) or self.fits(rt, expected: lt)) then
+        self.fail(
+            b.opSpan,
+            "E0305",
+            message: "can't compare {lt.show()} with {rt.show()}{self.behindRefs([b.left, b.right])}",
+        )
         return booleanT()
     if lt.isRefT() and (op = "=" or op = "<>") then
         let p := self.text(b.left.exprSpan())
@@ -3555,7 +3589,7 @@ function binary(self: ref TC, b: Binary, expected: Type): Type
         self.fail(
             b.opSpan,
             "E0305",
-            "'{op}' doesn't say what of two refs is compared: '{if op = "=" then "" else "not "}sameRef({p}, {q})' asks whether they refer to the same value, and 'deref({p}) {op} deref({q})' compares the values",
+            message: "'{op}' doesn't say what of two refs is compared: '{if op = "=" then "" else "not "}sameRef({p}, {q})' asks whether they refer to the same value, and 'deref({p}) {op} deref({q})' compares the values",
         )
         return booleanT()
     var t := lt
@@ -3570,7 +3604,7 @@ function binary(self: ref TC, b: Binary, expected: Type): Type
     if not self.builtinTrait(t, wanted) then
         case t of
             ParamT(p):
-                self.fail(b.opSpan, "E0710", "'{op}' needs '{p.name}: {wanted}'; add the bound")
+                self.fail(b.opSpan, "E0710", message: "'{op}' needs '{p.name}: {wanted}'; add the bound")
             else:
                 { An order isn't made of the variants' (SPEC §4.7): say so. }
                 var how := ""
@@ -3583,7 +3617,7 @@ function binary(self: ref TC, b: Binary, expected: Type): Type
                 self.fail(
                     b.opSpan,
                     "E0305",
-                    "'{op}' doesn't work on {t.show()}: it isn't {wanted}{how}{self.behindRefs([b.left, b.right])}",
+                    message: "'{op}' doesn't work on {t.show()}: it isn't {wanted}{how}{self.behindRefs([b.left, b.right])}",
                 )
     return booleanT()
 
@@ -3613,11 +3647,11 @@ function setOp(self: TC, b: Binary, lt, rt: Type): Type
         self.fail(
             b.opSpan,
             "E0305",
-            "'{op}' doesn't work on sets; use '+', '-' and '*' for union, difference and intersection, '<=' and '>=' for subset and superset",
+            message: "'{op}' doesn't work on sets; use '+', '-' and '*' for union, difference and intersection, '<=' and '>=' for subset and superset",
         )
         return errorT()
-    if not self.fits(lt, rt) then
-        self.fail(b.opSpan, "E0305", "'{op}' can't combine {lt.show()} and {rt.show()}")
+    if not self.fits(lt, expected: rt) then
+        self.fail(b.opSpan, "E0305", message: "'{op}' can't combine {lt.show()} and {rt.show()}")
         return errorT()
     return if cmp then booleanT() else lt
 
@@ -3660,7 +3694,7 @@ procedure readsOtherwise(self: TC, b: Binary)
     self.fail(
         b.opSpan,
         "E0325",
-        "'{self.text(b.span).inOneLine()}' needs parentheses: here it means '{written}', and in Pascal '{pascal.inOneLine()}'",
+        message: "'{self.text(b.span).inOneLine()}' needs parentheses: here it means '{written}', and in Pascal '{pascal.inOneLine()}'",
         fixes: [Fix(description: "write '{written}'", edits: edits)],
     )
 
@@ -3694,7 +3728,7 @@ function logical(self: ref TC, b: Binary, expected: Type): Type
         msg := "{msg}; {setHint(b.op)}"
     else if b.left.isComparisonExpr() or b.right.isComparisonExpr() then
         msg := "{msg}; a comparison binds tighter: write '(x and $FF) = 0'"
-    self.fail(b.opSpan, "E0305", msg)
+    self.fail(b.opSpan, "E0305", message: msg)
     return errorT()
 
 function inOp(self: ref TC, b: Binary): Type
@@ -3732,12 +3766,12 @@ function inOp(self: ref TC, b: Binary): Type
         if (rt.isBuiltin("List") or rt.isBuiltin("Array")) and not self.builtinTrait(item, "Equatable") then
             case item of
                 ParamT(p):
-                    self.fail(b.opSpan, "E0710", "'in' needs '{p.name}: Equatable'; add the bound")
+                    self.fail(b.opSpan, "E0710", message: "'in' needs '{p.name}: Equatable'; add the bound")
                 else:
                     self.fail(
                         b.opSpan,
                         "E0305",
-                        "'in' doesn't work on {rt.show()}: {item.show()} isn't Equatable, so it has no '=' to look for one with",
+                        message: "'in' doesn't work on {rt.show()}: {item.show()} isn't Equatable, so it has no '=' to look for one with",
                     )
     else
         _ := self.value(b.left, noType())
@@ -3748,7 +3782,7 @@ function inOp(self: ref TC, b: Binary): Type
             )
             if rt = stringT() then
                 msg := "{msg}; a String is asked with 's.contains(part)'"
-            self.fail(b.opSpan, "E0305", msg)
+            self.fail(b.opSpan, "E0305", message: msg)
     return booleanT()
 
 { The type of an `if` expression without `else` (SPEC §9.3): `Option[T]`, with `T` the
@@ -3767,7 +3801,7 @@ function optionOfBranches(self: ref TC, x: IfExpr, values: List[Expr], expected:
             self.fail(
                 x.span,
                 "E0810",
-                "this 'if' gives {t.show()} without 'else', which would be an Option of an Option; write 'else None'",
+                message: "this 'if' gives {t.show()} without 'else', which would be an Option of an Option; write 'else None'",
             )
             return errorT()
     return option.named([t])
@@ -3850,7 +3884,7 @@ function joins(self: ref TC, var all: Shared, t: Type): Boolean
         return true
     all.count := all.count + 1
     if all.types.containsType(t) then return true
-    let types := concat(all.types, [t])
+    let types := concat(all.types, b: [t])
     if types.length() > 1 and self.holders(types).length() = 0 then
         all.apart := true
         return false
@@ -3881,7 +3915,7 @@ function sharedType(self: ref TC, all: Shared, span: Span): Type
             if found.length() > 1 then "{values} of {unions.join(separator: " and of ")}"
             else "{values} of {unions[0]}, and nothing here says what {self.unknownIn(found[0]).join(separator: " and ")} is"
         )
-        self.fail(span, "E0316", "{why}; say which type is meant, as that of a variable: 'var x: ... := ...'")
+        self.fail(span, "E0316", message: "{why}; say which type is meant, as that of a variable: 'var x: ... := ...'")
     return errorT()
 
 { The union types that have a place for a value of each of `types`, which differ unless
@@ -3890,7 +3924,7 @@ function sharedType(self: ref TC, all: Shared, span: Span): Type
 export function holders(self: ref TC, types: List[Type]): List[Type]
     for t in types do
         if self.env.kindOf(t) = "union" then
-            if not types.any(other => not self.fits(other, t)) then return [t]
+            if not types.any(other => not self.fits(other, expected: t)) then return [t]
     var out: List[Type] := []
     for u in self.visibleUnions() do
         if self.holding(u, types) is Some(t) and not out.containsType(t) then
@@ -3907,12 +3941,12 @@ function holding(self: ref TC, u: ref Symbol, types: List[Type]): Option[Type]
     let whole := self.env.typeNamed(u, for p in d.params do p.param())
     for t in types do
         var found := false
-        for v in concat(d.variants, [whole]) do
+        for v in concat(d.variants, b: [whole]) do
             var s2 := s
-            if not found and unify(v, t, var s2, vars) then
+            if not found and unify(v, actual: t, s: var s2, vars: vars) then
                 s := s2
                 found := true
-        for v in concat(d.variants, [whole]) do
+        for v in concat(d.variants, b: [whole]) do
             if not found and self.widened(v, t, var s, vars) then
                 found := true
         if not found then return None
@@ -3922,7 +3956,7 @@ function holding(self: ref TC, u: ref Symbol, types: List[Type]): Option[Type]
   union of their own; then `s` holds the unions. }
 function widened(self: ref TC, v: Type, t: Type, var s: Subst, vars: Vars): Boolean
     var own: Subst := [:]
-    if not unify(v, t, var own, vars) then return false
+    if not unify(v, actual: t, s: var own, vars: vars) then return false
     var s2 := s
     for id, ty in own do
         if s2.get(id) is Some(had) and had <> ty then
@@ -3951,7 +3985,7 @@ function unknownIn(self: TC, t: Type): List[String]
 function visibleUnions(self: ref TC): List[ref Symbol]
     if self.unions is Some(known) then return known
     var out: List[ref Symbol] := []
-    for u in concat([self.home], self.home.usedUnits()) do
+    for u in concat([self.home], b: self.home.usedUnits()) do
         for _, syms in u.top do
             for s in syms do
                 if (s.exported or sameRef(u, self.home)) and s.node is TypeDecl(d) then
@@ -4031,9 +4065,9 @@ function index(self: ref TC, ix: Index, expected: Type): Type
             return self.env.arity(
                 ix.span,
                 self.file,
-                syms[0].name,
-                d.params.length(),
-                ta.length(),
+                name: syms[0].name,
+                want: d.params.length(),
+                got: ta.length(),
             )
         return TypeValueT(self.env.typeNamed(syms[0], ta))
     let t := self.value(ix.target, noType())
@@ -4057,7 +4091,7 @@ function index(self: ref TC, ix: Index, expected: Type): Type
                 Expr(e):
                     keys.add(e)
                 TypeExpr(_):
-                    self.fail(x.itemSpan(), "E0315", "'{name}' takes values, not types")
+                    self.fail(x.itemSpan(), "E0315", message: "'{name}' takes values, not types")
                     return errorT()
         let site := OpCall(span: ix.span, id: ix.id, opSpan: ix.span, name: name, cands: ops)
         _ := self.seen(ix.target, t)
@@ -4071,7 +4105,7 @@ function index(self: ref TC, ix: Index, expected: Type): Type
         for x in ix.items do
             _ := self.valueItem(x, noType())
         if not b.hasError() then
-            self.fail(ix.span, "E0315", "index with one value: 'a[i]'")
+            self.fail(ix.span, "E0315", message: "index with one value: 'a[i]'")
         return errorT()
     let item := ix.items[0]
     if b.isBuiltin("List") or b.isBuiltin("Array") or self.env.isMap(b) then
@@ -4080,7 +4114,7 @@ function index(self: ref TC, ix: Index, expected: Type): Type
         let it := self.valueItem(item, integerT())
         if not it.hasError() and not it.isInteger() then
             let behind := if item is Expr(k) then self.behindRefs([k]) else ""
-            self.fail(item.itemSpan(), "E0300", "an index must be an integer, not {it.show()}{behind}")
+            self.fail(item.itemSpan(), "E0300", message: "an index must be an integer, not {it.show()}{behind}")
         return b.argsOf()[0]
     if self.env.isMap(b) then
         _ := self.checkItem(item, b.argsOf()[0])
@@ -4090,12 +4124,12 @@ function index(self: ref TC, ix: Index, expected: Type): Type
         self.fail(
             ix.span,
             "E0310",
-            "strings can't be indexed; iterate with 'for c in s', index the bytes with 's.toBytes()[i]', or cut with 's.slice(start, stop)'",
+            message: "strings can't be indexed; iterate with 'for c in s', index the bytes with 's.toBytes()[i]', or cut with 's.slice(start, stop)'",
         )
     else if self.env.kindOf(b) in ["record", "union"] then
-        self.fail(ix.span, "E0311", "{t.show()} can't be indexed: no {wanted} takes it")
+        self.fail(ix.span, "E0311", message: "{t.show()} can't be indexed: no {wanted} takes it")
     else if not b.hasError() then
-        self.fail(ix.span, "E0311", "{t.show()} can't be indexed")
+        self.fail(ix.span, "E0311", message: "{t.show()} can't be indexed")
     return errorT()
 
 { ------------------------------------------------------------------------ calls }
@@ -4232,7 +4266,7 @@ function callExpr(self: ref TC, e: Call, expected: Type): Type
                     self.fail(
                         f.name.span,
                         "E0320",
-                        "{rt.show()} has no field '{name}', and no function '{name}' is visible{onType}{self.outOfSight(rt, name)}",
+                        message: "{rt.show()} has no field '{name}', and no function '{name}' is visible{onType}{self.outOfSight(rt, name)}",
                     )
                     return errorT()
                 var req := request(e, name, cands, explicit, expected, Some(f.name.span))
@@ -4266,7 +4300,7 @@ function callExpr(self: ref TC, e: Call, expected: Type): Type
         self.fail(
             span,
             "E0306",
-            "'{name}' is a type, not a value; what makes a '{name}' is a function that a bound asks for, called '{name}.make(...)', or one that is passed (SPEC §4.10)",
+            message: "'{name}' is a type, not a value; what makes a '{name}' is a function that a bound asks for, called '{name}.make(...)', or one that is passed (SPEC §4.10)",
         )
         return errorT()
     let ct := self.asValue(self.symValue(syms, span, noType()), callee)
@@ -4334,7 +4368,7 @@ function cast(self: ref TC, e: Call, explicit: Option[List[Type]]): Type
         ok := explicit.value().length() = 1 and e.args[0].name is None and not e.args[0].isVar
     if not ok then
         _ := self.prepare(e.args)
-        self.fail(e.span, "E0512", "write 'cast[T](x)': one type argument and one value")
+        self.fail(e.span, "E0512", message: "write 'cast[T](x)': one type argument and one value")
         return errorT()
     let target := explicit.value()[0]
     let t := self.value(e.args[0].value, noType())
@@ -4344,7 +4378,7 @@ function cast(self: ref TC, e: Call, explicit: Option[List[Type]]): Type
         self.fail(
             e.span,
             "E0902",
-            "'cast' is only allowed inside an 'unsafe' function or procedure; a null pointer is 'NullPointer' of unit C, which needs none",
+            message: "'cast' is only allowed inside an 'unsafe' function or procedure; a null pointer is 'NullPointer' of unit C, which needs none",
             fixes: (
                 if target = prim("Pointer")
                 then [Fix(description: "write 'NullPointer'", edits: [Edit(span: e.span, text: "NullPointer")])]
@@ -4357,7 +4391,7 @@ function cast(self: ref TC, e: Call, explicit: Option[List[Type]]): Type
         self.fail(
             e.span,
             "E0904",
-            "can't cast {t.show()} to {target.show()}: 'cast' converts between pointers (Ptr[T], Pointer, CString) and integers",
+            message: "can't cast {t.show()} to {target.show()}: 'cast' converts between pointers (Ptr[T], Pointer, CString) and integers",
         )
     return target
 
@@ -4376,7 +4410,7 @@ function addr(self: TC, e: Call, t: Type): Type
             self.fail(
                 arg.exprSpan(),
                 "E0901",
-                "an Array variable keeps each element in 8 bytes, so C reads it only for 8-byte elements, not {elem.show()}; make it a field of a C record and take 'addr' of that field",
+                message: "an Array variable keeps each element in 8 bytes, so C reads it only for 8-byte elements, not {elem.show()}; make it a field of a C record and take 'addr' of that field",
             )
             return builtin("Ptr", [elem])
         self.addrPlace(arg)
@@ -4412,7 +4446,7 @@ procedure addrPlace(self: TC, arg: Expr)
             self.fail(
                 arg.exprSpan(),
                 "E0905",
-                "'addr' needs a variable, or a field of a C record held in one",
+                message: "'addr' needs a variable, or a field of a C record held in one",
             )
 
 { `syms`, the routines a name means, as the candidates of a call. A bound's member stands for
@@ -4420,11 +4454,11 @@ procedure addrPlace(self: TC, arg: Expr)
   (SPEC §8.2). }
 function candidates(self: ref TC, syms: List[ref Symbol]): List[Cand]
     let plain := for s in syms do if not s.isSignatureNode() then Cand(sig: self.env.sig(s), pre: [:])
-    return if plain.length() < syms.length() then concat(self.boundCandidates(syms[0].name), plain) else plain
+    return if plain.length() < syms.length() then concat(self.boundCandidates(syms[0].name), b: plain) else plain
 
 { The candidates of `x.name(...)`. }
 function dotCandidates(self: ref TC, name: String): List[Cand]
-    return concat(self.boundCandidates(name), self.candidates(self.visibleRoutines(name)))
+    return concat(self.boundCandidates(name), b: self.candidates(self.visibleRoutines(name)))
 
 function construct(
     self: ref TC,
@@ -4439,7 +4473,7 @@ function construct(
             self.fail(
                 e.callee.exprSpan(),
                 "E0308",
-                "'{sym.name}' values are written as literals, not constructed",
+                message: "'{sym.name}' values are written as literals, not constructed",
             )
             return errorT()
         return self.convert(e, prim(sym.name))
@@ -4457,7 +4491,7 @@ function construct(
         else
             _ := self.prepare(e.args)
             if not a.hasError() then
-                self.fail(e.callee.exprSpan(), "E0308", "{a.show()} can't be constructed like this")
+                self.fail(e.callee.exprSpan(), "E0308", message: "{a.show()} can't be constructed like this")
             return errorT()
     if d.kind = "enum" and e.args.length() = 1 then
         return self.convert(e, sym.named([]))  { `Color(i)`: the member at place `i` }
@@ -4471,7 +4505,7 @@ function construct(
         var article := "a"
         if d.kind = "enum" or d.kind = "alias" then
             article := "an"
-        self.fail(e.callee.exprSpan(), "E0308", "'{sym.name}' is {article} {d.kind}; {what}")
+        self.fail(e.callee.exprSpan(), "E0308", message: "'{sym.name}' is {article} {d.kind}; {what}")
         return errorT()
     let private := for f in d.fields do if not f.exported and not f.hasDefault then "'{f.name}'"
     let foreign := target.unitName <> self.home.name
@@ -4487,7 +4521,7 @@ function construct(
         self.fail(
             e.callee.exprSpan(),
             "E0308",
-            "'{target.name}' values are written as literals: {lit} where the type is known",
+            message: "'{target.name}' values are written as literals: {lit} where the type is known",
         )
         return errorT()
     if foreign and private.length() > 0 then
@@ -4495,7 +4529,7 @@ function construct(
         self.fail(
             e.span,
             "E0330",
-            "{target.name} has {if private.length() = 1 then "a private field" else "private fields"} without a default ({private.join(separator: ", ")}), so only unit {target.unitName} can construct it; use a function it exports",
+            message: "{target.name} has {if private.length() = 1 then "a private field" else "private fields"} without a default ({private.join(separator: ", ")}), so only unit {target.unitName} can construct it; use a function it exports",
         )
         return errorT()
     if foreign and self.namesPrivate(d, target, e.args) then
@@ -4507,7 +4541,7 @@ function construct(
         self.fail(
             e.span,
             "E0309",
-            "a record without fields is written without parentheses: '{shown}'",
+            message: "a record without fields is written without parentheses: '{shown}'",
             fixes: [Fix(description: "write '{shown}'", edits: [Edit(span: e.span, text: shown)])],
         )
         return target.named([])
@@ -4536,7 +4570,7 @@ function convert(self: ref TC, e: Call, target: Type): Type
         self.fail(
             e.span,
             "E0512",
-            "conversion to {target.show()} takes one value: '{target.show()}(x)'",
+            message: "conversion to {target.show()} takes one value: '{target.show()}(x)'",
         )
         return target
     let x := args[0].value
@@ -4549,7 +4583,7 @@ function convert(self: ref TC, e: Call, target: Type): Type
         self.fail(
             x.exprSpan(),
             "E0300",
-            "can't convert {t.show()} to {target.show()}: a conversion with a Bits type keeps its bits, so the other type is an integer type; go through one, '{target.show()}({through}(x))'",
+            message: "can't convert {t.show()} to {target.show()}: a conversion with a Bits type keeps its bits, so the other type is an integer type; go through one, '{target.show()}({through}(x))'",
         )
         return target
     { Conversions that keep the value, checked where it may have no counterpart (SPEC §4.1). }
@@ -4576,7 +4610,7 @@ function convert(self: ref TC, e: Call, target: Type): Type
             msg := "{msg}; 'Real.parse(s)', from unit Strings, reads a number from text and gives a Result"
         else if target = stringT() then
             msg := "{msg}; 'x.toString()' gives a value's text"
-        self.fail(x.exprSpan(), "E0300", "{msg}{self.behindRefs([x])}")
+        self.fail(x.exprSpan(), "E0300", message: "{msg}{self.behindRefs([x])}")
     return target
 
 function callValue(self: ref TC, e: Call, t: Type, name: String): Type
@@ -4613,7 +4647,7 @@ function callValue(self: ref TC, e: Call, t: Type, name: String): Type
             self.fail(
                 e.callee.exprSpan(),
                 "E0307",
-                "'{name}' is {t.show()}, not a function{self.behindRefs([e.callee])}",
+                message: "'{name}' is {t.show()}, not a function{self.behindRefs([e.callee])}",
             )
             return errorT()
 
@@ -4776,7 +4810,7 @@ function covers(self: ref TC, a, b: Sig): Boolean
             continue
         let p := a.params[i]
         if p.isVar <> q.isVar or p.varargs <> q.varargs or p.hasDefault and not q.hasDefault then return false
-        if not unify(q.ty, p.ty, var s, vars) then return false
+        if not unify(q.ty, actual: p.ty, s: var s, vars: vars) then return false
     let why := self.why
     var met: Set[Integer] := []
     let fits := self.boundsMet(b.tparams, var s, var met, 0)
@@ -4891,7 +4925,7 @@ function call(self: ref TC, req: CallReq): Type
             if a.flex = mapLitT() and not a.ty.known() then
                 _ := self.value(a.expr, noType())
         if unshared is Some(f) then
-            self.fail(f.span, f.code, "{f.message}{req.note}", fixes: f.fixes)
+            self.fail(f.span, f.code, message: "{f.message}{req.note}", fixes: f.fixes)
             return errorT()
         var bound: List[Fail] := []
         for f in fails do
@@ -4905,11 +4939,11 @@ function call(self: ref TC, req: CallReq): Type
             self.fail(
                 fails[0].span,
                 fails[0].code,
-                "{fails[0].message}{advice}",
-                fixes: concat(fails[0].fixes, iterating),
+                message: "{fails[0].message}{advice}",
+                fixes: concat(fails[0].fixes, b: iterating),
             )
         else if bound.length() = 1 then
-            self.fail(bound[0].span, bound[0].code, "{bound[0].message}{advice}", fixes: iterating)
+            self.fail(bound[0].span, bound[0].code, message: "{bound[0].message}{advice}", fixes: iterating)
         else if req.cands.length() > 0 then
             var options: List[String] := []
             for c in req.cands do
@@ -4932,7 +4966,7 @@ function call(self: ref TC, req: CallReq): Type
             self.fail(
                 req.e.span,
                 "E0511",
-                "no overload of '{req.name}' takes ({descs.join(separator: ", ")}){hint}; candidates: {options.join(separator: "; ")}",
+                message: "no overload of '{req.name}' takes ({descs.join(separator: ", ")}){hint}; candidates: {options.join(separator: "; ")}",
                 fixes: iterating,
             )
         return errorT()
@@ -4950,7 +4984,7 @@ function call(self: ref TC, req: CallReq): Type
         self.fail(
             req.e.span,
             "E0510",
-            "call to '{req.name}' is ambiguous: {options.join(separator: "; ")}{self.byResult(top, req.name)}",
+            message: "call to '{req.name}' is ambiguous: {options.join(separator: "; ")}{self.byResult(top, req.name)}",
         )
         return errorT()
     let m := top[0]
@@ -4961,7 +4995,7 @@ function call(self: ref TC, req: CallReq): Type
                 self.fail(
                     req.e.span,
                     "E0700",
-                    "'popCount' counts the 1 bits of an integer; {t.show()} isn't one",
+                    message: "'popCount' counts the 1 bits of an integer; {t.show()} isn't one",
                 )
                 return errorT()
     if not unsure and self.c.isAsked(self.home) then
@@ -4980,9 +5014,9 @@ function call(self: ref TC, req: CallReq): Type
         let told := req.expected.known() and self.env.badLength(req.expected) is Some(_)
         if told then return errorT()
         if targs.any(t => t.isNumber()) then
-            for t in concat([m.result], for p in m.params do p.ty) do
+            for t in concat([m.result], b: for p in m.params do p.ty) do
                 if self.env.badLength(t.subst(m.s)) is Some(why) then
-                    self.fail(req.e.span, "E0324", "'{m.sig.name}' can't be called with these numbers: {why}")
+                    self.fail(req.e.span, "E0324", message: "'{m.sig.name}' can't be called with these numbers: {why}")
                     return errorT()
     if unsure and m.sig.kind = "routine" then
         for a in args do
@@ -5018,7 +5052,7 @@ function sharedMatch(self: ref TC, name: String, cands: List[Cand], r: MatchReq,
         one.args[0] := first
         one.args[0].ty := v
         one.args[0].expr := self.variantOf(first.expr, v)
-        case self.variantMatch(name, cands, one, v, on: concat(on, [t])) of
+        case self.variantMatch(name, cands, one, v, on: concat(on, b: [t])) of
             Some(Match(m)):
                 ways.add(m)
                 had.add(v)
@@ -5166,7 +5200,7 @@ function takenBy(self: Match): String
         for i := 1 to self.params.length() - 1
         do "{if self.params[i].isVar then "var " else ""}{self.params[i].name}: {self.params[i].ty.subst(self.s).show()}"
     )
-    return concat(before, rest).join(separator: ", ")
+    return concat(before, b: rest).join(separator: ", ")
 
 { For a call that no candidate takes: if one would, were each collection given for an
   iterator (`xs.count()`) written `xs.iter()`, the fix that writes it so. }
@@ -5232,7 +5266,12 @@ function settled(self: ref TC, req: CallReq, rest: List[Arg], var args: List[CAr
         let c := req.cands[0]
         var s := c.told
         if req.expected.known() and not req.expected.hasError() then
-            _ := self.inferResult(c.sig.result.subst(c.pre), req.expected, var s, setOf(c.sig.tparams))
+            _ := self.inferResult(
+                c.sig.result.subst(c.pre),
+                expected: req.expected,
+                s: var s,
+                vars: setOf(c.sig.tparams),
+            )
         hints := c.argHints(rest, pos: before, s: s)
     var found := false
     for i := 0 to rest.length() - 1 do
@@ -5289,7 +5328,7 @@ function inferResult(self: TC, result, expected: Type, var s: Subst, vars: Vars)
         targets.add(v)
     for target in targets do
         var s2 := s
-        if unify(result, target, var s2, vars) then
+        if unify(result, actual: target, s: var s2, vars: vars) then
             s := s2
             return true
     return false
@@ -5320,12 +5359,12 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             return failure(
                 r.span,
                 "E0303",
-                "'{g.name}' takes {n} type argument{ss}, not {ex.length()}",
-                false,
+                message: "'{g.name}' takes {n} type argument{ss}, not {ex.length()}",
+                bound: false,
             )
         for i, t in ex.indexed() do
             if self.env.unfitArg(tparams[i], t, owner: g.name) is Some(w) then
-                return failure(r.span, w.first, w.second, false)
+                return failure(r.span, w.first, message: w.second, bound: false)
         s := tparams.zipSubst(ex)
         vars := []
         for id, t in c.told do
@@ -5333,8 +5372,8 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                 return failure(
                     r.span,
                     "E0300",
-                    "'{g.name}[{(for x in ex do x.show()).join(separator: ", ")}]' gives {result.subst(s).show()}, and not what it is called on",
-                    false,
+                    message: "'{g.name}[{(for x in ex do x.show()).join(separator: ", ")}]' gives {result.subst(s).show()}, and not what it is called on",
+                    bound: false,
                 )
     { Bind arguments to parameters. }
     var slots: List[Option[CArg]] := []
@@ -5373,8 +5412,8 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                     return failure(
                         a.span,
                         "E0512",
-                        "too many arguments: '{g.name}' takes {params.length()}",
-                        false,
+                        message: "too many arguments: '{g.name}' takes {params.length()}",
+                        bound: false,
                     )
             Some(nm):
                 let n := nm.name
@@ -5391,14 +5430,14 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                             bound: false,
                             fixes: [Fix(
                                 description: "leave out '{n}:'",
-                                edits: [Edit(span: upTo(nm.span, a.expr.exprSpan()), text: "")],
+                                edits: [Edit(span: upTo(nm.span, b: a.expr.exprSpan()), text: "")],
                             )],
                         )
                     if g.kind = "record" then
-                        return failure(nm.span, "E0320", "'{g.name}' has no field '{n}'", false)
-                    return failure(nm.span, "E0512", "'{g.name}' has no parameter '{n}'", false)
+                        return failure(nm.span, "E0320", message: "'{g.name}' has no field '{n}'", bound: false)
+                    return failure(nm.span, "E0512", message: "'{g.name}' has no parameter '{n}'", bound: false)
                 if slots[i] is Some(_) then
-                    return failure(a.span, "E0512", "'{n}' is passed twice", false)
+                    return failure(a.span, "E0512", message: "'{n}' is passed twice", bound: false)
                 slots[i] := Some(a)
     var missing: List[String] := []
     for i := 0 to params.length() - 1 do
@@ -5408,14 +5447,14 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         return failure(
             r.span,
             "E0512",
-            "missing argument{plural(missing.length())} {missing.join(separator: ", ")} for '{g.name}'",
-            false,
+            message: "missing argument{plural(missing.length())} {missing.join(separator: ", ")} for '{g.name}'",
+            bound: false,
         )
     if c.told.length() > 0 then
         self.fromBounds(tparams, var s, vars, 0)
     if early and result.mentions(vars) then
-        if not self.inferResult(result, r.expected, var s, vars) then
-            return failure(r.span, "E0300", "", false)
+        if not self.inferResult(result, expected: r.expected, s: var s, vars: vars) then
+            return failure(r.span, "E0300", message: "", bound: false)
     { Types. A type parameter is taken from the first argument that tells it, and what its
       bounds then tell of others (`T`, of `I: Iterator[T]`) goes for the next arguments. }
     var tier := 0
@@ -5441,16 +5480,16 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                 return failure(
                     a.span,
                     "E0302",
-                    "{g.what(p.name)} is {p.ty.subst(s).show()}, which doesn't tell what is computed in it; give it explicitly: '{g.name}[{tparams.tparamNames()}](...)'",
-                    true,
+                    message: "{g.what(p.name)} is {p.ty.subst(s).show()}, which doesn't tell what is computed in it; give it explicitly: '{g.name}[{tparams.tparamNames()}](...)'",
+                    bound: true,
                 )
         var s2 := s
-        if unify(p.ty, a.ty, var s2, vars) then
+        if unify(p.ty, actual: a.ty, s: var s2, vars: vars) then
             s := s2
             self.fromBounds(tparams, var s, vars, 0)
             continue
         s2 := s
-        let injected := self.inject(p.ty, a.ty, var s2, vars)
+        let injected := self.inject(p.ty, actual: a.ty, s: var s2, vars: vars)
         if injected and not p.isVar then
             s := s2
             self.fromBounds(tparams, var s, vars, 0)
@@ -5458,11 +5497,14 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             continue
         let want := p.ty.subst(if injected then s2 else s)
         if not want.mentions(vars) and (
-            (if p.isVar then a.ty.hasError() or want.hasError() or a.ty = want else self.assignable(a.ty, want))
+            (
+                if p.isVar then a.ty.hasError() or want.hasError() or a.ty = want
+                else self.assignable(a.ty, expected: want)
+            )
             or self.fitsWhenExpected(a.expr, have: a.ty, want: want)
         ) then
             tier := maxInt(tier, 1)
-            climb := climb + self.climbOf(a.ty, want)
+            climb := climb + self.climbOf(a.ty, expected: want)
             continue
         { Given in the parentheses for `self`: the call with the dot is the repair, which goes through a `ref` (§6.6). }
         let undotted := i = 0 and a.ty.isRefT() and (if g.sym is Some(called) then called.takesThis() else false)
@@ -5474,12 +5516,12 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
         return Fail(
             code: "E0300",
             span: a.span,
-            message: "{g.what(p.name)}: expected {want.show()}, found {a.ty.show()}{varAdvice(a.ty, expected: want)}{if p.isVar then "" else self.climbAdvice(a.ty, want)}{how.first}",
+            message: "{g.what(p.name)}: expected {want.show()}, found {a.ty.show()}{varAdvice(a.ty, expected: want)}{if p.isVar then "" else self.climbAdvice(a.ty, expected: want)}{how.first}",
             bound: true,
             fixes: how.second,
         )
     if r.expected.known() and not r.expected.hasError() and result.mentionsUnbound(vars, s) then
-        _ := self.inferResult(result, r.expected, var s, vars)
+        _ := self.inferResult(result, expected: r.expected, s: var s, vars: vars)
         self.fromBounds(tparams, var s, vars, 0)
     { A lambda whose parameters have types that aren't known yet waits for the others. }
     while flexes.length() > 0 do
@@ -5519,7 +5561,7 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
                     else
                         let refs := for sl in slots do if sl is Some(a) and have.isRefT() and a.ty = have then a.expr
                         msg := "{msg}{if self.why = "" then "" else ": {self.why}"}{self.behindRefs(refs)}"
-                    return failure(r.span, "E0700", msg, true)
+                    return failure(r.span, "E0700", message: msg, bound: true)
     var errors := r.expected.known() and r.expected.hasError()
     for sl in slots do
         if sl is Some(a) then
@@ -5536,8 +5578,8 @@ function matchWith(self: ref TC, c: Cand, r: MatchReq, early: Boolean): MatchRes
             return failure(
                 r.span,
                 "E0302",
-                "can't infer '{tp.name}' for '{g.name}'; give it explicitly: '{g.name}[{tparams.tparamNames()}](...)'",
-                true,
+                message: "can't infer '{tp.name}' for '{g.name}'; give it explicitly: '{g.name}[{tparams.tparamNames()}](...)'",
+                bound: true,
             )
     return Match(
         sig: g,
@@ -5594,12 +5636,12 @@ function flexFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): I
                 let made := self.quietly(a.expr, w.subst(hole))
                 self.untold := before
                 var s2 := s
-                if made.known() and not made.key().contains(openT().key()) and unify(w, made, var s2, vars) then
+                if made.known() and not made.key().contains(openT().key()) and unify(w, actual: made, s: var s2, vars: vars) then
                     s := s2
                     return 1
             return -1
         let t := self.quietly(a.expr, w)
-        return if t.known() and self.assignable(t, w) then 1 else -1
+        return if t.known() and self.assignable(t, expected: w) then 1 else -1
     if k = lambdaT() then  { its body is checked once the call is chosen (`finish`) }
         if want is FuncT(f) then
             if a.expr.unparen() is Lambda(l) then
@@ -5646,7 +5688,7 @@ function flexFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): I
                 let g := self.env.sig(sym)
                 if g.tparams.length() = 0 then
                     var s2 := s
-                    if unify(want, g.functype(), var s2, vars) then
+                    if unify(want, actual: g.functype(), s: var s2, vars: vars) then
                         found.add(s2)
                         if self.declares(sym) then
                             own.add(s2)
@@ -5694,7 +5736,8 @@ function lambdaFit(self: ref TC, l: Lambda, f: FuncT, var s: Subst, vars: Vars):
                 s[id] := errorT()
         return 0
     var s2 := s
-    if not unify(f.result, t, var s2, vars) and not self.inject(f.result, t, var s2, vars) then return -1
+    if not unify(f.result, actual: t, s: var s2, vars: vars) and not self.inject(f.result, actual: t, s: var s2, vars: vars) then
+        return -1
     s := s2
     return 0
 
@@ -5709,7 +5752,7 @@ function fitsWhenExpected(self: ref TC, e: Expr, have: Type, want: Type): Boolea
         return false
     self.retyped.add(e.exprId())
     let t := self.quietly(e, want)
-    return t.known() and self.assignable(t, want)
+    return t.known() and self.assignable(t, expected: want)
 
 { The type of `e` checked as `want` is expected, or `<none>` if that gives errors, which
   are dropped, as are the references it recorded: a trial before an overload is chosen,
@@ -5730,18 +5773,18 @@ export function quietly(self: ref TC, e: Expr, want: Type): Type
 function mapFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): Integer
     if a.ty.known() then
         var s2 := s
-        if unify(want, a.ty, var s2, vars) then
+        if unify(want, actual: a.ty, s: var s2, vars: vars) then
             s := s2
             return 0
     let w := want.subst(s)
     if w.mentions(vars) or not self.env.isMap(w) then return -1
-    if a.ty.known() and self.assignable(a.ty, w) then return 1
+    if a.ty.known() and self.assignable(a.ty, expected: w) then return 1
     if a.expr.unparen() is MapLit(m) then
         let kv := w.argsOf()
         for en in m.entries do
             if self.isNoMember(en.key, kv[0]) or self.isNoMember(en.value, kv[1]) then return -1
     let t := self.quietly(a.expr, w)
-    return if t.known() and self.assignable(t, w) then 1 else -1
+    return if t.known() and self.assignable(t, expected: w) then 1 else -1
 
 { Whether `have` is a generic record that `want` is too, with other type arguments, or
   that is a variant of `want` (`Some[Number]` and `Option[Term]`). }
@@ -5776,7 +5819,7 @@ function listFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): I
         self.undecided := Some(a.expr)
         return fit
     var s2 := s
-    if not unify(elem, found[0], var s2, vars) then return fit
+    if not unify(elem, actual: found[0], s: var s2, vars: vars) then return fit
     s := s2
     return 1
 
@@ -5796,11 +5839,11 @@ function itemsFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): 
         return 1
     if a.ty.known() then
         var s2 := s
-        if unify(want, a.ty, var s2, vars) then
+        if unify(want, actual: a.ty, s: var s2, vars: vars) then
             s := s2
             return 0
         let w := want.subst(s)
-        if not w.mentions(vars) and self.assignable(a.ty, w) then return 1
+        if not w.mentions(vars) and self.assignable(a.ty, expected: w) then return 1
     if not want.isBuiltin("List") and not want.isBuiltin("Array") and not self.env.isAnySet(want) then
         return -1
     let elem := want.argsOf()[0]
@@ -5813,12 +5856,12 @@ function itemsFit(self: ref TC, a: CArg, want: Type, var s: Subst, vars: Vars): 
             literals.add(i)
             continue
         var s3 := s2
-        if unify(elem, t, var s3, vars) or self.inject(elem, t, var s3, vars) then
+        if unify(elem, actual: t, s: var s3, vars: vars) or self.inject(elem, actual: t, s: var s3, vars: vars) then
             s2 := s3
         else
             let w := elem.subst(s2)
             if w.mentions(vars) then return -1
-            if not self.assignable(t, w) then
+            if not self.assignable(t, expected: w) then
                 { `Some(Circle(...))` where an `Option[Shape]` is expected; `finish` checks the list again. }
                 if not self.fitsWhenExpected(a.expr.listItemAt(i), have: t, want: w) then return -1
                 self.retyped.add(a.expr.exprId())
@@ -5912,26 +5955,28 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
             let again := named or a.hasLiteralItem() or self.bareItems(a).length() > 0
             let widened := (
                 want.isBuiltin("List")
-                and a.items.any(t => t.known() and not t.hasError() and not self.assignable(t, want.argsOf()[0]))
+                and a.items.any(
+                    t => t.known() and not t.hasError() and not self.assignable(t, expected: want.argsOf()[0]),
+                )
             )
             if want.isBuiltin("Array") or self.env.isAnySet(want) or again or widened then
                 _ := self.check(a.expr, want)
-            else if (not a.ty.known() or not self.assignable(a.ty, want)) and a.expr.hasBranches() then
+            else if (not a.ty.known() or not self.assignable(a.ty, expected: want)) and a.expr.hasBranches() then
                 _ := self.check(a.expr, want)
-            else if not a.ty.known() or not self.assignable(a.ty, want) then
+            else if not a.ty.known() or not self.assignable(a.ty, expected: want) then
                 self.types[a.expr.exprId()] := want
             else if a.items.length() > 1 then
                 _ := self.sharedType(Shared(types: [a.items[0]], count: 2), a.expr.exprSpan())
         else if a.flex.known() then
             _ := self.check(a.expr, want)
-        else if a.ty.known() and not a.ty.hasError() and not want.hasError() and not self.assignable(a.ty, want) then
+        else if a.ty.known() and not a.ty.hasError() and not want.hasError() and not self.assignable(a.ty, expected: want) then
             _ := self.check(a.expr, want)  { a call that fits only as `want` (`fitsWhenExpected`) }
         if a.expr.unparen() is Lambda(l) then
             if (g.isExternSig() or (g.kind = "record" and self.isCRecordT(g.result))) and l.id in self.capturing then
                 self.fail(
                     l.span,
                     "E0808",
-                    "C calls this lambda without its captured variables; pass a lambda that captures none, or a named function",
+                    message: "C calls this lambda without its captured variables; pass a lambda that captures none, or a named function",
                 )
         if p.isSendable then
             self.sendableFunction(a.expr)
@@ -5948,7 +5993,7 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
                 self.fail(
                     e.span,
                     "E0520",
-                    "'{name}' changes its first argument, so it can't be called with a dot; write '{fixed}'",
+                    message: "'{name}' changes its first argument, so it can't be called with a dot; write '{fixed}'",
                     fixes: [Fix(
                         description: "rewrite as '{fixed}'",
                         edits: [Edit(span: e.span, text: fixed)],
@@ -5958,7 +6003,7 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
                 self.fail(
                     a.expr.exprSpan(),
                     "E0521",
-                    (
+                    message: (
                         if g.kind = "value"
                         then "parameter {i + 1} of '{name}' is a var parameter: mark the argument 'var'"
                         else "'{p.name}' is a var parameter of '{name}': mark the argument 'var'"
@@ -5975,7 +6020,7 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
                     self.fail(
                         a.expr.exprSpan(),
                         "E0341",
-                        (
+                        message: (
                             if a.receiver then "'{name}' changes what is before the dot, which can't be {why}"
                             else "can't pass {why} as 'var'"
                         ),
@@ -5987,13 +6032,13 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
                     self.fail(
                         ts,
                         "E0524",
-                        "'try' can't be inside {if a.receiver then "what '{name}' changes" else "a 'var' argument"}; put its value in a variable first",
+                        message: "'try' can't be inside {if a.receiver then "what '{name}' changes" else "a 'var' argument"}; put its value in a variable first",
                     )
             if a.isVar then
                 varArgs.add(a)
         else if a.isVar then
             let shown := if g.kind = "value" then "parameter {i + 1}" else "'{p.name}'"
-            self.fail(a.span, "E0522", "{shown} is not a var parameter of '{name}'; remove 'var'")
+            self.fail(a.span, "E0522", message: "{shown} is not a var parameter of '{name}'; remove 'var'")
     for a in m.extra do
         var t := a.ty
         if a.flex = listLitT() then
@@ -6002,7 +6047,7 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
             t := self.value(a.expr, noType())
         _ := self.cCompatible(t, a.expr.exprSpan(), false)
         if a.isVar then
-            self.fail(a.span, "E0522", "variadic arguments of '{name}' can't be 'var'")
+            self.fail(a.span, "E0522", message: "variadic arguments of '{name}' can't be 'var'")
     self.varOverlap(varArgs)
     self.staleReads(m)
     if g.kind <> "routine" or e.callee.exprId() = e.id then  { an operator's call (opCall) }
@@ -6012,6 +6057,8 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
         if slot is Some(a) and a.ty.known() and a.ty.hasError() then
             return  { it may be meant for another routine of the name }
     let dp := g.params
+    if m.extra.length() > 0 then return  { nothing can stand behind a name, and these have none }
+    var isFixed := false
     { What is before the dot can't be mixed up with what is in the parentheses. }
     let first := if g.sym is Some(s) and (s.takesThis() or s.node is SharedRoutine) then 1 else 0
     for i := 0 to m.slots.length() - 1 do
@@ -6023,15 +6070,26 @@ procedure finish(self: ref TC, e: Call, name: String, m: Match, refSpan: Option[
             continue
         var q := -1
         for j := first to i - 1 do
-            if q < 0 and dp[j].group <> p.group and not dp[j].varargs and dp[j].ty = p.ty and dp[j].isVar = p.isVar then
+            if q < 0 and not (p.isAnyOrder and dp[j].group = p.group) and not dp[j].varargs and dp[j].ty = p.ty and dp[j].isVar = p.isVar then
                 q := j
         if q >= 0 then
             self.fail(
                 a.span,
                 "E0530",
-                "'{p.name}' has the same type as '{dp[q].name}'; pass it by name: '{p.name}: ...'",
-                fixes: [nameIt(a.span, name: p.name)],
+                message: "'{p.name}' has the same type as '{dp[q].name}'; pass it by name: '{p.name}: ...'",
+                fixes: if isFixed then [] else [nameFrom(m, i)],
             )
+            isFixed := true
+
+{ The fix that gives the argument for parameter `i` its name, and those after it, as none without a
+  name can follow. }
+function nameFrom(m: Match, i: Integer): Fix
+    var edits: List[Edit] := []
+    for k := i to m.slots.length() - 1 do
+        if m.slots[k] is Some(a) then
+            if a.name is None then
+                edits.add(Edit(span: a.span.point(), text: "{m.params[k].name}: "))
+    return Fix(description: "name it '{m.params[i].name}'", edits: edits)
 
 { The fix for changing place `e` where the variable it is in is a `let`: to declare it with
   `var`. }
@@ -6081,7 +6139,7 @@ procedure callForm(self: ref TC, e: Call, m: Match)
     let given := for x in e.args do x.span
     let target := self.text(first.expr.exprSpan())
     if first.receiver then
-        let shown := "{sym.name}({concat([target], for x in given do self.text(x)).join(separator: ", ")})".shortened()
+        let shown := "{sym.name}({concat([target], b: for x in given do self.text(x)).join(separator: ", ")})".shortened()
         let local := self.env.index.isHidden(self.file, span: nameSpan)
         let end := e.span.exprEnd()
         let inside := if given.length() > 0 then Edit(span: given[0].point(), text: "{target}, ") else Edit(
@@ -6092,14 +6150,14 @@ procedure callForm(self: ref TC, e: Call, m: Match)
             self.fail(
                 e.span,
                 "E0516",
-                "'{sym.name}' has no 'self', so it isn't called with the dot; here a local variable has its name: call its first parameter 'self'",
+                message: "'{sym.name}' has no 'self', so it isn't called with the dot; here a local variable has its name: call its first parameter 'self'",
             )
             return
         let fix := Fix(
             description: "write '{shown}'",
             edits: [
                 Edit(
-                    span: upTo(first.span, nameSpan),
+                    span: upTo(first.span, b: nameSpan),
                     text: if local then "{sym.unitName}::" else "",
                 ),
                 inside,
@@ -6108,7 +6166,7 @@ procedure callForm(self: ref TC, e: Call, m: Match)
         self.fail(
             e.span,
             "E0516",
-            "'{sym.name}' has no 'self', so it is called without the dot: '{shown}'",
+            message: "'{sym.name}' has no 'self', so it is called without the dot: '{shown}'",
             fixes: [fix],
         )
         return
@@ -6121,7 +6179,7 @@ procedure callForm(self: ref TC, e: Call, m: Match)
     self.fail(
         e.span,
         "E0516",
-        "'{sym.name}' takes 'self', so it is called with the dot: '{dotted.first}'",
+        message: "'{sym.name}' takes 'self', so it is called with the dot: '{dotted.first}'",
         fixes: [Fix(description: "write '{dotted.first}'", edits: dotted.second)],
     )
 
@@ -6132,7 +6190,7 @@ function withoutDeref(self: ref TC, e: Call, m: Match): Expr
     if first.expr.unparen() is Deref(d) then
         let have := self.types.getOr(d.target.exprId(), default: noType())
         if self.env.referred(have) is Some(_) then
-            var args := concat(for sl in m.slots do if sl is Some(a) then a, m.extra)
+            var args := concat(for sl in m.slots do if sl is Some(a) then a, b: m.extra)
             args[0].expr := d.target
             args[0].ty := have
             args[0].receiver := true
@@ -6156,12 +6214,12 @@ function dotForm(self: ref TC, e: Call, name: String, first: Expr): Pair[String,
     let after := e.span.exprEnd()
     var gone := given[0]
     if given.length() > 1 then
-        gone := upTo(given[0], given[1])
+        gone := upTo(given[0], b: given[1])
     else if not self.src.sub(given[0].end, end: after.start).contains("\{") then
-        gone := upTo(given[0], after)
+        gone := upTo(given[0], b: after)
     return Pair(
         first: "{before}.{name}({others.join(separator: ", ")})".shortened(),
-        second: [Edit(span: upTo(callee, nameSpan), text: "{before}."), Edit(span: gone, text: "")],
+        second: [Edit(span: upTo(callee, b: nameSpan), text: "{before}."), Edit(span: gone, text: "")],
     )
 
 { ------------------------------------------------ an `iter` that isn't needed }
@@ -6184,7 +6242,7 @@ procedure givenIters(self: ref TC, req: CallReq, m: Match, r: MatchReq)
                 { What was taken out before stays out, as both fixes may be applied. }
                 var changed := r
                 changed.args[j] := given
-                if self.sameCall(req, m, changed, concat(without, [c])) then
+                if self.sameCall(req, m, changed, concat(without, b: [c])) then
                     r := changed
                     without.add(c)
                     self.needlessIter(x, "'{req.name}' takes any Iterable", dotted: a.receiver)
@@ -6299,12 +6357,12 @@ procedure needlessIter(self: TC, x: IterCall, why: String, dotted: Boolean)
     let loose := plain and dotted and x.source.beforeDot("") <> ""
     var edits := [Edit(span: after, text: if loose then ")" else "")]
     if plain then
-        edits := concat([Edit(span: upTo(all, source), text: if loose then "(" else "")], edits)
+        edits := concat([Edit(span: upTo(all, b: source), text: if loose then "(" else "")], b: edits)
     let lost := self.commentIn(all.start, end: source.start) or self.commentIn(source.end, end: all.end)
     self.warn(
         if x.call.callee is FieldAccess(f) then self.src.span(f.name.span.start, end: all.end) else all,
         "W0814",
-        "this '{x.iter.name}' isn't needed: {why}",
+        message: "this '{x.iter.name}' isn't needed: {why}",
         fixes: if lost then [] else [Fix(description: "leave out '{x.iter.name}'", edits: edits)],
     )
 
@@ -6315,7 +6373,7 @@ function alsoElsewhere(self: ref TC, sym: ref Symbol, t: Type): Boolean
         if o.unitName <> sym.unitName and o.takesThis() then
             let g := self.env.sig(o)
             var s: Subst := [:]
-            if unify(g.params[0].ty, t, var s, setOf(g.tparams)) then return true
+            if unify(g.params[0].ty, actual: t, s: var s, vars: setOf(g.tparams)) then return true
     return false
 
 { ------------------------------------------------ a `ref` that isn't needed }

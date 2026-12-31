@@ -2434,7 +2434,7 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
 
 **All of these are repaired, 2026-12-31**; `E0341` was right already, as such an element can be changed in place now.
 
-**Decided by the user, 2026-12-30.** Left: 4, and what waits for v0.24 as the seed.
+**Decided by the user, 2026-12-30.** Left: 1 and 12, which can be put to the user again, and what waits for v0.24 as the seed.
 
 - **Yes**: 2, 3, 5, 7, 9 (`pass` and `assert` on the line), 10, 13, 15, 18.
 - **6: yes, and also to change**: `shape.name := "x"` changes the field of the variant that is there.
@@ -2444,14 +2444,17 @@ in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElement
   `for b := false to true` were. `Integer(b)`, `case`, and a `Boolean` in a `Map` or `Set` stay. No program in `~/dev` used it.
 - **4: `a, b: T` is the same as `a: T, b: T`**, so a call names the second. A directive says of parameters that they can be given in any order, as those of `max`, and then no names are needed. Decided 2026-12-30: `function max[T: Ordered](anyOrder a, b: T): T`.
   `between`, `concat`, `compare` and the like do not get the dot form: the user said no.
-  **Measured 2026-12-31, not built; back to the user.** With a trial compiler in which only `max`, `min` and `sameRef` take their arguments in any order, about 4,200 calls in our own code need a name, and about 9,700 in the programs of `~/dev`: did 7,246, batchpad 627, lindeboom 505, widgetlink 374,
+  **Done 2026-12-31**, after the user confirmed the decision with the numbers below. `anyOrder` is a directive of `System` on parameters that are declared together, and `E0816` on one alone. In std and our own code the routines that mean the same in any order have it: `min`, `max`, `sameRef`, `gcd`, `hypot`, `equals`, the union and
+  intersection of sets, `overlaps`, `overlap`, `abuts` and `gap`. The fix names the rest of the call too, as no argument without a name can follow one; before, it gave a new error there. A call of a C routine with `...` that gives more arguments needs no names, as those could not stand behind one.
+  In our code some 3,200 calls got names. Most read well (`slice(1, stop: 3)`, `localDate(2026, month: 5, day: 27)`), and those of parameters called `a, b` don't: `compare(x, b: y)`, `concat(xs, b: ys)`.
+  **Measured before it was built.** With a trial compiler in which only `max`, `min` and `sameRef` take their arguments in any order, about 4,200 calls in our own code need a name, and about 9,700 in the programs of `~/dev`: did 7,246, batchpad 627, lindeboom 505, widgetlink 374,
   dungeonvillage 357, deflower 295, tweedehands-zoeker 175, telegram_downloader 160. The user decided on the number of declarations (some 1,300), not of calls. Many are pairs with a usual order: `surface(8, 6)`, `lineTo(x, y)`, `mov(dst, src)`, `localDate(1979, 5, 27)`, `concat(a, b)`.
   `E0530` has a fix that writes the name, so the change itself is no work by hand.
   Where the exception comes from: the second draft of the SPEC, dd9b805d of 2026-11-08, "interchangeable in role". No record says who proposed it. did reported on 2026-12-05 that signatures get grouped only to make calls bearable, and that a caller can't see it (#18).
 - **11: done 2026-12-30, with the user's yes** (proposal by Claude): `iter` of `Map` and `SortedMap` gives the entries, and the special rule for `entries` goes. The user: "it sounds good, but wouldn't `for k in m` not get slower?" Measured in a release build, 100,000 entries, ns per item:
   with `Integer` keys `for k in m` 1.2, `for k, _ in m` 2.0, `m.keys()` 0.4; with `String` keys and a record as value 8.5, 9.0 and 6.7. After removing a tenth of the entries 9.6, 10.1 and 34, as `keys()` then makes a new list.
 - **Loops with several variables keep going by the order of the fields.** The user first chose the names of the fields, and then dropped it: "too much effort for a feature that isn't used much". Of the 683 such loops 269 go over `indexed()`, and most others over a map; none has three variables.
-- **1 and 12** wait for #544.
+- **1 and 12** waited for #544, which is built.
 - **9: done 2026-12-31.** `assert` and `pass` go on the line of `then`, `else` and `do`.
 - **18: the form is done 2026-12-31**, `for _ := 1 to 3 do`. **Left: the error for a counter that isn't used**, once v0.24 builds the compiler: some 40 loops of compiler/ and of the std and `Json` it uses have such a counter, and v0.23.1 doesn't know `_` there. It is one argument in
   `Resolve.pst` (`unusedFix` for `ForRange`). The other 68 loops of our code have `_` already.

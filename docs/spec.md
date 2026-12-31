@@ -179,7 +179,7 @@ compiler doesn't check:
 
 | For | The name is | Examples |
 |---|---|---|
-| making a value of type `T` | the type, in lowerCamel | `deque()`, `byteReader(data)`, `localDate(2026, 11, 10)` |
+| making a value of type `T` | the type, in lowerCamel | `deque()`, `byteReader(data)`, `localDate(2026, month: 11, day: 10)` |
 | acquiring a resource | the act, a verb | `open(path)`, `connect(address)`, `compile(pattern)` |
 | turning a value into an `X` | `toX` | `x.toString()`, `bytes.toHex()`, `s.toUpperCase()`, `s.toLines()` |
 | the unit's type made from an `X` | `ofX` | `ofSeconds(90)`, `ofEpochDay(n)`, `ofUtf8(bytes)` |
@@ -1278,11 +1278,11 @@ Operator routines:
   that of what it holds:
   ```pascal
   function compare(a, b: Account): Order          { Account = distinct String }
-      return compare(a.value, b.value)
+      return compare(a.value, b: b.value)
 
   function compare(a, b: Money): Order            { the commodity first, then the amount }
-      let byCommodity := compare(a.commodity, b.commodity)
-      return if byCommodity <> Order.Equal then byCommodity else compare(a.amount, b.amount)
+      let byCommodity := compare(a.commodity, b: b.commodity)
+      return if byCommodity <> Order.Equal then byCommodity else compare(a.amount, b: b.amount)
   ```
   A `Boolean` has no order, so no `compare`. A `Real` that is no number (NaN) is `Greater`
   than any other, and any other than it.
@@ -1500,7 +1500,7 @@ for c in "héllo" do                          { c is a Char }
     writeln(c)
 let s := "name=value"
 if s.find("=") is Some(at) then
-    writeln("{s.slice(0, at)} is {s.slice(at + 1)}")
+    writeln("{s.slice(0, stop: at)} is {s.slice(at + 1)}")
 ```
 
 | Call | Gives |
@@ -1661,7 +1661,7 @@ function toString(self: Shape): String
     return "a shape of {self.area()}"
 
 function compare(a, b: Shape): Order            { by size }
-    return compare(a.area(), b.area())
+    return compare(a.area(), b: b.area())
 ```
 
 Without an own `toString`, `=` or hash the union has those of its variants, and values of
@@ -2751,6 +2751,7 @@ export function purchase(id: Integer): Option[Purchase]
 | `symbol(name: String)` | external routine | its name in C (§10.1) |
 | `linkStatic(libraries: List[String])` | program | links these C libraries into the executable (§10.1) |
 | `runPath(paths: List[String])` | program | says where the executable looks first for its C libraries (§10.1) |
+| `anyOrder` | parameters declared together | they mean the same in any order, so a call needs no names for them (§6.4) |
 | `sendable` | parameter | its function goes to another worker, so the arguments for it are checked (§11.2) |
 | `frozen` | `let` | many workers read its value without copying it; it is never freed (§11.2) |
 | `generated` | program, unit | says that a program wrote the file, so that the formatter leaves it alone (§15.3) |
@@ -3065,8 +3066,8 @@ let wrong := word.replace("o", "0")   { E0530: 'replacement' has the same type a
 procedure copyFile(self: Path, newPath: Path): Err[String]
 _ := a.copyFile(b)               { one argument in the parentheses: no name }
 
-function max[T: Ordered](a, b: T): T
-writeln(max(x, y))               { declared as a, b: interchangeable, so no names }
+function max[T: Ordered](anyOrder a, b: T): T
+writeln(max(x, y))               { they mean the same in any order, so no names }
 ```
 
 **Details**
@@ -3079,8 +3080,14 @@ Giving names:
 
 When a name is needed (`E0530`, with a fix):
 
-- Of the parameters with one type that are declared **separately**, every one but the first
-  needs its name. Those that are declared together, `a, b: T`, don't.
+- Of the parameters with one type every one but the first needs its name. It makes no difference
+  whether they are declared together: `a, b: T` is the same as `a: T, b: T`.
+- `anyOrder` (§5.3) in front of parameters that are declared together says that they mean the same
+  whichever way round they are given, as those of `max`, `sameRef` and `equals`. They need no names
+  between them. On a single parameter it is `E0816`. It is a promise to the reader: nothing checks it.
+- An argument behind one with a name needs its name too, so the fix names the rest of the call.
+- A call of a C routine that takes any more arguments (`...`, §10.1) needs none, as nothing without
+  a name can follow one.
 - `self` (§6.6) doesn't count, also a `var self`: its argument is before the dot, where it can't
   be mixed up with those in the parentheses. So `line.find("=")` needs no name, for
   `find(self: String, part: String)`. It is the same for a routine of a trait, and for a
@@ -6919,7 +6926,7 @@ try s.writePng(path("dot.png"))
   goes, and an error is lost. The text of a PDF stays text; that of an SVG becomes shapes.
 
   ```pascal
-  let pdf := try createPdf(path("report.pdf"), 595.28, 841.89)    { A4 }
+  let pdf := try createPdf(path("report.pdf"), 595.28, height: 841.89)    { A4 }
   pdf.setFont(12.0)
   for i, line in lines.indexed() do
       if i > 0 then pdf.showPage()

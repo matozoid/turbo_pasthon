@@ -16,7 +16,7 @@ type
         export ty: Type
         export isVar: Boolean
         export hasDefault: Boolean
-        { Parameters declared together (`a, b: T`) share a group. }
+        { Parameters declared together (`a, b: T`) share a group: they have one place in the source. }
         export group: Integer
         export varargs: Boolean
         { The parameter or field, for named-argument references. }
@@ -26,6 +26,8 @@ type
         export isConst: Boolean := false
         { One marked `sendable`: its function goes to another worker (SPEC §11.2). }
         export isSendable: Boolean := false
+        { One marked `anyOrder`, as those of `max`: its group needs no names (SPEC §6.4). }
+        export isAnyOrder: Boolean := false
 
     export Sig = record
         export sym: Option[ref Symbol]
@@ -1210,8 +1212,8 @@ export function traitType(self: Env, t: Type, file: String, span: Span, value: B
         self.envError(
             span,
             file,
-            "E0420",
-            "trait '{n}' can't be the type of a value; use a type parameter bounded by it ('[T: {n}]'), or a union",
+            code: "E0420",
+            message: "trait '{n}' can't be the type of a value; use a type parameter bounded by it ('[T: {n}]'), or a union",
         )
         return errorT()
     return t
@@ -1227,7 +1229,7 @@ export function arity(self: Env, span: Span, file, name: String, want, got: Inte
     var msg := "'{name}' takes no type arguments"
     if want > 0 then
         msg := "'{name}' takes {want} type argument{plural(want)}, not {got}"
-    self.envError(span, file, "E0303", msg)
+    self.envError(span, file, code: "E0303", message: msg)
     return errorT()
 
 { Whether the bounds of `tp` may be the type of a constant parameter, without a look at what they
@@ -1250,7 +1252,7 @@ export function partTypes(self: Type): List[Type]
         BuiltinT(b): b.args
         NamedT(n): n.args
         RefT(r): [r]
-        FuncT(f): concat(f.params, [f.result])
+        FuncT(f): concat(f.params, b: [f.result])
         else: []
 
 { ----------------------------------------------------------------- declarations }
@@ -1298,7 +1300,7 @@ export function pairOff(
     for j, v in vs.indexed() do
         if j in used then continue
         var tried := s
-        if both and unifyBoth(ps[i], v, var tried, vars) or not both and unify(ps[i], v, var tried, vars) then
+        if both and unifyBoth(ps[i], v, var tried, vars) or not both and unify(ps[i], actual: v, s: var tried, vars: vars) then
             var more := used
             more.add(j)
             if pairOff(ps, vs, i + 1, more, var tried, vars: vars, both: both) then
@@ -1316,7 +1318,7 @@ export function bound(self: Type, s: Subst): Type
 
 { Whether `a` and `b` are one type for some types of the parameters in `vars`, which may be in
   either, binding them into `s`. }
-export function unifyBoth(a, b: Type, var s: Subst, vars: Vars): Boolean
+export function unifyBoth(anyOrder a, b: Type, var s: Subst, vars: Vars): Boolean
     let x := a.bound(s)
     let y := b.bound(s)
     if x = y then return true
@@ -1328,14 +1330,15 @@ export function unifyBoth(a, b: Type, var s: Subst, vars: Vars): Boolean
         return true
     case x of
         NamedT(m):
-            if y is NamedT(n) and sameRef(m.sym, n.sym) then return unifyAllBoth(m.args, n.args, var s, vars)
+            if y is NamedT(n) and sameRef(m.sym, n.sym) then
+                return unifyAllBoth(m.args, ys: n.args, s: var s, vars: vars)
         BuiltinT(m):
-            if y is BuiltinT(n) and m.name = n.name then return unifyAllBoth(m.args, n.args, var s, vars)
+            if y is BuiltinT(n) and m.name = n.name then return unifyAllBoth(m.args, ys: n.args, s: var s, vars: vars)
         RefT(m):
             if y is RefT(n) then return unifyBoth(m, n, var s, vars)
         FuncT(m):
             if y is FuncT(n) and m.isFunction = n.isFunction and m.isVar = n.isVar then
-                return unifyAllBoth(m.params, n.params, var s, vars) and unifyBoth(m.result, n.result, var s, vars)
+                return unifyAllBoth(m.params, ys: n.params, s: var s, vars: vars) and unifyBoth(m.result, n.result, var s, vars)
         else:
             pass
     return false
@@ -1360,8 +1363,8 @@ export function embedded(self: ref Env, sym: ref Symbol, cd: ConstDecl, t: Type)
         self.envError(
             cd.name.span,
             sym.file,
-            "E0832",
-            "a constant without a value takes one from a file: 'embed(\"file\") {cd.name.name}: ...'; else give it '= value'",
+            code: "E0832",
+            message: "a constant without a value takes one from a file: 'embed(\"file\") {cd.name.name}: ...'; else give it '= value'",
         )
         return errorT()
     let isText := t = stringT()
@@ -1369,8 +1372,8 @@ export function embedded(self: ref Env, sym: ref Symbol, cd: ConstDecl, t: Type)
         self.envError(
             cd.name.span,
             sym.file,
-            "E0831",
-            "an 'embed' constant is a String or a List[Byte], not {t.show()}",
+            code: "E0831",
+            message: "an 'embed' constant is a String or a List[Byte], not {t.show()}",
         )
         return errorT()
     let dir := Paths::path(sym.file).parent()
@@ -1384,16 +1387,16 @@ export function embedded(self: ref Env, sym: ref Symbol, cd: ConstDecl, t: Type)
                         self.envError(
                             at,
                             sym.file,
-                            "E0820",
-                            "'{path}' isn't UTF-8 text; make the constant a List[Byte] to have its bytes",
+                            code: "E0820",
+                            message: "'{path}' isn't UTF-8 text; make the constant a List[Byte] to have its bytes",
                         )
                         return errorT()
                     self.embedded[sym.id] := bytes
                     return t
                 Err(e):
-                    self.envError(at, sym.file, "E0820", "can't read {e}")
+                    self.envError(at, sym.file, code: "E0820", message: "can't read {e}")
         Err(e):
-            self.envError(at, sym.file, "E0820", "can't read {e}")
+            self.envError(at, sym.file, code: "E0820", message: "can't read {e}")
     return errorT()
 
 { ------------------------------------------------------------------- signatures }
@@ -1769,14 +1772,14 @@ export procedure deprecations(self: Env)
         let latest := if self.c.index.lookup(r.file, r.span) is Some(l) then l.targets else []
         if latest.length() <> 1 or not sameRef(latest[0], s) then continue
         let why := if message = "" then "" else ": {message}"
-        self.c.error(r.file, "W0804", r.span, message: "'{s.name}' is deprecated{why}")
+        self.c.error(r.file, code: "W0804", span: r.span, message: "'{s.name}' is deprecated{why}")
         let n := self.c.diagnostics.length()
         self.c.diagnostics[n - 1].severity := Severity.Warning
 
 { E0902 unless inside an unsafe routine (SPEC §10.4). }
 export procedure requireUnsafe(self: TC, span: Span, what: String)
     if not self.inUnsafe then
-        self.fail(span, "E0902", "{what} is only allowed inside an 'unsafe' function or procedure")
+        self.fail(span, "E0902", message: "{what} is only allowed inside an 'unsafe' function or procedure")
 
 { ------------------------------------------------------------------- resources }
 
@@ -1828,20 +1831,20 @@ export function unfitElse(self: Expr, want: Type): String
 export procedure leave(self: ref TC, span: Span, word: String)
     let n := self.loops.length()
     if n = 0 and self.inDefer then
-        self.fail(span, "E0507", "'{word}' can't leave a deferred statement")
+        self.fail(span, "E0507", message: "'{word}' can't leave a deferred statement")
     else if n = 0 then
-        self.fail(span, "E0504", "'{word}' outside a loop")
+        self.fail(span, "E0504", message: "'{word}' outside a loop")
     else if word = "break" then
         self.loops[n - 1] := LoopInfo(broke: true, isRepeat: self.loops[n - 1].isRepeat)
     else if self.loops[n - 1].isRepeat then
-        self.fail(span, "E0506", "'continue' isn't allowed in a 'repeat' loop")
+        self.fail(span, "E0506", message: "'continue' isn't allowed in a 'repeat' loop")
 
 { E0502 for the statement `s`, which drops what `name` gives. }
 export procedure ignored(self: TC, s: ExprStmt, name: String)
     self.fail(
         s.expr.exprSpan(),
         "E0502",
-        "result of '{name}' is ignored; use it, or discard it with '_ := ...'",
+        message: "result of '{name}' is ignored; use it, or discard it with '_ := ...'",
         fixes: [Fix(
             description: "discard the result",
             edits: [Edit(span: s.span.point(), text: "_ := ")],
@@ -1907,7 +1910,7 @@ procedure returnsInside(var self: List[Exit], e: Expr)
 export function exitEdits(self: TC): Option[List[Edit]]
     var all: List[Edit] := []
     for x in self.exits do
-        all := concat(all, try self.exitEdit(x))
+        all := concat(all, b: try self.exitEdit(x))
     return Some(all)
 
 { The edits for `x`: the `return Ok(Done)` at the end goes, and any other becomes `return`;
@@ -1969,7 +1972,7 @@ export procedure needlessTry(self: TC, word: Span)
     self.fail(
         word,
         "E0505",
-        "'try' needs a loop that can fail: one over an iterator whose 'next' gives a Result",
+        message: "'try' needs a loop that can fail: one over an iterator whose 'next' gives a Result",
         fixes: [Fix(
             description: "remove 'try'",
             edits: [Edit(span: self.src.span(word.start, end: end), text: "")],
@@ -1979,7 +1982,7 @@ export procedure needlessTry(self: TC, word: Span)
 { E0321 if `f`, a field of record `owner` used at `span`, is private to another unit. }
 export procedure ownField(self: TC, f: FieldInfo, owner: ref Symbol, span: Span)
     if not f.exported and owner.unitName <> self.home.name then
-        self.fail(span, "E0321", "field '{f.name}' of {owner.name} is private to unit {owner.unitName}")
+        self.fail(span, "E0321", message: "field '{f.name}' of {owner.name} is private to unit {owner.unitName}")
 
 { System's trait for iterators, whose `next` can fail if `fallible`. }
 export function iteratorTrait(self: Env, fallible: Boolean): Option[ref Symbol]
@@ -2036,7 +2039,7 @@ export procedure passArm(self: TC, s: Case)
     self.warn(
         s.span,
         "W0802",
-        "a 'case' that only acts on one variant is '{head}'",
+        message: "a 'case' that only acts on one variant is '{head}'",
         fixes: [Fix(
             description: "rewrite as '{head}'",
             edits: [Edit(span: s.span, text: "{head}{body}")],
@@ -2061,7 +2064,7 @@ export procedure noneArm(self: TC, x: CaseExpr, t: Type)
                 self.warn(
                     x.span,
                     "W0802",
-                    "a 'case' whose arm for None gives None is '{head} ...', without 'else'",
+                    message: "a 'case' whose arm for None gives None is '{head} ...', without 'else'",
                     fixes: [Fix(
                         description: "rewrite as '{head} ...'",
                         edits: [Edit(span: x.span, text: rewritten)],
@@ -2111,7 +2114,7 @@ export function held(self: List[Pat], i: Integer): List[Pat]
 
 export procedure cover(self: TC, var info: CaseInfo, span: Span, key, name: String)
     if key in info.covered then
-        self.fail(span, "E0601", "'{name}' is already covered by an earlier label")
+        self.fail(span, "E0601", message: "'{name}' is already covered by an earlier label")
     info.covered.add(key)
 
 { What a type is, for matching variant labels: `#id` of a declared type, the name of a
@@ -2145,7 +2148,7 @@ export procedure qualifiedMember(self: TC, span: Span, name, member: String)
     self.fail(
         span,
         "E0604",
-        "the enum is known here: write '{member}', not '{name}'",
+        message: "the enum is known here: write '{member}', not '{name}'",
         fixes: [Fix(description: "write '{member}'", edits: [Edit(span: span, text: member)])],
     )
 
@@ -2160,19 +2163,19 @@ export procedure longBodies(self: TC, x: ForExpr)
             self.warn(
                 b.point(),
                 "W0820",
-                "this body of a 'for' expression is a block of {lines} lines; one of more than {LongBranch} reads better as a function of its own that gives the item, called here",
+                message: "this body of a 'for' expression is a block of {lines} lines; one of more than {LongBranch} reads better as a function of its own that gives the item, called here",
             )
 
 export function asValue(self: ref TC, t: Type, e: Expr): Type
     case t of
         TypeValueT(_):
-            self.fail(e.exprSpan(), "E0306", "'{self.text(e.exprSpan())}' is a type, not a value")
+            self.fail(e.exprSpan(), "E0306", message: "'{self.text(e.exprSpan())}' is a type, not a value")
             return errorT()
         OverloadsT(o):
             self.fail(
                 e.exprSpan(),
                 "E0314",
-                "'{o[0].name}' is overloaded; the expected type must say which one is meant",
+                message: "'{o[0].name}' is overloaded; the expected type must say which one is meant",
             )
             return errorT()
         else:
@@ -2183,7 +2186,7 @@ export function asValue(self: ref TC, t: Type, e: Expr): Type
                 self.fail(
                     e.exprSpan(),
                     "E0306",
-                    "'{self.text(e.exprSpan())}' is a procedure call and has no value{self.elseAdvice(e)}{self.oneExpression(e)}",
+                    message: "'{self.text(e.exprSpan())}' is a procedure call and has no value{self.elseAdvice(e)}{self.oneExpression(e)}",
                 )
                 return errorT()
     return t
@@ -2214,7 +2217,7 @@ export function intLit(self: TC, l: Lit, span: Span, expected: Type): Type
             t := expected
             name := expected.integerName()
     if not l.fits(name) then
-        self.fail(span, "E0300", "{l.litText()} doesn't fit in {t.show()}")
+        self.fail(span, "E0300", message: "{l.litText()} doesn't fit in {t.show()}")
     return t
 
 export function realLit(self: TC, expected: Type): Type
@@ -2265,7 +2268,7 @@ export function heldElsewhere(self: TC, name: Name, sep: Separator, member: Iden
     self.fail(
         name.span,
         "E0306",
-        "'{name.name}' is a type, not a value or a unit{hint.first}",
+        message: "'{name.name}' is a type, not a value or a unit{hint.first}",
         fixes: hint.second,
     )
     return true
@@ -2303,7 +2306,7 @@ export function gives(self: Env, g: Sig, t: Type): Option[Pair[Made, Subst]]
         var inner: List[Type] := []
         for p in level do
             var s: Subst := [:]
-            if unify(p, t, var s, vars) then
+            if unify(p, actual: t, s: var s, vars: vars) then
                 let general := if g.tparams.length() = 0 then 0 else if p is ParamT(_) then 2 else 1
                 if best is None or general < best.value().first.general then
                     best := Some(Pair(first: Made(depth: depth, general: general), second: s))
@@ -2312,7 +2315,7 @@ export function gives(self: Env, g: Sig, t: Type): Option[Pair[Made, Subst]]
                     inner.add(r)
                 else:
                     let args := p.argsOf()
-                    inner := concat(inner, if self.isSysType(p, "Result") then [args[0]] else args)
+                    inner := concat(inner, b: if self.isSysType(p, "Result") then [args[0]] else args)
         if best is Some(_) then return best
         level := inner
         inc(var depth)
@@ -2360,7 +2363,7 @@ export procedure onlyCalled(self: TC, x: FieldAccess, g: Sig)
     self.fail(
         x.span,
         "E0314",
-        "'{shown}' can only be called; as a value, write a lambda: '{given} => {shown}({names})'",
+        message: "'{shown}' can only be called; as a value, write a lambda: '{given} => {shown}({names})'",
     )
 
 export function unref(self: Type): Type
@@ -2374,7 +2377,7 @@ export function unref(self: Type): Type
 export function takes(self: List[Cand], t: Type): Boolean
     for c in self do
         var s := c.pre
-        if c.sig.params.length() > 0 and unify(c.sig.params[0].ty, t, var s, setOf(c.sig.tparams)) then
+        if c.sig.params.length() > 0 and unify(c.sig.params[0].ty, actual: t, s: var s, vars: setOf(c.sig.tparams)) then
             return true
     return false
 
@@ -2425,7 +2428,7 @@ export function arith(self: TC, b: Binary, lt, rt: Type): Type
             self.fail(
                 b.opSpan,
                 "E0710",
-                "'{op}' isn't available on '{p.name}': its bounds don't provide arithmetic",
+                message: "'{op}' isn't available on '{p.name}': its bounds don't provide arithmetic",
             )
             return errorT()
     if not (lt = rt) or not lt.isNumeric() then
@@ -2436,15 +2439,15 @@ export function arith(self: TC, b: Binary, lt, rt: Type): Type
             msg := "{msg}; join lists with concat(a, b)"
         else if lt.isNumeric() and rt.isNumeric() then
             msg := "{msg}; mixed numeric types: convert one side (Real(i), trunc(r), Int32(i))"
-        self.fail(b.opSpan, "E0305", "{msg}{self.behindRefs([b.left, b.right])}")
+        self.fail(b.opSpan, "E0305", message: "{msg}{self.behindRefs([b.left, b.right])}")
         return errorT()
     let whole := b.left.isIntLit() and b.right.isIntLit()
     if op = "/" and (whole or not lt.isReal()) then
         let how := if whole then ", or write '{self.text(b.left.exprSpan())}.0' to get a Real" else ""
-        self.fail(b.opSpan, "E0305", "'/' works on Real only; use 'div' for integer division{how}")
+        self.fail(b.opSpan, "E0305", message: "'/' works on Real only; use 'div' for integer division{how}")
         return errorT()
     if (op = "div" or op = "mod") and not lt.isInteger() then
-        self.fail(b.opSpan, "E0305", "'{op}' works on integers only; use '/' for Real")
+        self.fail(b.opSpan, "E0305", message: "'{op}' works on integers only; use '/' for Real")
         return errorT()
     return lt
 
@@ -2493,7 +2496,7 @@ export procedure unlikeBranch(self: TC, v: Expr, t, first: Type)
     self.fail(
         v.exprSpan(),
         "E0802",
-        "this branch is {t.show()}, but the first is {first.show()}; all branches must have the same type, or be variants of one union{if first.unref() = t then "; 'deref(...)' around that one gives the value behind the 'ref'" else self.behindRefs([v])}",
+        message: "this branch is {t.show()}, but the first is {first.show()}; all branches must have the same type, or be variants of one union{if first.unref() = t then "; 'deref(...)' around that one gives the value behind the 'ref'" else self.behindRefs([v])}",
     )
 
 { ------------------------------------------------------------------------ calls }
@@ -2605,11 +2608,11 @@ export function argDesc(self: CArg): String
         return "[{shown.join(separator: ", ")}]"
     return "overloaded function"
 
-export function maxInt(a, b: Integer): Integer
+export function maxInt(anyOrder a, b: Integer): Integer
     if a > b then return a
     return b
 
-export function minInt(a, b: Integer): Integer
+export function minInt(anyOrder a, b: Integer): Integer
     if a < b then return a
     return b
 
@@ -2750,7 +2753,7 @@ export procedure variantTest(self: TC, t: VariantTest)
     self.fail(
         t.span,
         "E0608",
-        "'is' asks which variant a value holds: '{shown}'",
+        message: "'is' asks which variant a value holds: '{shown}'",
         fixes: [Fix(description: "write '{shown}'", edits: [Edit(span: t.span, text: asked)])],
     )
 
@@ -2760,7 +2763,7 @@ export function passed(self: Map[Integer, Match], c: Call): List[Arg]
     if c.callee is FieldAccess(_) and self.get(c.id) is Some(m) and m.slots.length() > 0 then
         if m.slots[0] is Some(a) and a.receiver and a.isVar then
             let first := Arg(span: a.span, id: a.expr.exprId(), name: None, isVar: true, value: a.expr)
-            return concat([first], c.args)
+            return concat([first], b: c.args)
     return c.args
 
 { ------------------------------------------------ an `iter` that isn't needed }
@@ -2858,7 +2861,7 @@ export function placeSteps(
     return path
 
 { Whether one of the place paths `a` and `b` is the start of the other. }
-export function overlap(a, b: List[String]): Boolean
+export function overlap(anyOrder a, b: List[String]): Boolean
     for k := 0 to minInt(a.length(), b.length()) - 1 do
         if a[k] <> b[k] then return false
     return true
@@ -2924,21 +2927,21 @@ export function madeBy(self: TC, fs, msig: Sig, sub: Subst, t: Type, var sf: Sub
     vars.add(hole.id)
     var at: Subst := [:]
     { What `fs` has where the trait has `Self`: the `List[T]` of `Result[List[T], String]`. }
-    if unify(msig.result.subst(open), fs.result, var at, vars) and at.get(hole.id) is Some(made) then
-        if not unify(made, t, var sf, fv) then return None
+    if unify(msig.result.subst(open), actual: fs.result, s: var at, vars: vars) and at.get(hole.id) is Some(made) then
+        if not unify(made, actual: t, s: var sf, vars: fv) then return None
         return Some(if fs.tparams.length() = 0 then 0 else if made is ParamT(_) then 2 else 1)
-    if not unify(fs.result, msig.result.subst(sub), var sf, fv) then return None
+    if not unify(fs.result, actual: msig.result.subst(sub), s: var sf, vars: fv) then return None
     return Some(if fs.result is ParamT(_) then 2 else 1)
 
 { Unifies a trait's requirement with a candidate's declared type, when both sides may
   have unbound parameters. }
 export function unify2(need, have: Type, var s, sf: Subst, vars, fv: Vars): Boolean
     var s2 := s
-    if unify(need, have.subst(sf), var s2, vars) then
+    if unify(need, actual: have.subst(sf), s: var s2, vars: vars) then
         s := s2
         return true
     var sf2 := sf
-    if unify(have, need.subst(s), var sf2, fv) then
+    if unify(have, actual: need.subst(s), s: var sf2, vars: fv) then
         sf := sf2
         return true
     return false

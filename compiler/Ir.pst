@@ -583,7 +583,7 @@ function shownAll(self: Fun, from, count: Integer): String
 function shownEdge(self: Fun, e: Integer): String
     let b := "b{self.goal[e]}"
     if self.count[e] = Int32(0) then return b
-    return "{b}({self.shownAll(Integer(self.given[e]), Integer(self.count[e]))})"
+    return "{b}({self.shownAll(Integer(self.given[e]), count: Integer(self.count[e]))})"
 
 function conditionName(n: Integer): String
     let names := ["", "", "<u", ">=u", "=", "<>", "<=u", ">u", "", "", "", "", "<", ">=", "<=", ">"]
@@ -616,10 +616,10 @@ export function line(self: Fun, v: Integer): String
             t := "{name} {self.shown(x)}, {self.shown(y)} as {kind}"
         Check: t := "check {self.shown(x)}, \"{self.texts[n].split("\n")[0]}\""
         Call, CallRuntime, CallC:
-            t := "{name} {self.texts[n]}({self.shownAll(x, y)})"
+            t := "{name} {self.texts[n]}({self.shownAll(x, count: y)})"
             if self.z[v] >= Int32(0) then
                 t := "{t} to {self.shown(self.zOf(v))}"
-        CallValue: t := "{name} ({self.shownAll(x, y)})"
+        CallValue: t := "{name} ({self.shownAll(x, count: y)})"
         Jump: t := "jump {self.shownEdge(y)}"
         If: t := "if {self.shown(x)} then {self.shownEdge(y)} else {self.shownEdge(self.zOf(v))}"
         Return: t := if x < 0 then "return" else "return {self.shown(x)}"
@@ -768,7 +768,7 @@ procedure checkUse(var self: Checking, u, i, v: Integer)
         self.fault(v, "v{u} isn't defined")
         return
     let here := self.home[v]
-    let ok := if self.home[u] = here then self.at[u] < i else self.tree.dominates(self.home[u], here)
+    let ok := if self.home[u] = here then self.at[u] < i else self.tree.dominates(self.home[u], b: here)
     if not ok then
         self.fault(v, "v{u} isn't defined on every path here")
     { What a borrowed value came from has to be there still. }
@@ -856,7 +856,7 @@ procedure checkLine(var self: Checking, v, i: Integer)
         Add, Sub, Mul, Neg, Select:
             let values := if op = Op.Select then [vs[1], vs[2]] else vs
             if op = Op.Select then
-                self.wants(v, vs[0], Ty.Int)
+                self.wants(v, u: vs[0], t: Ty.Int)
             let address := ty = Ty.Address and op <= Op.Sub  { and an integer added to it }
             if op = Op.Sub and f.op[vs[0]] = Op.Code then  { how far it is from a block }
                 self.gives(v, Ty.Int)
@@ -871,21 +871,21 @@ procedure checkLine(var self: Checking, v, i: Integer)
                 self.wants(v, u, ty)
         Compare:
             if f.ty[vs[0]].isReal() then
-                self.wants(v, vs[1], f.ty[vs[0]])
+                self.wants(v, u: vs[1], t: f.ty[vs[0]])
             else if f.ty[vs[1]].isReal() then
                 self.fault(v, "a real compared with another type")
             self.gives(v, Ty.Int)
         FromInt:
-            self.wants(v, vs[0], Ty.Int)
+            self.wants(v, u: vs[0], t: Ty.Int)
             self.gives(v, Ty.Real)
         ToInt:
-            self.wants(v, vs[0], Ty.Real)
+            self.wants(v, u: vs[0], t: Ty.Real)
             self.gives(v, Ty.Int)
         Widen:
-            self.wants(v, vs[0], Ty.Single)
+            self.wants(v, u: vs[0], t: Ty.Single)
             self.gives(v, Ty.Real)
         Single:
-            self.wants(v, vs[0], Ty.Real)
+            self.wants(v, u: vs[0], t: Ty.Real)
             self.gives(v, Ty.Single)
         Bits:
             if ty.isReal() = f.ty[vs[0]].isReal() then
@@ -902,7 +902,7 @@ procedure checkLine(var self: Checking, v, i: Integer)
         Renew:
             self.gives(v, Ty.Borrowed)
         Append:
-            self.wants(v, vs[0], Ty.Owned)
+            self.wants(v, u: vs[0], t: Ty.Owned)
             if f.ty[vs[1]] = Ty.Borrowed then
                 self.fault(v, "a borrowed value is stored")
             if f.ty[vs[1]] = Ty.Owned then
@@ -910,17 +910,17 @@ procedure checkLine(var self: Checking, v, i: Integer)
             self.gives(v, Ty.Owned)
         Copy:  { of an address that C had, the block there }
             if f.ty[vs[0]] <> Ty.Int then
-                self.wants(v, vs[0], Ty.Borrowed)
+                self.wants(v, u: vs[0], t: Ty.Borrowed)
             self.gives(v, Ty.Owned)
         Drop:
-            self.wants(v, vs[0], Ty.Owned)
+            self.wants(v, u: vs[0], t: Ty.Owned)
         Unique:
-            self.wants(v, vs[0], Ty.Owned)
+            self.wants(v, u: vs[0], t: Ty.Owned)
             self.gives(v, Ty.Owned)
         New:
             self.gives(v, Ty.Owned)
         Check, If:
-            self.wants(v, vs[0], Ty.Int)
+            self.wants(v, u: vs[0], t: Ty.Int)
         Return:
             if f.result = Ty.Nothing then
                 if vs.length() > 0 then
@@ -928,7 +928,7 @@ procedure checkLine(var self: Checking, v, i: Integer)
             else if vs.length() = 0 then
                 self.fault(v, "no value from a function")
             else
-                self.wants(v, vs[0], f.result)
+                self.wants(v, u: vs[0], t: f.result)
                 self.consume(vs[0])
             for u in self.owned do
                 self.fault(v, "v{u} is still owned")
@@ -959,7 +959,7 @@ procedure checkEdge(var self: Checking, e: Integer, var starts: Map[Integer, Set
     var left := self.owned
     for i := 0 to params.length() - 1 do
         let u := Integer(f.args[Integer(f.given[e]) + i])
-        self.checkUse(u, Integer(f.last[from]), v)
+        self.checkUse(u, i: Integer(f.last[from]), v: v)
         self.wants(v, u, f.ty[params[i]])
         if f.ty[params[i]] = Ty.Owned then
             if not (u in left) then
@@ -978,7 +978,7 @@ procedure checkEdge(var self: Checking, e: Integer, var starts: Map[Integer, Set
 function dropping(drops: Integer): ref Fun
     let f := newFun("f", Ty.Int)
     let b := f.block()
-    f.open(b, 0)
+    f.open(b, depth: 0)
     let a := f.row(Op.Arg, Ty.Int)
     f.put(a)
     let o := f.row(Op.New, Ty.Owned, x: f.row(Op.Data, Ty.Address, n: f.text("desc")), n: 24)
@@ -1002,7 +1002,7 @@ test "an owned value is consumed once"
 function deferring(off: List[Integer]): ref Fun
     let f := newFun("f", Ty.Nothing)
     let b := f.block()
-    f.open(b, 0)
+    f.open(b, depth: 0)
     let word := f.row(Op.ThreadWord, Ty.Address, n: f.text(Deferred))
     let slots := for i := 0 to 1 do f.row(Op.Slot, Ty.Address, n: i)
     for s in slots do
@@ -1042,32 +1042,32 @@ test "uses, types and edges"
     let top := f.block()
     let other := f.block()
     let end := f.block()
-    f.open(top, 0)
+    f.open(top, depth: 0)
     let a := f.row(Op.Arg, Ty.Int)
     f.put(a)
-    let e := f.edge(top, other)
-    let g := f.edge(top, end)
+    let e := f.edge(top, b: other)
+    let g := f.edge(top, b: end)
     f.put(f.row(Op.If, Ty.Nothing, x: a, y: e, z: g))
     f.close(top)
-    f.open(other, 0)
+    f.open(other, depth: 0)
     let n := f.row(Op.Neg, Ty.Int, x: a)
     f.put(n)
-    let h := f.edge(other, end)
+    let h := f.edge(other, b: end)
     f.put(f.row(Op.Jump, Ty.Nothing, y: h))
     f.close(other)
-    f.open(end, 0)
+    f.open(end, depth: 0)
     let p := f.row(Op.Param, Ty.Int)
     f.put(p)
     let r := f.row(Op.Return, Ty.Nothing, x: p)
     f.put(r)
     f.close(end)
-    f.gives(g, 1)
+    f.gives(g, count: 1)
     f.args.add(Int32(a))
     assert f.check("b")[0].startsWith("b: b2 takes 1 values")
-    f.gives(h, 1)
+    f.gives(h, count: 1)
     f.args.add(Int32(n))
     assert f.check("b") = []
-    assert f.dominators().dominates(top, end) and not f.dominators().dominates(other, end)
+    assert f.dominators().dominates(top, b: end) and not f.dominators().dominates(other, b: end)
     f.x[r] := Int32(n)
     assert f.check("b")[0].startsWith("b: v{n} isn't defined on every path here")
     f.x[r] := Int32(p)
@@ -1077,7 +1077,7 @@ test "uses, types and edges"
 test "a rotation by a constant turns, in 32 or 64 bits"
     let f := newFun("f", Ty.Int)
     let b := f.block()
-    f.open(b, 0)
+    f.open(b, depth: 0)
     let a := f.row(Op.Arg, Ty.Int)
     f.put(a)
     let r := f.row(Op.Rotate, Ty.Int, x: a, y: f.constant(31), n: -32)

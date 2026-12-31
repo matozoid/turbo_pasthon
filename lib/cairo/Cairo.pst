@@ -227,7 +227,7 @@ type
 { A new image surface in cairo's `format` (0 with alpha, 1 without). Panics if cairo
   can't make it: larger than 32767 pixels across, or out of memory. }
 function created(format: CInt, width, height: Integer): Pointer
-    let handle := cairoImageSurfaceCreate(format, CInt(width), CInt(height))
+    let handle := cairoImageSurfaceCreate(format, width: CInt(width), height: CInt(height))
     assert cairoSurfaceStatus(handle) = 0, "cairo can't make a surface that large"
     return handle
 
@@ -251,9 +251,9 @@ function picture(format: CInt, width, height, scale: Integer): ref Surface
     let w := max(width, 1)
     let h := max(height, 1)
     let s := max(scale, 1)
-    let handle := created(format, w * s, h * s)
-    cairoSurfaceSetDeviceScale(handle, Real(s), Real(s))
-    return drawingOn(handle, Real(w), Real(h), scale: s)
+    let handle := created(format, w * s, height: h * s)
+    cairoSurfaceSetDeviceScale(handle, Real(s), y: Real(s))
+    return drawingOn(handle, Real(w), height: Real(h), scale: s)
 
 { A picture to draw on, `width` by `height` units (at least 1) of `scale` pixels each. It has no
   see-through parts, and starts out black. }
@@ -302,7 +302,7 @@ export unsafe function createPdf(path: Path, width, height: Real): Result[ref Su
         width,
         height,
         svg: false,
-        create: (file, w, h) => cairoPdfSurfaceCreate(file, w, h),
+        create: (file, w, h) => cairoPdfSurfaceCreate(file, w, height: h),
     )
 
 { A new SVG file at `path`, in place of one that is there, of `width` by `height` points (1/72
@@ -314,7 +314,7 @@ export unsafe function createSvg(path: Path, width, height: Real): Result[ref Su
         width,
         height,
         svg: true,
-        create: (file, w, h) => cairoSvgSurfaceCreate(file, w, h),
+        create: (file, w, h) => cairoSvgSurfaceCreate(file, w, height: h),
     )
     { without it, cairo 1.18 writes the size without a unit: pixels of 1/96 inch }
     cairoSvgSurfaceSetDocumentUnit(made.handle, SvgUnitPt)
@@ -381,7 +381,7 @@ procedure destroy(var self: Surface)
 export function image(width, height: Integer): ref Image
     let w := max(width, 1)
     let h := max(height, 1)
-    return new(Image(handle: created(0, w, h), width: w, height: h))
+    return new(Image(handle: created(0, w, height: h), width: w, height: h))
 
 { The pixels of a picture as they are now, also those of something drawn on it: `image(s.pixels())` is a copy
   that can be drawn, and a program that computes with colours takes them here and gives them back so. }
@@ -446,7 +446,7 @@ export unsafe procedure releaseHandle(handle: Pointer)
 
 { Paints the cairo surface `handle` onto `cr`, a cairo context that C gave. }
 export unsafe procedure paintHandle(cr: Pointer, handle: Pointer)
-    cairoSetSourceSurface(cr, handle, 0.0, 0.0)
+    cairoSetSourceSurface(cr, s: handle, x: 0.0, y: 0.0)
     cairoPaint(cr)
 
 { Fills the image with what `setSource` makes the source of a cairo context on it: C
@@ -478,9 +478,9 @@ export procedure setColor(self: ref Surface, rgb: Integer, alpha: Real := 1.0)
     cairoSetSourceRgba(
         self.cr(),
         Real((rgb shr 16) and $FF) / 255.0,
-        Real((rgb shr 8) and $FF) / 255.0,
-        Real(rgb and $FF) / 255.0,
-        alpha,
+        g: Real((rgb shr 8) and $FF) / 255.0,
+        b: Real(rgb and $FF) / 255.0,
+        a: alpha,
     )
 
 { Fills the whole surface with the color. }
@@ -514,15 +514,15 @@ export procedure rectangle(self: ref Surface, x, y, w, h: Real)
 
 export procedure circle(self: ref Surface, x, y, r: Real)
     cairoNewSubPath(self.cr())
-    cairoArc(self.cr(), x, y, r, 0.0, 2.0 * Pi)
+    cairoArc(self.cr(), x, y, r, a1: 0.0, a2: 2.0 * Pi)
 
 { A rectangle with corners rounded by radius `r`. }
 export procedure roundedRect(self: ref Surface, x, y, w, h, r: Real)
     cairoNewSubPath(self.cr())
-    cairoArc(self.cr(), x + w - r, y + r, r, -Pi / 2.0, 0.0)
-    cairoArc(self.cr(), x + w - r, y + h - r, r, 0.0, Pi / 2.0)
-    cairoArc(self.cr(), x + r, y + h - r, r, Pi / 2.0, Pi)
-    cairoArc(self.cr(), x + r, y + r, r, Pi, 1.5 * Pi)
+    cairoArc(self.cr(), x + w - r, y: y + r, r: r, a1: -Pi / 2.0, a2: 0.0)
+    cairoArc(self.cr(), x + w - r, y: y + h - r, r: r, a1: 0.0, a2: Pi / 2.0)
+    cairoArc(self.cr(), x + r, y: y + h - r, r: r, a1: Pi / 2.0, a2: Pi)
+    cairoArc(self.cr(), x + r, y: y + r, r: r, a1: Pi, a2: 1.5 * Pi)
     cairoClosePath(self.cr())
 
 export procedure stroke(self: ref Surface)
@@ -556,7 +556,7 @@ export unsafe function fillExtents(self: ref Surface): Extents
     var y1 := 0.0
     var x2 := 0.0
     var y2 := 0.0
-    cairoFillExtents(self.cr(), addr(var x1), addr(var y1), addr(var x2), addr(var y2))
+    cairoFillExtents(self.cr(), addr(var x1), y1: addr(var y1), x2: addr(var x2), y2: addr(var y2))
     return Extents(left: x1, top: y1, right: x2, bottom: y2)
 
 { The box around what `stroke` would paint of the current path, with the current line
@@ -566,7 +566,7 @@ export unsafe function strokeExtents(self: ref Surface): Extents
     var y1 := 0.0
     var x2 := 0.0
     var y2 := 0.0
-    cairoStrokeExtents(self.cr(), addr(var x1), addr(var y1), addr(var x2), addr(var y2))
+    cairoStrokeExtents(self.cr(), addr(var x1), y1: addr(var y1), x2: addr(var x2), y2: addr(var y2))
     return Extents(left: x1, top: y1, right: x2, bottom: y2)
 
 export procedure clip(self: ref Surface)
@@ -594,7 +594,7 @@ export unsafe procedure setDash(self: ref Surface, on, off: Real)
 export unsafe procedure setDashes(self: ref Surface, dashes: List[Real], offset: Real := 0.0)
     var all := dashes
     if all.length() mod 2 = 1 then
-        all := concat(dashes, dashes)
+        all := concat(dashes, b: dashes)
     var n := min(all.length(), 64)
     var some := false
     for i := 0 to n - 1 do
@@ -689,8 +689,8 @@ export procedure drawImage(self: ref Surface, image: ref Image, x, y, w, h: Real
     cairoRectangle(self.cr(), x, y, w, h)
     cairoClip(self.cr())
     cairoTranslate(self.cr(), x, y)
-    cairoScale(self.cr(), w / Real(image.width), h / Real(image.height))
-    cairoSetSourceSurface(self.cr(), image.handle, 0.0, 0.0)
+    cairoScale(self.cr(), w / Real(image.width), y: h / Real(image.height))
+    cairoSetSourceSurface(self.cr(), s: image.handle, x: 0.0, y: 0.0)
     cairoPaintWithAlpha(self.cr(), alpha)
     cairoRestore(self.cr())
 
@@ -703,15 +703,15 @@ export procedure drawImagePart(self: ref Surface, image: ref Image, sx, sy, sw, 
     cairoRectangle(self.cr(), x, y, w, h)
     cairoClip(self.cr())
     cairoTranslate(self.cr(), x, y)
-    cairoScale(self.cr(), w / sw, h / sh)
-    cairoSetSourceSurface(self.cr(), image.handle, -sx, -sy)
+    cairoScale(self.cr(), w / sw, y: h / sh)
+    cairoSetSourceSurface(self.cr(), s: image.handle, x: -sx, y: -sy)
     cairoPaint(self.cr())
     cairoRestore(self.cr())
 
 { Draws surface `other` with its top left corner at (`x`, `y`). Of a file it is the page as far
   as it is drawn. }
 export procedure drawSurface(self: ref Surface, other: ref Surface, x, y: Real)
-    cairoSetSourceSurface(self.cr(), other.source(), x, y)
+    cairoSetSourceSurface(self.cr(), s: other.source(), x: x, y: y)
     cairoPaint(self.cr())
 
 { How what is drawn from now on goes together with what is there: `Operator.Over`, on top of it, until this is called.
@@ -733,7 +733,7 @@ const
   every direction, with a corner of one copy at (`x`, `y`). (An SVG pattern with
   `patternUnits="userSpaceOnUse"`.) `setColor` goes back to a color. }
 export procedure setTiles(self: ref Surface, tile: ref Surface, x, y: Real)
-    cairoSetSourceSurface(self.cr(), tile.source(), x, y)
+    cairoSetSourceSurface(self.cr(), s: tile.source(), x: x, y: y)
     cairoPatternSetExtend(cairoGetSource(self.cr()), ExtendRepeat)
 
 { What is drawn from here on goes into a layer of its own, until `endGroup` puts the
@@ -751,7 +751,7 @@ export procedure endGroup(self: ref Surface, alpha: Real)
     let layer := cairoPopGroup(self.cr())
     self.groups := self.groups - 1
     cairoSave(self.cr())
-    cairoSetSource(self.cr(), layer)
+    cairoSetSource(self.cr(), pattern: layer)
     cairoPaintWithAlpha(self.cr(), alpha)
     cairoRestore(self.cr())
     cairoPatternDestroy(layer)
@@ -766,16 +766,16 @@ export procedure endGroupAsMask(self: ref Surface, rgb: Integer, alpha: Real)
     cairoSetSourceRgba(
         self.cr(),
         Real((rgb shr 16) and 255) / 255.0,
-        Real((rgb shr 8) and 255) / 255.0,
-        Real(rgb and 255) / 255.0,
-        alpha,
+        g: Real((rgb shr 8) and 255) / 255.0,
+        b: Real(rgb and 255) / 255.0,
+        a: alpha,
     )
-    cairoMask(self.cr(), layer)
+    cairoMask(self.cr(), pattern: layer)
     cairoRestore(self.cr())
     cairoPatternDestroy(layer)
 
 test "a filled rectangle has its color, and the rest the background"
-    let s := surface(8, 6, scale: 1)
+    let s := surface(8, height: 6, scale: 1)
     s.paint($FFFFFF)
     s.setColor($CC0000)
     s.rectangle(2.0, y: 1.0, w: 3.0, h: 2.0)
@@ -785,9 +785,9 @@ test "a filled rectangle has its color, and the rest the background"
     assert s.pixel(8, y: 0) = -1 and s.pixel(0, y: -1) = -1
 
 test "an empty image, a bad dash or a 0 scale doesn't stop later drawing"
-    let s := surface(4, 4, scale: 1)
-    s.drawImage(image(0, 0), 0.0, y: 0.0, w: 0.0, h: 0.0)
-    s.drawImage(image(2, 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
+    let s := surface(4, height: 4, scale: 1)
+    s.drawImage(image(0, height: 0), 0.0, y: 0.0, w: 0.0, h: 0.0)
+    s.drawImage(image(2, height: 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
     s.setDash(2.0, off: -1.0)
     s.setDashes([0.0, 0.0])
     s.scale(0.0, y: 1.0)
@@ -795,13 +795,13 @@ test "an empty image, a bad dash or a 0 scale doesn't stop later drawing"
     assert s.pixel(1, y: 1) = $FF0000
 
 test "a new image is see-through"
-    let s := surface(2, 2, scale: 1)
+    let s := surface(2, height: 2, scale: 1)
     s.paint($FFFFFF)
-    s.drawImage(image(2, 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
+    s.drawImage(image(2, height: 2), 0.0, y: 0.0, w: 2.0, h: 2.0)
     assert s.pixel(0, y: 0) = $FFFFFF
 
 test "an image has the pixels it was made of"
-    let s := surface(2, 2, scale: 1)
+    let s := surface(2, height: 2, scale: 1)
     s.paint($FFFFFF)
     let bytes: List[Byte] := [0, 0, 255, 255, 0, 0, 0, 0, 128, 0, 0, 128, 3, 2, 1, 255]
     s.drawImage(image(Pixels(width: 2, height: 2, bytes: bytes)), 0.0, y: 0.0, w: 2.0, h: 2.0)
@@ -809,7 +809,7 @@ test "an image has the pixels it was made of"
     assert s.pixel(0, y: 1) = $7F7FFF and s.pixel(1, y: 1) = $010203
 
 test "scale gives more pixels for the same units"
-    let s := surface(4, 4, scale: 2)
+    let s := surface(4, height: 4, scale: 2)
     s.paint($000000)
     s.setColor($00FF00)
     s.rectangle(0.0, y: 0.0, w: 2.0, h: 2.0)
@@ -818,11 +818,11 @@ test "scale gives more pixels for the same units"
     assert s.pixel(7, y: 7) = $000000 and s.pixel(8, y: 8) = -1
 
 test "a sprite starts see-through and is drawn onto a surface"
-    let sprite := sprite(2, 2, scale: 1)
+    let sprite := sprite(2, height: 2, scale: 1)
     sprite.setColor($0000FF)
     sprite.rectangle(0.0, y: 0.0, w: 1.0, h: 2.0)
     sprite.fill()
-    let s := surface(4, 4, scale: 1)
+    let s := surface(4, height: 4, scale: 1)
     s.paint($FFFFFF)
     s.drawSurface(sprite, x: 1.0, y: 1.0)
     assert s.pixel(1, y: 1) = $0000FF and s.pixel(2, y: 1) = $FFFFFF
@@ -832,11 +832,11 @@ test "a sprite starts see-through and is drawn onto a surface"
     assert s.pixel(1, y: 1) = $FFFFFF
 
 test "tiles repeat from where they are put, and a group is painted with its opacity"
-    let tile := sprite(2, 2, scale: 1)
+    let tile := sprite(2, height: 2, scale: 1)
     tile.setColor($CC0000)
     tile.rectangle(0.0, y: 0.0, w: 1.0, h: 2.0)
     tile.fill()
-    let s := surface(8, 4, scale: 1)
+    let s := surface(8, height: 4, scale: 1)
     s.paint($FFFFFF)
     s.setTiles(tile, 1.0, y: 0.0)
     s.rectangle(0.0, y: 0.0, w: 8.0, h: 4.0)
@@ -856,7 +856,7 @@ test "tiles repeat from where they are put, and a group is painted with its opac
     assert s.pixel(7, y: 1) = $FFFFFF
 
 test "after a group, paint is what it was before it"
-    let s := surface(4, 2, scale: 1)
+    let s := surface(4, height: 2, scale: 1)
     s.paint($FFFFFF)
     s.setColor($0000CC)
     s.beginGroup()
@@ -869,21 +869,21 @@ test "after a group, paint is what it was before it"
     assert s.pixel(0, y: 0) = $CC0000 and s.pixel(3, y: 0) = $0000CC
 
 test "the pixels of a picture make the same picture"
-    let s := sprite(3, 2, scale: 2)
+    let s := sprite(3, height: 2, scale: 2)
     s.setColor($3366CC)
     s.rectangle(1.0, y: 0.0, w: 1.0, h: 1.0)
     s.fill()
     let p := s.pixels()
     assert p.width = 6 and p.height = 4 and p.bytes.length() = 96
     assert p.bytes.slice(8, stop: 12) = [$CC, $66, $33, $FF] and p.bytes.slice(0, stop: 4) = [0, 0, 0, 0]
-    let t := sprite(3, 2, scale: 2)
+    let t := sprite(3, height: 2, scale: 2)
     t.drawImage(image(p), x: 0.0, y: 0.0, w: 3.0, h: 2.0)
     assert t.pixels() = p
 
 test "overlay darkens dark and lightens light"
-    let base := surface(2, 1, scale: 1)
+    let base := surface(2, height: 1, scale: 1)
     base.paint($404040)
-    let top := surface(2, 1, scale: 1)
+    let top := surface(2, height: 1, scale: 1)
     top.paint($202020)
     base.setOperator(Operator.Overlay)
     base.drawSurface(top, x: 0.0, y: 0.0)
@@ -893,13 +893,13 @@ test "overlay darkens dark and lightens light"
     assert base.pixel(0, y: 0) = $202020
 
 test "copies of a surface share it, and it is freed once"
-    let a := surface(2, 2, scale: 1)
+    let a := surface(2, height: 2, scale: 1)
     let b := a
     b.paint($123456)
     assert a.pixel(0, y: 0) = $123456
 
 test "text has a width, and writePng writes a file"
-    let s := surface(40, 20, scale: 1)
+    let s := surface(40, height: 20, scale: 1)
     s.setFont(10.0)
     assert s.textWidth("wide text") > s.textWidth("w") and s.textWidth("") = 0.0
     assert s.writePng(path("/nonexistent-directory/x.png")) is Err(_)
@@ -907,7 +907,7 @@ test "text has a width, and writePng writes a file"
 { Whether a line 20 long at y 2, drawn with `dashes`, is solid: whether pixel 5, in
   the first gap of a pattern 4 on and 4 off, is drawn. }
 function solidWith(dashes: List[Real]): Boolean
-    let s := surface(20, 4, scale: 1)
+    let s := surface(20, height: 4, scale: 1)
     s.paint($FFFFFF)
     s.setColor($000000)
     s.setRoundCap(false)
@@ -920,7 +920,7 @@ function solidWith(dashes: List[Real]): Boolean
     return s.pixel(5, y: 2) = $000000
 
 test "text as a path, and the font's extents"
-    let s := surface(120, 40, scale: 1)
+    let s := surface(120, height: 40, scale: 1)
     s.paint($FFFFFF)
     s.setColor($000000)
     s.setFont(20.0)
@@ -939,7 +939,7 @@ function inked(self: ref Surface, x, y, w, h: Integer): Boolean
     return false
 
 test "a point in the fill or on the stroke of the path, and their extents"
-    let s := surface(1, 1, scale: 1)
+    let s := surface(1, height: 1, scale: 1)
     s.rectangle(10.0, y: 10.0, w: 20.0, h: 10.0)
     assert s.inFill(15.0, y: 15.0) and not s.inFill(35.0, y: 15.0)
     assert s.inFill(10.0, y: 15.0)  { the edge counts as inside }
@@ -967,8 +967,8 @@ test "setDashes cuts a pattern longer than 64 lengths"
     assert not solidWith(long)
     { Lengths past the 64th don't count: all that is left is 0, a solid line. }
     let zeros := [0.0].repeated(count: 64)
-    assert solidWith(concat(zeros, [4.0, 4.0]))
-    assert not solidWith(concat([4.0, 4.0], zeros))
+    assert solidWith(concat(zeros, b: [4.0, 4.0]))
+    assert not solidWith(concat([4.0, 4.0], b: zeros))
 
 { How often `part` is in the bytes of `file`. }
 function occurrences(file: Path, part: String): Integer
@@ -994,7 +994,7 @@ test "a PDF file has the pages that were drawn, and text as text"
     let dir := try tempDirectory()
     defer _ := dir.removeTree()
     let file := dir.resolve("two.pdf")
-    let pdf := try plainPdf(file, 595.28, 841.89)
+    let pdf := try plainPdf(file, 595.28, height: 841.89)
     assert pdf.width = 595.28 and pdf.height = 841.89 and pdf.scale = 1
     pdf.setFont(12.0)
     assert pdf.textWidth("wide text") > pdf.textWidth("w")
@@ -1013,21 +1013,21 @@ test "a PDF file has the pages that were drawn, and text as text"
 test "a showPage after the last page adds none, and a file without drawing has a page"
     let dir := try tempDirectory()
     defer _ := dir.removeTree()
-    let pdf := try plainPdf(dir.resolve("a.pdf"), 100.0, 100.0)
+    let pdf := try plainPdf(dir.resolve("a.pdf"), 100.0, height: 100.0)
     for i := 1 to 3 do
         pdf.circle(50.0, y: 50.0, r: 10.0 * Real(i))
         pdf.fill()
         pdf.showPage()
     try pdf.finish()
     assert pagesOf(dir.resolve("a.pdf")) = 3
-    try (try plainPdf(dir.resolve("b.pdf"), 100.0, 100.0)).finish()
+    try (try plainPdf(dir.resolve("b.pdf"), 100.0, height: 100.0)).finish()
     assert pagesOf(dir.resolve("b.pdf")) = 1
 
 test "an SVG file has the elements that were drawn, and its size in points"
     let dir := try tempDirectory()
     defer _ := dir.removeTree()
     let file := dir.resolve("drawing.svg")
-    let svg := try createSvg(file, 20.5, 10.0)
+    let svg := try createSvg(file, 20.5, height: 10.0)
     svg.setColor($FF0000)
     svg.rectangle(0.0, y: 0.0, w: 5.0, h: 10.0)
     svg.fill()
@@ -1042,12 +1042,12 @@ test "an SVG file has the elements that were drawn, and its size in points"
 
 test "a file that can't be written, and a size that is none, are an Err"
     let missing := path("/nonexistent-directory/x")
-    assert createPdf(missing, 10.0, 10.0) is Err(_)
-    assert createSvg(missing, 10.0, 10.0) is Err(_)
+    assert createPdf(missing, 10.0, height: 10.0) is Err(_)
+    assert createSvg(missing, 10.0, height: 10.0) is Err(_)
     for size in [0.0, -1.0, 0.0 / 0.0, 1.0 / 0.0] do
-        assert createPdf(missing, size, 10.0) = Err("can't make {missing}: its size is {size} by 10.0")
+        assert createPdf(missing, size, height: 10.0) = Err("can't make {missing}: its size is {size} by 10.0")
     { a full disk shows when the file is written: `finish` says so, each time }
-    let full := try createPdf(path("/dev/full"), 10.0, 10.0)
+    let full := try createPdf(path("/dev/full"), 10.0, height: 10.0)
     full.circle(5.0, y: 5.0, r: 4.0)
     full.fill()
     let first := full.finish()
@@ -1060,7 +1060,7 @@ test "a file is complete when the last reference goes, and a second finish chang
     let file := dir.resolve("left.pdf")
     try drawnAndLeft(file)
     assert pagesOf(file) = 2 and occurrences(file, "%%EOF") = 1
-    let pdf := try plainPdf(file, 10.0, 10.0)
+    let pdf := try plainPdf(file, 10.0, height: 10.0)
     try pdf.finish()
     let size := (try file.fileInfo()).size
     try pdf.finish()
@@ -1068,7 +1068,7 @@ test "a file is complete when the last reference goes, and a second finish chang
 
 { Draws two pages and lets the surface go without `finish`. }
 procedure drawnAndLeft(file: Path): Err[String]
-    let pdf := try plainPdf(file, 10.0, 10.0)
+    let pdf := try plainPdf(file, 10.0, height: 10.0)
     pdf.circle(5.0, y: 5.0, r: 4.0)
     pdf.fill()
     pdf.showPage()
@@ -1079,8 +1079,8 @@ test "a page takes what a picture takes: a sprite, a group, tiles; and is drawn 
     let dir := try tempDirectory()
     defer _ := dir.removeTree()
     let file := dir.resolve("all.pdf")
-    let pdf := try plainPdf(file, 40.0, 40.0)
-    let dot := sprite(2, 2, scale: 1)
+    let pdf := try plainPdf(file, 40.0, height: 40.0)
+    let dot := sprite(2, height: 2, scale: 1)
     dot.setColor($00FF00)
     dot.rectangle(0.0, y: 0.0, w: 2.0, h: 2.0)
     dot.fill()
@@ -1095,7 +1095,7 @@ test "a page takes what a picture takes: a sprite, a group, tiles; and is drawn 
     pdf.rectangle(0.0, y: 0.0, w: 10.0, h: 10.0)
     pdf.fill()
     pdf.endGroup(1.0)
-    let s := surface(40, 40, scale: 1)
+    let s := surface(40, height: 40, scale: 1)
     s.paint($FFFFFF)
     s.drawSurface(pdf, x: 0.0, y: 0.0)
     assert s.pixel(5, y: 5) = $FF0000 and s.pixel(31, y: 31) = $00FF00
@@ -1104,7 +1104,7 @@ test "a page takes what a picture takes: a sprite, a group, tiles; and is drawn 
     assert pagesOf(file) = 1
 
 test "a layer used as a mask is painted in one color"
-    let s := surface(4, 4, scale: 1)
+    let s := surface(4, height: 4, scale: 1)
     s.paint($FFFFFF)
     s.beginGroup()
     s.setColor($00FF00)

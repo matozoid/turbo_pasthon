@@ -189,7 +189,7 @@ export procedure codeRef(var self: Assembler, data: String, offset: Integer, lab
   `data` to data `target`. }
 export procedure dataRef(var self: Assembler, data: String, offset: Integer, target: String)
     let distance := self.dataLabels[target] - self.dataLabels[data]
-    self.rodata.setLE(self.dataLabels[data] + offset, distance, n: 8)
+    self.rodata.setLE(self.dataLabels[data] + offset, v: distance, n: 8)
 
 procedure rel32(var self: Assembler, label: String, kind: String := "code")
     self.fixups.add(Fixup(pos: self.code.length(), label: label, kind: kind))
@@ -213,19 +213,19 @@ export procedure finish(
         else if kind = "global" then gotOffset + 8 * (self.imports.length() + self.globals.indexOf(label).value())
         else if kind = "word" then  { no distance: counted from what `inWord` adds it to }
             let at := 8 * self.words.indexOf(label).value()
-            self.code.setLE(pos, if self.windows then at else at - wordBytes(self.words.length()), n: 4)
+            self.code.setLE(pos, v: if self.windows then at else at - wordBytes(self.words.length()), n: 4)
             continue
         else
             assert label in self.labels, "undefined label"
             self.labels[label]
-        self.code.setLE(pos, target - (pos + 4), n: 4)
+        self.code.setLE(pos, v: target - (pos + 4), n: 4)
     for r in self.codeRefs do
         let at := self.dataLabels[r.data]
         let distance := self.labels[r.label] - (rodataOffset + at)
-        self.rodata.setLE(at + r.offset, distance, n: 8)
+        self.rodata.setLE(at + r.offset, v: distance, n: 8)
     for r in self.dataAddrs do
         let target := codeAddr + rodataOffset + self.dataLabels[r.label]
-        self.rodata.setLE(self.dataLabels[r.data] + r.offset, target, n: 8)
+        self.rodata.setLE(self.dataLabels[r.data] + r.offset, v: target, n: 8)
 
 { ------------------------------------------------------------- instructions }
 
@@ -298,7 +298,7 @@ procedure indexed(var self: Assembler, op, reg, base, index, disp: Integer)
 
 { `mov dst, [base + 8 * index + disp]`. }
 export procedure loadIndexed(var self: Assembler, dst, base, index, disp: Integer)
-    self.indexed($8B, dst, base: base, index: index, disp: disp)
+    self.indexed($8B, reg: dst, base: base, index: index, disp: disp)
 
 { `mov [base + disp], src`. }
 export procedure store(var self: Assembler, base: Integer, disp: Integer, src: Integer)
@@ -364,7 +364,7 @@ export procedure extend(var self: Assembler, r: Integer, bits: Integer, signed: 
         if signed then  { movsxd r64, r32 }
             self.emit([rex(true, r, rm: r), $63, modrm(r, rm: r)])
         else  { mov r32, r32 zero-extends }
-            self.rr($89, r, r, w: false)
+            self.rr($89, dst: r, src: r, w: false)
         return
     var op := $B7
     if bits = 8 and signed then
@@ -407,15 +407,15 @@ export procedure leaData(var self: Assembler, dst: Integer, label: String)
 
 { `mov dst, [rip + global]`. }
 export procedure loadGlobal(var self: Assembler, dst: Integer, name: String)
-    self.global($8B, dst, name: name)
+    self.global($8B, r: dst, name: name)
 
 { `lea dst, [rip + global]`. }
 export procedure leaGlobal(var self: Assembler, dst: Integer, name: String)
-    self.global($8D, dst, name: name)
+    self.global($8D, r: dst, name: name)
 
 { `mov [rip + global], src`. }
 export procedure storeGlobal(var self: Assembler, name: String, src: Integer)
-    self.global($89, src, name: name)
+    self.global($89, r: src, name: name)
 
 { `xchg [rip + global], r`, which no other thread comes between. }
 export procedure xchgGlobal(var self: Assembler, name: String, r: Integer)
@@ -491,13 +491,13 @@ export procedure inWord(
 { `mov dst, [word]` for a word of the thread. }
 export procedure loadWord(var self: Assembler, dst: Integer, name: String)
     self.wordBase(dst)
-    self.inWord($8B, dst, name: name, base: dst)
+    self.inWord($8B, reg: dst, name: name, base: dst)
 
 { `mov [word], src` for a word of the thread; `base` is a register to use, if one is needed. }
 export procedure storeWord(var self: Assembler, name: String, src: Integer, base: Integer := R11)
     assert src <> base, "storeWord: the value is in the register to use"
     self.wordBase(base)
-    self.inWord($89, src, name: name, base: base)
+    self.inWord($89, reg: src, name: name, base: base)
 
 { `dst` := the address of a word of the thread. }
 export procedure leaWord(var self: Assembler, dst: Integer, name: String)
@@ -534,18 +534,18 @@ export procedure sub(var self: Assembler, dst, src: Integer)
     self.rr($29, dst, src)
 
 export procedure cmp(var self: Assembler, x, y: Integer)
-    self.rr($39, x, y)
+    self.rr($39, dst: x, src: y)
 
 { `cmp x, [base + disp]`. }
 export procedure cmpMem(var self: Assembler, x, base: Integer, disp: Integer)
     self.mem([$3B], x, base, disp: disp)
 
 export procedure testR(var self: Assembler, x, y: Integer)
-    self.rr($85, x, y)
+    self.rr($85, dst: x, src: y)
 
 { `test` of the low 32 bits (for C `int` results). }
 export procedure test32(var self: Assembler, x, y: Integer)
-    self.rr($85, x, y, w: false)
+    self.rr($85, dst: x, src: y, w: false)
 
 { `imul dst, src` (signed; sets OF on overflow). }
 export procedure imul(var self: Assembler, dst, src: Integer)
@@ -592,19 +592,19 @@ procedure sse(var self: Assembler, prefix, op, reg, rm: Integer, w: Boolean := f
 
 { `movq xmm, r64`: the bits of a general register into an xmm register. }
 export procedure movqToXmm(var self: Assembler, x, r: Integer)
-    self.sse($66, $6E, x, rm: r, w: true)
+    self.sse($66, op: $6E, reg: x, rm: r, w: true)
 
 { `movq r64, xmm`: the bits of an xmm register into a general register. }
 export procedure movqFromXmm(var self: Assembler, r, x: Integer)
-    self.sse($66, $7E, x, rm: r, w: true)
+    self.sse($66, op: $7E, reg: x, rm: r, w: true)
 
 { `movd xmm, r32`: the low 32 bits of a general register into an xmm register. }
 export procedure movdToXmm(var self: Assembler, x, r: Integer)
-    self.sse($66, $6E, x, rm: r)
+    self.sse($66, op: $6E, reg: x, rm: r)
 
 { `cvtss2sd dst, src`: a single to a double, exactly. }
 export procedure cvtss2sd(var self: Assembler, dst, src: Integer)
-    self.sse($F3, $5A, dst, rm: src)
+    self.sse($F3, op: $5A, reg: dst, rm: src)
 
 { `roundsd x, y, mode` (SSE4.1): x := y rounded to a whole number: `mode` 1 down, 2 up,
   3 toward zero. }
@@ -617,7 +617,7 @@ export procedure roundsd(var self: Assembler, x, y, mode: Integer)
 
 { `ucomisd x, y`: compares two reals; unordered (a NaN) sets ZF, PF and CF. }
 export procedure ucomisd(var self: Assembler, x, y: Integer)
-    self.sse($66, $2E, x, rm: y)
+    self.sse($66, op: $2E, reg: x, rm: y)
 
 { The number of a condition code, for jcc: `jcc(a, "e", l)` jumps if equal. }
 function cc(name: String): Integer
@@ -668,7 +668,7 @@ export function subImm32Fixed(var self: Assembler, dst: Integer): Integer
     return pos
 
 export procedure patch32(var self: Assembler, pos: Integer, value: Integer)
-    self.code.setLE(pos, value, n: 4)
+    self.code.setLE(pos, v: value, n: 4)
 
 export procedure leave(var self: Assembler)
     self.emit([$C9])
@@ -950,4 +950,4 @@ export procedure jumpIf(var self: Assembler, cond: Integer, label: String)
 export procedure setIf(var self: Assembler, cond, r: Integer)
     self.opBytes($0F90 + cond, high: r shr 3, wide: r >= 4)  { sil and dil need a REX prefix }
     self.code.put($C0 + low(r))
-    self.movzx8(r, r)
+    self.movzx8(r, src: r)

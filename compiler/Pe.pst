@@ -92,12 +92,12 @@ function align(n, a: Integer): Integer
 
 { The size of one hint/name entry: a 2-byte hint, the name and its NUL, made even. }
 function hintSize(name: String): Integer
-    return align(2 + name.toBytes().length() + 1, 2)
+    return align(2 + name.toBytes().length() + 1, a: 2)
 
 function layout(codeLen, rodataLen: Integer, imports, dlls: List[String], globals, words: Integer): Layout
-    let data := align(CodeRva + codeLen, SectionAlignment)
+    let data := align(CodeRva + codeLen, a: SectionAlignment)
     let descriptors := data
-    let lookups := align(descriptors + ImportDescriptor * (dlls.length() + 1), 8)
+    let lookups := align(descriptors + ImportDescriptor * (dlls.length() + 1), a: 8)
     var hints := lookups + 8 * imports.length()
     var dllNames := hints
     for name in imports do
@@ -106,8 +106,8 @@ function layout(codeLen, rodataLen: Integer, imports, dlls: List[String], global
     var iat := dllNames
     for dll in dlls do
         iat := iat + dll.toBytes().length() + 1
-    iat := align(iat, 16)
-    let tls := align(iat + 8 * (imports.length() + globals), 16)
+    iat := align(iat, a: 16)
+    let tls := align(iat + 8 * (imports.length() + globals), a: 16)
     let rodata := tls + TlsDirectory + TlsIndex + wordBytes(words)
     return Layout(
         codeLen: codeLen,
@@ -124,11 +124,11 @@ function layout(codeLen, rodataLen: Integer, imports, dlls: List[String], global
 
 { Where the data goes, counted from the start of the code (in memory). }
 export function rodataOffset(codeLen: Integer, imports, dlls: List[String], globals, words: Integer): Integer
-    return layout(codeLen, 0, imports, dlls: dlls, globals: globals, words: words).rodata - CodeRva
+    return layout(codeLen, rodataLen: 0, imports: imports, dlls: dlls, globals: globals, words: words).rodata - CodeRva
 
 { Where the import address table is, counted from the start of the code (in memory). }
 export function gotOffset(codeLen: Integer, imports, dlls: List[String]): Integer
-    return layout(codeLen, 0, imports, dlls: dlls, globals: 0, words: 0).iat - CodeRva
+    return layout(codeLen, rodataLen: 0, imports: imports, dlls: dlls, globals: 0, words: 0).iat - CodeRva
 
 procedure put(var self: List[Byte], offset: Integer, data: List[Byte])
     for i := 0 to data.length() - 1 do
@@ -142,11 +142,11 @@ procedure putName(var self: List[Byte], offset: Integer, s: String)
 procedure sectionHeader(var self: List[Byte], i: Integer, name: String, h: List[Integer])
     let at := PeAt + 4 + FileHeader + OptionalHeader + SectionHeader * i
     self.putName(at, name)
-    self.setLE(at + 8, h[0], n: 4)
-    self.setLE(at + 12, h[1], n: 4)
-    self.setLE(at + 16, h[2], n: 4)
-    self.setLE(at + 20, h[3], n: 4)
-    self.setLE(at + 36, h[4], n: 4)
+    self.setLE(at + 8, v: h[0], n: 4)
+    self.setLE(at + 12, v: h[1], n: 4)
+    self.setLE(at + 16, v: h[2], n: 4)
+    self.setLE(at + 20, v: h[3], n: 4)
+    self.setLE(at + 36, v: h[4], n: 4)
 
 { An executable whose code is at `CodeRva`; `entry` is an offset into `code`. `imports`
   are the functions the code calls through the import address table, a run of names
@@ -162,50 +162,57 @@ export function executable(
     words: Integer,
 ): List[Byte]
     assert imports.count(name => name = "") = dlls.length(), "one run of imports per DLL, each ended by \"\""
-    let lay := layout(code.length(), rodata.length(), imports, dlls: dlls, globals: globals, words: words)
+    let lay := layout(
+        code.length(),
+        rodataLen: rodata.length(),
+        imports: imports,
+        dlls: dlls,
+        globals: globals,
+        words: words,
+    )
     let codeFile := Headers
-    let codeSize := align(code.length(), FileAlignment)
+    let codeSize := align(code.length(), a: FileAlignment)
     let dataFile := codeFile + codeSize
     let dataLen := lay.end - lay.data
-    let dataSize := align(dataLen, FileAlignment)
+    let dataSize := align(dataLen, a: FileAlignment)
     var out := for i := 1 to dataFile + dataSize do Byte(0)
 
     { The DOS header: only its signature and where the PE header is matter. }
     out.putName(0, "MZ")
-    out.setLE(60, PeAt, n: 4)
+    out.setLE(60, v: PeAt, n: 4)
     out.putName(PeAt, "PE")
     let fh := PeAt + 4
-    out.setLE(fh, MachineAmd64, n: 2)
-    out.setLE(fh + 2, Sections, n: 2)
-    out.setLE(fh + 16, OptionalHeader, n: 2)
-    out.setLE(fh + 18, FileFlags, n: 2)
+    out.setLE(fh, v: MachineAmd64, n: 2)
+    out.setLE(fh + 2, v: Sections, n: 2)
+    out.setLE(fh + 16, v: OptionalHeader, n: 2)
+    out.setLE(fh + 18, v: FileFlags, n: 2)
     let oh := fh + FileHeader
-    out.setLE(oh, Pe32Plus, n: 2)
-    out.setLE(oh + 4, codeSize, n: 4)
-    out.setLE(oh + 8, dataSize, n: 4)
-    out.setLE(oh + 16, CodeRva + entry, n: 4)
-    out.setLE(oh + 20, CodeRva, n: 4)
-    out.setLE(oh + 24, ImageBase, n: 8)
-    out.setLE(oh + 32, SectionAlignment, n: 4)
-    out.setLE(oh + 36, FileAlignment, n: 4)
-    out.setLE(oh + 40, 6, n: 2)  { Windows Vista and later }
-    out.setLE(oh + 48, 6, n: 2)
-    out.setLE(oh + 56, align(lay.end, SectionAlignment), n: 4)
-    out.setLE(oh + 60, Headers, n: 4)
-    out.setLE(oh + 68, SubsystemConsole, n: 2)
-    out.setLE(oh + 70, DllFlags, n: 2)
-    out.setLE(oh + 72, StackReserve, n: 8)
-    out.setLE(oh + 80, StackCommit, n: 8)
-    out.setLE(oh + 88, $100000, n: 8)  { the heap: reserve and commit }
-    out.setLE(oh + 96, $1000, n: 8)
-    out.setLE(oh + 108, 16, n: 4)
+    out.setLE(oh, v: Pe32Plus, n: 2)
+    out.setLE(oh + 4, v: codeSize, n: 4)
+    out.setLE(oh + 8, v: dataSize, n: 4)
+    out.setLE(oh + 16, v: CodeRva + entry, n: 4)
+    out.setLE(oh + 20, v: CodeRva, n: 4)
+    out.setLE(oh + 24, v: ImageBase, n: 8)
+    out.setLE(oh + 32, v: SectionAlignment, n: 4)
+    out.setLE(oh + 36, v: FileAlignment, n: 4)
+    out.setLE(oh + 40, v: 6, n: 2)  { Windows Vista and later }
+    out.setLE(oh + 48, v: 6, n: 2)
+    out.setLE(oh + 56, v: align(lay.end, a: SectionAlignment), n: 4)
+    out.setLE(oh + 60, v: Headers, n: 4)
+    out.setLE(oh + 68, v: SubsystemConsole, n: 2)
+    out.setLE(oh + 70, v: DllFlags, n: 2)
+    out.setLE(oh + 72, v: StackReserve, n: 8)
+    out.setLE(oh + 80, v: StackCommit, n: 8)
+    out.setLE(oh + 88, v: $100000, n: 8)  { the heap: reserve and commit }
+    out.setLE(oh + 96, v: $1000, n: 8)
+    out.setLE(oh + 108, v: 16, n: 4)
     let dirs := oh + 112
-    out.setLE(dirs + 8 * DirImport, lay.descriptors, n: 4)
-    out.setLE(dirs + 8 * DirImport + 4, ImportDescriptor * (dlls.length() + 1), n: 4)
-    out.setLE(dirs + 8 * DirIat, lay.iat, n: 4)
-    out.setLE(dirs + 8 * DirIat + 4, 8 * imports.length(), n: 4)
-    out.setLE(dirs + 8 * DirTls, lay.tls, n: 4)
-    out.setLE(dirs + 8 * DirTls + 4, TlsDirectory, n: 4)
+    out.setLE(dirs + 8 * DirImport, v: lay.descriptors, n: 4)
+    out.setLE(dirs + 8 * DirImport + 4, v: ImportDescriptor * (dlls.length() + 1), n: 4)
+    out.setLE(dirs + 8 * DirIat, v: lay.iat, n: 4)
+    out.setLE(dirs + 8 * DirIat + 4, v: 8 * imports.length(), n: 4)
+    out.setLE(dirs + 8 * DirTls, v: lay.tls, n: 4)
+    out.setLE(dirs + 8 * DirTls + 4, v: TlsDirectory, n: 4)
     out.sectionHeader(0, ".text", h: [
         code.length(),
         CodeRva,
@@ -221,10 +228,10 @@ export function executable(
     let shift := dataFile - lay.data  { from an RVA in .data to its file offset }
     out.put(lay.rodata + shift, data: rodata)
     let zeros := lay.tls + TlsDirectory + TlsIndex
-    out.setLE(lay.tls + shift, ImageBase + zeros, n: 8)  { where they start and end }
-    out.setLE(lay.tls + shift + 8, ImageBase + zeros + wordBytes(words), n: 8)
-    out.setLE(lay.tls + shift + 16, ImageBase + lay.tls + TlsDirectory, n: 8)  { the number }
-    out.setLE(lay.tls + shift + 36, TlsAlign, n: 4)
+    out.setLE(lay.tls + shift, v: ImageBase + zeros, n: 8)  { where they start and end }
+    out.setLE(lay.tls + shift + 8, v: ImageBase + zeros + wordBytes(words), n: 8)
+    out.setLE(lay.tls + shift + 16, v: ImageBase + lay.tls + TlsDirectory, n: 8)  { the number }
+    out.setLE(lay.tls + shift + 36, v: TlsAlign, n: 4)
     { Per DLL a descriptor naming its lookup table, its name and its run of the import
       address table; the lookup table and the address table both start out holding the
       RVA of each function's hint/name entry, which the loader replaces in the latter. }
@@ -235,17 +242,17 @@ export function executable(
     for slot, name in imports.indexed() do
         if name = "" then
             let d := lay.descriptors + ImportDescriptor * dll + shift
-            out.setLE(d, lay.lookups + 8 * first, n: 4)
-            out.setLE(d + 12, dllName, n: 4)
-            out.setLE(d + 16, lay.iat + 8 * first, n: 4)
+            out.setLE(d, v: lay.lookups + 8 * first, n: 4)
+            out.setLE(d + 12, v: dllName, n: 4)
+            out.setLE(d + 16, v: lay.iat + 8 * first, n: 4)
             out.putName(dllName + shift, dlls[dll])
             dllName := dllName + dlls[dll].toBytes().length() + 1
             inc(var dll)
             first := slot + 1
             continue
         out.putName(hint + shift + 2, name)
-        out.setLE(lay.lookups + 8 * slot + shift, hint, n: 8)
-        out.setLE(lay.iat + 8 * slot + shift, hint, n: 8)
+        out.setLE(lay.lookups + 8 * slot + shift, v: hint, n: 8)
+        out.setLE(lay.iat + 8 * slot + shift, v: hint, n: 8)
         hint := hint + hintSize(name)
     return out
 
@@ -259,9 +266,9 @@ function getLE(self: List[Byte], at, n: Integer): Integer
 test "a PE header that Windows' loader accepts"
     let exe := executable(
         [Byte($C3)],
-        [Byte(1), Byte(2)],
-        0,
-        ["ExitProcess", "", "puts", "malloc", ""],
+        rodata: [Byte(1), Byte(2)],
+        entry: 0,
+        imports: ["ExitProcess", "", "puts", "malloc", ""],
         dlls: ["kernel32.dll", "ucrtbase.dll"],
         globals: 1,
         words: 3,

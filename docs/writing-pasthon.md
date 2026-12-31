@@ -47,7 +47,7 @@ reference; `pst query explain CODE` explains an error code.
 - Whole numbers of 16, 32 or 64 bits in those bytes, in either order: `data.byteReader()` of `Binary` reads them (`try r.readUInt16Le()`),
   and its writer makes them. No shifting of your own.
 - Is what the program draws to be printed or sent, as a report, a label or a chart? Then it draws with
-  `Cairo` on `createPdf(file, 595.28, 841.89)`, sizes in points, with `showPage()` between pages and
+  `Cairo` on `createPdf(file, 595.28, height: 841.89)`, sizes in points, with `showPage()` between pages and
   `try pdf.finish()` at the end: the text stays text, and lines are sharp. Is it to be shown in a window, or are
   its pixels read or blurred? Then it is a `surface`. Not a `surface` with a high `scale` painted on a page.
 - A name can be written after its unit and `::`: `Paths::path("x")`, `Net::Address`,
@@ -428,7 +428,7 @@ Not a `let` for each step only to make lines short.
   types? Then `31-02-2026` has to be refused, which `ofPattern("dd-MM-uuuu").withResolverStyle(ResolverStyle.Strict)` does; without
   that it is 28 February.
 - Do the arguments tell which function is meant? Then call it by its name: `ofSeconds(90)`,
-  `localDate(2026, 12, 21)`. Do several of one name take the same, and differ only in what they give,
+  `localDate(2026, month: 12, day: 21)`. Do several of one name take the same, and differ only in what they give,
   as with `parse`? Then write the type before the dot, `List[Item].read(text)`, in a generic
   routine also `List[T].read(text)`. The type that is expected doesn't choose, so
   `let c: Result[Color, String] := read(text)` is `E0510`. It needs no trait, and nothing to
@@ -438,8 +438,11 @@ Not a `let` for each step only to make lines short.
   that holds a function is called by `b.onClick(3)`, and then its unit can't have a routine
   of that name for the record too (`E0836`). A routine of that name in another unit is reached
   only as `onClick(b, 3)` (`W0818`): give it a name of its own.
-- An argument needs its name (`E0530`) if a parameter before it in the parentheses, declared
-  separately, has the same type: `s.replace("o", replacement: "0")`. What is before the dot
+- An argument needs its name (`E0530`) if a parameter before it in the parentheses has the same type:
+  `s.replace("o", replacement: "0")`, `s.slice(2, stop: 5)`. So does each argument behind it. Do two
+  parameters of your own routine mean the same in any order, as in `max(a, b)`? Then declare them so,
+  `function nearest(anyOrder a, b: Point): Real`, and a call needs no names. Give parameters names
+  that read well at a call: `moved(from, to: there)` and not `moved(p, b: q)`. What is before the dot
   doesn't count: `s.find("x")`, `p.copyFile(q)`. A name may always be written, where it
   helps the reader: `parts.join(separator: ", ")`.
 - Other `var` parameters are marked at the call: `g.shuffle(var cards)`, `inc(var n)`. What
@@ -564,10 +567,10 @@ Not a `let` for each step only to make lines short.
   can be given a meaning, and an enum has none.
   There is no keyword: don't write `operator` before one (`E0051`).
 - Is the order of a type that of something in it, as an `Account = distinct String` goes by its
-  text? Then its `compare` passes on: `return compare(a.value, b.value)`. `System` has `compare`
+  text? Then its `compare` passes on: `return compare(a.value, b: b.value)`. `System` has `compare`
   for numbers, `Char`, `String` and enums. By two things, the first decides unless it is equal:
-  `let byName := compare(a.name, b.name)`, then
-  `return if byName <> Order.Equal then byName else compare(a.age, b.age)`. Not
+  `let byName := compare(a.name, b: b.name)`, then
+  `return if byName <> Order.Equal then byName else compare(a.age, b: b.age)`. Not
   `if a < b then Order.Less else if ...`, which compares twice. Without an `equals` the `compare` is
   `=` too, so that `=` and the order agree, as a `SortedMap` keeps one of two keys that compare
   `Equal`: two people of one name and age are then equal whatever else they have. Should they

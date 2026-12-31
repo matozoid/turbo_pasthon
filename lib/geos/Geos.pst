@@ -92,7 +92,7 @@ procedure destroy(var self: Context)
     geosFinish(self.handle)
 
 procedure destroy(var self: Geometry)
-    geomDestroy(self.context.handle, self.handle)
+    geomDestroy(self.context.handle, geometry: self.handle)
 
 unsafe procedure onError(message: CString, data: Pointer)
     let messages: ref Messages := ofHandle(data)
@@ -127,7 +127,7 @@ export function toWkt(self: ref Geometry): String
     let h := self.context.handle
     let writer := wktWriterCreate(h)
     wktWriterSetTrim(h, writer, trim: CChar(1))
-    let text := wktWrite(h, writer, self.handle)
+    let text := wktWrite(h, writer, geometry: self.handle)
     wktWriterDestroy(h, writer)
     let out := ofCString(text)
     geosFree(h, p: text)
@@ -141,7 +141,7 @@ export function multiPolygon(polygons: List[Polygon]): Result[ref Geometry, Stri
     for p in polygons do
         let part := c.polygon(p)
         if isNull(part) then
-            for q in parts do geomDestroy(c.handle, q)
+            for q in parts do geomDestroy(c.handle, geometry: q)
             return Err(c.problem())
         parts.add(part)
     return c.made(c.collected(parts))
@@ -159,14 +159,14 @@ unsafe function polygon(self: Context, p: Polygon): Pointer
     for r in p do
         let ring := self.ring(r)
         if isNull(ring) then
-            for q in rings do geomDestroy(self.handle, q)
+            for q in rings do geomDestroy(self.handle, geometry: q)
             return ring
         rings.add(ring)
     if rings.length() = 0 then
         self.messages.last := "a polygon without an outer ring"
         return NullPointer
     let holes := pointers(rings.slice(1))
-    let made := createPolygon(self.handle, rings[0], holes, CUInt(rings.length() - 1))
+    let made := createPolygon(self.handle, shell: rings[0], holes: holes, count: CUInt(rings.length() - 1))
     free(cast[Pointer](holes))
     return made
 
@@ -175,10 +175,10 @@ unsafe function ring(self: Context, points: List[Coordinate]): Pointer
     var closed := points
     if points.length() > 0 and points[0] <> points[points.length() - 1] then
         closed.add(points[0])
-    let s := coordinatesCreate(self.handle, CUInt(closed.length()), CUInt(2))
+    let s := coordinatesCreate(self.handle, CUInt(closed.length()), dimensions: CUInt(2))
     for i, c in closed.indexed() do
-        _ := coordinatesSet(self.handle, s, CUInt(i), c.x, c.y)
-    return createRing(self.handle, s)
+        _ := coordinatesSet(self.handle, s, CUInt(i), c.x, y: c.y)
+    return createRing(self.handle, coordinates: s)
 
 { `list` as an array for C, which the caller frees. }
 unsafe function pointers(list: List[Pointer]): Ptr[Pointer]
@@ -194,46 +194,47 @@ export function polygons(self: ref Geometry): List[Polygon]
     return out
 
 procedure addPolygons(self: Context, g: Pointer, var out: List[Polygon])
-    let kind := Integer(typeOf(self.handle, g))
+    let kind := Integer(typeOf(self.handle, geometry: g))
     if kind >= TypeMultiPoint and kind <= TypeCollection then
-        for i := 0 to Integer(partCount(self.handle, g)) - 1 do
-            self.addPolygons(partAt(self.handle, g, i: CInt(i)), var out)
-    else if kind = TypePolygon and geosIsEmpty(self.handle, g) = 0 then
-        var rings := [self.points(outerRing(self.handle, g))]
-        for i := 0 to Integer(holeCount(self.handle, g)) - 1 do
-            rings.add(self.points(holeAt(self.handle, g, i: CInt(i))))
+        for i := 0 to Integer(partCount(self.handle, geometry: g)) - 1 do
+            self.addPolygons(partAt(self.handle, geometry: g, i: CInt(i)), var out)
+    else if kind = TypePolygon and geosIsEmpty(self.handle, geometry: g) = 0 then
+        var rings := [self.points(outerRing(self.handle, polygon: g))]
+        for i := 0 to Integer(holeCount(self.handle, polygon: g)) - 1 do
+            rings.add(self.points(holeAt(self.handle, polygon: g, i: CInt(i))))
         out.add(rings)
 
 unsafe function points(self: Context, ring: Pointer): List[Coordinate]
-    let s := coordinatesOf(self.handle, ring)
+    let s := coordinatesOf(self.handle, geometry: ring)
     var size: CUInt := 0
     _ := coordinatesSize(self.handle, s, addr(var size))
     return for i := 0 to Integer(size) - 1 do
         var x: CDouble := 0.0
         var y: CDouble := 0.0
-        _ := coordinatesGet(self.handle, s, CUInt(i), addr(var x), addr(var y))
+        _ := coordinatesGet(self.handle, s, CUInt(i), addr(var x), y: addr(var y))
         Coordinate(x: x, y: y)
 
 { Whether `self` follows the rules that the other operations expect. }
 export function isValid(self: ref Geometry): Boolean
-    return geosIsValid(self.context.handle, self.handle) = 1
+    return geosIsValid(self.context.handle, geometry: self.handle) = 1
 
 { `self` repaired so that it is valid, with all its points kept. }
 export function makeValid(self: ref Geometry): Result[ref Geometry, String]
-    return self.context.made(geosMakeValid(self.context.handle, self.handle))
+    return self.context.made(geosMakeValid(self.context.handle, geometry: self.handle))
 
 { The parts of `self` merged where they touch or overlap. }
 export function union(self: ref Geometry): Result[ref Geometry, String]
-    return self.context.made(unaryUnion(self.context.handle, self.handle))
+    return self.context.made(unaryUnion(self.context.handle, geometry: self.handle))
 
 { What of `self` isn't in `other`. }
 export function difference(self: ref Geometry, other: ref Geometry): Result[ref Geometry, String]
-    return self.context.made(geosDifference(self.context.handle, self.handle, b: other.handle))
+    return self.context.made(geosDifference(self.context.handle, a: self.handle, b: other.handle))
 
 { The area in the plane, in the coordinates' units; of what has no surface 0. }
 export unsafe function area(self: ref Geometry): Result[Real, String]
     var a: CDouble := 0.0
-    if geosArea(self.context.handle, self.handle, addr(var a)) = 0 then return Err(self.context.problem())
+    if geosArea(self.context.handle, geometry: self.handle, area: addr(var a)) = 0 then
+        return Err(self.context.problem())
     return Ok(Real(a))
 
 { A rectangle, for the tests. }
@@ -246,20 +247,20 @@ function box(x, y, width, height: Real): Polygon
     ]]
 
 test "two overlapping squares become one, and a hole is cut"
-    let a := box(0.0, 0.0, 2.0, 2.0)
-    let g := try multiPolygon([a, box(1.0, 0.0, 2.0, 2.0)])
+    let a := box(0.0, y: 0.0, width: 2.0, height: 2.0)
+    let g := try multiPolygon([a, box(1.0, y: 0.0, width: 2.0, height: 2.0)])
     assert g.polygons().length() = 2 and not g.isValid(), "they overlap"
     let u := try g.union()
     assert u.isValid() and abs(try u.area() - 6.0) < 1.0e-9
     assert u.polygons().length() = 1 and u.polygons()[0].length() = 1
-    let hole := try multiPolygon([box(1.0, 0.5, 0.5, 1.0)])
+    let hole := try multiPolygon([box(1.0, y: 0.5, width: 0.5, height: 1.0)])
     let d := try u.difference(hole)
     assert abs(try d.area() - 5.5) < 1.0e-9
     assert d.polygons()[0].length() = 2
     { a polygon with a hole goes in and comes out }
     let again := try multiPolygon(d.polygons())
     assert again.polygons() = d.polygons() and abs(try again.area() - 5.5) < 1.0e-9
-    let apart := try multiPolygon([a, box(5.0, 5.0, 1.0, 1.0)])
+    let apart := try multiPolygon([a, box(5.0, y: 5.0, width: 1.0, height: 1.0)])
     let both := try apart.union()
     assert both.polygons().length() = 2
 
@@ -284,4 +285,4 @@ test "a geometry that crosses itself is repaired, and what is none is an error"
     assert multiPolygon([none]) is Err(_)
     let few := [[Coordinate(x: 0.0, y: 0.0)]]
     assert multiPolygon([few]) is Err(_)
-    assert multiPolygon([box(0.0, 0.0, 1.0, 1.0), few]) is Err(_)
+    assert multiPolygon([box(0.0, y: 0.0, width: 1.0, height: 1.0), few]) is Err(_)

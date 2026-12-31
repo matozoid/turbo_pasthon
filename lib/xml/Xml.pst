@@ -189,7 +189,7 @@ function failure(self: Reader, what: String): String
         if self.text.byteAt(i) = Integer('\n') then
             line := line + 1
             start := i + 1
-    return "{what} at line {line}, column {self.text.slice(start, at).charCount() + 1}"
+    return "{what} at line {line}, column {self.text.slice(start, stop: at).charCount() + 1}"
 
 { Skips white space; whether there was any. }
 unsafe function skipSpace(var self: Reader): Boolean
@@ -230,12 +230,12 @@ unsafe function rawName(var self: Reader): Result[QName, String]
         i := i + 1
     self.pos := i
     if colon < 0 then
-        return Ok(QName(prefix: "", local: self.text.slice(start, self.pos), uri: ""))
+        return Ok(QName(prefix: "", local: self.text.slice(start, stop: self.pos), uri: ""))
     if colon = start or colon = self.pos - 1 then
         return Err(self.failure("a name with ':' is 'prefix:local'"))
     return Ok(QName(
-        prefix: self.text.slice(start, colon),
-        local: self.text.slice(colon + 1, self.pos),
+        prefix: self.text.slice(start, stop: colon),
+        local: self.text.slice(colon + 1, stop: self.pos),
         uri: "",
     ))
 
@@ -279,7 +279,7 @@ function reference(var self: Reader): Result[String, String]
     let start := self.pos
     while self.pos < self.size and nameByte(self.text.byteAt(self.pos)) do
         self.pos := self.pos + 1
-    let word := self.text.slice(start, self.pos)
+    let word := self.text.slice(start, stop: self.pos)
     if self.peek() <> Integer(';') or word = "" then
         self.pos := at
         return Err(self.failure(
@@ -326,7 +326,7 @@ unsafe function textRun(var self: Reader): Result[String, String]
         if b = Integer('<') then
             break
         if b = Integer('&') then
-            parts.add(self.text.slice(start, self.pos))
+            parts.add(self.text.slice(start, stop: self.pos))
             parts.add(try self.reference())
             start := self.pos
         else if b = Integer(']') and self.looking("]]>") then
@@ -336,8 +336,8 @@ unsafe function textRun(var self: Reader): Result[String, String]
         else
             self.pos := self.pos + 1
     if parts.length() = 0 then
-        return Ok(lineEnds(self.text.slice(start, self.pos)))
-    parts.add(self.text.slice(start, self.pos))
+        return Ok(lineEnds(self.text.slice(start, stop: self.pos)))
+    parts.add(self.text.slice(start, stop: self.pos))
     return Ok(lineEnds(parts.join()))
 
 { Reads a quoted attribute value. White space characters become spaces, as XML has it;
@@ -366,18 +366,18 @@ unsafe function attributeValue(var self: Reader): Result[String, String]
         if b = Integer('<') then
             return Err(self.failure("'<' in an attribute value; write '&lt;'"))
         if b = Integer('&') then
-            parts.add(self.text.slice(start, self.pos))
+            parts.add(self.text.slice(start, stop: self.pos))
             parts.add(try self.reference())
             start := self.pos
         else if b = 13 then
-            parts.add(self.text.slice(start, self.pos))
+            parts.add(self.text.slice(start, stop: self.pos))
             parts.add(" ")
             self.pos := self.pos + 1
             if self.peek() = 10 then
                 self.pos := self.pos + 1
             start := self.pos
         else if b = 9 or b = 10 then
-            parts.add(self.text.slice(start, self.pos))
+            parts.add(self.text.slice(start, stop: self.pos))
             parts.add(" ")
             self.pos := self.pos + 1
             start := self.pos
@@ -385,7 +385,7 @@ unsafe function attributeValue(var self: Reader): Result[String, String]
             return Err(self.failure("a control character, which XML doesn't allow"))
         else
             self.pos := self.pos + 1
-    let last := self.text.slice(start, self.pos)
+    let last := self.text.slice(start, stop: self.pos)
     self.pos := self.pos + 1
     if parts.length() = 0 then
         return Ok(last)
@@ -535,7 +535,7 @@ function upTo(var self: Reader, close: String, what: String): Result[String, Str
             if b < $20 and b <> 9 and b <> 10 and b <> 13 then
                 self.pos := k
                 return Err(self.failure("a control character, which XML doesn't allow"))
-        let s := self.text.slice(self.pos, end)
+        let s := self.text.slice(self.pos, stop: end)
         self.pos := end + close.byteLength()
         return Ok(s)
     return Err(self.failure("{what} without its '{close}'"))
@@ -587,7 +587,7 @@ function declarationError(data: String): String
             i := i + 1
         if i = start then
             return "expected 'version', 'encoding' or 'standalone' in the XML declaration"
-        let name := data.slice(start, i)
+        let name := data.slice(start, stop: i)
         i := spaceAfter(data, i)
         if i >= n or data.byteAt(i) <> Integer('=') then
             return "expected '=' after '{name}' in the XML declaration"
@@ -601,7 +601,7 @@ function declarationError(data: String): String
         if close >= n then
             return "the value of '{name}' isn't closed in the XML declaration"
         names.add(name)
-        values.add(data.slice(i + 1, close))
+        values.add(data.slice(i + 1, stop: close))
         i := close + 1
         let after := spaceAfter(data, i)
         if after = i and i < n then
@@ -677,7 +677,7 @@ function doctype(var self: Reader): Result[Event, String]
         else if b = Integer('>') and brackets = 0 then
             break
         self.pos := self.pos + 1
-    let text := self.text.slice(start, self.pos)
+    let text := self.text.slice(start, stop: self.pos)
     self.pos := self.pos + 1
     self.seenDoctype := true
     var from := 0
@@ -860,12 +860,12 @@ unsafe function escaped(s: String, attribute: Boolean): String
             if attribute then b = Integer('"') or b = 9 or b = 10
             else b = Integer('>')
         ) then
-            parts.add(s.slice(start, i))
+            parts.add(s.slice(start, stop: i))
             parts.add(entityFor(b))
             start := i + 1
     if start = 0 then
         return s
-    parts.add(s.slice(start, n))
+    parts.add(s.slice(start, stop: n))
     return parts.join()
 
 function entityFor(b: Integer): String

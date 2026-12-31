@@ -477,7 +477,7 @@ export function lowered(self: ref Lay, inst: Inst, node: Routine, name: String):
         )],
     ))
     if node.isUnsafe and self.usesC(inst.sym.file) then
-        self.pinsIn(concat(node.pre, node.body.bodyExprs()), var w.toPin)
+        self.pinsIn(concat(node.pre, b: node.body.bodyExprs()), var w.toPin)
     self.deferredIn(node.body.stmts, var w.toPin)
     w.begin(f.block())
     let types := for p in sg.params do self.subT(p.ty)
@@ -504,23 +504,28 @@ export function lowered(self: ref Lay, inst: Inst, node: Routine, name: String):
         let id := p.sym.value().id
         let t := types[i]
         if p.isVar and (inst.taking shr i) mod 2 = 1 then
-            w.fieldsFromHome(id, args[i], t)
+            w.fieldsFromHome(id, address: args[i], t: t)
         else if (inst.taking shr i) mod 2 = 1 then
-            w.fieldsFrom(id, args[i], t)
+            w.fieldsFrom(id, address: args[i], t: t)
         else if p.isVar then
-            w.fromHome(id, args[i], t)
+            w.fromHome(id, address: args[i], t: t)
         else if id in w.toPin then
-            w.pin(id, w.another(args[i], t), t)
+            w.pin(id, v: w.another(args[i], t), t: t)
         else if self.managed(t) and id in self.env.changedParams then
             { A change then copies what the caller still has (SPEC §6.2). }
-            w.declare(id, w.copied(args[i], self.dropFlags(t) and MayBeNull), Ty.Owned, flags: self.dropFlags(t))
+            w.declare(
+                id,
+                v: w.copied(args[i], flags: self.dropFlags(t) and MayBeNull),
+                ty: Ty.Owned,
+                flags: self.dropFlags(t),
+            )
         else
-            w.declare(id, args[i], self.borrowedTy(t))
+            w.declare(id, v: args[i], ty: self.borrowedTy(t))
     if self.strict then  { what the routine asks of its caller (SPEC §6.3) }
         w.keepStrings(node.pre)
         for e in node.pre do
             w.site(e.exprSpan())
-            w.holds(e, "P0010", "requires violated: {self.text(e.exprSpan())}", e.exprSpan())
+            w.holds(e, "P0010", message: "requires violated: {self.text(e.exprSpan())}", span: e.exprSpan())
     w.stmts(node.body.stmts)
     if w.at >= 0 then
         w.returns(if sg.fails then w.success(result) else -1)
@@ -550,9 +555,9 @@ export function loweredShared(self: ref Lay, inst: Inst, name: String): ref Fun
         let local := self.madeLocal(p.name, p.ty)
         names.add(local)
         if p.isVar then
-            w.fromHome(local.exprId(), args[i], self.subT(p.ty))
+            w.fromHome(local.exprId(), address: args[i], t: self.subT(p.ty))
         else
-            w.declare(local.exprId(), args[i], self.borrowedTy(self.subT(p.ty)))
+            w.declare(local.exprId(), v: args[i], ty: self.borrowedTy(self.subT(p.ty)))
     let t := self.subT(sg.params[0].ty)
     let vs := self.env.variants(sg.params[0].ty)
     let pinned := w.pinned.get(names[0].exprId())
@@ -568,25 +573,25 @@ export function loweredShared(self: ref Lay, inst: Inst, name: String): ref Fun
                 x: Integer(w.now[p]),
                 n: self.placeAt(t),
             ) else Integer(w.now[root])
-            w.branch(w.holding(v, t, i: i), here, next)
+            w.branch(w.holding(v, t, i: i), here, no: next)
             w.land(here)
         let local := self.madeLocal("self", vs[i])
         let variant := self.env.variants(t)[i]
         if not sg.params[0].isVar then
             w.declare(
                 local.exprId(),
-                w.variantIn(Integer(w.now[root]), t, i: i),
-                self.borrowedTy(variant),
+                v: w.variantIn(Integer(w.now[root]), t, i: i),
+                ty: self.borrowedTy(variant),
             )
         else if self.nullable(t) and self.fieldCount(variant) = 0 then  { one value, which can't change }
-            let only := w.copied(w.data(self.staticRecord(variant, noSpan())), 0)
-            w.declare(local.exprId(), only, Ty.Owned, flags: self.dropFlags(variant))
+            let only := w.copied(w.data(self.staticRecord(variant, noSpan())), flags: 0)
+            w.declare(local.exprId(), v: only, ty: Ty.Owned, flags: self.dropFlags(variant))
         else
             var place := (
                 if pinned is Some(p) then Spot(raw: Integer(w.now[p]), at: self.placeAt(t))
                 else Spot(root: root)
             )
-            if not self.nullable(t) and not self.bare(t, variant) then
+            if not self.nullable(t) and not self.bare(t, v: variant) then
                 place.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields)))
             w.aliases[local.exprId()] := place
         var given := [local]
@@ -701,13 +706,13 @@ export function loweredLambda(self: ref Lay, lm: Lam): ref Fun
         self.valueType(types[i], p.name.span, what: "parameter '{p.name.name}'")
         if self.refSym(p.name.span) is Some(sym) then
             if p.isVar then
-                w.fromHome(sym.id, args[i], types[i])
+                w.fromHome(sym.id, address: args[i], t: types[i])
             else
-                w.declare(sym.id, args[i], self.borrowedTy(types[i]))
+                w.declare(sym.id, v: args[i], ty: self.borrowedTy(types[i]))
     for i, sym in lm.captures.indexed() do
         let t := self.subT(self.symType(sym))
         let n := memoryAt(Memory.Block, disp: Fields + 8 * (i + 1))
-        w.declare(sym.id, w.put(Op.Load, self.borrowedTy(t), x: block, n: n), self.borrowedTy(t))
+        w.declare(sym.id, v: w.put(Op.Load, self.borrowedTy(t), x: block, n: n), ty: self.borrowedTy(t))
     w.keepStrings([lm.node.body])
     let v := w.bodyValue(lm.node.body, result, drops: lm.node.drops)
     if w.at >= 0 then
@@ -737,9 +742,9 @@ procedure fromHome(self: ref Lowering, id, address: Integer, t: Type)
         self.pinned[id] := self.variable(address, Ty.Address, flags: self.pins.length() - 1)
         return
     let place := self.now.length()
-    self.declare(id, address, self.l.ownedTy(t), flags: self.l.dropFlags(t))
+    self.declare(id, v: address, ty: self.l.ownedTy(t), flags: self.l.dropFlags(t))
     self.homes[place] := address
-    self.takeFrom(address, place, t)
+    self.takeFrom(address, i: place, t: t)
 
 { The variable `id`, a record of type `t` kept as its fields, is there from now on: the `var`
   parameter of which the caller gives the fields at `address`, the first there and each other
@@ -749,7 +754,7 @@ procedure fieldsFromHome(self: ref Lowering, id, address: Integer, t: Type)
     for k, leaf in p.leaves().indexed() do
         self.homes[leaf.at] := address
         self.homeAt[leaf.at] := -8 * k
-        self.takeFrom(address, leaf.at, leaf.ty)
+        self.takeFrom(address, i: leaf.at, t: leaf.ty)
     self.names(id, p)
 
 { The same for a parameter that isn't `var`: its fields don't go back. }
@@ -845,7 +850,7 @@ function put(
     return v
 
 procedure begin(var self: Lowering, b: Integer)
-    self.f.open(b, self.depth)
+    self.f.open(b, depth: self.depth)
     self.at := b
 
 { Ends the block being written, after which no path leads. }
@@ -866,7 +871,7 @@ function join(self: Lowering): ref Join
 
 { An edge from here to `j`. }
 function edgeTo(self: Lowering, j: ref Join): Integer
-    let e := self.f.edge(self.at, j.block)
+    let e := self.f.edge(self.at, b: j.block)
     j.edges.add(e)
     j.states.add(self.now)
     return e
@@ -925,7 +930,7 @@ procedure start(self: ref Lowering, j: ref Join, changed: List[Integer])
 { The edges into `j` give the variables `changed`. }
 procedure giveAll(self: Lowering, j: ref Join, changed: List[Integer])
     for k, e in j.edges.indexed() do
-        self.f.gives(e, changed.length())
+        self.f.gives(e, count: changed.length())
         for i in changed do
             self.f.args.add(j.states[k][i])
 
@@ -1299,7 +1304,7 @@ function movesOn(self: Lowering, e: Expr, ahead: Ahead): Boolean
                 whole := x.target.unparen() is Name(_)
             if not whole then return false
     var ids: Set[Integer] := []
-    for x in concat(ahead.blocks[0].bodyExprs(), ahead.exprs) do
+    for x in concat(ahead.blocks[0].bodyExprs(), b: ahead.exprs) do
         self.changedIn(x, var ids)
     return n = 1 and not (id in ids)
 
@@ -1704,7 +1709,7 @@ function madePartly(self: Lowering, e: Expr, t: Type): Boolean
     case e.unparen() of
         IfExpr(ix):
             if not ix.hasElse then return false
-            values := concat(for b in ix.branches do b.value, [ix.elseValue])
+            values := concat(for b in ix.branches do b.value, b: [ix.elseValue])
             bounds := for _ in values do None
         CaseExpr(cx):
             values := for arm in cx.arms do arm.value
@@ -1732,7 +1737,7 @@ procedure keepStrings(self: ref Lowering, es: List[Expr])
         case e of
             Call(c):
                 if self.l.isC(c, "toCString") then
-                    self.declare(self.l.keptString(c.id), self.nothing(), Ty.Owned, flags: MayBeNull)
+                    self.declare(self.l.keptString(c.id), v: self.nothing(), ty: Ty.Owned, flags: MayBeNull)
                 self.keepStrings(e.exprKids())
             ForExpr(x): self.keepStrings(x.loop.ownExprs())
             BlockValue(x): self.keepStrings([x.value])  { the statements keep their own }
@@ -1774,12 +1779,12 @@ procedure stmtHere(self: ref Lowering, s: Stmt)
                 if sym.id in self.inFrame then  { `framed` }
                     let block := self.framedList(x.value, t)
                     if self.at >= 0 then
-                        self.declare(sym.id, block, Ty.Borrowed)
+                        self.declare(sym.id, v: block, ty: Ty.Borrowed)
                     return
                 if sym.id = self.exit.variable and self.exit.into >= 0 then  { `intoVariable` }
                     self.fillInto(x.value, t, self.exit.into)
                     if self.at >= 0 then
-                        self.declare(sym.id, self.exit.into, Ty.Borrowed)
+                        self.declare(sym.id, v: self.exit.into, ty: Ty.Borrowed)
                         self.inPlace := self.vars[sym.id]
                     return
                 var v := self.coerce(x.value, t)
@@ -1813,7 +1818,7 @@ procedure stmtHere(self: ref Lowering, s: Stmt)
             if self.partOf(x.target) is Some(p) and p.fields.length() > 0 then  { `keptApart` }
                 self.keepAgain(x.value, p)
                 return
-            if self.added(x.target, x.value) is Some(parts) then
+            if self.added(x.target, value: x.value) is Some(parts) then
                 self.append(x.target, parts)
                 return
             if t.isFunc() and l.isCPlace(x.target) then
@@ -1873,11 +1878,11 @@ procedure stmtHere(self: ref Lowering, s: Stmt)
             self.forIn(x)
         Break(_):
             let lp := self.loops[self.loops.length() - 1]
-            self.leave(lp.brk.count, lp.held)
+            self.leave(lp.brk.count, held: lp.held)
             self.jump(lp.brk)
         Continue(_):
             let lp := self.loops[self.loops.length() - 1]
-            self.leave(lp.cont.count, lp.held)
+            self.leave(lp.cont.count, held: lp.held)
             self.jump(lp.cont)
         Return(x):
             if x.value is Some(e) then
@@ -1961,7 +1966,7 @@ function putOff(self: ref Lowering, b: Block, span: Span): Integer
             v := self.symbol(sym, t, span)
         inPlace.add(sym.id in self.pinned)
         self.keptFor(block, i, v)
-    for k, v in steps.indexed() do self.keptFor(block, captures.length() + k, v)
+    for k, v in steps.indexed() do self.keptFor(block, i: captures.length() + k, v: v)
     l.lams.add(Lam(
         label: label,
         node: Lambda(span: span, id: l.newId(), params: [], body: ErrorExpr(span: span, id: l.newId())),
@@ -2025,7 +2030,7 @@ procedure deferredBody(self: ref Lowering, lm: Lam, b: Block)
                     place.steps[k].index := -1
             self.aliases[sym.id] := place
         else
-            self.declare(sym.id, self.put(Op.Load, l.borrowedTy(t), x: block, n: n), l.borrowedTy(t))
+            self.declare(sym.id, v: self.put(Op.Load, l.borrowedTy(t), x: block, n: n), ty: l.borrowedTy(t))
     self.block(b)
     if self.at >= 0 then
         self.returns(-1)
@@ -2082,7 +2087,7 @@ procedure runDeferred(self: ref Lowering, d: Deferral)
 
 { Leaves the routine, or the body that is written here, with the value `v`, owned; -1 for none. }
 procedure returns(self: ref Lowering, v: Integer)
-    self.leave(self.exit.count, self.exit.held)
+    self.leave(self.exit.count, held: self.exit.held)
     if self.exit.goal is Some(g) then
         if self.at >= 0 and g.at >= 0 then
             self.now[g.at] := Int32(v)
@@ -2134,14 +2139,14 @@ procedure intoOut(self: ref Lowering, e: Expr)
 function success(self: ref Lowering, t: Type): Integer
     let l := self.l
     let ok := l.env.variants(t)[0]
-    let done := self.copied(self.data(l.staticRecord(ok.arg0(), noSpan())), 0)
-    return self.wrapped(self.oneField(ok, done), ok, t)
+    let done := self.copied(self.data(l.staticRecord(ok.arg0(), noSpan())), flags: 0)
+    return self.wrapped(self.oneField(ok, done), ok, want: t)
 
 { Computes `e` for what it does, not what it gives. }
 procedure discard(self: ref Lowering, e: Expr)
     let v := self.value(e)
     if self.l.managed(self.l.typeOfExpr(e)) then
-        self.drop(v, self.l.dropFlags(self.l.typeOfExpr(e)))
+        self.drop(v, flags: self.l.dropFlags(self.l.typeOfExpr(e)))
 
 { Panics unless `cond` holds. }
 { The message of `x` if it is made only when it is needed: one that isn't a literal. }
@@ -2237,9 +2242,9 @@ procedure comparison(self: ref Lowering, b: Binary, cond: Expr, x: Assert, messa
         let part := l.text(cond.exprSpan())
         parts.add(self.data(l.literal(if part = l.text(x.cond.exprSpan()) then "\n" else "\n  failed: {part}\n")))
         let count2 := self.held.length()
-        let a := Reading(v: self.textOfValue(left, lt, shown, site, b.span), own: true)
+        let a := Reading(v: self.textOfValue(left, lt, want: shown, site: site, span: b.span), own: true)
         self.hold(a, stringT())
-        let c := Reading(v: self.textOfValue(right, rt, shown, site, b.span), own: true)
+        let c := Reading(v: self.textOfValue(right, rt, want: shown, site: site, span: b.span), own: true)
         self.forgetHeld(count2)
         if self.printable(shown, site: site) then
             let texts := self.f.constant(Integer(shown = stringT()))
@@ -2339,7 +2344,7 @@ function shownParts(self: ref Lowering, t: Type, x: Expr, depth, cut: Integer, s
         let v := self.put(Op.Load, l.borrowedTy(inner), x: r.v, n: memoryAt(Memory.Box, disp: Value))
         let shown := self.called(
             self.shownLabel(inner, site, span),
-            [v, self.arith(Op.Add, depth, self.f.constant(1))],
+            [v, self.arith(Op.Add, depth, y: self.f.constant(1))],
             Ty.Owned,
         )
         self.callRuntime("rt_concat", self.laidOut([self.data(l.literal("ref ")), shown]), Ty.Owned)
@@ -2359,7 +2364,7 @@ function shownVariant(self: ref Lowering, v: Integer, t: Type, depth: Integer, s
         let next := self.join()
         if i < vs.length() - 1 then
             let here := self.join()
-            self.branch(self.holding(v, t, i: i), here, next)
+            self.branch(self.holding(v, t, i: i), here, no: next)
             self.land(here)
         let inside := self.variantIn(v, t, i: i)
         self.now[r] := Int32(self.called(self.shownLabel(vs[i], site, span), [inside, depth], Ty.Owned))
@@ -2382,14 +2387,14 @@ function shownRecord(self: ref Lowering, v: Integer, t: Type, depth, cut: Intege
     let deep := self.join()
     let near := self.join()
     let fin := self.join()
-    self.branch(cut, deep, near)
+    self.branch(cut, deep, no: near)
     self.land(deep)
     self.now[r] := Int32(self.callRuntime("rt_concat", self.laidOut([self.data(l.literal("{name}(…)"))]), Ty.Owned))
     self.jump(fin)
     self.land(near)
     let count := self.held.length()
     var parts := [self.data(l.literal("{name}("))]
-    let deeper := self.arith(Op.Add, depth, self.f.constant(1))
+    let deeper := self.arith(Op.Add, depth, y: self.f.constant(1))
     let inside := l.transparent(t)
     for i, f in fields.indexed() do
         let label := "{if i > 0 then ", " else ""}{if distinct then "" else "{f.name}: "}"
@@ -2458,7 +2463,7 @@ procedure whileLoop(self: ref Lowering, x: While)
     let enter := self.join()
     let back := backTo(enter)
     if left >= 0 and not binds then
-        self.condition(x.cond, enter, brk)
+        self.condition(x.cond, enter, no: brk)
     else
         self.jump(enter)
     if enter.edges.length() > 0 then
@@ -2473,7 +2478,7 @@ procedure whileLoop(self: ref Lowering, x: While)
         self.land(cont)
         if left >= 0 and not binds then
             if self.at >= 0 then
-                self.condition(x.cond, back, brk)
+                self.condition(x.cond, back, no: brk)
         else
             if left >= 0 and self.at >= 0 then
                 self.require(x.cond, brk, ahead)
@@ -2499,9 +2504,9 @@ procedure repeatLoop(self: ref Lowering, x: Repeat)
             if owns then
                 let v := self.value(x.cond)
                 self.letGoOfVariables(enter.count)
-                self.branch(v, brk, back)
+                self.branch(v, brk, no: back)
             else
-                self.condition(x.cond, brk, back)
+                self.condition(x.cond, brk, no: back)
         self.endLoop(back, changed)
     self.land(brk)
 
@@ -2527,7 +2532,7 @@ procedure forLoop(self: ref Lowering, x: ForRange)
         else if x.down then IfGreaterEqual
         else IfLessEqual
     )
-    self.branch(self.compared(ends, first, stop), enter, brk)
+    self.branch(self.compared(ends, x: first, y: stop), enter, no: brk)
     if enter.edges.length() > 0 then
         var all := changed
         all.add(i)
@@ -2546,7 +2551,7 @@ procedure forLoop(self: ref Lowering, x: ForRange)
         self.land(cont)
         if self.at >= 0 then
             let next := self.join()
-            self.branch(self.compared(IfNotEqual, Integer(self.now[i]), stop), next, brk)
+            self.branch(self.compared(IfNotEqual, x: Integer(self.now[i]), y: stop), next, no: brk)
             self.land(next)
             if self.at >= 0 then
                 let one := self.f.constant(if x.down then -1 else 1)
@@ -2583,7 +2588,7 @@ procedure forIn(self: ref Lowering, x: ForIn)
         if not lent then
             _ := self.variable(xs, Ty.Owned, flags: l.dropFlags(t))
         stop := self.put(Op.Load, Ty.Int, x: xs, n: memoryAt(Memory.Block, disp: if t = stringT() then Len else Count))
-    self.turns(x, t, xs, f.constant(0), stop, changed, name)
+    self.turns(x, t, xs, first: f.constant(0), stop: stop, changed: changed, name: name)
     self.letGoOfVariables(count)
     self.cutTo(count)
 
@@ -2607,7 +2612,7 @@ procedure turns(
     let enter := self.join()
     let back := backTo(enter)
     let cont := self.join()
-    self.branch(self.compared(IfLess, first, stop), enter, brk)
+    self.branch(self.compared(IfLess, x: first, y: stop), enter, no: brk)
     if enter.edges.length() > 0 then
         var all := changed
         all.add(i)
@@ -2615,12 +2620,12 @@ procedure turns(
         let at := Integer(self.now[i])
         if xs < 0 then
             if name is Some(sym) then
-                self.declare(sym.id, at, Ty.Int)
-            self.now[i] := Int32(self.arith(Op.Add, at, f.constant(1)))
+                self.declare(sym.id, v: at, ty: Ty.Int)
+            self.now[i] := Int32(self.arith(Op.Add, at, y: f.constant(1)))
         else if t = stringT() then
             let c := self.character(xs, i)
             if name is Some(sym) then
-                self.declare(sym.id, c, Ty.Int)
+                self.declare(sym.id, v: c, ty: Ty.Int)
         else
             let item := t.arg0()
             let v := self.put(Op.Load, l.borrowedTy(item), x: xs, y: at, n: self.elementPlace(item))
@@ -2630,16 +2635,16 @@ procedure turns(
                 for k, ty in l.fieldTypes(item).indexed() do
                     if k < x.vars.length() and l.refSym(x.vars[k].span) is Some(sym) then
                         let n := memoryAt(Memory.Block, disp: Fields + 8 * k)
-                        self.declare(sym.id, self.put(Op.Load, l.borrowedTy(ty), x: v, n: n), l.borrowedTy(ty))
+                        self.declare(sym.id, v: self.put(Op.Load, l.borrowedTy(ty), x: v, n: n), ty: l.borrowedTy(ty))
             else if name is Some(sym) then
                 self.declare(sym.id, v, l.borrowedTy(item))
-            self.now[i] := Int32(self.arith(Op.Add, at, f.constant(1)))
+            self.now[i] := Int32(self.arith(Op.Add, at, y: f.constant(1)))
         self.block(x.body)
         self.letGoOfVariables(cont.count)
         self.jump(cont)
         self.land(cont)
         if self.at >= 0 then
-            self.branch(self.compared(IfLess, Integer(self.now[i]), stop), back, brk)
+            self.branch(self.compared(IfLess, x: Integer(self.now[i]), y: stop), back, no: brk)
         self.endLoop(back, all)
     self.land(brk)
 
@@ -2675,7 +2680,7 @@ procedure forIterator(self: ref Lowering, s: ForIn, t: Type)
             let xs := Integer(self.now[it.fields[0].at])
             let stop := self.put(Op.Load, Ty.Int, x: xs, n: memoryAt(Memory.Block, disp: Count))
             let from := Integer(self.now[it.fields[1].at])
-            self.turns(s, it.fields[0].ty, xs, from, stop, self.assigned(s.body), whole)
+            self.turns(s, it.fields[0].ty, xs, first: from, stop: stop, changed: self.assigned(s.body), name: whole)
         self.letGoOfVariables(count)
         self.cutTo(count)
         return
@@ -2714,7 +2719,7 @@ procedure forIterator(self: ref Lowering, s: ForIn, t: Type)
                     let i := if one then items.length() - 1 - j else j
                     let p := items[i]
                     if l.managed(p.ty) then
-                        self.drop(Integer(self.now[stay[i].at]), self.flags[stay[i].at])
+                        self.drop(Integer(self.now[stay[i].at]), flags: self.flags[stay[i].at])
                     self.now[stay[i].at] := self.now[p.at]
                     self.now[p.at] := None32
             if one then
@@ -2744,7 +2749,7 @@ procedure namesInC(self: ref Lowering, s: ForIn, v: Integer, t: Type)
     for k, f in l.cStruct(t, s.span).fields.indexed() do
         if k < s.vars.length() and l.refSym(s.vars[k].span) is Some(sym) then
             let x := self.loadC(Word(block: v, at: l.cMemory(f.ty, disp: Fields + f.offset), c: true), f.ty)
-            self.declare(sym.id, x, l.ownedTy(f.ty), flags: l.dropFlags(f.ty))
+            self.declare(sym.id, v: x, ty: l.ownedTy(f.ty), flags: l.dropFlags(f.ty))
 
 { Whether `e` is a parameter whose own fields the loop over it can use. }
 function isUsed(self: Lowering, e: Expr): Boolean
@@ -2759,7 +2764,7 @@ function zero(self: Lowering, t: Type): Integer
 { Lets go of what is in the variable `p`, which has nothing from then on. }
 procedure emptied(self: ref Lowering, p: Parts)
     if self.l.managed(p.ty) then
-        self.drop(Integer(self.now[p.at]), self.flags[p.at])
+        self.drop(Integer(self.now[p.at]), flags: self.flags[p.at])
         self.now[p.at] := Int32(self.nothing())
 
 { Puts the iterator of the loop `s` (`plan`), over something of type `t`, in the variables `it`. }
@@ -2797,7 +2802,7 @@ procedure iteratorIn(self: ref Lowering, s: ForIn, plan: LoopPlan, t: Type, it: 
         self.now[it.at] := Int32(v)
     else
         self.spread(v, it)
-        self.drop(v, l.dropFlags(it.ty))
+        self.drop(v, flags: l.dropFlags(it.ty))
 
 { Gives the next item of the iterator in `it` to `d`: `step` is its `next`, and `node` that one's
   routine if it is written here. }
@@ -2850,8 +2855,8 @@ procedure loopFails(self: ref Lowering, s: ForIn, v: Integer, t: Type)
         self.fails(error, bad, at, tried: s.iterable)
         return
     let e := self.failing[self.failing.length() - 1]
-    let w := self.wrapped(error, bad, e.result)
-    self.leave(e.at + 1, e.held)
+    let w := self.wrapped(error, bad, want: e.result)
+    self.leave(e.at + 1, held: e.held)
     self.now[e.at] := Int32(w)
     self.jump(e.fin)
 
@@ -3155,19 +3160,19 @@ function character(self: ref Lowering, text, i: Integer): Integer
     let f := self.f
     let at := Integer(self.now[i])
     let first := self.put(Op.Load, Ty.Int, x: text, y: at, n: memoryAt(Memory.Block, disp: BytesAt, size: 0))
-    self.now[i] := Int32(self.arith(Op.Add, at, f.constant(1)))
+    self.now[i] := Int32(self.arith(Op.Add, at, y: f.constant(1)))
     let c := self.variable(first, Ty.Int)
     let long := self.join()
     let have := self.join()
-    self.branch(self.compared(IfBelow, first, f.constant($80)), have, long)
+    self.branch(self.compared(IfBelow, x: first, y: f.constant($80)), have, no: long)
     self.land(long)
     if self.at >= 0 then
         let v := self.callRuntime("rt_next_char", [text, at], Ty.Int)
         self.now[c] := Int32(v)
         { 2 to 4 bytes. }
-        var next := self.arith(Op.Add, at, f.constant(2))
-        next := self.arith(Op.Add, next, self.compared(IfAboveEqual, v, f.constant($800)))
-        self.now[i] := Int32(self.arith(Op.Add, next, self.compared(IfAboveEqual, v, f.constant($10000))))
+        var next := self.arith(Op.Add, at, y: f.constant(2))
+        next := self.arith(Op.Add, next, y: self.compared(IfAboveEqual, x: v, y: f.constant($800)))
+        self.now[i] := Int32(self.arith(Op.Add, next, y: self.compared(IfAboveEqual, x: v, y: f.constant($10000))))
     self.jump(have)
     self.land(have)
     return self.lastVariable(Ty.Int)
@@ -3264,7 +3269,7 @@ procedure caseOf(
             let body := self.join()
             for k, lb in labels.indexed() do
                 let other := if k < labels.length() - 1 then self.join() else next
-                self.label(v, st, lb, body, other)
+                self.label(v, st, lb, body, no: other)
                 if k < labels.length() - 1 then
                     self.land(other)
             self.land(body)
@@ -3303,11 +3308,11 @@ procedure armNames(
         return
     let bt := l.subT(l.symType(sym))
     if lent or not l.managed(bt) then
-        self.declare(sym.id, item, l.borrowedTy(bt))
+        self.declare(sym.id, v: item, ty: l.borrowedTy(bt))
     else if whole is Some(_) then
-        self.declare(sym.id, self.another(item, bt), Ty.Owned, flags: l.dropFlags(bt))
+        self.declare(sym.id, v: self.another(item, bt), ty: Ty.Owned, flags: l.dropFlags(bt))
     else
-        self.declare(sym.id, self.takenOut(item, bt, v: v, t: t), Ty.Owned, flags: l.dropFlags(bt))
+        self.declare(sym.id, v: self.takenOut(item, bt, v: v, t: t), ty: Ty.Owned, flags: l.dropFlags(bt))
         self.now[count] := None32
 
 { The place of the union that `subject` is, for the `var` names of labels on it (SPEC §7.6):
@@ -3346,10 +3351,10 @@ function alongSpot(self: ref Lowering, var s: Spot, find: Boolean): Word
         let step := s.steps[k]
         if step.key >= 0 then
             if find and step.index < 0 then
-                s.steps[k].index := self.found(block, step.key, step.map, step.span)
+                s.steps[k].index := self.found(block, key: step.key, t: step.map, span: step.span)
             block := self.put(Op.Load, Ty.Borrowed, x: block, n: self.l.valuesOf(step.map))
         else if find and step.index >= 0 then
-            self.inList(block, step.index, step.span, length: step.count)
+            self.inList(block, i: step.index, span: step.span, length: step.count)
         w := Word(block: block, at: step.at, index: s.steps[k].index)
         if step.union_ is Some(t) then
             w := self.sharedAt(block, t, step.field, renew: false)
@@ -3507,7 +3512,7 @@ function steps(var self: Lay, t: Type, lb: Label): List[PatStep]
 function inVariant(var self: Lay, s: Spot, steps: List[PatStep]): Spot
     for t, i in steps do
         let variant := self.env.variants(t)[i]
-        if not self.nullable(t) and not self.bare(t, variant) then
+        if not self.nullable(t) and not self.bare(t, v: variant) then
             s.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields)))
         if variant.namedSym() is Some(sym) and self.env.decl(sym).isDistinct and not self.transparent(variant) then
             s.steps.add(Step(at: memoryAt(Memory.Block, disp: Fields)))
@@ -3560,7 +3565,7 @@ procedure tree(
         let next := self.join()
         if not last then
             let yes := self.join()
-            self.branch(self.holding(v, t, i: i), yes, next)
+            self.branch(self.holding(v, t, i: i), yes, no: next)
             self.land(yes)
         if self.at >= 0 then
             var sub: List[TreeRow] := []
@@ -3607,18 +3612,18 @@ procedure label(self: ref Lowering, v: Integer, t: Type, lb: Label, yes, no: ref
                 { Its text is known (SPEC §5.1), also if it is written with placeholders. }
                 let text := self.l.env.fixedOf(x.value, self.l.at.file).s
                 let whole := StringLit(span: x.value.exprSpan(), id: x.value.exprId(), value: text)
-                self.sameString(v, self.read(whole).v, whole, yes, no)
+                self.sameString(v, b: self.read(whole).v, e: whole, yes: yes, no: no)
             else
-                self.branch(self.compared(IfEqual, v, self.value(x.value)), yes, no)
+                self.branch(self.compared(IfEqual, x: v, y: self.value(x.value)), yes, no)
         RangeLabel(x):
             let unsigned := t.isInt() and not t.intSigned()
             let mid := self.join()
             let low := self.value(x.low)
-            self.branch(self.compared(conditionOf(">=", unsigned), v, low), mid, no)
+            self.branch(self.compared(conditionOf(">=", unsigned), x: v, y: low), mid, no)
             self.land(mid)
             if self.at >= 0 then
                 let high := self.value(x.high)
-                self.branch(self.compared(conditionOf("<=", unsigned), v, high), yes, no)
+                self.branch(self.compared(conditionOf("<=", unsigned), x: v, y: high), yes, no)
         VariantLabel(x):
             self.missing(x.span, "this label")
 
@@ -3632,11 +3637,11 @@ procedure sameString(self: ref Lowering, a, b: Integer, e: Expr, yes, no: ref Jo
     if e.unparen() is StringLit(s) then
         let length := utf8(s.value).length()
         if length = 0 then
-            self.branch(self.compared(IfEqual, have, f.constant(0)), yes, no)
+            self.branch(self.compared(IfEqual, x: have, y: f.constant(0)), yes, no)
             return
-        self.branch(self.compared(IfEqual, have, f.constant(length)), mid, no)
+        self.branch(self.compared(IfEqual, x: have, y: f.constant(length)), mid, no)
     else
-        self.branch(self.compared(IfEqual, have, self.put(Op.Load, Ty.Int, x: b, n: n)), mid, no)
+        self.branch(self.compared(IfEqual, x: have, y: self.put(Op.Load, Ty.Int, x: b, n: n)), mid, no)
     self.land(mid)
     self.branch(self.callRuntime("rt_str_eq", [a, b], Ty.Int), yes, no)
 
@@ -3654,7 +3659,7 @@ procedure condition(self: ref Lowering, e: Expr, yes, no: ref Join)
                 return
         Unary(x):
             if x.op = "not" then
-                self.condition(x.operand, no, yes)
+                self.condition(x.operand, no, no: yes)
                 return
         Binary(x):
             if x.op = "and" then
@@ -3666,7 +3671,7 @@ procedure condition(self: ref Lowering, e: Expr, yes, no: ref Join)
                 return
             if x.op = "or" then
                 let mid := self.join()
-                self.condition(x.left, yes, mid)
+                self.condition(x.left, yes, no: mid)
                 self.land(mid)
                 if self.at >= 0 then
                     self.condition(x.right, yes, no)
@@ -3675,7 +3680,13 @@ procedure condition(self: ref Lowering, e: Expr, yes, no: ref Join)
             if (x.op = "=" or x.op = "<>") and t = stringT() and self.l.typeOfExpr(x.right) = t and self.isCalm(x.left) and self.isCalm(x.right) then
                 let a := self.read(x.left)
                 let b := self.read(x.right)
-                self.sameString(a.v, b.v, x.right, if x.op = "=" then yes else no, if x.op = "=" then no else yes)
+                self.sameString(
+                    a.v,
+                    b: b.v,
+                    e: x.right,
+                    yes: if x.op = "=" then yes else no,
+                    no: if x.op = "=" then no else yes,
+                )
                 return
         else:
             pass
@@ -3703,7 +3714,7 @@ procedure require(self: ref Lowering, e: Expr, no: ref Join, ahead: Ahead)
     let yes := self.join()
     if self.ownsFrom(no.count) then
         let out := self.join()
-        self.condition(e, yes, out)
+        self.condition(e, yes, no: out)
         self.land(out)
         self.fallTo(no)
     else
@@ -3753,7 +3764,7 @@ procedure bind(self: ref Lowering, x: IsExpr, no: ref Join, ahead: Ahead)
         let away := self.join()
         let miss := if self.ownsFrom(no.count) then away else no
         let inner := self.inward(u, steps, miss)
-        self.branch(self.holding(inner, last.t, i: last.i), hit, miss)
+        self.branch(self.holding(inner, last.t, i: last.i), hit, no: miss)
         self.land(away)
         if self.at >= 0 then
             self.fallTo(no)
@@ -3768,27 +3779,27 @@ procedure bind(self: ref Lowering, x: IsExpr, no: ref Join, ahead: Ahead)
     let out := self.join()
     let miss := if place and not self.ownsFrom(no.count) then no else out
     let inner := self.inward(v, steps, miss)
-    self.branch(self.holding(inner, last.t, i: last.i), yes, miss)
+    self.branch(self.holding(inner, last.t, i: last.i), yes, no: miss)
     self.land(out)
     if self.at >= 0 then
         if not place then
-            self.drop(v, l.dropFlags(t))
+            self.drop(v, flags: l.dropFlags(t))
         self.fallTo(no)
     self.land(yes)
     let item := self.named(inner, last.t, i: last.i)
     if lent or not l.managed(bt) then
         if not place then
-            self.drop(v, l.dropFlags(t))
-        self.declare(sym.id, item, l.borrowedTy(bt))
+            self.drop(v, flags: l.dropFlags(t))
+        self.declare(sym.id, v: item, ty: l.borrowedTy(bt))
     else if place and item = v and self.movesOn(x.subject, ahead) then
         self.lent[self.variableOf(x.subject)] := self.now.length()
-        self.declare(sym.id, item, l.borrowedTy(bt), flags: l.dropFlags(bt))
+        self.declare(sym.id, v: item, ty: l.borrowedTy(bt), flags: l.dropFlags(bt))
     else
         let own := (
-            if place then self.copied(item, l.dropFlags(bt) and MayBeNull)
+            if place then self.copied(item, flags: l.dropFlags(bt) and MayBeNull)
             else self.takenOut(item, bt, v: v, t: t)
         )
-        self.declare(sym.id, own, Ty.Owned, flags: l.dropFlags(bt))
+        self.declare(sym.id, v: own, ty: Ty.Owned, flags: l.dropFlags(bt))
 
 { Goes to `yes` if `x`, which binds no name, holds, else to `no`. }
 procedure isTest(self: ref Lowering, x: IsExpr, yes, no: ref Join)
@@ -3807,14 +3818,14 @@ procedure isTest(self: ref Lowering, x: IsExpr, yes, no: ref Join)
         let hit := self.join()
         let miss := self.join()
         let inner := self.inward(v, steps, miss)
-        self.branch(self.holding(inner, last.t, i: last.i), hit, miss)
+        self.branch(self.holding(inner, last.t, i: last.i), hit, no: miss)
         self.land(hit)
         if self.at >= 0 then
-            self.drop(v, l.dropFlags(t))
+            self.drop(v, flags: l.dropFlags(t))
             self.jump(yes)
         self.land(miss)
         if self.at >= 0 then
-            self.drop(v, l.dropFlags(t))
+            self.drop(v, flags: l.dropFlags(t))
             self.jump(no)
         return
     let i := l.variantIndex(t, x.label)
@@ -3840,7 +3851,7 @@ function isValue(self: ref Lowering, x: IsExpr): Integer
     let v := self.value(x.subject)
     if self.at < 0 then return v
     let holds := self.holding(v, t, i: i)
-    self.drop(v, l.dropFlags(t))
+    self.drop(v, flags: l.dropFlags(t))
     return holds
 
 { -------------------------------------------------------------------- unions }
@@ -3850,7 +3861,7 @@ function holding(self: ref Lowering, v: Integer, t: Type, i: Integer): Integer
     let l := self.l
     let variant := l.env.variants(t)[i]
     if l.nullable(t) then
-        return self.compared(if l.fieldCount(variant) = 0 then IfEqual else IfNotEqual, v, self.f.constant(0))
+        return self.compared(if l.fieldCount(variant) = 0 then IfEqual else IfNotEqual, x: v, y: self.f.constant(0))
     let have := self.put(Op.Load, Ty.Address, x: v, n: memoryAt(Memory.Block, disp: Desc))
     let want := self.data(l.variantTag(t, i, v: variant, span: noSpan()))
     return self.put(Op.Compare, Ty.Int, x: have, y: want, n: IfEqual)
@@ -3861,7 +3872,7 @@ function variantIn(self: ref Lowering, v: Integer, t: Type, i: Integer): Integer
     let variant := l.env.variants(t)[i]
     if l.nullable(t) then
         return if l.fieldCount(variant) = 0 then self.data(l.staticRecord(variant, noSpan())) else v
-    if l.bare(t, variant) then return v
+    if l.bare(t, v: variant) then return v
     return self.put(Op.Load, l.borrowedTy(variant), x: v, n: memoryAt(Memory.Block, disp: Fields))
 
 { The only field of the record `v`, of type `t`, borrowed from it. }
@@ -3884,7 +3895,7 @@ function named(self: ref Lowering, v: Integer, t: Type, i: Integer): Integer
 function takenOut(self: ref Lowering, x: Integer, want: Type, v: Integer, t: Type): Integer
     if x = v then return v
     let own := self.owned(x, want)
-    self.drop(v, self.l.dropFlags(t))
+    self.drop(v, flags: self.l.dropFlags(t))
     return own
 
 { A record of type `t`, which has one field, of the owned value `v`. }
@@ -3896,9 +3907,9 @@ function wrapped(self: ref Lowering, v: Integer, have, want: Type): Integer
     let l := self.l
     if l.nullable(want) then
         if l.fieldCount(have) <> 0 then return v
-        self.drop(v, l.dropFlags(have))
+        self.drop(v, flags: l.dropFlags(have))
         return self.nothing()
-    if l.bare(want, have) then return v
+    if l.bare(want, v: have) then return v
     return self.newBlock(l.variantDesc(want, l.env.variants(want).indexOf(have).value(), v: have), [v])
 
 { The owned value `v` of type `have` as one of the union `want`: a variant of it, a value of a
@@ -3908,13 +3919,13 @@ function wrapped(self: ref Lowering, v: Integer, have, want: Type): Integer
 function inUnion(self: ref Lowering, v: Integer, have, want: Type, span: Span): Integer
     let l := self.l
     if l.env.variants(want).indexOf(have) is Some(_) then return self.wrapped(v, have, want)
-    if not l.env.widens(have, want) then
+    if not l.env.widens(have, wide: want) then
         let ways := l.env.climbs(have, want)
         if ways.length() = 1 then
             var w := v
             var t := have
             for u in ways[0] do
-                w := self.wrapped(w, t, u)
+                w := self.wrapped(w, t, want: u)
                 t := u
             return self.wrapped(w, t, want)
         self.missing(span, "{have.show()} as {want.show()}")
@@ -3922,7 +3933,7 @@ function inUnion(self: ref Lowering, v: Integer, have, want: Type, span: Span): 
     if self.at < 0 then return self.f.constant(0, l.ownedTy(want))
     let vs := l.env.variants(have)
     { A variant that is a block of its own is the same value in both. }
-    let bare := not vs.any(variant => not l.bare(have, variant) or not l.bare(want, variant))
+    let bare := not vs.any(variant => not l.bare(have, v: variant) or not l.bare(want, v: variant))
     if bare and not l.nullable(have) and not l.nullable(want) then return v
     let ty := l.ownedTy(want)
     let r := self.variable(-1, ty, flags: l.dropFlags(want))
@@ -3931,11 +3942,11 @@ function inUnion(self: ref Lowering, v: Integer, have, want: Type, span: Span): 
         let next := self.join()
         if i < vs.length() - 1 then
             let here := self.join()
-            self.branch(self.holding(v, have, i: i), here, next)
+            self.branch(self.holding(v, have, i: i), here, no: next)
             self.land(here)
         if l.fieldCount(vs[i]) = 0 then
-            self.drop(v, l.dropFlags(have))
-            let empty := self.copied(self.data(l.staticRecord(vs[i], noSpan())), 0)
+            self.drop(v, flags: l.dropFlags(have))
+            let empty := self.copied(self.data(l.staticRecord(vs[i], noSpan())), flags: 0)
             self.now[r] := Int32(self.wrapped(empty, vs[i], want))
         else
             let held := self.takenOut(self.variantIn(v, have, i: i), vs[i], v: v, t: have)
@@ -3952,13 +3963,13 @@ function noneIn(self: ref Lowering, t: Type): Integer
     if l.nullable(t) then return self.nothing()
     let vs := l.env.variants(t)
     let none := vs[if l.isSome(t, 0) then 1 else 0]
-    return self.wrapped(self.copied(self.data(l.staticRecord(none, noSpan())), 0), none, t)
+    return self.wrapped(self.copied(self.data(l.staticRecord(none, noSpan())), flags: 0), none, want: t)
 
 { The owned value `v` as the `Some` of an `Option` of type `t`. }
 function someIn(self: ref Lowering, v: Integer, t: Type): Integer
     let l := self.l
     let some := l.env.variants(t)[if l.isSome(t, 0) then 0 else 1]
-    return self.wrapped(self.oneField(some, v), some, t)
+    return self.wrapped(self.oneField(some, v), some, want: t)
 
 { Whether `t` is an `Option` whose variant `i` is `Some`. }
 function isSome(self: Lay, t: Type, i: Integer): Boolean
@@ -3983,10 +3994,10 @@ function triedValue(self: ref Lowering, e: Expr, at: Span): Integer
     if self.at < 0 then return self.f.constant(0, l.ownedTy(t.arg0()))
     let ok := self.join()
     let bad := self.join()
-    self.branch(self.holding(v, t, i: 0), ok, bad)
+    self.branch(self.holding(v, t, i: 0), ok, no: bad)
     self.land(bad)
     if l.fieldCount(vs[1]) = 0 then
-        self.drop(v, l.dropFlags(t))
+        self.drop(v, flags: l.dropFlags(t))
         self.fails(-1, vs[1], at, tried: e)
     else
         self.fails(self.takenOut(self.variantIn(v, t, i: 1), vs[1], v: v, t: t), vs[1], at, tried: e)
@@ -4001,18 +4012,18 @@ procedure fails(self: ref Lowering, v: Integer, t: Type, at: Span, tried: Expr)
     if self.at < 0 then return
     if self.exit.test then
         let text := self.failedTry(v, t, at, tried)
-        self.leave(self.exit.count, self.exit.held)
+        self.leave(self.exit.count, held: self.exit.held)
         self.panicOf(text)
         return
     if self.exit.main then
         let e := t.arg0()
         let count := self.now.length()
         let i := self.variable(self.takenOut(self.fieldIn(v, t), e, v: v, t: t), l.ownedTy(e), flags: l.dropFlags(e))
-        let text := self.textOfValue(i, e, e, site: tried, span: at)
+        let text := self.textOfValue(i, e, want: e, site: tried, span: at)
         let line := self.callRuntime("rt_concat", self.laidOut([text, self.data(l.literal("\n"))]), Ty.Owned)
         self.letGoOfVariables(count)
         self.cutTo(count)
-        self.leave(self.exit.count, self.exit.held)
+        self.leave(self.exit.count, held: self.exit.held)
         _ := self.callRuntime("rt_write_str", [line, self.f.constant(2)], Ty.Nothing)
         self.halt(self.f.constant(1))
         return
@@ -4024,17 +4035,17 @@ procedure fails(self: ref Lowering, v: Integer, t: Type, at: Span, tried: Expr)
             self.returns(self.noneIn(result))
         return
     let ends := l.env.variants(result)
-    let w := if t in ends then self.wrapped(v, t, result)
+    let w := if t in ends then self.wrapped(v, t, want: result)
     else
         let isNone := l.fieldCount(t) = 0  { it goes up as `Err(None)` (#481) }
         let goal := ends[1].arg0()
         let have := if isNone then l.noneOf(goal) else t.arg0()
         let held := (
-            if isNone then self.copied(self.data(l.staticRecord(have, noSpan())), 0)
+            if isNone then self.copied(self.data(l.staticRecord(have, noSpan())), flags: 0)
             else self.takenOut(self.fieldIn(v, t), have, v: v, t: t)
         )
-        let error := if have = goal then held else self.inUnion(held, have, goal, noSpan())
-        self.wrapped(self.oneField(ends[1], error), ends[1], result)
+        let error := if have = goal then held else self.inUnion(held, have, want: goal, span: noSpan())
+        self.wrapped(self.oneField(ends[1], error), ends[1], want: result)
     if self.exit.sink is Some(d) then
         self.give(d, d.other, w)
     else
@@ -4064,7 +4075,7 @@ function failedTry(self: ref Lowering, v: Integer, t: Type, at: Span, tried: Exp
     let e := t.arg0()
     let count := self.now.length()
     let i := self.variable(self.takenOut(self.fieldIn(v, t), e, v: v, t: t), l.ownedTy(e), flags: l.dropFlags(e))
-    let shown := self.textOfValue(i, e, e, site: tried, span: at)
+    let shown := self.textOfValue(i, e, want: e, site: tried, span: at)
     self.letGoOfVariables(count)
     while self.now.length() > count do
         self.forget()
@@ -4097,7 +4108,7 @@ function branchValue(self: ref Lowering, e: Expr, want: Type): Integer
         else:
             v := self.value(e)
             if l.fieldCount(t) = 0 then
-                self.drop(v, l.dropFlags(t))
+                self.drop(v, flags: l.dropFlags(t))
             self.fails(v, t, e.exprSpan(), tried: e)
             return self.f.constant(0, l.ownedTy(want))
     return if t.arg0() <> want and l.kind(want) = "union" then self.inUnion(v, t.arg0(), want, e.exprSpan()) else v
@@ -4130,11 +4141,11 @@ function newSink(var self: Lowering, t: Type, apart: Boolean := false): Sink
 { Goes to `goal`, which is of `d`, with the owned value `v` for `some` and `other`. }
 procedure give(self: ref Lowering, d: Sink, goal: ref Join, v: Integer := -1)
     if self.at < 0 then return
-    self.leave(d.count, d.held)
+    self.leave(d.count, held: d.held)
     if goal.block = d.some.block then
         if d.item.fields.length() > 0 then
             self.spread(v, d.item)
-            self.drop(v, self.l.dropFlags(d.item.ty))
+            self.drop(v, flags: self.l.dropFlags(d.item.ty))
         else
             self.now[d.item.at] := Int32(v)
     else if goal.block <> d.none.block then
@@ -4153,7 +4164,7 @@ procedure giveItem(self: ref Lowering, d: Sink, e: Expr)
         let vs := for p in made.leaves() do self.now[p.at]
         for p in made.leaves() do
             self.now[p.at] := None32
-        self.leave(d.count, d.held)
+        self.leave(d.count, held: d.held)
         for i, p in d.item.leaves().indexed() do
             self.now[p.at] := vs[i]
         self.jump(d.some)
@@ -4230,7 +4241,7 @@ procedure apart(self: ref Lowering, v: Integer, d: Sink)
     if t <> d.result then
         let ok := self.join()
         let bad := self.join()
-        self.branch(self.holding(v, d.result, i: 0), ok, bad)
+        self.branch(self.holding(v, d.result, i: 0), ok, no: bad)
         self.land(bad)
         self.give(d, d.other, v)
         self.land(ok)
@@ -4243,9 +4254,9 @@ procedure apart(self: ref Lowering, v: Integer, d: Sink)
     let i := if l.isSome(t, 0) then 0 else 1
     let some := self.join()
     let none := self.join()
-    self.branch(self.holding(v, t, i: i), some, none)
+    self.branch(self.holding(v, t, i: i), some, no: none)
     self.land(none)
-    self.drop(v, l.dropFlags(t))
+    self.drop(v, flags: l.dropFlags(t))
     self.give(d, d.none)
     self.land(some)
     self.give(d, d.some, self.takenOut(
@@ -4276,8 +4287,8 @@ procedure callOption(self: ref Lowering, c: Call, callee: Callee, d: Sink)
 function compared(self: ref Lowering, cond, x, y: Integer): Integer
     let f := self.f
     if f.isConst(x) and f.isConst(y) then
-        return f.constant(Integer(holdsFor(cond, f.n[x], f.n[y])))
-    if f.isConst(x) then return self.compared(mirrored(cond), y, x)
+        return f.constant(Integer(holdsFor(cond, x: f.n[x], y: f.n[y])))
+    if f.isConst(x) then return self.compared(mirrored(cond), x: y, y: x)
     if f.isConst(y) and f.n[y] = 0 and (cond = IfEqual or cond = IfNotEqual) then
         if self.rests.get(x) is Some(r) then
             let low := self.put(Op.And, Ty.Int, x: r.x, y: f.constant((1 shl r.bits) - 1))
@@ -4345,14 +4356,14 @@ function arith(self: ref Lowering, op: Op, x, y: Integer): Integer
                 Xor: return f.constant(a xor b)
                 else: pass
         else if op = Op.Add or op = Op.Mul or op = Op.And or op = Op.Or or op = Op.Xor then
-            return self.arith(op, y, x)
+            return self.arith(op, y, y: x)
     else if f.isConst(y) then
         let b := f.n[y]
         case op of
             Add, Sub, Or, Xor:
                 if b = 0 then return x
                 if b = -1 and op = Op.Xor then return self.put(Op.Not, Ty.Int, x: x)
-                if op = Op.Sub and small(b) then return self.arith(Op.Add, x, f.constant(-b))
+                if op = Op.Sub and small(b) then return self.arith(Op.Add, x, y: f.constant(-b))
             Mul:
                 if b = 0 then return y
                 if b = 1 then return x
@@ -4362,7 +4373,7 @@ function arith(self: ref Lowering, op: Op, x, y: Integer): Integer
                 if b = 0 then return y
                 if b = -1 then return x
                 if b = $FFFFFFFF or b = $FFFF or b = $FF then
-                    return self.narrow(x, -popCount(b))
+                    return self.narrow(x, bits: -popCount(b))
             else: pass
     return self.put(op, Ty.Int, x: x, y: y)
 
@@ -4387,14 +4398,14 @@ function exact(self: ref Lowering, op: Op, x, y: Integer, t: Type, span: Span): 
         Add: Op.AddExact
         Sub: Op.SubExact
         else: Op.MulExact
-    let text := self.panicText("P0002", "integer overflow", span)
+    let text := self.panicText("P0002", message: "integer overflow", span: span)
     return self.put(checked, Ty.Int, x: x, y: y, n: 2 * text + Integer(bits < 0))
 
 { The low |bits| bits of `v`, which are all of it, or a debug build panics. }
 function fitted(self: ref Lowering, v, bits: Integer, span: Span): Integer
     let low := self.narrow(v, bits)
     if self.l.strict and low <> v then
-        self.check(self.compared(IfEqual, low, v), "P0002", "integer overflow", span)
+        self.check(self.compared(IfEqual, x: low, y: v), "P0002", message: "integer overflow", span: span)
     return low
 
 { `v` toward zero as an integer. A debug build panics if it doesn't fit, or is a NaN. }
@@ -4403,10 +4414,10 @@ function truncated(self: ref Lowering, v: Integer, span: Span): Integer
     let i := self.put(Op.ToInt, Ty.Int, x: v)
     if self.l.strict then
         { The processor gives -2^63 for each of those, so then `v` has to be just that. }
-        let fits := self.compared(IfNotEqual, i, f.constant(1 shl 63))
+        let fits := self.compared(IfNotEqual, x: i, y: f.constant(1 shl 63))
         let least := f.constant(realBits("9223372036854775808.0") or 1 shl 63, Ty.Real)
         let same := self.put(Op.Compare, Ty.Int, x: v, y: least, n: IfEqual)
-        self.check(self.arith(Op.Or, fits, same), "P0002", "integer overflow", span)
+        self.check(self.arith(Op.Or, fits, y: same), "P0002", message: "integer overflow", span: span)
     return i
 
 { The low |bits| bits of `v`, extended with the sign if `bits` is positive. }
@@ -4438,18 +4449,24 @@ function divided(self: ref Lowering, op: String, x, y: Integer, t: Type, span: S
         let d := f.n[y]
         if d = 1 then return if whole then x else f.constant(0)
         if d > 1 and (d and (d - 1)) = 0 then
-            return self.dividedByPower(whole, x, popCount(d - 1), signed)
+            return self.dividedByPower(whole, x, bits: popCount(d - 1), signed: signed)
         if d >= 3 and d < 4611686018427387904 and not t.isUnsigned64() then
             return self.dividedByConstant(whole, x, d, signed)
     if not f.isConst(y) or f.n[y] = 0 then
-        self.check(self.compared(IfNotEqual, y, f.constant(0)), "P0004", "division by zero", span)
+        self.check(self.compared(IfNotEqual, x: y, y: f.constant(0)), "P0004", message: "division by zero", span: span)
     { Only the least integer div -1 doesn't fit. }
     let risky := self.l.strict and signed and whole and (not f.isConst(y) or f.n[y] = -1)
     if risky and bitsOf(t) = 64 then
-        return self.put(Op.DivExact, Ty.Int, x: x, y: y, n: 2 * self.panicText("P0002", "integer overflow", span))
+        return self.put(
+            Op.DivExact,
+            Ty.Int,
+            x: x,
+            y: y,
+            n: 2 * self.panicText("P0002", message: "integer overflow", span: span),
+        )
     let q := self.put(if whole then Op.Div else Op.Mod, Ty.Int, x: x, y: y, n: Integer(signed))
-    if risky then return self.fitted(q, bitsOf(t), span)
-    return if signed and whole then self.narrow(q, bitsOf(t)) else q
+    if risky then return self.fitted(q, bits: bitsOf(t), span: span)
+    return if signed and whole then self.narrow(q, bits: bitsOf(t)) else q
 
 { x div or mod 2^bits by shifts. A negative x is first moved up by 2^bits - 1, so that the
   shift goes toward zero. }
@@ -4457,12 +4474,12 @@ function dividedByPower(self: ref Lowering, whole: Boolean, x, bits: Integer, si
     let f := self.f
     if not signed then
         if whole then return self.shifted(Op.Shr, x, bits)
-        return self.arith(Op.And, x, f.constant((1 shl bits) - 1))
-    let sign := if bits = 1 then x else self.shifted(Op.Sar, x, 63)
-    let up := self.arith(Op.Add, x, self.shifted(Op.Shr, sign, 64 - bits))
+        return self.arith(Op.And, x, y: f.constant((1 shl bits) - 1))
+    let sign := if bits = 1 then x else self.shifted(Op.Sar, x, bits: 63)
+    let up := self.arith(Op.Add, x, y: self.shifted(Op.Shr, sign, bits: 64 - bits))
     let q := self.shifted(Op.Sar, up, bits)
     if whole then return q
-    let rest := self.arith(Op.Sub, x, self.shifted(Op.Shl, q, bits))
+    let rest := self.arith(Op.Sub, x, y: self.shifted(Op.Shl, q, bits))
     self.rests[rest] := Rest(x: x, bits: bits)
     return rest
 
@@ -4478,25 +4495,25 @@ function dividedByConstant(self: ref Lowering, whole: Boolean, x, d: Integer, si
     let high := self.put(Op.MulHigh, Ty.Int, x: x, y: f.constant(magic.first))
     var q := self.put(Op.Add, Ty.Int, x: high, y: x)
     if magic.second > 0 then
-        q := self.shifted(Op.Sar, q, magic.second)
+        q := self.shifted(Op.Sar, q, bits: magic.second)
     if signed then
-        q := self.arith(Op.Add, q, self.shifted(Op.Shr, x, 63))
+        q := self.arith(Op.Add, q, y: self.shifted(Op.Shr, x, bits: 63))
     if whole then return q
-    return self.arith(Op.Sub, x, self.arith(Op.Mul, q, f.constant(d)))
+    return self.arith(Op.Sub, x, y: self.arith(Op.Mul, q, y: f.constant(d)))
 
 { x shl y or x shr y, of type `t`: 0 if y isn't from 0 to the bits of `t`. }
 function shift(self: ref Lowering, op: String, x0, y: Integer, t: Type): Integer
     let f := self.f
     let width := t.intBits()
     let machine := if op = "shl" then Op.Shl else Op.Shr
-    let x := if op = "shr" and t.intSigned() then self.narrow(x0, -width) else x0
+    let x := if op = "shr" and t.intSigned() then self.narrow(x0, bits: -width) else x0
     let known := if op = "shr" and width = 32 then 32 else 0
     if f.isConst(y) then
         let n := f.n[y]
         if n < 0 or n >= width then return f.constant(0)
-        return if n = 0 then x0 else self.narrow(self.shifted(machine, x, n, known), bitsOf(t))
-    let v := self.narrow(self.put(machine, Ty.Int, x: x, y: y, n: known), bitsOf(t))
-    return self.put(Op.Select, Ty.Int, x: self.compared(IfBelow, y, f.constant(width)), y: v, z: f.constant(0))
+        return if n = 0 then x0 else self.narrow(self.shifted(machine, x, bits: n, known: known), bits: bitsOf(t))
+    let v := self.narrow(self.put(machine, Ty.Int, x: x, y: y, n: known), bits: bitsOf(t))
+    return self.put(Op.Select, Ty.Int, x: self.compared(IfBelow, x: y, y: f.constant(width)), y: v, z: f.constant(0))
 
 { --------------------------------------------------------------- references }
 
@@ -4504,11 +4521,11 @@ function shift(self: ref Lowering, op: String, x0, y: Integer, t: Type): Integer
   is, but for the type. }
 function owned(self: ref Lowering, v: Integer, t: Type): Integer
     if not self.l.managed(t) or self.f.ty[v] = Ty.Owned then return v
-    return self.copied(v, self.l.dropFlags(t) and MayBeNull)
+    return self.copied(v, flags: self.l.dropFlags(t) and MayBeNull)
 
 { The same when `v` may be a variable's, which keeps its own. }
 function another(self: ref Lowering, v: Integer, t: Type): Integer
-    return if self.l.managed(t) then self.copied(v, self.l.dropFlags(t) and MayBeNull) else v
+    return if self.l.managed(t) then self.copied(v, flags: self.l.dropFlags(t) and MayBeNull) else v
 
 function copied(self: ref Lowering, v, flags: Integer): Integer
     return self.put(Op.Copy, Ty.Owned, x: v, n: flags)
@@ -4520,7 +4537,7 @@ procedure drop(self: ref Lowering, v, flags: Integer)
 { Lets go of what `read` gave, of type `t`, once it has been used. }
 procedure letGo(self: ref Lowering, r: Reading, t: Type)
     if r.own then
-        self.drop(r.v, self.l.dropFlags(t))
+        self.drop(r.v, flags: self.l.dropFlags(t))
 
 { `r`, of type `t`, is needed while other expressions are computed, which may leave the
   routine or a loop: what it owns is let go of then. `release` ends it. }
@@ -4534,7 +4551,7 @@ procedure release(self: ref Lowering, count: Integer, lastFirst: Boolean := fals
     let n := self.held.length()
     for i := count to n - 1 do
         let h := self.held[if lastFirst then n - 1 - (i - count) else i]
-        self.drop(h.v, h.flags)
+        self.drop(h.v, flags: h.flags)
     self.forgetHeld(count)
 
 procedure forgetHeld(var self: Lowering, count: Integer)
@@ -4549,7 +4566,7 @@ procedure letGoOfVariables(self: ref Lowering, count: Integer)
         case self.types[i] of
             Owned:
                 if self.now[i] >= Int32(0) and not (i in self.homes) then
-                    self.drop(Integer(self.now[i]), self.flags[i])
+                    self.drop(Integer(self.now[i]), flags: self.flags[i])
             Nothing:
                 { It is done here, so it goes off the list. }
                 let before := self.put(
@@ -4571,7 +4588,7 @@ procedure letGoOfVariables(self: ref Lowering, count: Integer)
                 else if self.l.managed(p.ty) then
                     self.drop(
                         self.put(Op.Load, Ty.Owned, x: address, n: memoryAt(Memory.Place)),
-                        self.l.dropFlags(p.ty),
+                        flags: self.l.dropFlags(p.ty),
                     )
             else:
                 pass
@@ -4584,7 +4601,7 @@ procedure letGoOfVariables(self: ref Lowering, count: Integer)
 procedure leave(self: ref Lowering, count, held: Integer)
     if self.at < 0 then return
     for i := self.held.length() - 1 downto held do
-        self.drop(self.held[i].v, self.held[i].flags)
+        self.drop(self.held[i].v, flags: self.held[i].flags)
     self.letGoOfVariables(count)
 
 { Stores variable `i` at the address `home`, which takes over what it owns. }
@@ -4782,7 +4799,7 @@ function readHere(self: ref Lowering, e: Expr): Reading
         Deref(x):
             let t := l.typeOfExpr(e)
             if l.typeOfExpr(x.target).isPtr() then return self.fromC(e)
-            return self.part(self.read(x.target), l.typeOfExpr(x.target), t, memoryAt(Memory.Box, disp: Value))
+            return self.part(self.read(x.target), l.typeOfExpr(x.target), want: t, n: memoryAt(Memory.Box, disp: Value))
         Index(x):
             let t := l.typeOfExpr(e)
             if t.isFunc() and l.namesRoutine(x) is Some(sym) then
@@ -4925,7 +4942,7 @@ function closure(self: ref Lowering, label: String, captures: List[ref Symbol], 
     let block := self.put(Op.New, Ty.Owned, x: self.data(l.lambdaDesc(label, types, for sym in captures do sym.name)))
     let code := self.f.row(Op.Code, Ty.Address, n: self.f.text(label))
     let far := self.put(Op.Sub, Ty.Int, x: code, y: block)
-    for i, v in concat([far], vs).indexed() do
+    for i, v in concat([far], b: vs).indexed() do
         _ := self.put(Op.Store, Ty.Nothing, x: block, z: v, n: memoryAt(Memory.Block, disp: Fields + 8 * i))
     return Reading(v: block, own: true)
 
@@ -5007,7 +5024,7 @@ function sharedAt(self: ref Lowering, v: Integer, t: Type, name: String, renew: 
     let f := self.f
     let vs := l.env.variants(t)
     let last := vs.length() - 1
-    let slots := for u in vs do l.slotIn(t, u, name)
+    let slots := for u in vs do l.slotIn(t, v: u, name: name)
     let first := slots[0]
     if slots.all(k => k = first) and first >= 0 then
         return Word(block: v, at: memoryAt(Memory.Block, disp: Fields + 8 * first))
@@ -5025,7 +5042,7 @@ function sharedAt(self: ref Lowering, v: Integer, t: Type, name: String, renew: 
         let next := self.join()
         if i < last then
             let here := self.join()
-            self.branch(self.holding(v, t, i: i), here, next)
+            self.branch(self.holding(v, t, i: i), here, no: next)
             self.land(here)
         var w := Word(block: v, at: at, index: f.constant(max(slots[i], 0)))
         if slots[i] < 0 then
@@ -5108,7 +5125,7 @@ function entryOf(self: ref Lowering, x: Index, t, want: Type): Reading
     let key := self.keyOf(k, t)
     self.forgetHeld(count)
     if self.at < 0 then return Reading(v: self.f.constant(0, l.ownedTy(want)), own: l.managed(want))
-    let i := self.found(from.v, key.v, t, x.span)
+    let i := self.found(from.v, key: key.v, t: t, span: x.span)
     self.letGo(key, t.arg0())
     let values := self.put(Op.Load, Ty.Borrowed, x: from.v, n: l.valuesOf(t))
     let v := self.put(Op.Load, l.borrowedTy(want), x: values, y: i, n: self.elementPlace(want))
@@ -5149,7 +5166,12 @@ function keyFor(self: ref Lowering, x: Index, t: Type): Reading
 function found(self: ref Lowering, m, key: Integer, t: Type, span: Span): Integer
     let args := [Reading(v: m), Reading(v: key)]
     let i := self.find(args, t, span)
-    self.check(self.compared(IfGreaterEqual, i, self.f.constant(0)), "P0008", "missing map key", span)
+    self.check(
+        self.compared(IfGreaterEqual, x: i, y: self.f.constant(0)),
+        "P0008",
+        message: "missing map key",
+        span: span,
+    )
     return i
 
 { The same, but -1 if it has none; `args`: the map and the key. }
@@ -5194,7 +5216,7 @@ procedure inList(self: ref Lowering, xs, i: Integer, span: Span, length: Integer
         count := self.f.constant(length)
     else
         count := self.put(Op.Load, Ty.Int, x: xs, n: memoryAt(Memory.Block, disp: Count))
-    self.check(self.compared(IfBelow, i, count), "P0001", "index out of bounds", span)
+    self.check(self.compared(IfBelow, x: i, y: count), "P0001", message: "index out of bounds", span: span)
 
 { The address of the data at `label`. }
 function data(self: Lowering, label: String): Integer
@@ -5307,7 +5329,7 @@ procedure append(self: ref Lowering, target: Expr, parts: List[InterpPart])
     let i := self.variableOf(target)
     let place := self.slot()
     _ := self.put(Op.Store, Ty.Nothing, x: place, z: Integer(self.now[i]), n: memoryAt(Memory.Slot))
-    _ := self.callRuntime("rt_str_append", concat([place], self.laidOut(vs)), Ty.Nothing)
+    _ := self.callRuntime("rt_str_append", concat([place], b: self.laidOut(vs)), Ty.Nothing)
     self.now[i] := Int32(self.outOf(place, stringT()))
 
 { Panics with the text `before`, the string `message` and the place `span`. }
@@ -5382,7 +5404,7 @@ function spotOf(self: ref Lowering, e: Expr, briefly: Boolean := false): Spot
                 self.hold(key, t.arg0())
                 var s := self.spotOf(x.target, briefly: briefly)
                 if s.box >= 0 and not l.looksQuietly(t) and self.f.isOutside(s.box) then
-                    let box := Reading(v: self.copied(s.box, 0), own: true)
+                    let box := Reading(v: self.copied(s.box, flags: 0), own: true)
                     self.hold(box, l.refOf(x.target))
                     s.box := box.v
                 s.steps.add(Step(at: self.elementPlace(t.argsOf()[1]), span: x.span, map: t, key: key.v))
@@ -5407,7 +5429,7 @@ function setElements(self: Lay, e: Expr): List[Index]
         Index(x):
             let before := self.setElements(x.target)
             let c := Call(span: x.span, id: putBackId(x), callee: e, args: [])
-            return if self.callOf(c) is Some(_) then concat(before, [x]) else before
+            return if self.callOf(c) is Some(_) then concat(before, b: [x]) else before
         else: return []
 
 { Whether the call `c` changes such an element, which goes back after it. }
@@ -5522,7 +5544,7 @@ function reach(self: ref Lowering, var s: Spot): Word
         if step.key >= 0 then
             block := self.put(Op.Renew, Ty.Borrowed, x: block, n: self.l.valuesOf(step.map))
         if step.index >= 0 and (step.key < 0 or s.box >= 0 and not self.l.looksQuietly(step.map)) then
-            self.inList(block, step.index, step.span, length: if step.key < 0 then step.count else 0)
+            self.inList(block, i: step.index, span: step.span, length: if step.key < 0 then step.count else 0)
         w := Word(block: block, at: step.at, index: step.index, c: memoryOf(step.at) = Memory.Raw)
         if step.union_ is Some(t) then
             w := self.sharedAt(block, t, step.field, renew: true)
@@ -5531,11 +5553,11 @@ function reach(self: ref Lowering, var s: Spot): Word
 { The entry of the key of `step` in the map `map`, the value of a variable if it `isRoot`. }
 function entryAlong(self: ref Lowering, map: Integer, step: Step, isRoot: Boolean): Integer
     let t := step.map
-    if isRoot then return self.found(map, step.key, t, step.span)
+    if isRoot then return self.found(map, key: step.key, t: t, span: step.span)
     var m := Reading(v: map)
     if not self.l.looksQuietly(t) then
         m := self.steady(m, t)
-    let i := self.found(m.v, step.key, t, step.span)
+    let i := self.found(m.v, key: step.key, t: t, span: step.span)
     self.letGo(m, t)
     return i
 
@@ -5562,7 +5584,7 @@ function changeMap(
     let address := if s.isVariable() then self.slot() else self.addressOf(self.reach(var s))
     if s.isVariable() then
         _ := self.put(Op.Store, Ty.Nothing, x: address, z: Integer(self.now[s.root]), n: memoryAt(Memory.Slot))
-    let given := concat([address], args)
+    let given := concat([address], b: args)
     let v := self.callSystem(
         name,
         t.argsOf(),
@@ -5609,7 +5631,7 @@ procedure updateEntry(self: ref Lowering, entry: UpdatedEntry, value: Expr, t: T
     let fin := self.join()
     if entry.default is Some(_) then
         let new_ := self.join()
-        self.branch(self.compared(IfGreaterEqual, entry.slot, self.f.constant(0)), there, new_)
+        self.branch(self.compared(IfGreaterEqual, x: entry.slot, y: self.f.constant(0)), there, no: new_)
         self.land(new_)
         let held := self.held
         _ := self.changeMap(var s, mapT, "addValue", [v], result: voidT(), span: x.span)
@@ -5637,24 +5659,24 @@ procedure updateEntry(self: ref Lowering, entry: UpdatedEntry, value: Expr, t: T
 function entryValue(self: ref Lowering, entry: UpdatedEntry, t: Type): Integer
     let l := self.l
     let mapT := l.typeOfExpr(entry.place.target)
-    let there := self.compared(IfGreaterEqual, entry.slot, self.f.constant(0))
+    let there := self.compared(IfGreaterEqual, x: entry.slot, y: self.f.constant(0))
     let r := self.variable(-1, l.ownedTy(t), flags: l.dropFlags(t))
     let fin := self.join()
     if entry.default is Some(d) then
         let v := self.coerce(d, t)
         self.now[r] := Int32(v)
         let found := self.join()
-        self.branch(there, found, fin)
+        self.branch(there, found, no: fin)
         self.land(found)
         if self.at >= 0 and l.managed(t) then
-            self.drop(v, l.dropFlags(t))
+            self.drop(v, flags: l.dropFlags(t))
     else
-        self.check(there, "P0008", "missing map key", entry.span)
+        self.check(there, "P0008", message: "missing map key", span: entry.span)
     if self.at >= 0 then
         let m := self.read(entry.place.target)
         let values := self.put(Op.Load, Ty.Borrowed, x: m.v, n: l.valuesOf(mapT))
         if not l.looksQuietly(mapT) then
-            self.inList(values, entry.slot, entry.span)
+            self.inList(values, i: entry.slot, span: entry.span)
         let v := self.put(Op.Load, l.borrowedTy(t), x: values, y: entry.slot, n: self.elementPlace(t))
         self.now[r] := Int32(self.owned(v, t))
     self.jump(fin)
@@ -5695,7 +5717,7 @@ procedure assign(self: ref Lowering, s: Spot, v: Integer, t: Type)
     let old := if self.l.managed(t) then self.loadAt(w, t, takes: true) else -1
     self.storeAt(w, v)
     if old >= 0 then
-        self.drop(old, flags or MayBeNull)
+        self.drop(old, flags: flags or MayBeNull)
 
 function isVariable(self: Spot): Boolean
     return self.box < 0 and self.raw < 0 and self.steps.length() = 0
@@ -5725,7 +5747,7 @@ function coerce(self: ref Lowering, e: Expr, want: Type): Integer
 
 { The empty variant of a nullable union. }
 function nothing(self: ref Lowering): Integer
-    return self.copied(self.f.constant(0), MayBeNull)
+    return self.copied(self.f.constant(0), flags: MayBeNull)
 
 { The value of `e`, which is owned if it is counted. Where no path leads any more, it is one
   that nothing uses. }
@@ -5767,7 +5789,7 @@ function valueHere(self: ref Lowering, e: Expr): Integer
         StringLit(_), Name(_), FieldAccess(_), Deref(_), Index(_), Lambda(_):
             let r := self.read(e)
             if r.own or not l.managed(t) then return r.v
-            return self.copied(r.v, if e is Index(_) then MayBeNull else l.dropFlags(t) and MayBeNull)
+            return self.copied(r.v, flags: if e is Index(_) then MayBeNull else l.dropFlags(t) and MayBeNull)
         Unary(x):
             return self.unary(x, t)
         Binary(x):
@@ -5780,7 +5802,7 @@ function valueHere(self: ref Lowering, e: Expr): Integer
             let r := self.variable(f.constant(0), Ty.Int)
             let yes := self.join()
             let fin := self.join()
-            self.isTest(x, yes, fin)
+            self.isTest(x, yes, no: fin)
             self.land(yes)
             self.now[r] := Int32(f.constant(1))
             self.jump(fin)
@@ -5802,13 +5824,13 @@ function valueHere(self: ref Lowering, e: Expr): Integer
             { For a leak report, the list is made here, also if nothing comes into it. }
             let none := (
                 if l.checked then self.newList(list, f.constant(0))
-                else self.copied(self.data(l.staticList(list)), 0)
+                else self.copied(self.data(l.staticList(list)), flags: 0)
             )
             self.items.add(list.arg0())
             self.declare(
                 -self.items.length(),
-                none,
-                Ty.Owned,
+                v: none,
+                ty: Ty.Owned,
                 flags: l.dropFlags(list),
             )
             self.stmt(x.loop)
@@ -5818,7 +5840,7 @@ function valueHere(self: ref Lowering, e: Expr): Integer
             self.failing.removeLast()
             if self.at >= 0 then
                 let ok := l.env.variants(t)[0]
-                self.now[self.now.length() - 1] := Int32(self.wrapped(self.oneField(ok, made), ok, t))
+                self.now[self.now.length() - 1] := Int32(self.wrapped(self.oneField(ok, made), ok, want: t))
                 self.jump(fin)
             self.land(fin)
             return self.lastVariable(Ty.Owned)
@@ -5947,7 +5969,7 @@ function built(self: ref Lowering, sym: ref Symbol, file: String, t: Type, make:
     let n := memoryAt(Memory.Global)
     let have := self.join()
     let build := self.join()
-    self.branch(self.put(Op.Load, Ty.Int, x: flag, n: n), have, build)
+    self.branch(self.put(Op.Load, Ty.Int, x: flag, n: n), have, no: build)
     self.land(build)
     if self.at >= 0 then
         let shared := l.sharedConst(t)
@@ -5957,7 +5979,11 @@ function built(self: ref Lowering, sym: ref Symbol, file: String, t: Type, make:
         let there := self.join()
         if shared then
             let first := self.join()
-            self.branch(self.callRuntime("rt_const_begin", [state, self.data(l.cText(sym.name))], Ty.Int), there, first)
+            self.branch(
+                self.callRuntime("rt_const_begin", [state, self.data(l.cText(sym.name))], Ty.Int),
+                there,
+                no: first,
+            )
             self.land(first)
         let outer := l.at
         l.at := l.inFile(file)
@@ -5975,7 +6001,7 @@ function built(self: ref Lowering, sym: ref Symbol, file: String, t: Type, make:
         _ := self.put(Op.Store, Ty.Nothing, x: flag, z: f.constant(1), n: n)
         if l.managed(t) and not shared then
             let count := f.row(Op.ThreadWord, Ty.Address, n: f.text("constCount"))
-            let place := self.arith(Op.Add, self.put(Op.Load, Ty.Int, x: count, n: n), f.constant(1))
+            let place := self.arith(Op.Add, self.put(Op.Load, Ty.Int, x: count, n: n), y: f.constant(1))
             _ := self.put(Op.Store, Ty.Nothing, x: count, z: place, n: n)
             let own := f.row(Op.ThreadWord, Ty.Address, n: f.text("const#/{sym.id}"))
             _ := self.put(Op.Store, Ty.Nothing, x: own, z: place, n: n)
@@ -6011,9 +6037,9 @@ function calmed(self: ref Lowering, x: Unary, t: Type): Integer
     let fine := self.join()
     let failed := self.join()
     let fin := self.join()
-    self.branch(self.holding(v, caught, i: 0), ok, bug)
+    self.branch(self.holding(v, caught, i: 0), ok, no: bug)
     self.land(bug)
-    self.now[r] := Int32(self.errorOf(v, caught, t))
+    self.now[r] := Int32(self.errorOf(v, caught, want: t))
     self.jump(fin)
     self.land(ok)
     let inner := caught.arg0()
@@ -6027,13 +6053,17 @@ function calmed(self: ref Lowering, x: Unary, t: Type): Integer
         self.now[r] := Int32(w)
         self.jump(fin)
     else
-        self.branch(self.holding(w, inner, i: 0), fine, failed)
+        self.branch(self.holding(w, inner, i: 0), fine, no: failed)
         self.land(failed)
-        self.now[r] := Int32(self.errorOf(w, inner, t))
+        self.now[r] := Int32(self.errorOf(w, inner, want: t))
         self.jump(fin)
         self.land(fine)
         let have := l.env.variants(inner)[0]
-        self.now[r] := Int32(self.wrapped(self.takenOut(self.variantIn(w, inner, i: 0), have, v: w, t: inner), have, t))
+        self.now[r] := Int32(self.wrapped(
+            self.takenOut(self.variantIn(w, inner, i: 0), have, v: w, t: inner),
+            have,
+            want: t,
+        ))
         self.jump(fin)
     self.land(fin)
     return self.lastVariable(l.ownedTy(t))
@@ -6044,7 +6074,7 @@ function errorOf(self: ref Lowering, v: Integer, t, want: Type): Integer
     let err := l.env.variants(t)[1]
     let goal := l.env.variants(want)[1]
     let e := self.takenOut(self.fieldIn(self.variantIn(v, t, i: 1), err), err.arg0(), v: v, t: t)
-    let error := if err.arg0() = goal.arg0() then e else self.inUnion(e, err.arg0(), goal.arg0(), noSpan())
+    let error := if err.arg0() = goal.arg0() then e else self.inUnion(e, err.arg0(), want: goal.arg0(), span: noSpan())
     return self.wrapped(self.oneField(goal, error), goal, want)
 
 function unary(self: ref Lowering, x: Unary, t: Type): Integer
@@ -6061,10 +6091,10 @@ function unary(self: ref Lowering, x: Unary, t: Type): Integer
         return f.constant(negated(lit.value))
     let v := self.value(x.operand)
     if x.op = "not" then
-        if t <> booleanT() then return self.narrow(self.arith(Op.Xor, v, f.constant(-1)), bitsOf(t))
+        if t <> booleanT() then return self.narrow(self.arith(Op.Xor, v, y: f.constant(-1)), bits: bitsOf(t))
         if f.op[v] = Op.Compare and not f.ty[f.xOf(v)].isReal() then
             return self.put(Op.Compare, Ty.Int, x: f.xOf(v), y: f.yOf(v), n: f.n[v] xor 1)
-        return self.arith(Op.Xor, v, f.constant(1))
+        return self.arith(Op.Xor, v, y: f.constant(1))
     return self.builtin("negate", [v], t, x.span)
 
 function binary(self: ref Lowering, x: Binary, t: Type): Integer
@@ -6076,16 +6106,16 @@ function binary(self: ref Lowering, x: Binary, t: Type): Integer
         let mid := self.join()
         let fin := self.join()
         if op = "and" then
-            self.condition(x.left, mid, fin)
+            self.condition(x.left, mid, no: fin)
         else
-            self.condition(x.left, fin, mid)
+            self.condition(x.left, fin, no: mid)
         self.land(mid)
         self.assignAndJump(x.right, r, t, fin)
         self.land(fin)
         return self.lastVariable(Ty.Int)
     if op = "in" then return self.contained(x)
     let lt := l.typeOfExpr(x.left)
-    if l.env.isAnySet(lt) and op <> "=" and op <> "<>" then return self.setOperator(x, lt, t)
+    if l.env.isAnySet(lt) and op <> "=" and op <> "<>" then return self.setOperator(x, lt, result: t)
     if not l.plain(lt) and op.isCompare() then return self.comparedBlocks(x)
     if not l.plain(lt) then
         self.missing(x.span, "'{op}' of {lt.show()}")
@@ -6093,20 +6123,20 @@ function binary(self: ref Lowering, x: Binary, t: Type): Integer
     let a := self.value(x.left)
     let b := self.value(x.right)
     if lt.isPointer() and not op.isCompare() then
-        let far := self.arith(Op.Mul, b, f.constant(l.cLayout(lt.arg0(), x.span).size))
-        return self.arith(if op = "+" then Op.Add else Op.Sub, a, far)
+        let far := self.arith(Op.Mul, b, y: f.constant(l.cLayout(lt.arg0(), x.span).size))
+        return self.arith(if op = "+" then Op.Add else Op.Sub, a, y: far)
     if op.isCompare() then
         let unsigned := lt.isUnsigned64() or l.typeOfExpr(x.right).isUnsigned64()
         let cond := conditionOf(op, unsigned)
         if lt.isRealT() then return self.put(Op.Compare, Ty.Int, x: a, y: b, n: cond)
-        return self.compared(cond, a, b)
+        return self.compared(cond, x: a, y: b)
     if op in ["+", "-", "*", "/"] then return self.builtin(arithName(op), [a, b], t, x.opSpan)
     case op of
-        "and": return self.arith(Op.And, a, b)
-        "or": return self.arith(Op.Or, a, b)
-        "xor": return self.arith(Op.Xor, a, b)
-        "shl", "shr": return self.shift(op, a, b, t)
-        "div", "mod": return self.divided(op, a, b, t, x.opSpan)
+        "and": return self.arith(Op.And, a, y: b)
+        "or": return self.arith(Op.Or, a, y: b)
+        "xor": return self.arith(Op.Xor, a, y: b)
+        "shl", "shr": return self.shift(op, a, y: b, t: t)
+        "div", "mod": return self.divided(op, a, y: b, t: t, span: x.opSpan)
         else: self.missing(x.span, "'{op}'")
     return 0
 
@@ -6140,7 +6170,7 @@ function comparedBlocks(self: ref Lowering, x: Binary): Integer
             let r := self.variable(f.constant(Integer(x.op = "=")), Ty.Int)
             let other := self.join()
             let fin := self.join()
-            self.sameString(a.v, b.v, x.right, fin, other)
+            self.sameString(a.v, b: b.v, e: x.right, yes: fin, no: other)
             self.land(other)
             self.now[r] := Int32(f.constant(Integer(x.op <> "=")))
             self.jump(fin)
@@ -6148,7 +6178,7 @@ function comparedBlocks(self: ref Lowering, x: Binary): Integer
             v := self.lastVariable(Ty.Int)
         else
             let way := self.callRuntime("rt_str_cmp", [a.v, b.v], Ty.Int)
-            v := self.compared(conditionOf(x.op, unsigned: false), way, f.constant(0))
+            v := self.compared(conditionOf(x.op, unsigned: false), x: way, y: f.constant(0))
     else
         { What compares them may be a routine of the program, which can change a box. }
         a := self.steady(a, t)
@@ -6159,11 +6189,11 @@ function comparedBlocks(self: ref Lowering, x: Binary): Integer
             f.args.add(Int32(b.v))
             let target := l.opLabel(x.span, t, "compare")
             let way := self.put(Op.Call, Ty.Int, x: from, y: 2, n: f.text(target))
-            v := self.compared(conditionOf(x.op, unsigned: false), way, f.constant(1))  { Order.Equal }
+            v := self.compared(conditionOf(x.op, unsigned: false), x: way, y: f.constant(1))  { Order.Equal }
         else
             v := self.callRuntime("rt_eq", [a.v, b.v], Ty.Int)
             if x.op = "<>" then
-                v := self.arith(Op.Xor, v, f.constant(1))
+                v := self.arith(Op.Xor, v, y: f.constant(1))
     self.letGo(b, t)
     self.letGo(a, t)
     return v
@@ -6171,15 +6201,15 @@ function comparedBlocks(self: ref Lowering, x: Binary): Integer
 { `r`, of type `t`, as a value that stays while other code of the program runs. }
 function steady(self: ref Lowering, r: Reading, t: Type): Reading
     if r.own or not self.f.isOutside(r.v) then return r
-    return Reading(v: self.copied(r.v, self.l.dropFlags(t) and MayBeNull), own: true)
+    return Reading(v: self.copied(r.v, flags: self.l.dropFlags(t) and MayBeNull), own: true)
 
 { Whether the comparison `op` holds, from what `v`, the call `c` of a bound's `compare` or
   `equals` that it stands for, gave (SPEC §8.2). }
 function comparedBy(self: ref Lowering, op: String, c: Call, v: Integer): Integer
     let f := self.f
     if self.l.callOf(c).value().sig.name = "equals" then
-        return if op = "<>" then self.arith(Op.Xor, v, f.constant(1)) else v
-    return self.compared(conditionOf(op, unsigned: false), v, f.constant(1))  { Order.Equal }
+        return if op = "<>" then self.arith(Op.Xor, v, y: f.constant(1)) else v
+    return self.compared(conditionOf(op, unsigned: false), x: v, y: f.constant(1))  { Order.Equal }
 
 { `x in xs`, for a list, a map or a set. }
 function contained(self: ref Lowering, x: Binary): Integer
@@ -6391,7 +6421,7 @@ procedure store(self: ref Lowering, places: List[Passed])
         if q.apart and q.parts is Some(p) then
             for k, leaf in p.leaves().indexed() do
                 if self.homes.getOr(leaf.at, -1) = q.address then
-                    self.keepIn(q.address, leaf.at)
+                    self.keepIn(q.address, i: leaf.at)
                 else
                     let n := memoryAt(Memory.Slot, disp: -8 * k)
                     _ := self.put(Op.Store, Ty.Nothing, x: q.address, z: Integer(self.now[leaf.at]), n: n)
@@ -6407,7 +6437,7 @@ procedure store(self: ref Lowering, places: List[Passed])
             continue
         else if q.spot.isVariable() then
             if self.homes.get(q.spot.root) is Some(home) then
-                self.keepIn(home, q.spot.root)
+                self.keepIn(home, i: q.spot.root)
             else
                 _ := self.put(
                     Op.Store,
@@ -6424,17 +6454,17 @@ procedure putBack(self: ref Lowering, places: List[Passed])
         if q.apart and q.parts is Some(p) then
             for k, leaf in p.leaves().indexed() do
                 if self.homes.getOr(leaf.at, -1) = q.address then
-                    self.takeFrom(q.address, leaf.at, leaf.ty)
+                    self.takeFrom(q.address, i: leaf.at, t: leaf.ty)
                 else
                     let n := memoryAt(Memory.Slot, disp: -8 * k)
                     self.now[leaf.at] := Int32(self.put(Op.Load, self.types[leaf.at], x: q.address, n: n))
         else if q.parts is Some(p) then
             let changed := self.outOf(q.address, q.ty)
             self.spread(changed, p)
-            self.drop(changed, l.dropFlags(q.ty))
+            self.drop(changed, flags: l.dropFlags(q.ty))
         else if q.spot.isVariable() then
             if q.address = self.homes.getOr(q.spot.root, -1) then
-                self.takeFrom(q.address, q.spot.root, q.ty)
+                self.takeFrom(q.address, i: q.spot.root, t: q.ty)
             else
                 self.now[q.spot.root] := Int32(self.outOf(q.address, q.ty))
     for q in places do
@@ -6456,17 +6486,17 @@ function callValue(self: ref Lowering, c: Call, m: Match): Integer
     let exprs := for sl in m.slots do sl.slotExpr()
     var called := self.read(c.callee)
     if self.at >= 0 and not called.own and not self.staysIn(c.callee, Ahead(exprs: exprs)) then
-        called := Reading(v: self.copied(called.v, 0), own: true)
+        called := Reading(v: self.copied(called.v, flags: 0), own: true)
     self.hold(called, t)
     { What a lambda has copies of can reach a place too, so its type counts with the others. }
-    let types := concat(for p in m.params do l.subT(p.ty.subst(m.s)), [t])
+    let types := concat(for p in m.params do l.subT(p.ty.subst(m.s)), b: [t])
     var args := self.arguments(m, types, l.at.file)
     if self.at < 0 then
         self.forgetHeld(count)
         return self.f.constant(0)
     let places := self.placesOf(m, types, var args)
     let from := self.f.args.length()
-    for a in concat([called], args) do
+    for a in concat([called], b: args) do
         self.f.args.add(Int32(a.v))
     let ty := if result = voidT() then Ty.Nothing else l.ownedTy(result)
     let v := self.put(Op.CallValue, ty, x: from, y: args.length() + 1)
@@ -6660,19 +6690,19 @@ procedure takeOption(self: ref Lowering, flag, out: Integer, d: Sink)
     let optional := d.other.block = d.none.block
     let some := self.join()
     let rest := self.join()
-    self.branch(self.compared(IfEqual, flag, f.constant(1)), some, rest)
+    self.branch(self.compared(IfEqual, x: flag, y: f.constant(1)), some, no: rest)
     self.land(rest)
     if not optional then
         let none := self.join()
         let bad := self.join()
-        self.branch(self.compared(IfEqual, flag, f.constant(0)), none, bad)
+        self.branch(self.compared(IfEqual, x: flag, y: f.constant(0)), none, no: bad)
         self.land(bad)
         self.give(d, d.other, self.asOwned(flag))
         self.land(none)
     self.give(d, d.none)
     self.land(some)
     if self.at < 0 then return
-    self.leave(d.count, d.held)
+    self.leave(d.count, held: d.held)
     for i, p in d.item.leaves().indexed() do
         let n := memoryAt(Memory.Slot, disp: -8 * i)
         self.now[p.at] := Int32(self.put(Op.Load, self.l.ownedTy(p.ty), x: out, n: n))
@@ -6993,7 +7023,7 @@ function lambdaHere(self: ref Lowering, c: Call, k: ref Known, ends: Option[List
     let body := k.node.body
     let count := self.held.length()
     let first := self.now.length()
-    let types := concat(for p in m.params do l.subT(p.ty.subst(m.s)), [k.ty])
+    let types := concat(for p in m.params do l.subT(p.ty.subst(m.s)), b: [k.ty])
     let result := if k.ty is FuncT(ft) then ft.result else voidT()
     var args: List[Reading] := []
     var roots: List[Option[Parts]] := []
@@ -7035,10 +7065,10 @@ function lambdaHere(self: ref Lowering, c: Call, k: ref Known, ends: Option[List
             if roots[i] is Some(root) then
                 self.names(sym.id, root)
             else if l.managed(types[i]) and not quiet and self.f.isOutside(args[i].v) then
-                self.declare(sym.id, self.another(args[i].v, types[i]), Ty.Owned, flags: l.dropFlags(types[i]))
+                self.declare(sym.id, v: self.another(args[i].v, types[i]), ty: Ty.Owned, flags: l.dropFlags(types[i]))
                 owns := true
             else
-                self.declare(sym.id, args[i].v, l.borrowedTy(types[i]))
+                self.declare(sym.id, v: args[i].v, ty: l.borrowedTy(types[i]))
     let count2 := self.now.length()
     self.keepStrings([body])
     owns := owns or self.now.length() > count2
@@ -7048,7 +7078,7 @@ function lambdaHere(self: ref Lowering, c: Call, k: ref Known, ends: Option[List
     var v := -1
     var done := false
     if ends is Some(to_) and not owns and not body.binds() and not k.node.drops then
-        self.condition(body, to_[0], to_[1])
+        self.condition(body, to_[0], no: to_[1])
         done := true
     else
         v := self.bodyValue(body, result, drops: k.node.drops)
@@ -7078,7 +7108,7 @@ function lambdaHere(self: ref Lowering, c: Call, k: ref Known, ends: Option[List
     self.release(count)
     self.cutTo(first)
     if ends is Some(to_) then
-        self.branch(v, to_[0], to_[1])
+        self.branch(v, to_[0], no: to_[1])
     return v
 
 { Whether the lambda `k` only reads the fields of its parameter `i`. }
@@ -7181,9 +7211,14 @@ procedure bodyHere(
                 self.used.add(id)
         else if l.managed(t) and (id in l.env.changedParams or self.f.isOutside(args[i].v)) then
             { What is in a box has to stay while the routine runs. }
-            self.declare(id, self.copied(args[i].v, l.dropFlags(t) and MayBeNull), Ty.Owned, flags: l.dropFlags(t))
+            self.declare(
+                id,
+                v: self.copied(args[i].v, flags: l.dropFlags(t) and MayBeNull),
+                ty: Ty.Owned,
+                flags: l.dropFlags(t),
+            )
         else
-            self.declare(id, args[i].v, l.borrowedTy(t))
+            self.declare(id, v: args[i].v, ty: l.borrowedTy(t))
     self.exit := goal
     self.stmts(node.body.stmts)
     if self.at >= 0 and goal.sink is None then
@@ -7323,7 +7358,7 @@ function passed(self: ref Lowering, i: Integer, m: Match, types: List[Type], apa
     for k := count to self.held.length() - 1 do
         kept := kept or self.held[k].v = s.box
     if not kept then  { the call may change where the box is from }
-        let held := Reading(v: self.copied(s.box, 0), own: true)
+        let held := Reading(v: self.copied(s.box, flags: 0), own: true)
         self.hold(held, l.refOf(e))
         s.box := held.v
     let moved := l.movable(e, others, types, m)
@@ -7396,7 +7431,7 @@ function valueIn(
         if i < roots.length() and roots[i] is Some(root) then
             self.names(p.sym.value().id, root)
         else
-            self.declare(p.sym.value().id, args[i].v, l.borrowedTy(types[i]))
+            self.declare(p.sym.value().id, v: args[i].v, ty: l.borrowedTy(types[i]))
             at[i] := self.now.length() - 1
     { What is in a box has to stay for as long as `e` takes. }
     let quiet := self.isCalm(e)
@@ -7424,7 +7459,7 @@ function construct(self: ref Lowering, c: Call, m: Match): Integer
     let l := self.l
     let t := l.subT(m.result.subst(m.s))
     if l.isCRecord(t) then return self.constructC(m, t)
-    if m.params.length() = 0 then return self.copied(self.data(l.staticRecord(t, c.span)), 0)
+    if m.params.length() = 0 then return self.copied(self.data(l.staticRecord(t, c.span)), flags: 0)
     let types := for p in m.params do l.subT(p.ty.subst(m.s))
     let count := self.held.length()
     let file := m.sig.sym.value().file
@@ -7454,7 +7489,7 @@ function newBlock(self: ref Lowering, desc: String, vs: List[Integer]): Integer
 { `[a, b]` of type `t`. }
 function listOf(self: ref Lowering, x: ListLit, t: Type): Integer
     let l := self.l
-    if x.items.length() = 0 then return self.copied(self.data(l.staticList(t)), 0)
+    if x.items.length() = 0 then return self.copied(self.data(l.staticList(t)), flags: 0)
     return self.listOf(x.items, t)
 
 function listOf(self: ref Lowering, items: List[Expr], t: Type): Integer
@@ -7521,8 +7556,8 @@ procedure filled(self: ref Lowering, i: Integer, t: Type, name: String, es: List
     _ := self.callSystem(
         name,
         t.argsOf(),
-        concat([Reading(v: place)], args),
-        types: concat([t], types),
+        concat([Reading(v: place)], b: args),
+        types: concat([t], b: types),
         result: voidT(),
         span: span,
     )
@@ -7571,7 +7606,7 @@ function builtinCall(self: ref Lowering, c: Call, m: Match, name: String): Integ
     if name = "argv" then
         let all := f.row(Op.Global, Ty.Address, n: f.text("args"))
         { After the number of them. }
-        return self.arith(Op.Add, self.put(Op.Load, Ty.Int, x: all, n: memoryAt(Memory.Global)), f.constant(8))
+        return self.arith(Op.Add, self.put(Op.Load, Ty.Int, x: all, n: memoryAt(Memory.Global)), y: f.constant(8))
     if name = "callerPlace" then
         let place := f.row(Op.ThreadWord, Ty.Address, n: f.text("caller"))
         return self.put(Op.Load, Ty.Int, x: place, n: memoryAt(Memory.Global))
@@ -7623,11 +7658,11 @@ function builtinCall(self: ref Lowering, c: Call, m: Match, name: String): Integ
             let v := self.value(x)
             var n := f.constant(1)
             for top in [$80, $800, $10000] do
-                n := self.arith(Op.Add, n, self.compared(IfAboveEqual, v, f.constant(top)))
+                n := self.arith(Op.Add, n, y: self.compared(IfAboveEqual, x: v, y: f.constant(top)))
             return n
         "bitOf", "ofBit":
             let low := l.env.ordinalRange(l.targ0(m)).value().lo
-            return self.arith(if name = "bitOf" then Op.Sub else Op.Add, self.value(x), f.constant(low))
+            return self.arith(if name = "bitOf" then Op.Sub else Op.Add, self.value(x), y: f.constant(low))
         "inc", "dec":
             return self.stepped(c, m, name)
         "length", "byteLength", "charCount":
@@ -7716,7 +7751,7 @@ function builtinCall(self: ref Lowering, c: Call, m: Match, name: String): Integ
             if name <> "letGo" then
                 let at := memoryAt(Memory.Block, disp: Fields)
                 v := self.owned(self.put(Op.Load, l.borrowedTy(goal), x: message, n: at), goal)
-            self.drop(message, MayRunHook)
+            self.drop(message, flags: MayRunHook)
             return v
         "guarded":
             let r := self.read(x)
@@ -7753,8 +7788,8 @@ function builtinCall(self: ref Lowering, c: Call, m: Match, name: String): Integ
             let box := self.put(Op.Load, Ty.Int, x: r.v, n: memoryAt(Memory.Weak, disp: Target))
             if name = "alive" then
                 self.letGo(r, t)
-                return self.compared(IfNotEqual, box, f.constant(0))
-            let v := self.copied(box, MayBeNull)
+                return self.compared(IfNotEqual, x: box, y: f.constant(0))
+            let v := self.copied(box, flags: MayBeNull)
             self.letGo(r, t)
             return v
         "toCString":
@@ -7765,12 +7800,17 @@ function builtinCall(self: ref Lowering, c: Call, m: Match, name: String): Integ
             self.letGo(r, t)
             return v
         "ofHandle":
-            return self.copied(self.value(x), MayBeNull)
+            return self.copied(self.value(x), flags: MayBeNull)
         "isNull":
-            return self.compared(IfEqual, self.value(x), f.constant(0))
+            return self.compared(IfEqual, x: self.value(x), y: f.constant(0))
         "ofCString":
             let v := self.value(x)
-            self.check(self.compared(IfNotEqual, v, f.constant(0)), "P0007", "null C string", c.span)
+            self.check(
+                self.compared(IfNotEqual, x: v, y: f.constant(0)),
+                "P0007",
+                message: "null C string",
+                span: c.span,
+            )
             return self.callRuntime("rt_from_cstring", [v], Ty.Owned)
         "ofCBytes":
             let v := self.value(x)
@@ -7780,14 +7820,14 @@ function builtinCall(self: ref Lowering, c: Call, m: Match, name: String): Integ
             let count := self.value(m.slots[1].slotExpr())
             let list := self.newList(l.typeOfExpr(c), count)
             let goal := self.put(Op.Address, Ty.Int, x: list, n: memoryAt(Memory.Raw, disp: Elems))
-            self.copyBytes(goal, v, count)
+            self.copyBytes(goal, from: v, size: count)
             return list
         "addr":
             return self.addressIn(x)
         "elementsOf":
             return self.addressIn(x, elements: true)
         "popCount":  { of its own bits alone }
-            return self.put(Op.PopCount, Ty.Int, x: self.narrow(self.value(x), -abs(bitsOf(t))))
+            return self.put(Op.PopCount, Ty.Int, x: self.narrow(self.value(x), bits: -abs(bitsOf(t))))
         "startsWith":
             let count := self.held.length()
             let other := m.slots[1].slotExpr()
@@ -7832,7 +7872,12 @@ function within(self: ref Lowering, w: Word, step: Step): Word
     let from := if w.index < 0 then w else Word(block: self.addressOf(w, Ty.Int), at: memoryAt(Memory.Raw), c: true)
     let place := Word(block: from.block, at: step.at, c: true).further(dispOf(from.at))
     if step.index < 0 then return place
-    self.check(self.compared(IfBelow, step.index, f.constant(step.count)), "P0001", "index out of bounds", step.span)
+    self.check(
+        self.compared(IfBelow, x: step.index, y: f.constant(step.count)),
+        "P0001",
+        message: "index out of bounds",
+        span: step.span,
+    )
     if f.isConst(step.index) then
         { Out of bounds, the check stops it before. }
         let i := if f.n[step.index] >= 0 and f.n[step.index] < step.count then f.n[step.index] else 0
@@ -7845,8 +7890,8 @@ function within(self: ref Lowering, w: Word, step: Step): Word
             c: true,
         )
     let start := self.addressOf(Word(block: place.block, at: memoryAt(Memory.Raw, disp: dispOf(place.at))), Ty.Int)
-    let far := self.arith(Op.Mul, step.index, f.constant(step.size))
-    return Word(block: self.arith(Op.Add, start, far), at: step.at, c: true)
+    let far := self.arith(Op.Mul, step.index, y: f.constant(step.size))
+    return Word(block: self.arith(Op.Add, start, y: far), at: step.at, c: true)
 
 { Where the place `e` is, which is in C's memory (`isCPlace`), to read it at once. What that
   needs is held. }
@@ -7900,7 +7945,7 @@ function loadC(self: ref Lowering, w: Word, t: Type): Integer
         let block := self.newC(t)
         if size mod 8 <> 0 then
             self.clear(block, [size div 8])
-        self.copyOver(from, Word(block: block, at: l.cMemory(t, disp: Fields), c: true), size)
+        self.copyOver(from, goal: Word(block: block, at: l.cMemory(t, disp: Fields), c: true), size: size)
         return block
     let n := t.arrayCount()
     let list := self.newList(t, self.f.constant(n))
@@ -7949,10 +7994,10 @@ function turn(self: Lowering, turns: Turns, k: Integer): Integer
 
 procedure endTurns(self: ref Lowering, turns: Turns, n: Integer)
     if turns.i < 0 then return
-    let next := self.arith(Op.Add, Integer(self.now[turns.i]), self.f.constant(1))
+    let next := self.arith(Op.Add, Integer(self.now[turns.i]), y: self.f.constant(1))
     self.now[turns.i] := Int32(next)
     let out := self.join()
-    self.branch(self.compared(IfLess, next, self.f.constant(n)), turns.back, out)
+    self.branch(self.compared(IfLess, x: next, y: self.f.constant(n)), turns.back, no: out)
     self.giveAll(turns.back, [turns.i])
     dec(var self.depth)
     self.land(out)
@@ -7961,7 +8006,7 @@ procedure endTurns(self: ref Lowering, turns: Turns, n: Integer)
 { Copies `size` bytes of C's memory. }
 procedure copyOver(self: ref Lowering, from, goal: Word, size: Integer)
     if size > CopiedMax then
-        self.copyBytes(self.addressOf(goal, Ty.Int), self.addressOf(from, Ty.Int), self.f.constant(size))
+        self.copyBytes(self.addressOf(goal, Ty.Int), from: self.addressOf(from, Ty.Int), size: self.f.constant(size))
         return
     var at := 0
     while at < size do
@@ -8047,7 +8092,7 @@ function copies(self: ref Lowering, c: Call, x: Expr, t: Type): Integer
         _ := self.put(Op.Store, Ty.Nothing, x: list, y: i, z: self.another(v, item), n: self.elementPlace(item))
     self.endTurns(turns, n)
     if l.managed(item) then
-        self.drop(v, l.dropFlags(item))
+        self.drop(v, flags: l.dropFlags(item))
     return list
 
 { The address of the variable or the place `e`, for C (`addr`); with `elements`, that of the first
@@ -8095,7 +8140,7 @@ function bytesFor(self: ref Lowering, c: Call, x: Expr): Integer
     if self.at < 0 then return self.f.constant(0)
     let i := self.vars[self.l.keptString(c.id)]
     { That of the previous turn of a loop goes. }
-    self.drop(Integer(self.now[i]), MayBeNull)
+    self.drop(Integer(self.now[i]), flags: MayBeNull)
     self.now[i] := Int32(v)
     return self.put(Op.Address, Ty.Int, x: v, n: n)
 
@@ -8109,7 +8154,7 @@ function weakOf(self: ref Lowering, x: Expr, t: Type): Integer
     let place := memoryAt(Memory.Box, disp: Cell)
     let there := self.join()
     let new_ := self.join()
-    self.branch(self.put(Op.Load, Ty.Int, x: box, n: place), there, new_)
+    self.branch(self.put(Op.Load, Ty.Int, x: box, n: place), there, no: new_)
     self.land(new_)
     let cell := self.put(Op.New, Ty.Owned, x: self.data(l.descriptor("cell", [integerT()], name: "weak cell")))
     let address := self.put(Op.Address, Ty.Int, x: box, n: memoryAt(Memory.Raw))
@@ -8117,8 +8162,8 @@ function weakOf(self: ref Lowering, x: Expr, t: Type): Integer
     _ := self.put(Op.Store, Ty.Nothing, x: box, z: cell, n: place)
     self.jump(there)
     self.land(there)
-    let v := self.copied(self.put(Op.Load, Ty.Borrowed, x: box, n: place), 0)
-    self.drop(box, l.dropFlags(t))
+    let v := self.copied(self.put(Op.Load, Ty.Borrowed, x: box, n: place), flags: 0)
+    self.drop(box, flags: l.dropFlags(t))
     return v
 
 { ---------------------------------------------------------------- C's functions }
@@ -8225,9 +8270,9 @@ function callC(self: ref Lowering, c: Call, m: Match, sym: ref Symbol, xd: Exter
         v := self.putC(name, vs, places: at, ty: ty)
         { C leaves the upper bits of a small one undefined. }
         if result = booleanT() then
-            v := self.narrow(v, -8)
+            v := self.narrow(v, bits: -8)
         else if result.isInt() then
-            v := self.narrow(v, bitsOf(result))
+            v := self.narrow(v, bits: bitsOf(result))
     self.putBack(places)
     self.release(count)
     return v
@@ -8248,11 +8293,11 @@ function recordFor(self: ref Lowering, v: Integer, t: Type): CArg
     self.f.slots.add(size + 16)
     let slot := self.f.row(Op.Slot, Ty.Address, n: self.f.slots.length() - 1)
     let end := self.put(Op.Address, Ty.Int, x: slot, n: memoryAt(Memory.Slot, disp: 15))
-    let copy := self.arith(Op.And, end, self.f.constant(-16))
+    let copy := self.arith(Op.And, end, y: self.f.constant(-16))
     self.copyOver(
         Word(block: v, at: memoryAt(Memory.Raw, disp: Fields), c: true),
-        Word(block: copy, at: memoryAt(Memory.Raw), c: true),
-        size,
+        goal: Word(block: copy, at: memoryAt(Memory.Raw), c: true),
+        size: size,
     )
     return CArg(v: copy)
 
@@ -8299,7 +8344,7 @@ function onLinux(self: ref Lowering, args: List[CArg], var vs: List[Integer]): S
 function onWindows(self: ref Lowering, args: List[CArg], fixed: Integer, var vs: List[Integer]): String
     var places: List[String] := []
     for i, a in args.indexed() do
-        let v := if a.words.length() = 0 then a.v else self.wordIn(a.v, 0, real: false)
+        let v := if a.words.length() = 0 then a.v else self.wordIn(a.v, i: 0, real: false)
         let real := self.f.ty[v].isReal()
         vs.add(v)
         if i >= 4 then
@@ -8332,10 +8377,10 @@ function recordFrom(self: ref Lowering, name: String, args: List[Integer], place
 { The bits of the hash `v` spread over all of it (`Emit::mix`). }
 function mixed(self: ref Lowering, v: Integer): Integer
     let f := self.f
-    var h := self.arith(Op.Xor, v, self.shifted(Op.Shr, v, 32))
-    h := self.arith(Op.Mul, h, f.constant(GoldenRatio))
-    h := self.arith(Op.Xor, h, self.shifted(Op.Shr, h, 32))
-    return self.shifted(Op.Shr, h, 1)
+    var h := self.arith(Op.Xor, v, y: self.shifted(Op.Shr, v, bits: 32))
+    h := self.arith(Op.Mul, h, y: f.constant(GoldenRatio))
+    h := self.arith(Op.Xor, h, y: self.shifted(Op.Shr, h, bits: 32))
+    return self.shifted(Op.Shr, h, bits: 1)
 
 { `s.slice(start, stop)`. }
 function sliceOf(self: ref Lowering, c: Call, m: Match): Integer
@@ -8351,19 +8396,19 @@ function sliceOf(self: ref Lowering, c: Call, m: Match): Integer
     let length := self.put(Op.Load, Ty.Int, x: a.v, n: memoryAt(Memory.Block, disp: Len))
     let outside := "slice offsets out of bounds"
     { Unsigned: a negative start is out of range too. }
-    self.check(self.compared(IfBelowEqual, start, stop), "P0001", outside, c.span)
-    self.check(self.compared(IfBelowEqual, stop, length), "P0001", outside, c.span)
+    self.check(self.compared(IfBelowEqual, x: start, y: stop), "P0001", message: outside, span: c.span)
+    self.check(self.compared(IfBelowEqual, x: stop, y: length), "P0001", message: outside, span: c.span)
     for i in [start, stop] do
         { No character starts with a byte $80 to $BF; the one after the end is 0. }
         let byte := self.put(Op.Load, Ty.Int, x: a.v, y: i, n: memoryAt(Memory.Block, disp: BytesAt, size: 0))
         let first := self.put(
             Op.Compare,
             Ty.Int,
-            x: self.arith(Op.And, byte, f.constant($C0)),
+            x: self.arith(Op.And, byte, y: f.constant($C0)),
             y: f.constant($80),
             n: IfNotEqual,
         )
-        self.check(first, "P0006", "slice offset is not on a character boundary", c.span)
+        self.check(first, "P0006", message: "slice offset is not on a character boundary", span: c.span)
     let v := self.callRuntime("rt_slice", [a.v, start, stop], Ty.Owned)
     self.letGo(a, stringT())
     return v
@@ -8396,17 +8441,18 @@ function stepped(self: ref Lowering, c: Call, m: Match, name: String): Integer
     var s := self.spotOf(target)
     let w := if s.isVariable() then Word(block: 0, at: 0) else self.reach(var s)
     let before := if s.isVariable() then Integer(self.now[s.root]) else self.loadAt(w, t)
-    var v := self.exact(if name = "inc" then Op.Add else Op.Sub, before, by, t, c.span)
+    var v := self.exact(if name = "inc" then Op.Add else Op.Sub, before, y: by, t: t, span: c.span)
     if t = charT() then
         self.scalar(v, c.span)
     else if l.strict and not t.isInt() and l.env.ordinalRange(t) is Some(r) then
         self.check(
-            self.compared(IfBelowEqual, v, f.constant(r.hi)),
+            self.compared(IfBelowEqual, x: v, y: f.constant(r.hi)),
             "P0003",
-            "'{name}' past the ends of {t.show()}",
-            c.span,
+            message: "'{name}' past the ends of {t.show()}",
+            span: c.span,
         )
-    else if not t.isInt() and l.env.ordinalRange(t) is Some(r) then v := self.roundTo(v, r.hi + 1, by, name)
+    else if not t.isInt() and l.env.ordinalRange(t) is Some(r) then
+        v := self.roundTo(v, count: r.hi + 1, by: by, name: name)
     if s.isVariable() then
         self.now[s.root] := Int32(v)
     else
@@ -8420,25 +8466,25 @@ function roundTo(self: ref Lowering, v, count, by: Integer, name: String): Integ
     let f := self.f
     var other := 0
     if f.isConst(by) and f.n[by] >= 0 and f.n[by] <= count then
-        other := self.arith(Op.Add, v, f.constant(if name = "inc" then -count else count))
+        other := self.arith(Op.Add, v, y: f.constant(if name = "inc" then -count else count))
     else
         let rest := self.put(Op.Mod, Ty.Int, x: v, y: f.constant(count), n: 1)
         other := self.put(
             Op.Select,
             Ty.Int,
-            x: self.compared(IfLess, rest, f.constant(0)),
-            y: self.arith(Op.Add, rest, f.constant(count)),
+            x: self.compared(IfLess, x: rest, y: f.constant(0)),
+            y: self.arith(Op.Add, rest, y: f.constant(count)),
             z: rest,
         )
-    return self.put(Op.Select, Ty.Int, x: self.compared(IfBelowEqual, v, f.constant(count - 1)), y: v, z: other)
+    return self.put(Op.Select, Ty.Int, x: self.compared(IfBelowEqual, x: v, y: f.constant(count - 1)), y: v, z: other)
 
 { Panics unless the code point `v` is a Unicode scalar value. }
 procedure scalar(self: ref Lowering, v: Integer, span: Span)
     let f := self.f
     let message := "not a Unicode scalar value"
-    self.check(self.compared(IfBelowEqual, v, f.constant($10FFFF)), "P0009", message, span)
-    let from := self.arith(Op.Sub, v, f.constant($D800))
-    self.check(self.compared(IfAbove, from, f.constant($7FF)), "P0009", message, span)
+    self.check(self.compared(IfBelowEqual, x: v, y: f.constant($10FFFF)), "P0009", message, span)
+    let from := self.arith(Op.Sub, v, y: f.constant($D800))
+    self.check(self.compared(IfAbove, x: from, y: f.constant($7FF)), "P0009", message, span)
 
 { `Int32(x)`, `Char(i)`, `Real(i)`, `Color(i)`. }
 function converted(self: ref Lowering, c: Call): Integer
@@ -8450,9 +8496,9 @@ function converted(self: ref Lowering, c: Call): Integer
         self.missing(c.span, "this call")
         return f.constant(0)
     let v := self.value(c.args[0].value)
-    if l.isC(c, "cast") then return self.narrow(v, bitsOf(goal))
+    if l.isC(c, "cast") then return self.narrow(v, bits: bitsOf(goal))
     if from = goal then return v
-    if from.isBits() or goal.isBits() then return self.narrow(v, bitsOf(goal))  { the bits (SPEC §4.1) }
+    if from.isBits() or goal.isBits() then return self.narrow(v, bits: bitsOf(goal))  { the bits (SPEC §4.1) }
     if goal.isRealT() then
         if from.isRealT() then
             return self.put(if goal = realT() then Op.Widen else Op.Single, tyOf(goal), x: v)
@@ -8463,16 +8509,21 @@ function converted(self: ref Lowering, c: Call): Integer
         return v
     if l.kind(goal) = "enum" then
         let count := l.env.decl(goal.namedSym().value()).members.length()
-        let there := self.compared(IfBelow, v, f.constant(count))
-        self.check(there, "P0003", "no member of {goal.show()} at that place", c.span)
+        let there := self.compared(IfBelow, x: v, y: f.constant(count))
+        self.check(there, "P0003", message: "no member of {goal.show()} at that place", span: c.span)
         return v
     if l.strict and (from = uint64T()) <> (goal = uint64T()) and (from = uint64T() or not goal.intSigned()) then
-        self.check(self.compared(IfGreaterEqual, v, f.constant(0)), "P0002", "integer overflow", c.span)
+        self.check(
+            self.compared(IfGreaterEqual, x: v, y: f.constant(0)),
+            "P0002",
+            message: "integer overflow",
+            span: c.span,
+        )
     if from.isRealT() or not goal.isInt() then
         self.missing(c.span, "converting {from.show()} to {goal.show()}")
         return v
     if holdsAll(goal, from) then return v
-    return self.fitted(v, bitsOf(goal), c.span)
+    return self.fitted(v, bits: bitsOf(goal), span: c.span)
 
 { What the instructions for the routine `name` (`builtinOf`) give. }
 function builtin(self: ref Lowering, name: String, args: List[Integer], t: Type, span: Span): Integer
@@ -8487,19 +8538,19 @@ function builtin(self: ref Lowering, name: String, args: List[Integer], t: Type,
                 "times": Op.Mul
                 else: Op.Quotient
             if t.isRealT() then return self.put(op, tyOf(t), x: x, y: args[1])
-            return self.exact(op, x, args[1], t, span)
+            return self.exact(op, x, y: args[1], t: t, span: span)
         "negate":
             if t.isRealT() then return self.put(Op.Neg, tyOf(t), x: x)
-            if f.isConst(x) and small(f.n[x]) then return self.narrow(f.constant(-f.n[x]), bitsOf(t))
-            if self.l.strict then return self.exact(Op.Sub, f.constant(0), x, t, span)
-            return self.narrow(self.put(Op.Neg, Ty.Int, x: x), bitsOf(t))
+            if f.isConst(x) and small(f.n[x]) then return self.narrow(f.constant(-f.n[x]), bits: bitsOf(t))
+            if self.l.strict then return self.exact(Op.Sub, f.constant(0), y: x, t: t, span: span)
+            return self.narrow(self.put(Op.Neg, Ty.Int, x: x), bits: bitsOf(t))
         "sqrt":
             return self.put(Op.Sqrt, ty, x: x)
         "abs":
             if ty.isReal() then return self.put(Op.Abs, ty, x: x)
-            let negative := self.compared(IfLess, x, f.constant(0))
+            let negative := self.compared(IfLess, x, y: f.constant(0))
             let other := (
-                if self.l.strict then self.exact(Op.Sub, f.constant(0), x, t, span)
+                if self.l.strict then self.exact(Op.Sub, f.constant(0), y: x, t: t, span: span)
                 else self.put(Op.Neg, ty, x: x)
             )
             return self.put(Op.Select, ty, x: negative, y: other, z: x)
@@ -8507,14 +8558,14 @@ function builtin(self: ref Lowering, name: String, args: List[Integer], t: Type,
             let y := args[1]
             let least := name = "min"
             if ty.isReal() then return self.put(if least then Op.Min else Op.Max, ty, x: y, y: x)
-            let other := self.compared(if least then IfLess else IfGreater, y, x)
+            let other := self.compared(if least then IfLess else IfGreater, x: y, y: x)
             return self.put(Op.Select, ty, x: other, y: y, z: x)
         "isNan":
             let same := self.put(Op.Compare, Ty.Int, x: x, y: x, n: IfEqual)
-            return self.arith(Op.Xor, same, f.constant(1))
+            return self.arith(Op.Xor, same, y: f.constant(1))
         "isInfinite":  { infinity's bits without the sign }
-            let bits := self.shifted(Op.Shl, self.put(Op.Bits, Ty.Int, x: x), 1)
-            return self.compared(IfEqual, bits, f.constant(-9_007_199_254_740_992))
+            let bits := self.shifted(Op.Shl, self.put(Op.Bits, Ty.Int, x: x), bits: 1)
+            return self.compared(IfEqual, x: bits, y: f.constant(-9_007_199_254_740_992))
         "trunc":
             return self.truncated(x, span)
         "floor", "ceil":
@@ -8527,8 +8578,8 @@ function builtin(self: ref Lowering, name: String, args: List[Integer], t: Type,
             let up := self.put(Op.Compare, Ty.Int, x: rest, y: half, n: IfGreaterEqual)
             let less := self.put(Op.Sub, ty, x: f.constant(0, ty), y: rest)
             let down := self.put(Op.Compare, Ty.Int, x: less, y: half, n: IfGreaterEqual)
-            let below := self.put(Op.Select, Ty.Int, x: down, y: self.arith(Op.Add, i, f.constant(-1)), z: i)
-            return self.put(Op.Select, Ty.Int, x: up, y: self.arith(Op.Add, i, f.constant(1)), z: below)
+            let below := self.put(Op.Select, Ty.Int, x: down, y: self.arith(Op.Add, i, y: f.constant(-1)), z: i)
+            return self.put(Op.Select, Ty.Int, x: up, y: self.arith(Op.Add, i, y: f.constant(1)), z: below)
         else:
             assert false, "no such instruction"
     return 0
