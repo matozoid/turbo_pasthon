@@ -3024,14 +3024,15 @@ Separate places (`E0523`):
   refer to the same one, so that `swap(var deref(a), var deref(b))` and
   `move(var a.pos, var b.pos)` are errors if `a` and `b` are both a `ref T`.
 
-Reading what a later argument changes (`E0525`):
+Reading what a later part changes (`E0525`):
 
 - A value argument can't read a place that a later value argument changes, by a call in it that
   takes the place as `var`. The places are compared as for `E0523`, so `p.x` and `var p.y` are
   separate, and two places behind a `ref T` may be the same.
 - The other way round is allowed: `f(g(var x), x)` reads `x` after the change.
-- Only arguments are checked. The operands in `x + bump(var x)` and `"{x} {bump(var x)}"` are
-  evaluated from left to right, so the first `x` is the old value.
+- So it is for the operands of an operator, `x + bump(var x)`, the placeholders of a text, `"{x} {bump(var x)}"`, and the items of
+  a list, which are computed from left to right. A `let` before it says which value is meant.
+- `and` and `or` are free: `at < stop and take(var at)` says itself what comes first.
 
 `try` in a `var` argument (`E0524`):
 
@@ -8111,7 +8112,7 @@ CODE` gives the same line.
 | `E0522` | `var` before an argument that the routine doesn't change (§6.3), or before the value of an enum member (§4.3) |
 | `E0523` | two `var` arguments of one call that are, or may be, the same place (§6.3) |
 | `E0524` | `try` inside a `var` argument (§6.3) |
-| `E0525` | an argument reads what a later argument of the same call changes (§6.3) |
+| `E0525` | an argument, operand, placeholder or item reads what a later one beside it changes (§6.3) |
 | `E0530` | an argument of the same type as an earlier parameter other than `self`, given without its name (§6.4); fix: write the name |
 | `E0601` | two `case` labels that fit the same value: ranges that overlap, or a member or variant named twice (§7.6) |
 | `E0602` | a `case` that doesn't cover every value: an arm or the `else` is missing (§7.6) |

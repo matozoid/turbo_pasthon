@@ -308,6 +308,7 @@ Not a `let` for each step only to make lines short.
   parameter named `self` is called with the dot. The other way round is `E0516`, with a
   fix.
 - Write your own routines so too: `function name(self: Person): String`, called `p.name()`.
+- Does a call change what stands beside it, as in `m + bump(var m)` or `"{m} {bump(var m)}"`? Put one of the two in a `let` before it (`E0525`).
   One that changes its object takes `var self`:
   `procedure push[T](var self: Stack[T], x: T)`, called `s.push(3)`, where `s` is a `var`
   or a place in one (`E0341` for a `let`). A changed copy has another name than the change
