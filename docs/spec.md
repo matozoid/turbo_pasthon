@@ -142,7 +142,7 @@ compiler it is a comment like any other.
 ```pascal
 { Adds one.
   Never fails. }
-function next(x: Integer): Integer
+function increased(x: Integer): Integer
     return x + 1
 ```
 
@@ -1060,7 +1060,11 @@ for name in planet.names do writeln(planet.greet(name))
 ```
 
 There is no lookup from a value to a member, nor from a name. A loop over the members does it:
-`for s in Status do if s.code = n then return Some(s)`.
+
+```pascal
+for s in Status do
+    if s.code = n then return Some(s)
+```
 
 **Details**
 
@@ -2184,7 +2188,7 @@ How values print:
 |---|---|
 | a list, an array | `[1, 2]` |
 | a map | `[a: 1, b: 2]`, in its order, and `[:]` if it is empty |
-| a set | `[b, a]`, in no promised order; a `BitSet` `[Red, Blue]`, in the order of the places |
+| a set | `[b, a]`, in the order in which they came (§4.5); a `BitSet` `[Red, Blue]`, in the order of the places |
 | an `Option`, a `Result` | `Some(1)`, `None`, `Ok(12)`, `Err(no digits)` |
 | a `Real` | `2.0`, `0.1`, `1500.0`, `1.0e+16`, `1.5e-07`, `inf`, `-inf`, `nan` |
 
@@ -3581,8 +3585,8 @@ case n of
 | `Echoing(var e):`, `Ok(Some(var t)):` | that variant, whose place in the value is named `e`: a change of `e` changes the value |
 | `else:` | everything that no label fits |
 
-Over an enum or a union the labels cover every member or variant, or there is an `else`. Over
-other types there is always an `else`.
+Over an enum, a union or a `Boolean` the labels cover every member, every variant, or `true` and `false`, or there is an `else`.
+Over other types there is always an `else`.
 
 For a union, the name in the label is the variant's record, or what a distinct type holds
 (§4.4):

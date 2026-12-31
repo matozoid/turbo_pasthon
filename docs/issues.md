@@ -2432,7 +2432,9 @@ Doubtful: sets have `<=` and no `<`; `else continue` on the line of a `for` expr
 Where the SPEC is wrong or says two things: §7.6 asks an `else` for a `case` on a `Boolean`; §5.3 leaves out conversions; §4.5 and §4.10 differ on the order of a set's text; §4.12 names §5.2 for constants, which are §5.1; the examples `next` in §2.4 and `for ... do if`
 in §4.3 don't compile. And `E0341` for `g[0]` says that there is no `setElementAt` where there is one.
 
-**Decided by the user, 2026-12-30.** Built so far: 11 and 17.
+**All of these are repaired, 2026-12-31**; `E0341` was right already, as such an element can be changed in place now.
+
+**Decided by the user, 2026-12-30.** Left: 4, and what waits for v0.24 as the seed.
 
 - **Yes**: 2, 3, 5, 7, 9 (`pass` and `assert` on the line), 10, 13, 15, 18.
 - **6: yes, and also to change**: `shape.name := "x"` changes the field of the variant that is there.
